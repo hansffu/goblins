@@ -205,7 +205,7 @@ The target is comparable **user workflow** rather than identical kernel isolatio
 | Shared scope network/PID namespaces, scope storage | Preserve | Deferred |
 | Goblins-managed rootless Docker | Preserve | Deferred |
 
-- Reuse the existing `agent-sandbox.nix` Darwin Seatbelt design where useful. A fixed launch policy need not grow dynamically in macOS v1.
+- A Darwin launch policy is a future design of Goblins' own, for example on Seatbelt. A fixed launch policy need not grow dynamically in macOS v1.
 - `allowNix` already exists: it exposes the full store and Nix daemon, a deliberate and substantial capability increase. Preserve the opt-in and its documented limitations, not a vague permission to add tools.
 - `hostCommands.enable` already exists: it permits **asking for an approved command to run on the host**, outside the Goblin sandbox. It is not the same feature as adding host command paths to the sandbox's `PATH`. Its approvals remain authoritative.
 - The adapter's selected skills should match supported operations; a Darwin Goblin without live grants should not be taught that it can request live packages.

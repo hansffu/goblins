@@ -397,13 +397,7 @@ configuration. Keep bounded regular-file manifest reads and launch work off the
 control loop. Specify manifest/helper compatibility across builds explicitly
 rather than silently imposing a fixed daemon configuration registry.
 
-Preserve =mkSandbox= startup bind behavior, protected-path checks, exact
-store-backed config targets, literal environment semantics and disposable
-workspace snapshots. Bind variables currently expand in the =tui= process's
-host environment; these are distinct from literal =mkGoblin.env= values. Daemon
-launch/service packaging must explicitly define that environment rather than
-silently changing variable sources. Per-launch workspace selection was not
-settled in this discussion and is not implied by accepting manifest paths.
+Preserve the startup bind behavior of =rwDirs=, =rwFiles=, =roDirs= and =roFiles=, protected-path checks, exact store-backed config targets, literal environment semantics and disposable workspace snapshots. Bind variables currently expand in the =tui= process's host environment; these are distinct from literal =mkGoblin.env= values. Daemon launch/service packaging must explicitly define that environment rather than silently changing variable sources. Per-launch workspace selection was not settled in this discussion and is not implied by accepting manifest paths.
 
 The daemon continues host-only pinned Nix resolution, closure rooting, helper
 acknowledgements and profile publication. Each sandbox keeps its own live

@@ -77,8 +77,7 @@ Implementation review (2026-10-10): five findings were fixed, see Implementation
 - *Emacs:*
   - =goblins-run= refuses a remote =default-directory= (=goblins.el:1033=).
   - Ghostel directory tracking is turned off for sandboxes (=goblins.el:902-910=).
-- *Packages:* the default =allowedPackages= is agent-sandbox's =commonTools=: coreutils, curl, which, git,
-  ripgrep, fd, sed, grep, findutils, diffutils, less, gawk and jq.
+- *Packages:* the default =allowedPackages= is Goblins' =commonTools= (=nix/builders/common-tools.nix=): coreutils, findutils, diffutils, grep, sed, gawk, tar, gzip, less, which, curl, git, jq, ripgrep and fd. =bash= is on =PATH= whatever =allowedPackages= holds.
 
 * Design
 
