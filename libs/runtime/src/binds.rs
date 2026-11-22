@@ -14,8 +14,9 @@ use std::{
     os::unix::ffi::OsStrExt,
     path::{Component, Path, PathBuf},
 };
-// Expand only the agent-sandbox path syntax, never a shell expression. Literal env
-// values in mkGoblin.env do not pass through this function.
+// Expand mkGoblin's bind path syntax: a leading ~ or ~/, and $VAR or ${VAR} from
+// the daemon's environment. Never a shell expression. Literal env values in
+// mkGoblin.env do not pass through this function.
 pub fn expand(value: &str, env: impl Fn(&str) -> Option<String>) -> Result<PathBuf> {
     let mut input = value;
     let mut output = String::new();

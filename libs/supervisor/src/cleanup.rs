@@ -569,9 +569,11 @@ exec sleep 30
             fs::write(
                 &runtime,
                 serde_json::json!({
-                    "api":2,"helper_api":6,
+                    "api":3,"helper_api":6,
                     "goblins":{"shell":{
-                        "build_spec":"/unused","args":[],"env":{},"client_package":"/unused",
+                        "allow_nix":false,"entry":"/unused","posix_shell":"/unused","initial_packages":[],
+                        "initial_roots":"/unused","binds":{},"bwrap":"/unused","pasta":"/unused",
+                        "args":[],"env":{},"client_package":"/unused",
                         "helper":helper,"flake":"unused"
                     }}
                 })

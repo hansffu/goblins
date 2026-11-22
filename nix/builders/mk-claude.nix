@@ -13,7 +13,6 @@ in
 {
   pkg ? pkgs.claude-code,
   binName ? "claude",
-  outName ? "goblin-claude",
   description ? "Claude Code running in a Goblins sandbox",
   claudeConfigDir ? "$HOME/.claude",
   claudeSettings ? { },
@@ -49,7 +48,6 @@ mkGoblin (
   // {
     inherit
       binName
-      outName
       description
       args
       resumeCommand

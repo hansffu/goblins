@@ -105,14 +105,10 @@ in
     let
       inherit (options)
         binName
-        outName
         description
         integration
         allowNix
-        allowUnixSockets
         allowedDomains
-        allowedHostPorts
-        publishedPorts
         rwDirs
         rwFiles
         roDirs
@@ -135,8 +131,8 @@ in
         launchOptions
         ;
     in
-    if !validName binName || !validName outName then
-      fail "binName and outName must be simple executable names"
+    if !validName binName then
+      fail "binName must be a simple executable name"
     else if
       !builtins.isString description
       || description == ""
@@ -198,14 +194,8 @@ in
     # the host's network, so an offline goblin with Nix would not be offline.
     else if allowNix && allowedDomains != null then
       fail "allowNix requires allowedDomains = null: the host Nix daemon downloads over the host network"
-    else if allowUnixSockets != true then
-      fail "allowUnixSockets must be true for the session request socket"
-    else if
-      (allowedDomains != null && allowedDomains != [ ])
-      || allowedHostPorts != [ ]
-      || publishedPorts != [ ]
-    then
-      fail "allowedDomains must be null (open) or [] (offline); domain filters and port mappings are not supported"
+    else if allowedDomains != null && allowedDomains != [ ] then
+      fail "allowedDomains must be null (open) or [] (offline); domain filters are not supported"
     else if
       !builtins.all (paths: builtins.isList paths && builtins.all builtins.isString paths) [
         rwDirs

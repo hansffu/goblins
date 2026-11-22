@@ -1,5 +1,5 @@
-{ pkgs, sandbox }:
+{ pkgs }:
 {
-  builders = import ./builders { inherit pkgs sandbox; };
-  inherit (sandbox) commonTools;
+  builders = import ./builders { inherit pkgs; };
+  commonTools = import ./builders/common-tools.nix { inherit pkgs; };
 }

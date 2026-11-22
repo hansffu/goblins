@@ -10,6 +10,7 @@ import subprocess
 import termios
 import unittest
 
+from build_support import fixture_app
 from daemon_support import Daemon
 from support import command, step
 from terminal_support import Terminal, screen_wait
@@ -170,6 +171,49 @@ class PackageApprovalWorkflow(unittest.TestCase):
             output = one_shot.expect(r"^(x+)\nFINAL-MARKER\n", timeout=60)
             self.assertEqual(output.group(1), b"x" * 50000)
             self.assertEqual(one_shot.wait(), 0)
+
+
+class InitialPackageTests(unittest.TestCase):
+    """The initial packages a configuration lists, as a launched goblin sees them."""
+
+    def setUp(self):
+        self.d = Daemon(fixture_app("package-goblins"))
+        self.addCleanup(self.d.close)
+
+    def run_in(self, name, script):
+        result = subprocess.run([str(self.d.app), "--state-dir", str(self.d.state), "exec", name, "--",
+                                 "bash", "-c", script], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_initial_packages_on_path(self):
+        d = self.d
+        d.start("shell", agent_name="shell")
+        d.start("bare", agent_name="bare")
+        with step("an earlier initial package wins a command, after Goblins' own entries and the entry's directory"):
+            output = self.run_in("shell", "goblins-dup; printf 'PATH=%s\\n' \"$PATH\"")
+            # The scope's default comes before the goblin's own package.
+            self.assertEqual(output.splitlines()[0], "first")
+            path = output.splitlines()[1].removeprefix("PATH=").split(":")
+            self.assertEqual(path[:2], ["/run/goblins/packages/current/bin", "/run/goblins/bin"])
+            manifest = json.loads(Path(d.manifest).read_text())["goblins"]
+            self.assertEqual(path[2], str(Path(manifest["shell"]["entry"]).parent))
+            first, second = (manifest["shell"]["scopes"]["work"]["initial_packages"][i] + "/bin" for i in (0, 2))
+            self.assertLess(2, path.index(first))
+            self.assertLess(path.index(first), path.index(second))
+
+        with step("bash is on PATH for a goblin whose entry is not Bash and allows nothing"):
+            output = self.run_in("bare", "command -v bash; command -v dash || true; printf 'PATH=%s\\n' \"$PATH\"")
+            bash = output.splitlines()[0]
+            self.assertRegex(bash, r"^/nix/store/[^/]+-bash-interactive-[^/]+/bin/bash$")
+            path = output.splitlines()[-1].removeprefix("PATH=").split(":")
+            # The entry's directory holds dash, not bash.
+            self.assertEqual(path[2], str(Path(manifest["bare"]["entry"]).parent))
+            self.assertNotEqual(str(Path(bash).parent), path[2])
+
+        with step("a split-output package's command runs and pkg-config finds its library"):
+            output = self.run_in("shell", "goblins-split; pkg-config --exists goblins-split && echo FOUND")
+            self.assertEqual(output.split(), ["split-ok", "FOUND"])
 
 
 if __name__ == "__main__":

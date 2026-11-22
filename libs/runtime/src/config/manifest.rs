@@ -3,13 +3,20 @@ use super::{Configuration, Editor, Handlers, MAX_RUN_TARGETS, Manifest, Scope};
 use crate::Result;
 use std::{collections::BTreeMap, path::Path};
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+/// The manifest API this daemon reads, and the mount helper API it speaks.
+const API: u32 = 3;
+const HELPER_API: u32 = 6;
+fn bytes(path: &Path) -> Result<Vec<u8>> {
+    goblins_unix::read_regular(path, MAX_MANIFEST_BYTES, "configuration")
+}
+fn parse(path: &Path, bytes: &[u8]) -> Result<Manifest> {
+    serde_json::from_slice(bytes)
+        .map_err(|e| format!("invalid configuration {}: {e}", path.display()).into())
+}
+/// Parse bounded manifest data; versions are checked by `validate` and
+/// `select`, not here.
 pub fn read(path: &Path) -> Result<Manifest> {
-    serde_json::from_slice(&goblins_unix::read_regular(
-        path,
-        MAX_MANIFEST_BYTES,
-        "configuration",
-    )?)
-    .map_err(|e| format!("invalid configuration {}: {e}", path.display()).into())
+    parse(path, &bytes(path)?)
 }
 /// The configured host editor, if any.
 pub fn editor(manifest: &Manifest) -> Result<Option<Editor>> {
@@ -48,15 +55,31 @@ pub fn select(
 /// on the goblin selected: versions, scope catalog, run-target bounds and
 /// editor. A manifest that passes may become the daemon's current one.
 pub fn validate(path: &Path) -> Result<Manifest> {
-    let manifest = read(path)?;
+    let bytes = bytes(path)?;
+    // The record fields differ between manifest versions, so the strict
+    // parse would report an older manifest as invalid: check the versions
+    // first, from the same bytes, when they can be read.
+    #[derive(serde::Deserialize)]
+    struct Versions {
+        api: u32,
+        helper_api: u32,
+    }
+    if let Ok(v) = serde_json::from_slice::<Versions>(&bytes) {
+        versions(v.api, v.helper_api)?;
+    }
+    let manifest = parse(path, &bytes)?;
     check(&manifest)?;
     editor(&manifest)?;
     Ok(manifest)
 }
-fn check(manifest: &Manifest) -> Result<()> {
-    if manifest.api != 2 || manifest.helper_api != 6 {
+fn versions(api: u32, helper_api: u32) -> Result<()> {
+    if api != API || helper_api != HELPER_API {
         return Err("incompatible manifest/helper API".into());
     }
+    Ok(())
+}
+fn check(manifest: &Manifest) -> Result<()> {
+    versions(manifest.api, manifest.helper_api)?;
     for (scope, definition) in &manifest.scopes {
         if !goblins_protocol::scope_name(scope)
             || definition
@@ -222,17 +245,6 @@ fn resolve(
     });
     Ok(variant)
 }
-pub fn build_spec(config: &Configuration) -> Result<serde_json::Value> {
-    Ok(serde_json::from_slice(&goblins_unix::read_regular(
-        &config.build_spec,
-        MAX_MANIFEST_BYTES,
-        "configuration",
-    )?)?)
-}
-/// mkGoblin's allowNix, from the build spec the launch also reads.
-pub fn allows_nix(config: &Configuration) -> Result<bool> {
-    Ok(build_spec(config)?["allow_nix"] == true)
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,20 +252,27 @@ mod tests {
     use serde_json::{Value, json};
 
     fn goblin(extra: Value) -> Value {
-        let mut value = json!({
-            "build_spec": "/nix/store/00000000000000000000000000000000-spec.json",
-            "args": [], "env": {}, "client_package": "/unused", "helper": "/unused",
-            "flake": "unused",
-        });
+        let mut value = record();
         value
             .as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         value
     }
+    /// The fields every v3 record has.
+    fn record() -> Value {
+        json!({
+            "allow_nix": false, "entry": "/unused/bin/bash", "posix_shell": "/unused/bin/bash",
+            "initial_packages": [], "initial_roots": "/unused",
+            "binds": {"rw_dirs": [], "rw_files": [], "ro_dirs": [], "ro_files": []},
+            "bwrap": "/unused", "pasta": "/unused",
+            "args": [], "env": {}, "client_package": "/unused", "helper": "/unused",
+            "flake": "unused",
+        })
+    }
     fn manifest(goblins: Value) -> Value {
         json!({
-            "api": 2, "helper_api": 6, "goblins": goblins,
+            "api": 3, "helper_api": 6, "goblins": goblins,
             "scopes": {
                 "work": {"persistent": false, "pid": true},
                 "other": {"persistent": false, "pid": true},
@@ -307,7 +326,7 @@ mod tests {
                 .to_string(),
             "incompatible manifest/helper API"
         );
-        old["api"] = json!(2);
+        old["api"] = json!(3);
         std::fs::write(&path, old.to_string()).unwrap();
         let data = read(&path).unwrap();
         assert_eq!(
@@ -323,6 +342,31 @@ mod tests {
             validate(&path).err().unwrap().to_string(),
             "invalid editor configuration"
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn a_version_2_manifest_fails_validation_with_the_version_error() {
+        // A goblin record as manifest API 2 wrote it.
+        let v2 = json!({
+            "api": 2, "helper_api": 6, "scopes": {},
+            "goblins": {"shell": {
+                "build_spec": "/nix/store/00000000000000000000000000000000-spec.json",
+                "args": [], "env": {}, "client_package": "/unused",
+                "helper": "/unused", "flake": "unused",
+            }},
+        });
+        let dir = goblins_unix::temp_directory().unwrap();
+        let path = dir.join("manifest.json");
+        std::fs::write(&path, v2.to_string()).unwrap();
+        assert_eq!(
+            validate(&path).err().unwrap().to_string(),
+            "incompatible manifest/helper API"
+        );
+        let error = read(&path).err().unwrap().to_string();
+        assert!(error.starts_with("invalid configuration "), "{error}");
+        let v3 = manifest(json!({"shell": goblin(json!({}))}));
+        std::fs::write(&path, v3.to_string()).unwrap();
+        assert!(validate(&path).is_ok());
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
@@ -366,7 +410,7 @@ mod tests {
         );
     }
     #[test]
-    fn manifest_and_build_spec_reads_keep_the_one_mib_limit_and_follow_regular_symlinks() {
+    fn manifest_reads_keep_the_one_mib_limit_and_follow_regular_symlinks() {
         let dir = goblins_unix::temp_directory().unwrap();
         let path = dir.join("manifest.json");
         let value = manifest(json!({"shell": goblin(json!({}))}));
@@ -383,29 +427,15 @@ mod tests {
             read(&path).err().unwrap().to_string(),
             "configuration exceeds 1 MiB"
         );
-        let mut config = parse(value).goblins.remove("shell").unwrap();
-        config.build_spec = path.clone();
         assert_eq!(
-            allows_nix(&config).err().unwrap().to_string(),
+            validate(&path).err().unwrap().to_string(),
             "configuration exceeds 1 MiB"
         );
-        std::fs::write(&path, r#"{"allow_nix":true,"platform":"unrelated"}"#).unwrap();
-        assert!(allows_nix(&config).unwrap()); // This read does not validate launch policy.
         std::fs::write(&path, "invalid").unwrap();
-        assert!(
-            read(&path)
-                .err()
-                .unwrap()
-                .to_string()
-                .starts_with("invalid configuration ")
-        );
-        assert!(
-            !allows_nix(&config)
-                .err()
-                .unwrap()
-                .to_string()
-                .starts_with("invalid configuration ")
-        );
+        for result in [read(&path), validate(&path)] {
+            let error = result.err().unwrap().to_string();
+            assert!(error.starts_with("invalid configuration "), "{error}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

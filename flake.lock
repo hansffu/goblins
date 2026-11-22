@@ -1,26 +1,5 @@
 {
   "nodes": {
-    "agent-sandbox": {
-      "inputs": {
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1789223922,
-        "narHash": "sha256-RA78IZ3Ldk6BAstepv6nZ6VzrVbVhYfido8gmAOF9Ak=",
-        "owner": "archie-judd",
-        "repo": "agent-sandbox.nix",
-        "rev": "566defa1560051c4e48049389f942a6c1a53aee9",
-        "type": "github"
-      },
-      "original": {
-        "owner": "archie-judd",
-        "repo": "agent-sandbox.nix",
-        "rev": "566defa1560051c4e48049389f942a6c1a53aee9",
-        "type": "github"
-      }
-    },
     "bun2nix": {
       "inputs": {
         "flake-parts": [
@@ -149,7 +128,6 @@
     },
     "root": {
       "inputs": {
-        "agent-sandbox": "agent-sandbox",
         "llm-agents": "llm-agents",
         "nixpkgs": "nixpkgs_2",
         "nixpkgs-unstable": "nixpkgs-unstable"

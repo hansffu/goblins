@@ -1,4 +1,4 @@
-//! Open internet via agent-sandbox's pasta dependency, in a private namespace.
+//! Open internet through pasta, in a private network namespace.
 use crate::Result;
 use crate::process;
 use goblins_unix as unix;
@@ -128,6 +128,10 @@ impl Network {
             ])
             .arg(shell)
             .args(["-c", "printf 'READY\\n'; read -r _goblins_network_lifetime"])
+            // The keeper runs Bash with the daemon's environment: no startup
+            // file named for the user's host shell may run in it.
+            .env_remove("BASH_ENV")
+            .env_remove("ENV")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(File::create(directory.join("network.log"))?);

@@ -405,12 +405,12 @@ fn execute(cli: Cli) -> Result<i32> {
             let manifest = goblins_runtime::config::read(&runtime)?;
             // Configurations with allowNix use Nix rather than a Goblins dev
             // shell, so frontends don't offer one for them.
-            let mut nix = Vec::new();
-            for (name, config) in &manifest.goblins {
-                if goblins_runtime::config::allows_nix(config)? {
-                    nix.push(name);
-                }
-            }
+            let nix: Vec<_> = manifest
+                .goblins
+                .iter()
+                .filter(|(_, config)| config.allow_nix)
+                .map(|(name, _)| name)
+                .collect();
             println!(
                 "{}",
                 serde_json::json!({

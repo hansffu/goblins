@@ -163,7 +163,7 @@ fn missing_configuration(root: &Path) -> String {
 fn preflight(root: &Path) -> Value {
     fs::write(
         root.join("manifest.json"),
-        json!({"api":2,"helper_api":6,"goblins":{}}).to_string(),
+        json!({"api":3,"helper_api":6,"goblins":{}}).to_string(),
     )
     .unwrap();
     json!({"supervisor_api":1,"path":"manifest.json","directory":root.join("manifests"),"sequence":17})
@@ -381,6 +381,7 @@ fn preflight_adopts_an_unrooted_relative_manifest_and_rejects_wrong_terminal_inp
         "api",
         "directory",
         "invalid-manifest",
+        "v2-manifest",
     ] {
         let root = fixture();
         let mut params = preflight(&root);
@@ -397,11 +398,24 @@ fn preflight_adopts_an_unrooted_relative_manifest_and_rejects_wrong_terminal_inp
             )
             .unwrap();
         }
+        if mode == "v2-manifest" {
+            // A goblin record as manifest API 2 wrote it, which this
+            // version's records reject field by field.
+            fs::write(
+                root.join("manifest.json"),
+                json!({"api":2,"helper_api":6,"goblins":{"shell":{
+                    "build_spec":"/nix/store/00000000000000000000000000000000-spec.json",
+                    "args":[],"env":{},"client_package":"/unused",
+                    "helper":"/unused","flake":"unused"}}})
+                .to_string(),
+            )
+            .unwrap();
+        }
         let mut peer = Peer::start(root, "Preflight", params, vec![], &[], false);
         if ["api", "directory"].contains(&mode) {
             assert!(!peer.exit().success());
             assert!(peer.receive().is_none());
-        } else if mode == "invalid-manifest" {
+        } else if ["invalid-manifest", "v2-manifest"].contains(&mode) {
             assert_eq!(
                 peer.receive().unwrap(),
                 json!({"jsonrpc":"2.0","method":"PreflightFailed","params":{"error":"incompatible manifest/helper API"}})

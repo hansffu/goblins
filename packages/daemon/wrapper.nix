@@ -11,36 +11,36 @@ let
   helper = import ../mount-helper { inherit pkgs; };
   controller = import ./. { inherit pkgs; };
   supervisor = import ../supervisor-bwrap { inherit pkgs; };
+  # Paths that depend on the Goblins package, not on the goblin.
   prepare =
     configuration:
-    builtins.removeAttrs configuration [ "nix" ]
+    configuration
     // {
-      # Keep mkSandbox's policy/closure specification, but remove references
-      # used only by its static Python launcher. The Rust adapter uses
-      # bwrap and pasta; configured packages may still include Python.
-      build_spec = pkgs.runCommand "goblins-live-spec.json" { nativeBuildInputs = [ pkgs.jq ]; } ''
-        jq '.dependencies = {bwrap: .dependencies.bwrap, pasta: .dependencies.pasta} | del(.proxy, .pre_entry_script, .env_keys, .hosts_file, .empty_file)' \
-          ${configuration.build_spec} > $out
-      '';
+      bwrap = "${pkgs.bubblewrap}/bin/bwrap";
+      pasta = "${pkgs.passt}/bin/pasta";
       helper = "${helper}/bin/goblins-mount-helper";
       # Resolve approved attributes directly from our pinned nixpkgs source.
       flake = "path:${pkgs.path}";
       nixpkgs = "${pkgs.path}";
     };
-  config = pkgs.writeText "goblins-config.json" (
-    builtins.toJSON {
-      api = 2;
-      helper_api = 6;
-      inherit scopes editor worktrees;
-      goblins = lib.mapAttrs (
-        _: configuration:
-        prepare configuration
-        // {
-          scopes = lib.mapAttrs (_: prepare) (configuration.scopes or { });
-        }
-      ) configurations;
-    }
-  );
+  # The daemon reads the manifest with this limit.
+  maxManifestBytes = 1024 * 1024;
+  manifest = builtins.toJSON {
+    api = 3;
+    helper_api = 6;
+    inherit scopes editor worktrees;
+    goblins = lib.mapAttrs (
+      _: configuration:
+      prepare configuration
+      // {
+        scopes = lib.mapAttrs (_: prepare) (configuration.scopes or { });
+      }
+    ) configurations;
+  };
+  config =
+    assert lib.assertMsg (builtins.stringLength manifest <= maxManifestBytes)
+      "mkGoblins: the configuration manifest exceeds the daemon's 1 MiB limit (${toString (builtins.stringLength manifest)} bytes)";
+    pkgs.writeText "goblins-config.json" manifest;
   package =
     (pkgs.writeShellScriptBin "goblins" ''
       export GOBLINS_SUPERVISOR_RUNTIME=${supervisor}/bin/goblins-supervisor-bwrap
