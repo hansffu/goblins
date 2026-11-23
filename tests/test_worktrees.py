@@ -238,5 +238,28 @@ class DevShellWorktreeWorkflow(WorktreeWorkflow):
         self.assertIn("generation 2 is active", stdout)
 
 
+    def test_a_worktree_flake_outside_the_folder_names_its_unseen_repository(self):
+        checkout = self.home_path / "code/api"
+        checkout.mkdir(parents=True)
+        self.git(checkout, "init", "-q", "-b", "main")
+        self.flake(checkout, "original")
+        lock_flake(checkout)
+        self.git(checkout, "add", "flake.nix", "flake.lock")
+        self.git(checkout, "commit", "-qm", "flake")
+        # A linked worktree outside the configured folder.
+        worktree = self.home_path / "elsewhere/fix"
+        self.git(checkout, "worktree", "add", "-q", "-b", "fix", str(worktree))
+        result = self.d.rpc.call("sessions.start", {
+            "key": uuid.uuid4().hex, "name": "shell", "configuration": str(self.d.manifest),
+            "dev_shell": str(worktree), "cwd": str(worktree), "rows": 24, "cols": 80})
+        record = self.d.wait(lambda: (r if (r := self.d.get(result["session"]))["state"] != "starting" else None),
+                             timeout=180)
+        self.assertEqual(record["state"], "failed", record)
+        self.assertIn("the flake is in a Git linked worktree whose repository evaluation does not see: "
+                      "launch in it as DIRECTORY/REPO/NAME", record["detail"])
+        self.assertIn("or launch from the main checkout", record["detail"])
+        self.assertIn(f"\n  repository: {checkout}/.git/worktrees/fix\n", record["detail"])
+
+
 if __name__ == "__main__":
     unittest.main()

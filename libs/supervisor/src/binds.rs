@@ -1,4 +1,4 @@
-//! Startup grants from trusted mkSandbox declarations. These are ordinary host
+//! Startup grants from trusted mkGoblin bind declarations. These are ordinary host
 //! bind mounts, never snapshots or paths supplied by the sandbox request client.
 use crate::Result;
 use crate::process::Cancellation;

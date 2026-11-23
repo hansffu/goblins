@@ -24,9 +24,7 @@ In one or more other terminals:
 goblins run shell
 #+end_src
 
-Each run creates an independent interactive Fish sandbox, with commonTools from
-the pinned agent-sandbox input. Use =run shell= to select the shell configuration.
-Inside Fish:
+Each run creates an independent interactive Fish sandbox, with Fish and the =commonTools= packages on =PATH=. Use =run shell= to select the shell configuration. Inside Fish:
 
 #+begin_src fish
 echo $fish_pid
@@ -430,16 +428,7 @@ Current limits:
 - Goblins a raid owner runs join its scope and Docker activation. Other
   sandboxes require approval unless startup-enabled.
 
-*The shared engine extends the scope's trust group.* All members control the
-same Docker API, containers and data, and can access the combined filesystem
-grants of attached members. Read-only grants remain read-only but are readable
-by peers. Grants remain until the daemon stops, even if their original member
-exits. Persistent data can retain secrets. See the full [[file:../README.org::*Risks: scopes are trust groups, not isolation boundaries][README risks]].
-Conflicting sources/access modes at the same path and overlapping grants are
-rejected. Use explicit compatible working directories; unrelated private
-=/workspace= snapshots cannot occupy one daemon's =/workspace=. A per-user
-scope-name lock prevents multiple controllers from concurrently opening the same
-persistent scope.
+*The shared engine extends the scope's trust group.* All members control the same Docker API, containers and data, and can access the combined filesystem grants of attached members. Read-only grants remain read-only but are readable by peers. Grants remain until the daemon stops, even if their original member exits. Persistent data can retain secrets. See the full [[file:../README.org::*Risks: scopes are trust groups, not isolation boundaries][README risks]]. A grant beneath another grant, such as a working directory inside a worktree folder, gets no mount of its own when the grant above shows the same directory there with the same access mode: the engine keeps the grant above, and containers then reach that directory by its path through it, as Docker bind mounts do, so a directory renamed or replaced there later is what they see. Grants that would show containers something other than their member sees when it attaches are rejected: different sources or access modes at the same path, and a grant beneath or above another with a different access mode or a different object there, including one reached through a symlink or another mount, or beneath a store path. Use explicit compatible working directories; unrelated private =/workspace= snapshots cannot occupy one daemon's =/workspace=. A per-user scope-name lock prevents multiple controllers from concurrently opening the same persistent scope.
 
 Run the local-image tests from the host (no registry or host Docker required):
 
@@ -834,11 +823,7 @@ server as usual, from the daemon's environment (=EMACS_SOCKET_NAME= or
 
 * Nix API
 
-The root flake exports =lib.x86_64-linux.builders= with =mkGoblin=,
-=mkCodexGoblin=, =mkClaudeGoblin= and =mkGoblins=. =commonTools= remains at
-=lib.x86_64-linux.commonTools=. The flake ships no configurations of its own; the
-development shell's demo goblins (=nix/demo-goblins/=) are built with these helpers.
-See [[file:../README.org::*Install][the configuration example]].
+The root flake exports =lib.x86_64-linux.builders= with =mkGoblin=, =mkCodexGoblin=, =mkClaudeGoblin= and =mkGoblins=, and the default package list =lib.x86_64-linux.commonTools=: =coreutils=, =findutils=, =diffutils=, =gnugrep=, =gnused=, =gawk=, =gnutar=, =gzip=, =less=, =which=, =curl=, =git=, =jq=, =ripgrep= and =fd=. The flake ships no configurations of its own; the development shell's demo goblins (=nix/demo-goblins/=) are built with these helpers. See [[file:../README.org::*Install][the configuration example]].
 
 Share ordinary options as an attribute set and compose agent-specific settings:
 
@@ -884,57 +869,37 @@ mkGoblins {
 }
 #+end_src
 
-=mkGoblins { goblins = { NAME = mkGoblin { ... }; }; }= returns a Nix derivation
-providing the host =bin/goblins= executable, with =config= and =goblins=
-attributes for inspection. Names select entries through =goblins run NAME=.
-Each =run NAME= supplies its Nix-generated manifest to the same live daemon.
-Changed definitions and new names can launch concurrently without restarting
-the daemon; existing sessions keep their configuration. Manifests/helper builds
-must implement API 1. Installing an incompatible daemon protocol requires a
-restart, which ends existing sandboxes.
+=mkGoblins { goblins = { NAME = mkGoblin { ... }; }; }= returns a Nix derivation providing the host =bin/goblins= executable, with =config= and =goblins= attributes for inspection. Names select entries through =goblins run NAME=. Each =run NAME= supplies its Nix-generated manifest to the same live daemon. Changed definitions and new names can launch concurrently without restarting the daemon; existing sessions keep their configuration.
 
-=mkGoblin= calls agent-sandbox =mkSandbox= with the inner request executable added
-to =allowedPackages=. Its result carries agent-sandbox's =buildSpec= plus a =goblin=
-configuration consumed by =mkGoblins=. Launch it with =goblins run= to receive
-the session request socket and retained mount helper. Directly invoking the
-agent-sandbox wrapper is a separate static sandbox and has no approval connection.
+The manifest records its own version (=api= 3) and the mount helper's (=helper_api= 6). The daemon checks both when it validates a manifest, at startup and for each launch, and reads them before it decodes the records: a manifest of another version fails with "incompatible manifest/helper API", and at startup it keeps the daemon from starting. Commands that only read the manifest (completions, =configurations=, the name check in =run=) do not check versions; they report "invalid configuration" when they cannot decode its records, as for a manifest built for API 2, and =run= reaches the version check when it launches. A build with a new manifest version, like an incompatible daemon protocol, needs the daemon restarted, which ends existing sandboxes.
+
+The daemon reads the manifest with a 1 MiB limit, a budget for the whole manifest: every configuration, and each scope variant of it, carries its own initial packages, binds and environment. =mkGoblins= fails evaluation with a message naming the limit when the manifest exceeds it.
+
+=mkGoblin= returns an attribute set ={ goblin; withScopeDefaults; }= for =mkGoblins=, not a derivation, and builds nothing to run outside Goblins. =goblin= is the configuration's manifest record; =withScopeDefaults= renders it again with a scope's defaults merged. Launch the goblin with =goblins run=, which gives it the session request socket and retained mount helper. The options are validated when =goblin= is evaluated.
 
 | Option | Meaning / default |
 |--------+-------------------|
 | =pkg= | Required Nix package providing the entry executable |
 | =binName= | Required executable name under =pkg/bin= |
-| =outName= | Agent-sandbox wrapper name; defaults to =goblin-${binName}= |
 | =description= | Single-line configuration description; defaults to =${binName} running in a Goblins sandbox= |
-| =allowedPackages= | Initially available packages; defaults to agent-sandbox =commonTools= |
+| =allowedPackages= | Initially available packages; defaults to =commonTools= |
 | =args= | Literal entry argument list; defaults to =[]= |
 | =resumeCommand= | Arguments instead of =args= when =goblins resume= resumes the agent; =null= (default) starts afresh. See [[*Resuming conversations][Resuming conversations]] |
 | =onAttach= | =null= (default): the main command runs on the goblin's one terminal. ={ command; timeout ? 30; waitFor ? [ ]; }=: the main command runs without a terminal, and each attach runs =command= on a new terminal once every ={key}= in it and every =waitFor= name was set during this run, waiting up to =timeout= seconds (1–3600). Placeholders work as in =resumeCommand=, plus ={attach.pid}=; handlers also get each variable as =GOBLIN_VAR_<KEY>=. See [[*Goblins that start a client at each attach][Goblins that start a client at each attach]] |
 | =onDetach= | =null= (default) or an argument list run without a terminal when a detach is requested, allowed 5 seconds before the client is stopped; ={attach.pid}= is the client's process ID. Not run when the client exits by itself. Requires =onAttach= |
 | =env= | Literal string environment values; defaults to ={}= |
-| =allowNix= | =false= (default): no =nix=, only the closure of the granted packages. =true=: ordinary =nix= commands against the host daemon and the whole host store; requires =allowedDomains = null=. See [[*Nix in a goblin][Nix in a goblin]] |
-| =allowUnixSockets= | Must be =true= for the request transport |
+| =allowNix= | =false= (default): no host Nix daemon socket and no =nix= unless a package provides it; only the initial store view and granted packages are mounted. =true=: ordinary =nix= commands against the host daemon and the whole host store; requires =allowedDomains = null=. See [[*Nix in a goblin][Nix in a goblin]] |
 | =hostCommands.enable= | =false= (default). =true=: the goblin may ask to run approved commands on the host, outside its sandbox. See [[*Host commands][Host commands]] |
 | =bypassPermissions= | =false= (default): Goblins asks the agent for no bypass, and its own permission settings decide. =true=: the agent skips its own permission prompts (Claude Code's =--dangerously-skip-permissions=, Codex's approval policy =never=). Agent goblins only. See [[*Codex configuration][Codex]] and [[*Claude Code configuration][Claude Code]] |
 | =launchOptions= | Options a raid owner picks when it runs this configuration; defaults to ={}=. See [[*Launch options][Launch options]] |
 | =allowedDomains= | =null= (default): open internet; =[]= disables networking; domain filtering is not implemented |
-| =allowedHostPorts=, =publishedPorts= | Currently must be =[]= |
 | =rwDirs=, =rwFiles=, =roDirs=, =roFiles= | Forwarded startup host bind paths; defaults to =[]= |
 
-Unsupported network settings and malformed option types fail at Nix evaluation. Unlike agent-sandbox's
-environment fragments, Goblin =env= values are literal: =$HOME= and =$(...)=
-are not expanded or executed on the host. =PATH=, =HOME=, =SHELL=, =USER=,
-=LOGNAME=, and =PYTHONNOUSERSITE= are reserved. Store paths used in =env= must
-also be included through an allowed package's closure to be visible inside.
+Unknown options, malformed option types and =allowedDomains= values other than =null= and =[]= fail at Nix evaluation. =env= values are literal: =$HOME= and =$(...)= are not expanded or executed on the host. =PATH=, =HOME=, =SHELL=, =USER=, =LOGNAME=, and =PYTHONNOUSERSITE= are reserved. Without =allowNix=, store paths used in =env= are visible inside only when they are in the mounted store view (the initial packages' closures, or later grants); with =allowNix= the whole store is visible.
 
 A sandbox starts in the =C.UTF-8= locale (=LC_ALL=), which has the C locale's byte-order collation and English messages but a UTF-8 charset, so =less=, =btop= and other terminal programs show and accept UTF-8. A goblin's =env= may set =LC_ALL= to something else for its sandbox; a dev shell cannot.
 
-The four bind options use the agent-sandbox names and string-list format. Paths
-expand =$VAR=, =${VAR}= and leading =~/= using the host =daemon= environment;
-no shell command is evaluated. Bind sources must exist, match the declared
-file/directory kind, and have absolute paths without =..=. The private sandbox
-HOME uses the host HOME pathname, so a =$HOME/.config/fish= bind is also where
-Fish looks. The rest of HOME remains private. Writable binds modify host data;
-read-only binds reflect host changes without allowing sandbox writes.
+The four bind options take lists of path strings. Paths expand =$VAR=, =${VAR}= and leading =~/= using the host =daemon= environment; no shell command is evaluated. Bind sources must exist, match the declared file/directory kind, and have absolute paths without =..=. The private sandbox HOME uses the host HOME pathname, so a =$HOME/.config/fish= bind is also where Fish looks. The rest of HOME remains private. Writable binds modify host data; read-only binds reflect host changes without allowing sandbox writes.
 
 Goblins rejects overlapping bind destinations and binds covering protected
 namespace, store, workspace or controller paths. Symlinks in selected directories
@@ -947,11 +912,19 @@ or an ancestor during startup does not redirect the grant to a different object;
 changes within the granted object remain visible. Startup binds do not add a live
 file-grant operation or change the disposable =--workspace= snapshot behavior.
 
-The initial closure now comes from =mkSandbox=, including its implicit
-packages and development outputs. Later package requests still select =bin=
-or the default output and its runtime closure; they do not activate development
-setup hooks. =/bin/sh= uses agent-sandbox's Bash wrapper even when Fish or another
-program is the goblin entry point.
+A goblin's initial packages are, in this order: =allowedPackages= (after =mkGoblins= merges scope defaults), the sandbox client (=goblin=), =docker-client= when =docker.enable=, =bashInteractive=, and =nix= when =allowNix=. Their =bin= outputs (the default output for a package without one), with duplicates removed keeping the first, follow Goblins' own entries on =PATH=: the granted-package generation, =/run/goblins/bin=, the entry program's directory, then the initial packages in order. Where two provide the same command, the earlier wins. =bash= is on =PATH= whatever =allowedPackages= holds.
+
+=env= starts from defaults that a goblin's own =env= overrides: =PKG_CONFIG_PATH=, =SSL_CERT_FILE= and =SSL_CERT_DIR=, =TESTCONTAINERS_RYUK_CONTAINER_PRIVILEGED= (=false=), and with =allowNix= a =NIX_CONFIG=. =PKG_CONFIG_PATH= lists =lib/pkgconfig= and then =share/pkgconfig= of each initial package's development output (the default output for a package without a =dev= output), in initial-package order with duplicates removed; =pkg-config= skips the directories that do not exist. =SSL_CERT_FILE= is =cacert='s =etc/ssl/certs/ca-bundle.crt= and =SSL_CERT_DIR= its =etc/ssl/certs=; =cacert= adds nothing to =PATH=.
+
+The initial store view comes from one store output, =goblin-${binName}-roots=, which references every initial package's =bin= and development outputs, =cacert= and =pkg=. The launcher roots it once for garbage collection and mounts its requisites read-only, together with the closures of Goblins' own launch inputs (the client, the POSIX shell, injected =/etc= sources, recreated grants and a dev shell profile). With =allowNix= the whole store is mounted instead. Later package requests select =bin= or the default output and its runtime closure; they do not activate development setup hooks.
+
+=/bin/sh= and =SHELL= are plain Bash from =bashInteractive=, whatever program is the goblin's entry point. Bash reads startup files according to how it is invoked (Bash manual, "Bash Startup Files"). Inside a goblin, =/etc= holds only =resolv.conf= and injected files and HOME is private, so the only startup files are those the configuration provides through binds, injected files or =env=:
+
+- =bash= started interactively (the =SHELL= target, or typing =bash=) reads =/etc/bashrc= and =~/.bashrc= if present; as a login shell, =/etc/profile= and the first of =~/.bash_profile=, =~/.bash_login= and =~/.profile=.
+- =/bin/sh= runs Bash in POSIX mode: interactively it reads the file named by =ENV=; as a login shell, =/etc/profile= and =~/.profile=.
+- Non-interactive =bash -c= reads the file named by =BASH_ENV=; =/bin/sh -c= reads nothing.
+
+A goblin given none of these files starts its shells without startup files. The dev shell bootstrap runs Bash with =-c= in the goblin's own environment, so a =BASH_ENV= the configuration sets is read before the dev shell's environment, as for any other =bash -c= the goblin runs. The network keeper runs the same Bash on the host with the server's environment minus =BASH_ENV= and =ENV=, so the host shell's startup files never run there.
 
 * Goblins and raids
 
@@ -1084,7 +1057,7 @@ Worktrees live at =DIRECTORY/REPO/NAME=, where =REPO= is the basename of the mai
 - A worktree, =DIRECTORY/REPO/NAME= or below, whose =.git= file names =CHECKOUT/.git/worktrees/ID= where =gitdir= points back at the worktree: the goblin also gets the checkout and the folder, with the same two variables, and its worktree is =NAME=. A =.git= file that points elsewhere is refused, so a goblin cannot redirect the mount to another repository by editing it.
 - Anything else, including below a checkout's root: nothing changes.
 
-Both mounts are validated like the working directory, including protected paths, the folder and the checkout must not contain each other, and a launch that fails a check starts without worktree support and says why in its =detail=. Raid members follow the same rules from the working directory they inherit, and the dev shell evaluator gets the main =.git= read-only for a flake in a worktree. Every worktree of a repository is visible to every goblin of that repository, other raids' included. The daemon never runs Git on the host: goblins can write the repository's =.git=, so host-side Git there could run code a goblin planted.
+Both mounts are validated like the working directory, including protected paths, the folder and the checkout must not contain each other, and a launch that fails a check starts without worktree support and says why in its =detail=. Raid members follow the same rules from the working directory they inherit, and the dev shell evaluator gets the main =.git= read-only for a flake in a worktree. A flake in any other Git linked worktree, outside the folder or with worktrees off, cannot be evaluated, because its repository lies outside the flake's tree; the launch fails, and its =detail= names that repository and suggests launching from the main checkout, or, for a worktree whose =.git= file names an absolute path, launching in it as =DIRECTORY/REPO/NAME= of a configuration's worktree folder. Every worktree of a repository is visible to every goblin of that repository, other raids' included. The daemon never runs Git on the host: goblins can write the repository's =.git=, so host-side Git there could run code a goblin planted.
 
 *Inside a goblin.*
 
@@ -1150,7 +1123,7 @@ mkCodexGoblin {
   # description = "Codex running in a Goblins sandbox"; # default
   codexConfigDir = "$HOME/.codex"; # default, resolved at launch
   # pkg = pkgs.codex;             # override the pinned Codex package
-  # allowedPackages = commonTools ++ [ pkgs.ripgrep ];
+  # allowedPackages = commonTools ++ [ pkgs.tree ];
   # rwDirs = [ "/path/to/extra/workspace" ];
   # args = [ "-p" "work" "-c" "model_reasoning_effort=\"high\"" ];
   codexSettings.model_reasoning_effort = "high";
@@ -1179,13 +1152,7 @@ The approval policy is Codex's own unless the configuration sets =bypassPermissi
 
 =codexSettings= generates sandbox-only =/etc/codex/config.toml=. These are system defaults below Codex's user/project/CLI layers. Goblins adds no hooks of its own; native hooks from =codexSettings.hooks= and your own configuration keep their usual trust requirements. The =goblins-spawn=, =goblins-messaging=, =goblins-packages= and =goblins-docker= skills are mounted at =/etc/codex/skills/NAME/SKILL.md=, and =goblins-devshell= too in a sandbox launched with a dev shell (and the goblins it runs). Codex discovers them through its normal skill discovery. Running creates the member; messaging assigns its work and handles replies.
 
-Networking defaults to open internet, matching agent-sandbox's =allowedDomains = null= behavior. Each goblin gets its own network namespace connected by =pasta=,
-with DNS forwarding and no domain allowlist, HTTP proxy or TLS interception.
-The current transport uses IPv4, as agent-sandbox's Linux launcher does.
-Host loopback is not mapped and no inbound ports are automatically published.
-=allowedDomains = []= opts out of networking. Domain filters and explicit host
-or published-port mappings remain unsupported. Goblins a raid owner runs use
-their own configuration's network policy and get independent network namespaces.
+Networking defaults to open internet (=allowedDomains = null=). An unscoped goblin gets its own network namespace connected by =pasta=, and the goblins in a scope share the scope's namespace (see [[*Scopes (Linux, no VM)][Scopes]]), with DNS forwarding and no domain allowlist, HTTP proxy or TLS interception. The current transport uses IPv4. Host loopback is not mapped and no inbound ports are automatically published. =allowedDomains = []= opts out of networking. Domain filters and explicit host or published-port mappings remain unsupported. Goblins a raid owner runs use their own configuration's network policy; a member joins its owner's scope, and so its network namespace, when the owner has one, and otherwise gets a namespace of its own.
 
 Configured MCP tools are preserved by default. To opt into skipping unavailable
 local executables through invocation-only overrides, set
@@ -1198,7 +1165,6 @@ For the same packages and directory access as an existing personal definition:
 mkCodexGoblin {
   pkg = pkgs.llm-agents.codex; # from your package set/overlay
   allowedPackages = baseAllowedPackages;
-  outName = "codex-personal";
   codexConfigDir = "$HOME/.codex";
   rwDirs = [ "$HOME/.agents" ] ++ allowedDirs;
 }
@@ -1255,7 +1221,7 @@ mkClaudeGoblin {
   # description = "Claude Code running in a Goblins sandbox"; # default
   claudeConfigDir = "$HOME/.claude"; # default, resolved at launch
   # pkg = pkgs.claude-code;
-  # allowedPackages = commonTools ++ [ pkgs.ripgrep ];
+  # allowedPackages = commonTools ++ [ pkgs.tree ];
   claudeSettings.model = "sonnet";
 }
 #+end_src

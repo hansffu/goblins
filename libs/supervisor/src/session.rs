@@ -283,7 +283,7 @@ pub struct Session {
     pub directory: PathBuf,
     pub launch: Launch,
     pub mounted: BTreeSet<PathBuf>,
-    // References protected by the retained initial closure file. Grants and
+    // The requisites of the rooted initial roots output. Grants and
     // declarations outside this set still acquire their own roots.
     rooted_closure: BTreeSet<PathBuf>,
     pub packages: BTreeMap<String, PathBuf>,
@@ -792,15 +792,10 @@ impl Session {
             }));
         }
         let workspace_fd = self.workspace.as_ref().unwrap().file.as_raw_fd();
-        // A Nix-generated closure listing already references its dependencies.
-        // Retain that output once, rather than invoking nix-store for every
-        // listed path. Query registered references, not the file's assertions:
-        // unreferenced paths still need individual roots. Non-store listings
-        // (including direct Session callers) keep the original behavior.
-        if let Some(file) = &self.launch.initial_closure_file
-            && let Some(output) = containing_store_output(file)
-        {
-            self.rooted_closure = self.closure(&[output])?;
+        // The initial roots output references exactly the initial store view:
+        // root it once, and its requisites need no roots of their own.
+        if let Some(output) = &self.launch.initial_roots {
+            self.rooted_closure = self.closure(std::slice::from_ref(output))?;
         }
         // Root selected store-backed config without exposing the full output or
         // its closure. Only the precise declared/linked targets are mounted.
@@ -838,7 +833,6 @@ impl Session {
             self.launch.client_package.clone(),
         ];
         roots.extend(self.launch.initial_packages.clone());
-        roots.extend(self.launch.initial_closure.clone());
         // Mounted with the initial store view: no helper call is needed.
         roots.extend(self.recreated.iter().map(|(_, output)| output.clone()));
         roots.extend(etc.iter().map(|(source, _)| source.clone()));
@@ -847,7 +841,13 @@ impl Session {
             self.root(&dev.source)?;
             roots.push(dev.profile.clone());
         }
-        let initial = self.closure(&roots)?;
+        // The initial roots' requisites, and the closures of the mounted
+        // roots outside them, queried together.
+        roots.retain(|root| !self.rooted_closure.contains(root));
+        let mut initial = self.rooted_closure.clone();
+        if !roots.is_empty() {
+            initial.extend(self.closure(&roots)?);
+        }
         if !self.launch.allow_nix {
             self.placeholders(&initial)?;
         }

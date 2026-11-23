@@ -1,10 +1,12 @@
 """Configuration-only Nix rebuilds launch concurrently on one live daemon."""
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from build_support import fixture_app
 from terminal_support import Terminal
 from daemon_support import Daemon
+from support import FLAKE
 
 class ConfigurationTests(unittest.TestCase):
     def test_client_selects_each_launch_without_restarting_daemon(self):
@@ -39,5 +41,46 @@ class ConfigurationTests(unittest.TestCase):
             self.assertEqual(first.expect(r"(?:^|\n)AFTER=(\d+)\n").group(1), pid)
             self.assertEqual(first.wait(), 0)
             print("EVIDENCE one daemon/socket accepts concurrent rebuilt configurations/new names; existing Fish retains identity and literal env", flush=True)
+
+
+class EvaluationErrorTests(unittest.TestCase):
+    def test_removed_options_fail_as_unexpected_mkgoblin_arguments(self):
+        # Nix cannot catch this error (builtins.tryEval does not), so the Nix
+        # checks test the formals and forwarding and this evaluates the failure.
+        builders = {
+            "mkGoblin": '{ pkg = pkgs.bashInteractive; binName = "bash"; }',
+            "mkClaudeGoblin": "{ }",
+            "mkCodexGoblin": "{ pkg = flake.inputs.llm-agents.packages.x86_64-linux.codex; }",
+        }
+        for builder, base in builders.items():
+            for option in ("allowUnixSockets", "allowedHostPorts", "publishedPorts", "outName"):
+                with self.subTest(builder=builder, option=option):
+                    expression = (
+                        f'let flake = builtins.getFlake "{FLAKE}"; '
+                        "pkgs = flake.inputs.nixpkgs.legacyPackages.x86_64-linux; "
+                        "b = flake.lib.x86_64-linux.builders; "
+                        f"in (b.{builder} ({base} // {{ {option} = null; }})).goblin.initial_roots.drvPath"
+                    )
+                    result = subprocess.run(["nix", "eval", "--impure", "--raw", "--expr", expression],
+                                            capture_output=True, text=True, timeout=300)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"function 'mkGoblin' called with unexpected argument '{option}'",
+                                  result.stderr)
+
+
+    def test_an_oversized_manifest_fails_evaluation_with_the_size_limit(self):
+        expression = (
+            f'let flake = builtins.getFlake "{FLAKE}"; '
+            "pkgs = flake.inputs.nixpkgs.legacyPackages.x86_64-linux; "
+            "b = flake.lib.x86_64-linux.builders; "
+            'big = builtins.concatStringsSep "" (builtins.genList (_: pkgs.lib.fixedWidthString 1024 "x" "") 1025); '
+            'in (b.mkGoblins { goblins.big = b.mkGoblin { pkg = pkgs.bashInteractive; binName = "bash"; '
+            "env.BIG = big; }; }).config.drvPath"
+        )
+        result = subprocess.run(["nix", "eval", "--impure", "--raw", "--expr", expression],
+                                capture_output=True, text=True, timeout=300)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("mkGoblins: the configuration manifest exceeds the daemon's 1 MiB limit", result.stderr)
+
 
 if __name__ == "__main__": unittest.main(verbosity=2)

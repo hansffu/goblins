@@ -90,7 +90,7 @@ in
         # Claude Code, using your existing ~/.claude for login and settings.
         claude = mkClaudeGoblin {
           claudeConfigDir = "$HOME/.claude";
-          allowedPackages = commonTools ++ [ pkgs.ripgrep ];
+          allowedPackages = commonTools ++ [ pkgs.tree ];
         };
 
         # Codex, using your existing ~/.codex.
@@ -151,6 +151,8 @@ To try Goblins from a checkout without configuring anything, =nix shell .#dev-go
 | =allowNix=, =hostCommands=           | Ordinary =nix= commands; approved commands on the host. See [[file:docs/USAGE.org::*Nix in a goblin][Nix in a goblin]] and [[file:docs/USAGE.org::*Host commands][Host commands]] |
 | =allowedRunTargets=                | See [[*Raids][Raids]]                                                                         |
 | =launchOptions=                    | Choices a raid owner picks when it runs this configuration, such as the model. See [[*Raids][Raids]] |
+
+=commonTools= holds the tools an agent working in a source repository expects on =PATH=: coreutils, findutils, diffutils, GNU grep, sed, awk and tar, gzip, less, which, curl, Git, jq, ripgrep and fd. =bash= is always on =PATH=, whatever =allowedPackages= holds.
 
 The rest of the home directory inside a sandbox is private and temporary. See the [[file:docs/USAGE.org::*Nix API][Nix API reference]] for all options and limits.
 
@@ -478,7 +480,7 @@ See [[file:emacs/README.org][the Emacs guide]] for all keys, the workspace layou
 - Agent config directories are mounted writable, so agents can read your credentials there.
 - An agent's own permission prompts are a second check inside the sandbox, not part of it. With =bypassPermissions=, the agent does whatever the sandbox allows without asking; without it, it asks as its own settings say, which your settings can also turn off. =goblin status= shows what the configuration requests, not the agent's effective mode.
 - Package grants can only add packages from Goblins' pinned nixpkgs. They do not activate development setup hooks; use a dev shell for that.
-- =allowNix= gives a goblin the whole host Nix store, read-only, and the host Nix daemon, as =allowNix= in agent-sandbox.nix does. It reaches no files directly, but the daemon acts for your user: if you are in Nix's =trusted-users=, which Nix documents as essentially equivalent to root, the goblin can import unsigned store paths and set daemon options, such as hooks the daemon runs as root, without any approval. The daemon's own downloads also ignore the goblin's network policy. Give =allowNix= only to goblins you would give that, or keep your user out of =trusted-users=.
+- =allowNix= gives a goblin the whole host Nix store, read-only, and the host Nix daemon. It reaches no files directly, but the daemon acts for your user: if you are in Nix's =trusted-users=, which Nix documents as essentially equivalent to root, the goblin can import unsigned store paths and set daemon options, such as hooks the daemon runs as root, without any approval. The daemon's own downloads also ignore the goblin's network policy. Give =allowNix= only to goblins you would give that, or keep your user out of =trusted-users=.
 - A host command (=hostCommands.enable=) runs as you, outside the sandbox, once you approve it, with your files, services, credentials and the server's environment. It runs whatever the files it reads say, such as scripts, build files and tests the goblin can change, also after you approved. Approve each one as you would let the goblin run anything as you.
 - A raid owner runs only the configurations its =allowedRunTargets= lists, by default none; a goblin it runs has its own configuration's access, not the owner's. One with host commands or =allowNix= has them whatever its owner has.
 - Goblins do not survive a server restart; a resumed one starts afresh apart from its packages, Docker and agent conversation. There are no live file or network grants yet, and no domain allowlist.
@@ -489,7 +491,3 @@ See [[file:emacs/README.org][the Emacs guide]] for all keys, the workspace layou
 - [[file:docs/USAGE.org][docs/USAGE.org]]: the detailed command and configuration reference.
 - [[file:emacs/README.org][emacs/README.org]]: the Emacs guide.
 - [[file:docs/README.org][docs/]]: developer documentation: architecture, design, decisions, building and testing.
-
-* Credits
-
-Goblins builds on [[https://github.com/archie-judd/agent-sandbox.nix][agent-sandbox.nix]] by [[https://github.com/archie-judd][archie-judd]]. Its =mkSandbox= API, declarative sandbox configuration, and =commonTools= package set provide the foundation for Goblins' Nix integration. Thank you for making that work available. Goblins adds its own runtime, live package grants, daemon, and approval UI; see the agent-sandbox library for its sandbox tooling.

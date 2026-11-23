@@ -382,6 +382,18 @@ class DockerSharedScopeWorkflow(DockerWorkflow):
             self.ok(shell_b, "curl --retry 10 --retry-connrefused --retry-delay 1 --fail http://127.0.0.1:18082/sh -o /dev/null")
             self.ok(shell_b, 'test "$(ulimit -n)" = 128')
 
+        with step("a goblin working inside a writable grant joins, and containers write its directory there"):
+            # Like a working directory in a worktree folder: the engine keeps
+            # the grant above, which shows the same directory.
+            project = self.rw / "project"
+            project.mkdir()
+            nested, shell_n = self.shell("scoped", cwd=project)
+            self.enable(nested, shell_n)
+            self.assertEqual(self.engines(), {engine})
+            self.ok(shell_n, f"docker run --rm --network none -v {project}:/p goblins-test sh -c 'echo nested > /p/marker'")
+            self.assertEqual((project / "marker").read_text(), "nested\n")
+            self.exit(nested, shell_n)
+
         with step("a goblin that attaches at launch brings its package and its binds, read-only kept read-only"):
             eager, shell_e = self.shell("eager-extra", cwd=self.rw)
             record = self.d.get(eager)
@@ -448,8 +460,10 @@ class DockerSharedScopeWorkflow(DockerWorkflow):
             for donor in (a, helper):
                 self.d.wait(lambda donor=donor: not (self.d.state / donor / "resources").exists())
             self.assertTrue((self.storage / "scope-work").exists())
-            fresh, shell_f = self.shell("scoped", cwd=self.rw)
+            # The first member of the new engine works inside its writable grant.
+            fresh, shell_f = self.shell("scoped", cwd=self.rw / "project")
             self.enable(fresh, shell_f)
+            self.ok(shell_f, f"docker run --rm --network none -v {self.rw / 'project'}:/p goblins-test sh -c 'test \"$(cat /p/marker)\" = nested'")
             self.ok(shell_f, "docker run --rm --network none -v shared:/data goblins-test sh -c 'test \"$(cat /data/value)\" = shared-value'")
             self.ok(shell_f, "docker image inspect made-by-a >/dev/null")
 

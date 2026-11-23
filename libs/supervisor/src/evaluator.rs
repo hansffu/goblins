@@ -25,7 +25,7 @@ flake-registry =
 ";
 pub(crate) const DAEMON_SOCKET: &str = "/nix/var/nix/daemon-socket";
 
-/// The host Nix daemon's socket for an allowNix sandbox. Like agent-sandbox.nix,
+/// The host Nix daemon's socket for an allowNix sandbox.
 /// `NIX_DAEMON_SOCKET_PATH` in the daemon's environment selects another one.
 /// A launch without a socket is refused: nothing inside would say why Nix fails.
 pub(crate) fn daemon_socket() -> Result<PathBuf> {

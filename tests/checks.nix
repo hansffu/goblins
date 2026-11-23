@@ -1,7 +1,6 @@
 {
   pkgs,
   goblinsLib,
-  sandbox,
   agents,
   # The demo goblins the Python tests use.
   demo,
@@ -223,11 +222,8 @@ let
         b = "/var/cache/x";
       };
     }
-    { allowUnixSockets = false; }
     { allowedDomains = "open"; }
     { allowedDomains = [ "example.com" ]; }
-    { allowedHostPorts = [ 80 ]; }
-    { publishedPorts = [ 80 ]; }
     { roDirs = "/etc"; }
     { rwFiles = [ 1 ]; }
     { args = "-i"; }
@@ -345,6 +341,19 @@ let
     }
     # Within every per-item bound, but over 16 KiB in the manifest.
     { launchOptions = largeLaunchOptions 16; }
+  ]
+  # Over the daemon's 1 MiB manifest limit.
+  ++ [
+    {
+      goblins.big = mkGoblin (
+        base
+        // {
+          env.BIG = builtins.concatStringsSep "" (
+            builtins.genList (_: pkgs.lib.fixedWidthString 1024 "x" "") 1025
+          );
+        }
+      );
+    }
   ];
   # COUNT options of 64 choices with a 40-byte argument each, about 3.9 KiB
   # per option in the manifest.
@@ -355,6 +364,85 @@ let
         args = [ (pkgs.lib.fixedWidthString 40 "x" "") ];
       });
     });
+  # Two packages providing the same command (tests/test_packages.py).
+  firstTool = pkgs.writeShellScriptBin "goblins-dup" "echo first";
+  secondTool = pkgs.writeShellScriptBin "goblins-dup" "echo second";
+  # A split-output package: its command in bin, its library's .pc file in dev.
+  splitTool =
+    pkgs.runCommand "goblins-split"
+      {
+        outputs = [
+          "out"
+          "bin"
+          "dev"
+        ];
+      }
+      ''
+        mkdir -p $out $bin/bin $dev/lib/pkgconfig
+        printf '#!${pkgs.bash}/bin/bash\necho split-ok\n' > $bin/bin/goblins-split
+        chmod +x $bin/bin/goblins-split
+        printf 'Name: goblins-split\nDescription: Goblins split-output fixture\nVersion: 1\n' \
+          > $dev/lib/pkgconfig/goblins-split.pc
+      '';
+  # The record mkGoblin writes, with and without allowNix and docker.enable,
+  # and with scope defaults merged.
+  recordGoblins = mkGoblins {
+    scopes.work = mkScope {
+      docker.enable = true;
+      defaults.allowedPackages = [ firstTool ];
+    };
+    goblins = {
+      plain = mkGoblin (
+        base
+        // {
+          pkg = pkgs.fish;
+          binName = "fish";
+          allowedPackages = [ ];
+        }
+      );
+      full = mkGoblin (
+        base
+        // {
+          allowedPackages = [
+            secondTool
+            pkgs.coreutils
+            secondTool
+            splitTool
+          ];
+          allowNix = true;
+          scope = "work";
+          docker.enable = true;
+          env.SSL_CERT_FILE = "/own/bundle.crt";
+        }
+      );
+    };
+  };
+  # Bash with Python, for the isolation audit's probe script.
+  auditGoblins = mkGoblins {
+    goblins.shell = mkGoblin {
+      pkg = pkgs.bashInteractive;
+      binName = "bash";
+      args = [
+        "--noprofile"
+        "--norc"
+        "-i"
+      ];
+      allowedPackages = [
+        pkgs.coreutils
+        pkgs.python3
+      ];
+      allowedDomains = [ ];
+      # Holds a link to bind-reference-fixture's target, made by the audit:
+      # the precise store target is mounted at its store path.
+      roDirs = [ "$GOBLINS_AUDIT_ROOT/bound" ];
+    };
+  };
+  removedOptions = [
+    "allowUnixSockets"
+    "allowedHostPorts"
+    "publishedPorts"
+    "outName"
+  ];
   codexFake = pkgs.writeScriptBin "codex" (
     "#!${pkgs.python3}/bin/python3\n"
     + builtins.readFile ./codex_wire.py
@@ -404,7 +492,7 @@ in
           ../libs
         ];
       };
-      api = import "${source}/nix/lib.nix" { inherit pkgs sandbox; };
+      api = import "${source}/nix/lib.nix" { inherit pkgs; };
     in
     api.builders.mkGoblins {
       goblins = import "${source}/nix/demo-goblins" {
@@ -483,29 +571,29 @@ in
       allowedDomains = [ ];
     };
   };
-  # Bash with Python, for the isolation audit's probe script.
-  audit-goblins = mkGoblins {
-    goblins.shell = mkGoblin {
-      pkg = pkgs.bashInteractive;
-      binName = "bash";
-      args = [
-        "--noprofile"
-        "--norc"
-        "-i"
-      ];
-      allowedPackages = [
-        pkgs.coreutils
-        pkgs.python3
-      ];
-      allowedDomains = [ ];
-    };
-  };
-  # This output references jq without listing it in the sandbox's closure.
-  # GC coverage of an output must not grant visibility to every reference.
+  audit-goblins = auditGoblins;
+  # An independent realised output and the jq it references: the isolation
+  # audit expects both hidden.
   root-reference-fixture = pkgs.runCommand "goblins-root-reference-fixture" { } ''
     mkdir $out
-    printf '%s\n' ${pkgs.coreutils} > $out/paths
     printf '%s\n' ${pkgs.jq} > $out/unlisted
+  '';
+  # The audit probe's roots: the audit goblin's own roots plus a harmless
+  # positive control, which must be visible.
+  audit-roots =
+    let
+      control = pkgs.writeText "goblins-audit-control" "visible\n";
+    in
+    pkgs.writeText "goblins-audit-roots" ''
+      ${auditGoblins.goblins.shell.goblin.initial_roots}
+      ${control}
+    '';
+  # A store-backed bind target that references another store path, which a
+  # precise bind keeps alive without showing.
+  bind-reference-fixture = pkgs.runCommand "goblins-bind-reference-fixture" { } ''
+    mkdir $out
+    printf '%s\n' ${pkgs.hello} > $out/target
+    echo unselected > $out/sibling
   '';
   # Every demo goblin may start the agents, also the dev package's shell in
   # its dev scope, and no goblin may start goblins-dev.
@@ -518,7 +606,8 @@ in
           and $g.shell.scope == "dev"
           and ($g.claude.scopes | has("dev")) and ($g.codex.scopes | has("dev"))
           and ($g.claude.host_commands | not) and ($g.codex.host_commands | not)
-          and $g["goblins-dev"].host_commands' ${devGoblins.config}
+          and $g["goblins-dev"].host_commands
+          and .worktrees.directory == "$HOME/code/goblin-worktrees"' ${devGoblins.config}
         touch $out
       '';
   # The launchers ask the agent to skip its own prompts only with
@@ -1264,7 +1353,7 @@ in
     pkgs.runCommand "goblins-run-targets-manifest" { nativeBuildInputs = [ pkgs.jq ]; } ''
       # Resolved on top-level configurations (omitted means none) and never
       # carried by scope variants.
-      jq -e '.api == 2 and .helper_api == 6
+      jq -e '.api == 3 and .helper_api == 6
         and .goblins.claude.allowed_run_targets == ["claude", "codex"]
         and .goblins.codex.allowed_run_targets == []
         and .goblins.shell.allowed_run_targets == []
@@ -1383,7 +1472,200 @@ in
     echo 'function config_probe; echo config-function-loaded; end' > $out/functions/config_probe.fish
     echo private-sibling > $out/unselected-secret
   '';
+  # Shell startup files, provided or not (tests/test_exec.py).
+  startup-goblins =
+    let
+      bash =
+        options:
+        mkGoblin (
+          base
+          // {
+            args = [
+              "--noprofile"
+              "--norc"
+              "-i"
+            ];
+            allowedPackages = [ pkgs.coreutils ];
+            allowedDomains = [ ];
+          }
+          // options
+        );
+    in
+    mkGoblins {
+      goblins = {
+        configured = bash {
+          env.ENV = "/etc/goblins-startup.sh";
+          injectedFiles."goblins-startup.sh" = "echo ENV-READ\n";
+        };
+        plain = bash { };
+      };
+    };
+  # Fixtures for the live package checks (tests/test_packages.py).
+  package-goblins = mkGoblins {
+    scopes.work = mkScope { defaults.allowedPackages = [ firstTool ]; };
+    goblins = {
+      # The scope's firstTool comes before secondTool.
+      shell = mkGoblin (
+        base
+        // {
+          args = [
+            "--noprofile"
+            "--norc"
+            "-i"
+          ];
+          allowedPackages = [
+            pkgs.coreutils
+            secondTool
+            pkgs.pkg-config
+            splitTool
+          ];
+          allowedDomains = [ ];
+          scope = "work";
+        }
+      );
+      # Not Bash, and nothing allowed: bash still comes from the initial packages.
+      bare = mkGoblin {
+        pkg = pkgs.dash;
+        binName = "dash";
+        allowedPackages = [ ];
+        allowedDomains = [ ];
+      };
+    };
+  };
+  goblin-record =
+    let
+      lib = pkgs.lib;
+      full = recordGoblins.goblins.full.goblin;
+      closure = pkgs.closureInfo {
+        rootPaths = [
+          full.initial_roots
+          recordGoblins.goblins.plain.goblin.initial_roots
+        ];
+      };
+      client = "${import ../packages/sandbox-cli { inherit pkgs; }}";
+      expected = {
+        # allowedPackages without duplicates, the client, Docker, bash, nix.
+        full = [
+          "${secondTool}"
+          "${lib.getBin pkgs.coreutils}"
+          "${splitTool.bin}"
+          client
+          "${lib.getBin pkgs.docker-client}"
+          "${lib.getBin pkgs.bashInteractive}"
+          "${lib.getBin pkgs.nix}"
+        ];
+        # The scope's defaults come first.
+        work = [
+          "${firstTool}"
+          "${secondTool}"
+          "${lib.getBin pkgs.coreutils}"
+          "${splitTool.bin}"
+          client
+          "${lib.getBin pkgs.docker-client}"
+          "${lib.getBin pkgs.bashInteractive}"
+          "${lib.getBin pkgs.nix}"
+        ];
+        plain = [
+          client
+          "${lib.getBin pkgs.bashInteractive}"
+        ];
+      };
+      devs = map (p: "${lib.getDev p}") [
+        secondTool
+        pkgs.coreutils
+        splitTool
+        (import ../packages/sandbox-cli { inherit pkgs; })
+        pkgs.docker-client
+        pkgs.bashInteractive
+        pkgs.nix
+      ];
+      pkgConfig = lib.concatMapStringsSep ":" (d: "${d}/lib/pkgconfig:${d}/share/pkgconfig") (
+        lib.unique devs
+      );
+      certs = "${pkgs.cacert}/etc/ssl/certs";
+      fullPaths = lib.unique (
+        expected.full
+        ++ devs
+        ++ [
+          "${pkgs.cacert}"
+          "${pkgs.bashInteractive}"
+        ]
+      );
+    in
+    pkgs.runCommand "goblins-goblin-record"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        expected = builtins.toJSON expected;
+        inherit pkgConfig certs;
+        fullPaths = lib.concatLines fullPaths;
+        passAsFile = [ "expected" ];
+      }
+      ''
+        manifest=${recordGoblins.config}
+        jq -e --slurpfile e "$expectedPath" '
+          .goblins as $g | $e[0] as $e
+          | $g.full.initial_packages == $e.full
+          and $g.full.scopes.work.initial_packages == $e.work
+          and $g.plain.initial_packages == $e.plain
+          and $g.full.allow_nix and ($g.plain.allow_nix | not)
+          and $g.full.entry == "${pkgs.bashInteractive}/bin/bash"
+          and $g.plain.entry == "${pkgs.fish}/bin/fish"
+          and all($g.full, $g.plain; .posix_shell == "${pkgs.bashInteractive}/bin/bash")
+          and $g.full.env.PKG_CONFIG_PATH == env.pkgConfig
+          and $g.full.env.SSL_CERT_DIR == env.certs
+          and $g.full.env.SSL_CERT_FILE == "/own/bundle.crt"
+          and $g.plain.env.SSL_CERT_FILE == env.certs + "/ca-bundle.crt"
+          and $g.plain.env.SSL_CERT_DIR == env.certs
+          and ($g.plain.env.PKG_CONFIG_PATH | split(":") | length) == 4
+          and ($g.full.scopes.work.initial_roots != $g.full.initial_roots)
+          and $g.full.binds == {rw_dirs: [], rw_files: [], ro_dirs: [], ro_files: []}
+          and all($g[] | ., .scopes[]; has("bwrap") and has("pasta") and (has("nix") | not) and (has("build_spec") | not))
+        ' $manifest
+        # The roots output references every initial package, its development
+        # output, the certificates and pkg; its closure holds them.
+        while read -r path; do
+          [ -n "$path" ] || continue
+          grep -qxF "$path" ${closure}/store-paths || { echo "missing from the closure: $path" >&2; exit 1; }
+        done <<< "$fullPaths"
+        grep -qxF ${pkgs.fish} ${closure}/store-paths
+        touch $out
+      '';
   goblins-api =
+    # Removed options are not mkGoblin arguments, and the agent builders pass
+    # them on to mkGoblin unfiltered, where they fail as unexpected arguments
+    # (tests/test_configuration.py evaluates that failure).
+    assert builtins.all (
+      option:
+      !(builtins.functionArgs mkGoblin ? ${option})
+      &&
+        builtins.all
+          (
+            { path, pkg }:
+            let
+              builder = import path {
+                inherit pkgs;
+                commonTools = [ ];
+                mkGoblin = options: options;
+              };
+            in
+            !(builtins.functionArgs builder ? ${option})
+            &&
+              (builder {
+                inherit pkg;
+                ${option} = "probe";
+              }).${option} == "probe"
+          )
+          [
+            {
+              path = ../nix/builders/mk-claude.nix;
+              pkg = pkgs.claude-code;
+            }
+            {
+              path = ../nix/builders/mk-codex.nix;
+              pkg = agents.codex;
+            }
+          ]
+    ) removedOptions;
     assert builtins.all rejected invalid;
     assert (mkGoblin (base // { scope = "work"; })).goblin.scope == "work";
     assert (mkCodexGoblin { allowedScopes = [ "work" ]; }).goblin.allowed_scopes == [ "work" ];
@@ -1466,7 +1748,7 @@ in
     # each attach on the conversation its adapter recorded.
     assert
       builtins.all
-        (args: !(builtins.tryEval (mkCodexGoblin { inherit args; }).goblin.build_spec.drvPath).success)
+        (args: !(builtins.tryEval (mkCodexGoblin { inherit args; }).goblin.initial_roots.drvPath).success)
         [
           [ "prompt" ]
           [ "resume" ]
@@ -1538,7 +1820,11 @@ in
               scopeStorage.cache = "/var/cache/x";
             };
       in
-      merged.goblin.env == {
+      builtins.removeAttrs merged.goblin.env [
+        "PKG_CONFIG_PATH"
+        "SSL_CERT_FILE"
+        "SSL_CERT_DIR"
+      ] == {
         A = "goblin";
         B = "scope";
         TESTCONTAINERS_RYUK_CONTAINER_PRIVILEGED = "false";
@@ -1557,7 +1843,7 @@ in
         m2 = "/var/cache/m2";
       };
     assert ((mkClaudeGoblin { }).withScopeDefaults { env.FROM_SCOPE = "1"; }).goblin.env ? FROM_SCOPE;
-    assert (mkGoblin (base // { allowNix = true; })).goblin.nix;
+    assert (mkGoblin (base // { allowNix = true; })).goblin.allow_nix;
     # Without Docker, a scope may mix goblins with and without Nix.
     assert
       !rejected {
@@ -1573,7 +1859,7 @@ in
           );
         };
       };
-    assert !(mkGoblin base).goblin.nix;
+    assert !(mkGoblin base).goblin.allow_nix;
     assert !((mkGoblin base).goblin.env ? NIX_CONFIG);
     assert pkgs.lib.hasInfix "flakes" (mkGoblin (base // { allowNix = true; })).goblin.env.NIX_CONFIG;
     assert
@@ -1589,7 +1875,7 @@ in
     assert (mkGoblin base).goblin.network;
     assert !(mkGoblin (base // { allowedDomains = [ ]; })).goblin.network;
     assert builtins.all
-      (options: !(builtins.tryEval (mkCodexGoblin options).goblin.build_spec.drvPath).success)
+      (options: !(builtins.tryEval (mkCodexGoblin options).goblin.initial_roots.drvPath).success)
       [
         { codexConfigDir = null; }
         { bypassPermissions = "yes"; }
@@ -1605,7 +1891,7 @@ in
         { devShellInjectedFiles."codex/skills/goblins-devshell/SKILL.md" = "override"; }
       ];
     assert builtins.all
-      (options: !(builtins.tryEval (mkClaudeGoblin options).goblin.build_spec.drvPath).success)
+      (options: !(builtins.tryEval (mkClaudeGoblin options).goblin.initial_roots.drvPath).success)
       [
         { claudeConfigDir = null; }
         { bypassPermissions = "yes"; }
@@ -1760,8 +2046,8 @@ in
     assert builtins.all
       (
         launchOptions:
-        !(builtins.tryEval (mkClaudeGoblin { inherit launchOptions; }).goblin.build_spec.drvPath).success
-        && !(builtins.tryEval (mkCodexGoblin { inherit launchOptions; }).goblin.build_spec.drvPath).success
+        !(builtins.tryEval (mkClaudeGoblin { inherit launchOptions; }).goblin.initial_roots.drvPath).success
+        && !(builtins.tryEval (mkCodexGoblin { inherit launchOptions; }).goblin.initial_roots.drvPath).success
       )
       [
         { model = "opus"; }
@@ -1778,7 +2064,7 @@ in
       (
         choice:
         !(builtins.tryEval (mkCodexGoblin { launchOptions.mode.choices.x.args = choice; })
-          .goblin.build_spec.drvPath
+          .goblin.initial_roots.drvPath
         ).success
       )
       [

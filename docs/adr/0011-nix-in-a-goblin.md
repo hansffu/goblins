@@ -6,11 +6,11 @@ Status: Accepted
 
 ## Context
 
-A goblin starts with a fixed closure and asks for anything else through package grants, or through an approved dev shell refresh. That suits most work, but not developing Goblins itself, which needs `nix build`, `nix develop` and `nix flake check` on the project's own flake. agent-sandbox.nix already has `allowNix`, and `mkGoblin` forwarded it, but Goblins rejected `true` twice: in Nix validation and in the Rust launcher. Goblins does not run agent-sandbox's Python launcher; it reads the build spec and launches with its own Bubblewrap arguments, so agent-sandbox's store and socket binds never applied.
+A goblin starts with a fixed closure and asks for anything else through package grants, or through an approved dev shell refresh. That suits most work, but not developing Goblins itself, which needs `nix build`, `nix develop` and `nix flake check` on the project's own flake. `mkGoblin` already had an `allowNix` option, but Goblins rejected `true` twice: in Nix validation and in the Rust launcher. The launcher builds its own Bubblewrap arguments, which had no binds for the host store or the Nix daemon socket.
 
 ## Decision
 
-`allowNix = true` is accepted and implemented in the Rust launcher, reusing what agent-sandbox provides: `nix` on `PATH` through its implicit packages, the `allow_nix` flag in the build spec, and its conventions for the socket path and refusing a launch without a daemon.
+`allowNix = true` is accepted and implemented in Goblins' own builders and the Rust launcher. `mkGoblin` adds `pkgs.nix` to the goblin's initial packages, so `nix` is on `PATH`, and writes `allow_nix` into the goblin's manifest record. The launcher follows Nix's conventions for the socket path and refuses a launch without a daemon.
 
 - The sandbox binds the host's `/nix/store` read-only instead of its private staging store, so outputs the daemon builds later are visible at once. Package grants and Docker engine extensions have nothing to mount.
 - It binds the daemon socket: the default socket's directory, which holds nothing else and survives the socket being recreated, or a socket elsewhere alone, without its neighbours. `NIX_DAEMON_SOCKET_PATH` from the server's environment selects another socket, and is set inside the sandbox together with `NIX_REMOTE=daemon`, because the launch clears the environment. A launch without a socket fails. Docker engines do not get the socket.

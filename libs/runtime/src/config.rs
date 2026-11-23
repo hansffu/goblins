@@ -1,8 +1,7 @@
 mod manifest;
 use crate::Result;
 pub use manifest::{
-    allows_nix, build_spec, editor, read, run_targets, select, select_inherited, validate,
-    worktrees_directory,
+    editor, read, run_targets, select, select_inherited, validate, worktrees_directory,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
@@ -14,7 +13,22 @@ pub struct Configuration {
     pub description: String,
     #[serde(default)]
     pub network: bool,
-    pub build_spec: PathBuf,
+    /// mkGoblin's allowNix: the host store and Nix daemon are visible.
+    pub allow_nix: bool,
+    /// The program the goblin runs.
+    pub entry: PathBuf,
+    /// Bash, used as `/bin/sh` and `SHELL` in the sandbox and to run the
+    /// network keeper on the host.
+    pub posix_shell: PathBuf,
+    /// The initial packages' `bin` outputs, in PATH order.
+    pub initial_packages: Vec<PathBuf>,
+    /// A store output referencing exactly the initial store view.
+    pub initial_roots: PathBuf,
+    /// The bind options as given to mkGoblin.
+    pub binds: crate::binds::Declarations,
+    pub bwrap: PathBuf,
+    /// The network helper; used only when `network` is true.
+    pub pasta: PathBuf,
     pub args: Vec<String>,
     /// The agent's arguments for a recreated goblin, instead of `args`, with
     /// `{key}` placeholders for its recorded variables.
@@ -465,12 +479,10 @@ pub struct Launch {
     pub client_package: PathBuf,
     #[serde(default)]
     pub initial_packages: Vec<PathBuf>,
+    /// A store output whose requisites are the initial store view. Rooted
+    /// once, so its requisites need no roots of their own.
     #[serde(default)]
-    pub initial_closure: Vec<PathBuf>,
-    /// Registered references of this file may retain initial paths together.
-    /// This is GC protection only; it never widens the sandbox's store view.
-    #[serde(default)]
-    pub initial_closure_file: Option<PathBuf>,
+    pub initial_roots: Option<PathBuf>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     #[serde(default)]
