@@ -64,6 +64,9 @@
       devGoblins = goblinsLib.builders.mkGoblins {
         scopes = demoScopes // devScopes;
         editor.emacs.enable = true;
+        # Worktrees of this checkout live in DIRECTORY/goblins/NAME, so a dev
+        # shell launched in one evaluates with the checkout's .git.
+        worktrees.directory = "$HOME/code/goblin-worktrees";
         # The shell runs in the dev scope, which its agent children join.
         goblins =
           import ./nix/demo-goblins {

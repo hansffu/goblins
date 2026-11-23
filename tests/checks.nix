@@ -606,7 +606,8 @@ in
           and $g.shell.scope == "dev"
           and ($g.claude.scopes | has("dev")) and ($g.codex.scopes | has("dev"))
           and ($g.claude.host_commands | not) and ($g.codex.host_commands | not)
-          and $g["goblins-dev"].host_commands' ${devGoblins.config}
+          and $g["goblins-dev"].host_commands
+          and .worktrees.directory == "$HOME/code/goblin-worktrees"' ${devGoblins.config}
         touch $out
       '';
   # The launchers ask the agent to skip its own prompts only with
