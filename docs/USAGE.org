@@ -428,16 +428,7 @@ Current limits:
 - Goblins a raid owner runs join its scope and Docker activation. Other
   sandboxes require approval unless startup-enabled.
 
-*The shared engine extends the scope's trust group.* All members control the
-same Docker API, containers and data, and can access the combined filesystem
-grants of attached members. Read-only grants remain read-only but are readable
-by peers. Grants remain until the daemon stops, even if their original member
-exits. Persistent data can retain secrets. See the full [[file:../README.org::*Risks: scopes are trust groups, not isolation boundaries][README risks]].
-Conflicting sources/access modes at the same path and overlapping grants are
-rejected. Use explicit compatible working directories; unrelated private
-=/workspace= snapshots cannot occupy one daemon's =/workspace=. A per-user
-scope-name lock prevents multiple controllers from concurrently opening the same
-persistent scope.
+*The shared engine extends the scope's trust group.* All members control the same Docker API, containers and data, and can access the combined filesystem grants of attached members. Read-only grants remain read-only but are readable by peers. Grants remain until the daemon stops, even if their original member exits. Persistent data can retain secrets. See the full [[file:../README.org::*Risks: scopes are trust groups, not isolation boundaries][README risks]]. A grant beneath another grant, such as a working directory inside a worktree folder, gets no mount of its own when the grant above shows the same directory there with the same access mode: the engine keeps the grant above, and containers then reach that directory by its path through it, as Docker bind mounts do, so a directory renamed or replaced there later is what they see. Grants that would show containers something other than their member sees when it attaches are rejected: different sources or access modes at the same path, and a grant beneath or above another with a different access mode or a different object there, including one reached through a symlink or another mount, or beneath a store path. Use explicit compatible working directories; unrelated private =/workspace= snapshots cannot occupy one daemon's =/workspace=. A per-user scope-name lock prevents multiple controllers from concurrently opening the same persistent scope.
 
 Run the local-image tests from the host (no registry or host Docker required):
 

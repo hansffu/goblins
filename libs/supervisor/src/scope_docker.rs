@@ -15,10 +15,11 @@ use std::{
     fs::{self, File},
     os::{
         fd::{AsRawFd, OwnedFd},
-        unix::fs::MetadataExt,
+        unix::{ffi::OsStrExt, fs::MetadataExt},
     },
     path::{Path, PathBuf},
     process::Command,
+    sync::Arc,
 };
 
 pub(crate) enum Part {
@@ -135,7 +136,44 @@ pub(crate) struct Transaction {
     pub config: Option<DockerConfig>,
     pub parts: Vec<Part>,
 }
-type Granted = ((u64, u64), PathBuf, bool);
+/// A grant the engine holds: where it appears, its access mode, and the
+/// identity of the object it shows there.
+#[derive(Clone)]
+struct Granted {
+    /// Retained only for directories outside the store, the grants another
+    /// grant can nest beneath: a closure's many store paths would otherwise
+    /// hold a descriptor each for the engine's lifetime.
+    source: Option<Arc<File>>,
+    identity: (u64, u64),
+    dest: PathBuf,
+    ro: bool,
+}
+impl Granted {
+    fn new(source: &File, dest: PathBuf, ro: bool) -> std::io::Result<Self> {
+        let identity = identity(source)?;
+        let source = if source.metadata()?.is_dir() && !dest.starts_with("/nix/store") {
+            Some(Arc::new(source.try_clone()?))
+        } else {
+            None
+        };
+        Ok(Self {
+            source,
+            identity,
+            dest,
+            ro,
+        })
+    }
+}
+/// How a new grant fits the engine's grants.
+#[derive(Debug, PartialEq)]
+enum Fit {
+    /// The same grant is already there.
+    Present,
+    /// A grant above it already shows the same object with the same access.
+    Covered,
+    /// It needs its own mount.
+    Mount,
+}
 fn identity(file: &File) -> std::io::Result<(u64, u64)> {
     let m = file.metadata()?;
     Ok((m.dev(), m.ino()))
@@ -162,12 +200,12 @@ impl Docker {
         member: std::os::fd::RawFd,
     ) -> Result<PathBuf> {
         let cancel = Cancellation::default();
-        let mut grants = vec![];
+        let mut transferred = vec![];
         let mut leases = vec![];
         let mut filesystem = vec![];
         for part in transaction.parts {
             match part {
-                Part::Grant(source, dest, ro) => grants.push((source, dest, ro)),
+                Part::Grant(source, dest, ro) => transferred.push((source, dest, ro)),
                 Part::Lease(lease) => leases.push(lease),
                 part if !transaction.extending => filesystem.push(part),
                 _ => return Err("ExtendDocker may only transfer grants and leases".into()),
@@ -179,9 +217,14 @@ impl Docker {
         // Check the whole transaction before changing a live engine, including
         // conflicts within a single member's batch stream.
         let mut checked = self.grants.clone();
-        for (source, dest, ro) in &grants {
-            check(&checked, identity(source)?, dest, *ro)?;
-            checked.push((identity(source)?, dest.clone(), *ro));
+        let mut grants = vec![];
+        for (source, dest, ro) in transferred {
+            let granted = Granted::new(&source, dest, ro)?;
+            let fit = check(&checked, &granted)?;
+            if fit != Fit::Present {
+                checked.push(granted.clone());
+            }
+            grants.push((source, granted, fit));
         }
         if self.engine.is_none() {
             if transaction.extending {
@@ -230,19 +273,31 @@ impl Docker {
                 }
             }
             // Grants include the launch closure and paths added after the
-            // original filesystem plan was built.
-            for (file, dest, ro) in &grants {
-                placeholder(&store, file, dest, allow_nix)?;
+            // original filesystem plan was built. Mounted after that plan, in
+            // order, each covers whatever the plan mounted at or beneath it,
+            // so the engine shows a covered grant through the grant above, as
+            // when a member joins a live engine.
+            let mounted: Vec<_> = grants
+                .iter()
+                .filter(|(_, _, fit)| *fit == Fit::Mount)
+                .collect();
+            for (file, granted, _) in &mounted {
+                placeholder(&store, file, &granted.dest, allow_nix)?;
                 args.extend([
-                    if *ro { "--ro-bind-fd" } else { "--bind-fd" }.into(),
+                    if granted.ro {
+                        "--ro-bind-fd"
+                    } else {
+                        "--bind-fd"
+                    }
+                    .into(),
                     file.as_raw_fd().to_string(),
-                    dest.display().to_string(),
+                    granted.dest.display().to_string(),
                 ]);
             }
             let fds: Vec<_> = sources
                 .iter()
                 .map(AsRawFd::as_raw_fd)
-                .chain(grants.iter().map(|(f, _, _)| f.as_raw_fd()))
+                .chain(mounted.iter().map(|(f, _, _)| f.as_raw_fd()))
                 .collect();
             let engine = Engine::start(
                 &config,
@@ -259,20 +314,21 @@ impl Docker {
             )?;
             self.engine = Some(engine);
             self.config = Some(config);
+            self.grants = checked;
         } else {
             self.engine.as_mut().unwrap().retain(&leases, &cancel)?;
             // Partial live bindings are retained even when a later bind fails.
             self.leases.append(&mut leases);
-            for (file, dest, ro) in &grants {
-                self.bind(directory, namespaces, file, dest, *ro, allow_nix, &cancel)?;
+            for (file, granted, fit) in grants {
+                if fit == Fit::Mount {
+                    self.bind(directory, namespaces, &file, &granted, allow_nix, &cancel)?;
+                }
+                if fit != Fit::Present {
+                    self.grants.push(granted);
+                }
             }
         }
         self.leases.append(&mut leases);
-        for (file, dest, ro) in grants {
-            if !self.grants.iter().any(|(_, old, _)| old == &dest) {
-                self.grants.push((identity(&file)?, dest, ro));
-            }
-        }
         if !transaction.extending {
             self.users += 1;
         }
@@ -283,14 +339,11 @@ impl Docker {
         directory: &Path,
         namespaces: &NamespaceFds,
         source: &File,
-        dest: &Path,
-        ro: bool,
+        granted: &Granted,
         allow_nix: bool,
         cancel: &Cancellation,
     ) -> Result<()> {
-        if self.grants.iter().any(|(_, old, _)| old == dest) {
-            return Ok(());
-        }
+        let (dest, ro) = (&granted.dest, granted.ro);
         placeholder(&directory.join("store"), source, dest, allow_nix)?;
         let engine = self.engine.as_ref().ok_or("scope Docker engine stopped")?;
         let keep = [
@@ -312,8 +365,6 @@ impl Docker {
             .arg(dest)
             .arg(if ro { "ro" } else { "rw" });
         process::command_with_fds(&mut command, directory, cancel, &keep)?;
-        self.grants
-            .push((identity(source)?, dest.to_path_buf(), ro));
         Ok(())
     }
     pub fn detach(&mut self) {
@@ -355,22 +406,93 @@ fn placeholder(store: &Path, source: &File, dest: &Path, allow_nix: bool) -> Res
     }
     Ok(())
 }
-fn check(grants: &[Granted], source: (u64, u64), dest: &Path, ro: bool) -> Result<()> {
-    for (old, old_dest, old_ro) in grants {
-        if old_dest == dest {
-            if (*old, *old_ro) != (source, ro) {
-                return Err(format!("scope Docker mount conflict at {}: one engine cannot give members different sources or access modes at the same path", dest.display()).into());
+/// Members of a scope share its engine and see each other's grants, so a
+/// grant beneath another adds nothing when the one above shows the same
+/// object there with the same access: the engine keeps only the mount above,
+/// and containers then follow that grant's directory by path, as Docker binds
+/// do. A grant that would show containers something other than what its
+/// member sees at that path when it joins is refused: another source or
+/// access mode at the same path, or beneath or above another grant. Every
+/// grant is checked against every grant it nests with, an identical one
+/// included, so a directory replaced beneath a grant since is refused.
+fn check(grants: &[Granted], new: &Granted) -> Result<Fit> {
+    let (mut present, mut covered) = (false, false);
+    for old in grants {
+        if old.dest == new.dest {
+            if (old.identity, old.ro) != (new.identity, new.ro) {
+                return Err(format!("scope Docker mount conflict at {}: one engine cannot give members different sources or access modes at the same path", new.dest.display()).into());
             }
-        } else if dest.starts_with(old_dest) || old_dest.starts_with(dest) {
+            present = true;
+            continue;
+        }
+        let (outer, inner) = if new.dest.starts_with(&old.dest) {
+            covered = true;
+            (old, new)
+        } else if old.dest.starts_with(&new.dest) {
+            (new, old)
+        } else {
+            continue;
+        };
+        if outer.ro != inner.ro {
             return Err(format!(
-                "scope Docker engine has overlapping grants at {} and {}",
-                dest.display(),
-                old_dest.display()
+                "scope Docker engine cannot nest {} in {}: one is read-only and the other writable",
+                inner.dest.display(),
+                outer.dest.display()
+            )
+            .into());
+        }
+        if !shows(outer, inner) {
+            return Err(format!(
+                "scope Docker engine has overlapping grants at {} and {}: the outer one does not show the same object at {}",
+                inner.dest.display(),
+                outer.dest.display(),
+                inner.dest.display()
             )
             .into());
         }
     }
-    Ok(())
+    Ok(if present {
+        Fit::Present
+    } else if covered {
+        Fit::Covered
+    } else {
+        Fit::Mount
+    })
+}
+/// Whether `outer`'s source has `inner`'s object at `inner`'s place beneath
+/// it, reached without leaving it, following a symlink or crossing a mount
+/// point: the engine's copy of a mount need not include the mounts beneath it.
+fn shows(outer: &Granted, inner: &Granted) -> bool {
+    let Some(source) = &outer.source else {
+        return false;
+    };
+    let Ok(relative) = inner.dest.strip_prefix(&outer.dest) else {
+        return false;
+    };
+    let Ok(name) = std::ffi::CString::new(relative.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: open_how is plain data; zero is its default for every field.
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = (libc::O_PATH | libc::O_CLOEXEC) as u64;
+    how.resolve = libc::RESOLVE_BENEATH
+        | libc::RESOLVE_NO_SYMLINKS
+        | libc::RESOLVE_NO_MAGICLINKS
+        | libc::RESOLVE_NO_XDEV;
+    // SAFETY: a plain syscall with a valid NUL-terminated name and `how`.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            source.as_raw_fd(),
+            name.as_ptr(),
+            &how,
+            size_of::<libc::open_how>(),
+        )
+    };
+    goblins_unix::owned(fd as i32)
+        .map(File::from)
+        .and_then(|file| identity(&file))
+        .is_ok_and(|found| found == inner.identity)
 }
 
 #[cfg(test)]
@@ -419,25 +541,116 @@ mod tests {
     }
     #[test]
     fn engine_conflicts_preserve_source_access_mode_and_overlap_boundaries() {
-        let grants = vec![((1, 2), PathBuf::from("/shared"), true)];
-        assert!(check(&grants, (1, 2), Path::new("/shared"), true).is_ok());
-        for (source, dest, ro) in [
-            ((1, 3), "/shared", true),
-            ((1, 2), "/shared", false),
-            ((1, 2), "/shared/child", true),
-            ((1, 2), "/", true),
-        ] {
-            assert!(check(&grants, source, Path::new(dest), ro).is_err());
+        let root = goblins_unix::temp_directory().unwrap();
+        let (shared, other) = (root.join("shared"), root.join("other"));
+        fs::create_dir(&shared).unwrap();
+        fs::create_dir(&other).unwrap();
+        let grant = |source: &Path, dest: &Path, ro| {
+            Granted::new(&File::open(source).unwrap(), dest.to_path_buf(), ro).unwrap()
+        };
+        let grants = vec![grant(&shared, &shared, true)];
+        assert_eq!(
+            check(&grants, &grant(&shared, &shared, true)).unwrap(),
+            Fit::Present
+        );
+        for (source, ro) in [(&other, true), (&shared, false)] {
+            // Two goblins with private workspaces cannot both give it to one engine.
+            let error = check(&grants, &grant(source, &shared, ro))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.starts_with(&format!(
+                    "scope Docker mount conflict at {}:",
+                    shared.display()
+                )),
+                "{error}"
+            );
         }
-        assert!(check(&grants, (1, 2), Path::new("/shared-other"), true).is_ok());
-        // Two goblins with private workspaces cannot both give it to one engine.
-        let error = check(&grants, (1, 3), Path::new("/shared"), true)
+        assert_eq!(
+            check(&grants, &grant(&other, &root.join("shared-other"), true)).unwrap(),
+            Fit::Mount
+        );
+        drop(grants);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn a_nested_grant_is_covered_only_by_the_same_object_with_the_same_access() {
+        let root = goblins_unix::temp_directory().unwrap();
+        let folder = root.join("goblin-worktrees/goblins");
+        let worktree = folder.join("fix");
+        let elsewhere = root.join("elsewhere");
+        fs::create_dir_all(&worktree).unwrap();
+        fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, folder.join("link")).unwrap();
+        let grant = |source: &Path, dest: &Path, ro| {
+            Granted::new(&File::open(source).unwrap(), dest.to_path_buf(), ro).unwrap()
+        };
+        let outer = grant(&folder, &folder, false);
+        // A worktree folder and a working directory inside it, in either order.
+        let inner = grant(&worktree, &worktree, false);
+        assert_eq!(
+            check(std::slice::from_ref(&outer), &inner).unwrap(),
+            Fit::Covered
+        );
+        assert_eq!(
+            check(std::slice::from_ref(&inner), &outer).unwrap(),
+            Fit::Mount
+        );
+        let refused = |a: &Granted, b: &Granted, expected: &str| {
+            for (old, new) in [(a, b), (b, a)] {
+                let error = check(std::slice::from_ref(old), new)
+                    .unwrap_err()
+                    .to_string();
+                assert!(error.contains(expected), "{error}");
+            }
+        };
+        // Read-only beneath writable, and the reverse.
+        refused(&outer, &grant(&worktree, &worktree, true), "cannot nest");
+        refused(&grant(&folder, &folder, true), &inner, "cannot nest");
+        // Another object than the one the outer grant shows there.
+        refused(
+            &outer,
+            &grant(&elsewhere, &worktree, false),
+            "does not show the same object",
+        );
+        // A symlink there is not followed, even to the same object.
+        refused(
+            &outer,
+            &grant(&elsewhere, &folder.join("link"), false),
+            "does not show the same object",
+        );
+        // The engine's copy of a mount need not hold the mounts beneath it.
+        refused(
+            &grant(Path::new("/"), Path::new("/"), false),
+            &grant(Path::new("/proc"), Path::new("/proc"), false),
+            "does not show the same object",
+        );
+        // Store grants retain no descriptor, so nothing nests beneath them.
+        let output = Path::new("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-package");
+        refused(
+            &grant(&folder, output, true),
+            &grant(&worktree, &output.join("fix"), true),
+            "does not show the same object",
+        );
+        // Replaced beneath the grant above after joining: a container would
+        // now see the replacement there, so neither object is accepted again.
+        let pinned = File::open(&worktree).unwrap();
+        let joined = [outer.clone(), inner.clone()];
+        fs::rename(&worktree, folder.join("moved")).unwrap();
+        fs::create_dir(&worktree).unwrap();
+        let error = check(
+            &joined,
+            &Granted::new(&pinned, worktree.clone(), false).unwrap(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("does not show the same object"), "{error}");
+        let error = check(&joined, &grant(&worktree, &worktree, false))
             .unwrap_err()
             .to_string();
-        assert!(
-            error.starts_with("scope Docker mount conflict at /shared:"),
-            "{error}"
-        );
+        assert!(error.contains("mount conflict"), "{error}");
+        drop((outer, inner, joined, pinned));
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn scope_store_keeps_nested_store_symlink_destinations() {
