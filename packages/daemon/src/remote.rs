@@ -95,24 +95,30 @@ pub fn run(destination: &str, program: &str, args: &[String]) -> io::Error {
 
 /// `port open` on another machine's daemon: forward the port there and say
 /// where it is; no browser opens, since the endpoint is on that machine.
-/// `ask` decides whether to forward any free host port when the port is
-/// taken there.
+/// The remote command is built from the parsed command line: `state_dir`
+/// is the only option that crosses. `ask` decides whether to forward any
+/// free host port when the port is taken there.
 pub fn open(
     destination: &str,
     program: &str,
-    args: &[String],
+    state_dir: Option<&std::path::Path>,
+    goblin: &str,
+    port: u16,
     ask: impl Fn(u16) -> bool,
 ) -> io::Result<String> {
-    let mut args = forwarded(args);
-    let open = args
-        .iter()
-        .position(|a| a == "open")
-        .ok_or_else(|| io::Error::other("no port open command"))?;
-    args[open] = "forward".into();
-    let port: u16 = args
-        .last()
-        .and_then(|p| p.parse().ok())
-        .ok_or_else(|| io::Error::other("port open takes a port"))?;
+    let mut args = vec![];
+    if let Some(state_dir) = state_dir {
+        let state_dir = state_dir
+            .to_str()
+            .ok_or_else(|| io::Error::other("--state-dir must be valid UTF-8"))?;
+        args.extend(["--state-dir".to_string(), state_dir.to_string()]);
+    }
+    args.extend([
+        "port".into(),
+        "forward".into(),
+        goblin.into(),
+        port.to_string(),
+    ]);
     let ssh = std::env::var_os("GOBLINS_SSH").unwrap_or_else(|| "ssh".into());
     let forward = |args: &[String]| -> io::Result<std::process::Output> {
         Command::new(&ssh)
@@ -183,10 +189,13 @@ mod tests {
         // SAFETY: no other thread of this test reads the environment.
         unsafe { std::env::set_var("GOBLINS_SSH", &ssh) };
         let asked = std::cell::Cell::new(None);
+        // A state directory named like the subcommand is no subcommand.
         let message = open(
             "box",
             "goblins",
-            &words(&["--host", "box", "port", "open", "snikk", "8080"]),
+            Some(std::path::Path::new("open")),
+            "snikk",
+            8080,
             |port| {
                 asked.set(Some(port));
                 true
@@ -202,7 +211,7 @@ mod tests {
         let calls = std::fs::read_to_string(&log).unwrap();
         assert_eq!(
             calls,
-            "-T box 'goblins' 'port' 'forward' 'snikk' '8080'\n-T box 'goblins' 'port' 'forward' 'snikk' '0:8080'\n"
+            "-T box 'goblins' '--state-dir' 'open' 'port' 'forward' 'snikk' '8080'\n-T box 'goblins' '--state-dir' 'open' 'port' 'forward' 'snikk' '0:8080'\n"
         );
         std::fs::remove_dir_all(directory).unwrap();
     }

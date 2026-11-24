@@ -251,6 +251,7 @@
     "attached_since": 123,
     "nix": true,
     "host_commands": false,
+    "port_requests": true,
     "permission_bypass": null,
     "allowed_run_targets": [],
     "raid": {"id": "raid-id", "name": "raid", "role": null, "owner": "session-id", "paused": false, "owner_name": "goblin"},

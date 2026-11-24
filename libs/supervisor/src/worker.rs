@@ -96,7 +96,7 @@ pub(super) struct Endpoints {
     pub listener: UnixListener,
     /// The helper's pidfd.
     pub exit_watch: OwnedFd,
-    /// Forwards the goblin holds, once configured ones listen.
+    /// Forwards the goblin holds, once configured ones relay.
     pub ports: Option<crate::ports::Forwarder>,
     /// Where runtime forwards start their socket keeper.
     pub ports_network: Option<crate::ports::Network>,

@@ -49,6 +49,12 @@ pub trait Sockets: Send {
 pub struct Keeper {
     channel: OwnedFd,
     child: Child,
+    /// The errno of the last definite refusal, which leaves the channel usable.
+    answered: Option<i32>,
+    /// An exchange went wrong; no more requests are sent.
+    retired: bool,
+    /// How long one answer may take, in milliseconds.
+    patience: i32,
 }
 
 impl Keeper {
@@ -77,9 +83,17 @@ impl Keeper {
                 Ok(())
             });
         }
-        let child = command.spawn()?;
+        let child = command
+            .spawn()
+            .map_err(|e| format!("cannot start the socket keeper: {e}"))?;
         drop(peer);
-        let mut keeper = Self { channel, child };
+        let mut keeper = Self {
+            channel,
+            child,
+            answered: None,
+            retired: false,
+            patience: 5_000,
+        };
         // The first answer shows that it joined the namespaces.
         keeper
             .socket(Family::V4)
@@ -87,21 +101,41 @@ impl Keeper {
         Ok(keeper)
     }
 
-    /// A process that stays in the network while the keeper runs.
-    #[cfg(test)]
+    /// A process that stays in the network while the keeper runs; ours, so
+    /// its PID is not reused before we reap it.
     pub fn pid(&self) -> u32 {
         self.child.id()
     }
 }
 
 impl Sockets for Keeper {
+    /// One request, one reply. After an exchange whose outcome is unknown,
+    /// such as a timeout, the channel is retired: a late reply must never
+    /// answer a later request.
     fn socket(&mut self, family: Family) -> io::Result<OwnedFd> {
+        if self.retired {
+            return Err(io::Error::other("the socket keeper stopped answering"));
+        }
+        let result = self.exchange(family);
+        if let Err(error) = &result
+            && !matches!(error.raw_os_error(), Some(errno) if self.answered == Some(errno))
+        {
+            self.retired = true;
+            let _ = self.child.kill();
+        }
+        self.answered = None;
+        result
+    }
+}
+
+impl Keeper {
+    fn exchange(&mut self, family: Family) -> io::Result<OwnedFd> {
         let request = match family {
             Family::V4 => 4u8,
             Family::V6 => 6,
         };
         unix::send(self.channel.as_raw_fd(), &[request])?;
-        if !unix::readable(self.channel.as_raw_fd(), 5_000)? {
+        if !unix::readable(self.channel.as_raw_fd(), self.patience)? {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "the socket keeper did not answer",
@@ -115,7 +149,11 @@ impl Sockets for Keeper {
         match (status[0], fds.pop()) {
             (0, Some(socket)) if fds.is_empty() => Ok(socket),
             (0, _) => Err(io::Error::other("invalid socket keeper reply")),
-            (errno, _) => Err(io::Error::from_raw_os_error(errno.into())),
+            (errno, _) => {
+                // A definite answer: the keeper could not make the socket.
+                self.answered = Some(errno.into());
+                Err(io::Error::from_raw_os_error(errno.into()))
+            }
         }
     }
 }
@@ -335,6 +373,10 @@ impl Forwarder {
         self.requests
             .send(request)
             .map_err(|_| "the port forwarder stopped")?;
+        self.wake()
+    }
+
+    fn wake(&self) -> Result<()> {
         let one: u64 = 1;
         unix::cvt(unsafe {
             libc::write(self.wake.as_raw_fd(), (&one as *const u64).cast(), 8) as i32
@@ -410,7 +452,11 @@ impl Forwarder {
     /// Close staged sockets that will not be enabled.
     pub fn discard(&mut self, ids: &[Id]) {
         for id in ids {
-            self.staged.remove(id);
+            if let Some(staged) = self.staged.remove(id) {
+                // A forked child may hold a copy until it executes: shut a
+                // listening socket down, which acts on the socket itself.
+                unsafe { libc::shutdown(staged.socket.as_raw_fd(), libc::SHUT_RDWR) };
+            }
         }
     }
 
@@ -422,17 +468,50 @@ impl Forwarder {
         {
             return Err("only listening staged forwards can be enabled".into());
         }
-        for id in ids {
+        // All or nothing: a failure closes the whole batch, those already
+        // handed to the relay included.
+        let prepared = ids
+            .iter()
+            .try_for_each(|id| unix::nonblocking(self.staged[id].socket.as_raw_fd()));
+        if let Err(error) = prepared {
+            self.discard(ids);
+            return Err(error.into());
+        }
+        for (index, id) in ids.iter().enumerate() {
             let staged = self.staged.remove(id).unwrap();
-            unix::nonblocking(staged.socket.as_raw_fd())?;
             self.enabled.insert(*id, staged.endpoint);
-            self.send(Request::Enable {
+            let sent = self.requests.send(Request::Enable {
                 id: *id,
                 listener: staged.socket,
                 goblin: staged.goblin,
-            })?;
+            });
+            let sent = match sent {
+                Ok(()) => self.wake(),
+                Err(mpsc::SendError(Request::Enable { listener, .. })) => {
+                    unsafe { libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR) };
+                    Err("the port forwarder stopped".into())
+                }
+                Err(_) => Err("the port forwarder stopped".into()),
+            };
+            if let Err(error) = sent {
+                for done in &ids[..=index] {
+                    let _ = self.remove(*done);
+                    self.enabled.remove(done);
+                }
+                self.discard(&ids[index + 1..]);
+                return Err(error);
+            }
         }
         Ok(())
+    }
+
+    /// Stop the relay thread, as if it had died, for tests of what follows.
+    #[cfg(test)]
+    pub fn stop_relay(&mut self) {
+        let _ = self.send(Request::Stop);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 
     /// Bind, listen and enable one forward; for callers without admission.
@@ -447,7 +526,8 @@ impl Forwarder {
     /// Close a forward's listener and every connection it carries; returns
     /// once they are closed.
     pub fn remove(&mut self, id: Id) -> Result<()> {
-        if self.staged.remove(&id).is_some() {
+        if self.staged.contains_key(&id) {
+            self.discard(&[id]);
             return Ok(());
         }
         if self.enabled.remove(&id).is_none() {
@@ -517,6 +597,24 @@ impl Holder {
             attempts: BTreeMap::new(),
             live,
         }
+    }
+
+    /// A copy of the goblin's network for a listing, which starts a
+    /// short-lived socket keeper of its own in it, off the control loop:
+    /// a child that is ours until reaped, unlike the relay's keeper, whose
+    /// lifetime the relay thread owns, or the sandbox's PID, which in a scope
+    /// with a shared PID namespace is not a host PID.
+    pub fn scan_source(&self) -> Result<ScanSource> {
+        let network = self
+            .network
+            .as_ref()
+            .ok_or("this goblin has no network to read")?;
+        Ok(ScanSource(Network {
+            helper: network.helper.clone(),
+            user: network.user.try_clone()?,
+            net: network.net.try_clone()?,
+            directory: network.directory.clone(),
+        }))
     }
 
     fn forwarder(&mut self) -> Result<&mut Forwarder> {
@@ -596,6 +694,7 @@ impl Holder {
                     .remove(&request)
                     .ok_or("no listening forwards")?;
                 let forwarder = self.forwarder()?;
+                // A failed enable closed the whole batch itself.
                 forwarder.enable(&ids)?;
                 let endpoints: BTreeMap<_, _> = forwarder.endpoints().collect();
                 for id in ids {
@@ -634,19 +733,59 @@ impl Holder {
     }
 }
 
-/// The listening TCP sockets in the network of process `pid`, and which of
-/// them processes in mount namespace `mountns`, a goblin's, hold (ADR 0023).
-/// Best-effort: a process that exits during the scan is skipped.
-pub fn listeners(pid: u32, mountns: u64) -> Result<goblins_runtime::ports::Reply> {
+/// The network a listing reads.
+pub struct ScanSource(Network);
+
+impl ScanSource {
+    /// Start a socket keeper in the network and open its TCP tables
+    /// through it; the open tables keep reading that network after the
+    /// keeper is gone.
+    pub fn tables(self) -> Result<Tables> {
+        let keeper = Keeper::start(
+            &self.0.helper,
+            self.0.user.as_raw_fd(),
+            self.0.net.as_raw_fd(),
+        )?;
+        Tables::open(keeper.pid())
+    }
+}
+
+/// A network's TCP tables, opened through a process in it.
+pub struct Tables {
+    tcp: std::fs::File,
+    tcp6: Option<std::fs::File>,
+}
+
+impl Tables {
+    /// `pid` must be our own child, unreaped, that joined the network: its
+    /// PID cannot name another process meanwhile. (A socket keeper makes
+    /// itself non-dumpable, so its `ns/net` cannot be checked.)
+    pub fn open(pid: u32) -> Result<Self> {
+        let tcp = std::fs::File::open(format!("/proc/{pid}/net/tcp"))
+            .map_err(|e| format!("cannot read the sockets of this goblin's network: {e}"))?;
+        // Absent only without IPv6; any other failure is reported, never
+        // taken for no IPv6 listeners.
+        let tcp6 = match std::fs::File::open(format!("/proc/{pid}/net/tcp6")) {
+            Ok(file) => Some(file),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(format!("cannot read the IPv6 sockets: {error}").into()),
+        };
+        Ok(Self { tcp, tcp6 })
+    }
+}
+
+/// The listening TCP sockets in `tables`, and which of them processes in
+/// mount namespace `mountns`, a goblin's, hold (ADR 0023). Best-effort: a
+/// process that exits during the scan is skipped.
+pub fn listeners(tables: Tables, mountns: u64) -> Result<goblins_runtime::ports::Reply> {
     use goblins_runtime::ports::{Listener, MAX_LISTENERS, Owner, Reply};
+    use std::io::Read;
     use std::os::unix::fs::MetadataExt;
     let mut listeners = vec![];
-    for (file, v6) in [("tcp", false), ("tcp6", true)] {
-        let text = match std::fs::read_to_string(format!("/proc/{pid}/net/{file}")) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound && v6 => continue,
-            Err(error) => return Err(error.into()),
-        };
+    for (file, v6) in [(Some(tables.tcp), false), (tables.tcp6, true)] {
+        let Some(mut file) = file else { continue };
+        let mut text = String::new();
+        file.read_to_string(&mut text)?;
         for line in text.lines().skip(1) {
             let fields: Vec<_> = line.split_whitespace().collect();
             if fields.len() < 10 || fields[3] != "0A" {
@@ -754,6 +893,9 @@ fn proc_address(text: &str, v6: bool) -> Option<std::net::IpAddr> {
 
 impl Drop for Forwarder {
     fn drop(&mut self) {
+        // Staged listeners go as discarded ones do, shut down.
+        let staged: Vec<Id> = self.staged.keys().copied().collect();
+        self.discard(&staged);
         let _ = self.send(Request::Stop);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();

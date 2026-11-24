@@ -465,17 +465,24 @@ fn main() {
     let cli = Cli::parse();
     // Before anything is set up here: ssh inherits this process as it is.
     let result = match &cli.host {
-        Some(host)
-            if matches!(
-                &cli.command,
-                Some(Command::Port {
-                    command: cli::PortCommand::Open { .. }
-                })
-            ) =>
-        {
-            remote_open(host, cli.remote_program.as_deref())
-        }
-        Some(host) => Err(remote(host, cli.remote_program.as_deref()).into()),
+        Some(host) => match &cli.command {
+            Some(Command::Port {
+                command: cli::PortCommand::Open { goblin, port },
+            }) => remote::open(
+                host,
+                cli.remote_program.as_deref().unwrap_or("goblins"),
+                cli.state_dir.as_deref(),
+                goblin,
+                *port,
+                port::ask,
+            )
+            .map(|message| {
+                println!("{message}");
+                0
+            })
+            .map_err(Into::into),
+            _ => Err(remote(host, cli.remote_program.as_deref()).into()),
+        },
         None => {
             goblins_unix::raise_descriptor_limit();
             signals();
@@ -490,20 +497,6 @@ fn main() {
         }
     };
     std::process::exit(code);
-}
-
-/// `--host` with `port open`: forward on the other machine and say where.
-fn remote_open(host: &str, program: Option<&str>) -> Result<i32> {
-    let args: std::result::Result<Vec<String>, _> = std::env::args_os()
-        .skip(1)
-        .map(|arg| arg.into_string())
-        .collect();
-    let args = args.map_err(|_| "--host needs arguments that are valid UTF-8")?;
-    println!(
-        "{}",
-        remote::open(host, program.unwrap_or("goblins"), &args, port::ask)?
-    );
-    Ok(0)
 }
 
 /// `--host`: hand this command line to the other machine. Returns only when

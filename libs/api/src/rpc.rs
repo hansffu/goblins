@@ -71,7 +71,12 @@ impl PermissionParams {
             || (self.kind == "host-command"
                 && self.package.is_empty()
                 && !refresh
-                && self.host.as_ref().is_some_and(HostCommand::validate)))
+                && self.host.as_ref().is_some_and(HostCommand::validate))
+            // A port forward's spec travels as the request's subject.
+            || (self.kind == "port"
+                && crate::ports::Spec::parse(&self.package).is_ok()
+                && !refresh
+                && !host))
             && (1..=1024).contains(&self.reason.chars().count())
     }
 }

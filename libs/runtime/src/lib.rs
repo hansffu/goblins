@@ -342,6 +342,7 @@ impl Command {
                 "package" => Some(Operation::Package),
                 "docker" => Some(Operation::Docker),
                 "devshell" => Some(Operation::DevShellRefresh),
+                "port" => Some(Operation::Port { loopback: true }),
                 _ => None,
             },
             Command::Refresh { .. } => Some(Operation::DevShellRefresh),

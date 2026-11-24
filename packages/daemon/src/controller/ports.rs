@@ -9,7 +9,7 @@ use goblins_protocol::contract::Method;
 use goblins_protocol::ports::{Selector, Spec};
 use goblins_runtime::config::MAX_PORT_MAPPINGS;
 use goblins_runtime::ports::{Bound, Call, Endpoint, Reply, Source};
-use goblins_runtime::{Command, Event};
+use goblins_runtime::Command;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -133,10 +133,10 @@ impl Ports {
         }
     }
 
-    /// Release what an attempt reserved and did not commit.
-    pub fn release_attempt(&mut self, holder: &Holder, attempt: u64) {
+    /// Release what one activation reserved or published.
+    pub fn release_request(&mut self, holder: &Holder, attempt: u64) {
         self.mappings
-            .retain(|m| !(&m.holder == holder && m.state == (State::Pending { attempt })));
+            .retain(|m| !(&m.holder == holder && m.attempt == attempt));
     }
 
     /// Release everything `holder` reserved or holds; whether anything was.
@@ -195,21 +195,56 @@ pub(super) struct Pending {
     step: Step,
 }
 
+/// How far an activation got.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// `bind` sent; the endpoints are not reserved yet.
+    Binding,
+    /// Admitted and reserved; `listen` sent.
+    Listening,
+    /// Published; `commit` sent, relaying once the owner confirms.
+    Committing,
+}
+
 enum Step {
-    /// Bound, then listening: the answer waits for both. `source` is what
-    /// the mappings are recorded as.
-    Forward { source: Source, listening: bool },
+    /// A forward from the host. `source` is what the mappings are recorded
+    /// as.
+    Forward { source: Source, phase: Phase },
     /// The answer waits for the owner to close these forwards.
     Remove {
         removed: Vec<contract::PortListEntry>,
     },
+    /// An approval of port request `permission`, answered to the approver
+    /// once committed: the request stays pending until the commit.
+    Approve { permission: String, phase: Phase },
     /// Listening sockets, from every member of the network still to answer.
     Listeners {
         waiting: BTreeSet<String>,
         mappings: Vec<contract::PortListEntry>,
         rows: BTreeMap<u64, contract::PortListener>,
         omitted: u64,
+        failure: Option<String>,
     },
+}
+
+/// A port request's approval preview.
+pub(super) fn preview(spec: &str) -> Option<Value> {
+    let parsed = Spec::parse(spec).ok()?;
+    let host = if parsed.host == 0 {
+        "any free host port".to_string()
+    } else {
+        format!("host {}", endpoint_text(parsed.bind_address(), parsed.host))
+    };
+    Some(json!(contract::PortApprovalPreview {
+        description: format!(
+            "Forward {host} to port {} in the goblin's network: every program on this machine that can reach the host side can connect to the goblin's server.",
+            parsed.goblin
+        ),
+        spec: spec.to_string(),
+        host_address: parsed.bind_address().to_string(),
+        host_port: parsed.host,
+        goblin_port: parsed.goblin,
+    }))
 }
 
 fn invalid(message: impl Into<String>) -> Fault {
@@ -277,6 +312,41 @@ impl Controller {
                 .scopes
                 .ports_call(name, request, &call)
                 .map_err(|e| (-32009, e.to_string())),
+        }
+    }
+
+    /// `ports.list` and `ports.remove` on the sandbox endpoint: those of the
+    /// host endpoint for the caller's own goblin, which no call names.
+    /// Removal reaches only forwards its own supervisor holds.
+    pub(super) fn sandbox_ports(
+        &mut self,
+        c: &mut Connection,
+        session: &str,
+        rpc_id: Value,
+        method: &str,
+        value: Value,
+    ) -> Result<Option<Value>, Fault> {
+        let value = if value.is_null() { json!({}) } else { value };
+        match method {
+            contract::sandbox::PortsList::NAME => {
+                let _ = contract_params::<contract::sandbox::PortsList>(value)?;
+                self.port_method(
+                    c,
+                    rpc_id,
+                    contract::host::PortsList::NAME,
+                    json!({ "session": session }),
+                )
+            }
+            contract::sandbox::PortsRemove::NAME => {
+                let p = contract_params::<contract::sandbox::PortsRemove>(value)?;
+                self.port_method(
+                    c,
+                    rpc_id,
+                    contract::host::PortsRemove::NAME,
+                    json!({ "session": session, "selectors": p.selectors, "direction": "forward" }),
+                )
+            }
+            _ => Err((-32601, "method unavailable on sandbox endpoint".into())),
         }
     }
 
@@ -371,6 +441,7 @@ impl Controller {
                             mappings,
                             rows: BTreeMap::new(),
                             omitted: 0,
+                            failure: None,
                         },
                     },
                 );
@@ -482,6 +553,167 @@ impl Controller {
         )
     }
 
+    /// The forward an approval makes: the request's spec, or the approver's
+    /// change of its host side, `[ADDR:]HOST` or a whole spec with the same
+    /// goblin port.
+    fn approved_spec(requested: &str, change: Option<&str>) -> Result<String, Fault> {
+        let asked = Spec::parse(requested).map_err(invalid)?;
+        let Some(change) = change else {
+            return Ok(requested.to_string());
+        };
+        let spec = match Selector::parse(change) {
+            // The host side alone.
+            Ok(Selector::Endpoint {
+                address: Some(address),
+                port,
+            }) => format!("{}:{}", endpoint_text(address, port), asked.goblin),
+            Ok(Selector::Endpoint {
+                address: None,
+                port,
+            }) => format!("{port}:{}", asked.goblin),
+            _ => change.to_string(),
+        };
+        let parsed = Spec::parse(&spec).map_err(invalid)?;
+        if parsed.goblin != asked.goblin {
+            return Err(invalid(format!(
+                "the goblin port stays {} as requested",
+                asked.goblin
+            )));
+        }
+        Ok(spec)
+    }
+
+    /// `permissions.decide` on a port request. An approval runs the whole
+    /// activation sequence and answers once it is committed; a denial
+    /// cancels an approval in flight and is decided at once.
+    pub(super) fn decide_port(
+        &mut self,
+        c: &mut Connection,
+        rpc_id: Value,
+        p: super::Decision,
+        actor: &str,
+    ) -> Result<Option<Value>, Fault> {
+        // The decision must name this pending request before it may change
+        // anything, a denial included.
+        let r = self
+            .permissions
+            .iter()
+            .find(|r| r.id == p.request)
+            .ok_or_else(super::missing)?;
+        if r.session != p.session || r.approval != p.approval || r.state != "pending" {
+            return Err(conflict());
+        }
+        let in_flight = self.port_calls.values().any(|call| {
+            matches!(&call.step, Step::Approve { permission, .. } if permission == &p.request)
+        });
+        if !p.approved {
+            self.cancel_approval(&p.request, "the request was denied meanwhile");
+            let mut decision = p;
+            decision.port = None;
+            return self.decide(decision, actor).map(Some);
+        }
+        if in_flight {
+            return Err((-32009, "an approval of this request is in progress".into()));
+        }
+        let r = self.permissions.iter().find(|r| r.id == p.request).unwrap();
+        let requested = r.package.clone();
+        let a = self.sessions.get(&p.session).ok_or_else(super::missing)?;
+        let pending = a
+            .pending
+            .as_ref()
+            .filter(|r| r.id == p.request)
+            .ok_or_else(conflict)?;
+        if !self
+            .connections
+            .iter()
+            .any(|c| c.id == pending.connection && !c.dead)
+        {
+            let connection = pending.connection;
+            self.withdraw(connection);
+            return Err(conflict());
+        }
+        let spec = Self::approved_spec(&requested, p.port.as_deref())?;
+        let holder = self.port_holder(Some(&p.session), None)?;
+        let request = self.number();
+        self.port_send(
+            &holder,
+            request,
+            Call::Bind {
+                specs: vec![spec.clone()],
+            },
+        )?;
+        self.port_calls.insert(
+            request,
+            Pending {
+                holder,
+                connection: c.id,
+                rpc: rpc_id.clone(),
+                step: Step::Approve {
+                    permission: p.request,
+                    phase: Phase::Binding,
+                },
+            },
+        );
+        c.waiting = Some((format!("ports-{request}"), rpc_id));
+        Ok(None)
+    }
+
+    /// Invalidate an approval of `permission` in flight: its owner closes
+    /// what it staged, its reservation goes, and its approver is told.
+    pub(super) fn cancel_approval(&mut self, permission: &str, message: &str) {
+        let attempts: Vec<u64> = self
+            .port_calls
+            .iter()
+            .filter(|(_, call)| {
+                matches!(&call.step, Step::Approve { permission: p, .. } if p == permission)
+            })
+            .map(|(request, _)| *request)
+            .collect();
+        for request in attempts {
+            let pending = self.port_calls.remove(&request).unwrap();
+            self.port_abort(&pending.holder, request, message);
+            self.port_answer(
+                pending.connection,
+                pending.rpc,
+                Err((-32009, message.into())),
+            );
+        }
+    }
+
+    /// Commit an approved port request: the record, the notice and the
+    /// goblin's reply carry the granted endpoint.
+    fn grant_port(&mut self, permission: &str, session: &str, granted: &contract::PortMapping) {
+        // One terminal transition, from the decision the commit recorded.
+        if !self
+            .permissions
+            .iter()
+            .any(|r| r.id == permission && r.state == "realizing")
+        {
+            return;
+        }
+        let endpoint = endpoint_text(
+            granted
+                .host_address
+                .parse()
+                .unwrap_or(IpAddr::from([127, 0, 0, 1])),
+            granted.host_port,
+        );
+        let notify = self
+            .sessions
+            .get_mut(session)
+            .and_then(|a| a.pending.take())
+            .map(|p| p.notify)
+            .unwrap_or(false);
+        if let Some(r) = self.permission_mut(permission) {
+            r.state = "ready".into();
+            r.package = granted.spec.clone();
+            r.message = Some(endpoint.clone());
+        }
+        self.operation_finished(permission, notify, Some(endpoint.clone()));
+        self.reply_permission(permission, "ready", Some(endpoint));
+        self.dirty = true;
+    }
+
     /// Start forwarding `specs` for `holder`: the first step of the
     /// activation sequence.
     pub(super) fn port_forward(
@@ -505,7 +737,7 @@ impl Controller {
                 rpc: rpc_id.clone(),
                 step: Step::Forward {
                     source,
-                    listening: false,
+                    phase: Phase::Binding,
                 },
             },
         );
@@ -579,6 +811,125 @@ impl Controller {
 
     /// An owner's answer under `request`; `from` is the session that
     /// answered, for listings. False when no host call waits on it.
+    /// Tell an owner to close an attempt's batch, and release its
+    /// reservation. An abort the owner cannot take now is sent again later,
+    /// for as long as the owner lives.
+    pub(super) fn port_abort(&mut self, holder: &Holder, request: u64, reason: &str) {
+        self.ports.release_request(holder, request);
+        if self
+            .port_send(
+                holder,
+                request,
+                Call::Abort {
+                    reason: reason.into(),
+                },
+            )
+            .is_err()
+        {
+            self.port_aborts
+                .push((holder.clone(), request, reason.to_string()));
+        }
+    }
+
+    /// Send the aborts owners could not take, while they live.
+    pub(super) fn retry_port_aborts(&mut self) {
+        for (holder, request, reason) in std::mem::take(&mut self.port_aborts) {
+            let alive = match &holder {
+                Holder::Session(id) => self.sessions.get(id).is_some_and(super::Active::live),
+                Holder::Scope(name) => self.scopes.running(name),
+            };
+            if alive {
+                self.port_abort(&holder, request, &reason);
+            }
+        }
+    }
+
+    /// The network a holder's goblin ports are in.
+    fn network_of(&self, holder: &Holder) -> String {
+        match holder {
+            Holder::Session(id) => self
+                .sessions
+                .get(id)
+                .and_then(|a| a.member_scope.clone())
+                .unwrap_or_else(|| id.clone()),
+            Holder::Scope(name) => name.clone(),
+        }
+    }
+
+    /// Admit a bound batch and ask its owner to listen; an error ends the
+    /// attempt, with what was staged closed.
+    fn admit_bound(
+        &mut self,
+        holder: &Holder,
+        request: u64,
+        forwards: &[Bound],
+        source: Source,
+    ) -> Result<(), Fault> {
+        let network = self.network_of(holder);
+        let names: BTreeMap<_, _> = self
+            .ports
+            .holders()
+            .into_iter()
+            .map(|h| {
+                let name = match &h {
+                    Holder::Session(id) => self.sessions.get(id).map_or_else(
+                        || super::self_name(&h),
+                        |a| format!("goblin {}", a.record.agent_name),
+                    ),
+                    Holder::Scope(_) => super::self_name(&h),
+                };
+                (h, name)
+            })
+            .collect();
+        if let Err(reason) = self
+            .ports
+            .admit(holder, &network, forwards, source, request, |h| {
+                names.get(h).cloned().unwrap_or_else(|| super::self_name(h))
+            })
+        {
+            self.port_abort(holder, request, &reason);
+            return Err((-32009, reason));
+        }
+        if let Err(fault) = self.port_send(holder, request, Call::Listen) {
+            self.port_abort(holder, request, "the owner could not take the batch");
+            return Err(fault);
+        }
+        Ok(())
+    }
+
+    /// Publish a listening batch and authorize its owner to relay.
+    fn commit_listening(&mut self, holder: &Holder, request: u64) -> Result<(), Fault> {
+        self.ports.commit(holder, request);
+        if let Err(fault) = self.port_send(holder, request, Call::Commit) {
+            self.port_abort(holder, request, "the owner could not take the commit");
+            return Err(fault);
+        }
+        self.sync_ports();
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Whether port request `permission` is still the pending request of a
+    /// connected goblin.
+    fn approval_wanted(&self, permission: &str, session: &str) -> bool {
+        self.permissions
+            .iter()
+            .any(|r| r.id == permission && r.state == "pending")
+            && self
+                .sessions
+                .get(session)
+                .and_then(|a| a.pending.as_ref())
+                .is_some_and(|p| {
+                    p.id == permission
+                        && self
+                            .connections
+                            .iter()
+                            .any(|c| c.id == p.connection && !c.dead)
+                })
+    }
+
+    /// An owner's answer under `request`; `from` is the session that
+    /// answered, for listings. False when no host call waits on it.
     pub(super) fn port_result(
         &mut self,
         request: u64,
@@ -589,90 +940,141 @@ impl Controller {
             return false;
         };
         let holder = pending.holder.clone();
+        let session = match &holder {
+            Holder::Session(id) => id.clone(),
+            Holder::Scope(_) => String::new(),
+        };
         let answer: Option<Result<Value, Fault>> = match (&mut pending.step, result) {
-            (
-                Step::Forward {
-                    source,
-                    listening: false,
-                },
-                Ok(Reply::Bound { forwards }),
-            ) => {
-                let network = match &holder {
-                    Holder::Session(id) => self
-                        .sessions
-                        .get(id)
-                        .and_then(|a| a.member_scope.clone())
-                        .unwrap_or_else(|| id.clone()),
-                    Holder::Scope(name) => name.clone(),
-                };
-                let names: BTreeMap<_, _> = self
-                    .ports
-                    .holders()
-                    .into_iter()
-                    .map(|h| {
-                        let name = match &h {
-                            Holder::Session(id) => self.sessions.get(id).map_or_else(
-                                || super::self_name(&h),
-                                |a| format!("goblin {}", a.record.agent_name),
-                            ),
-                            Holder::Scope(_) => super::self_name(&h),
-                        };
-                        (h, name)
-                    })
-                    .collect();
-                let source = *source;
-                match self
-                    .ports
-                    .admit(&holder, &network, &forwards, source, request, |h| {
-                        names.get(h).cloned().unwrap_or_else(|| super::self_name(h))
-                    }) {
-                    Ok(()) => match self.port_send(&holder, request, Call::Listen) {
+            // A goblin that stopped in the same batch gets no new forward,
+            // whatever its supervisor answered before the stop.
+            (Step::Forward { .. }, _) if !self.holder_active(&holder) => {
+                self.port_abort(&holder, request, "the goblin has stopped");
+                self.sync_ports();
+                Some(Err((-32009, "the goblin has stopped".into())))
+            }
+            (Step::Forward { source, phase }, result) => match (*phase, result) {
+                (Phase::Binding, Ok(Reply::Bound { forwards })) => {
+                    match self.admit_bound(&holder, request, &forwards, *source) {
                         Ok(()) => {
-                            pending.step = Step::Forward {
-                                source,
-                                listening: true,
-                            };
+                            *phase = Phase::Listening;
                             None
                         }
-                        Err(fault) => {
-                            self.ports.release_attempt(&holder, request);
-                            Some(Err(fault))
-                        }
-                    },
-                    Err(reason) => {
-                        let _ = self.port_send(
-                            &holder,
-                            request,
-                            Call::Abort {
-                                reason: reason.clone(),
-                            },
-                        );
-                        Some(Err((-32009, reason)))
+                        Err(fault) => Some(Err(fault)),
                     }
                 }
-            }
-            (
-                Step::Forward {
-                    listening: true, ..
-                },
-                Ok(Reply::Listening),
-            ) => {
-                // The commit: published, answered, and only then relayed.
-                self.ports.commit(&holder, request);
-                let _ = self.port_send(&holder, request, Call::Commit);
-                self.sync_ports();
-                self.dirty = true;
-                let mappings: Vec<_> = self
-                    .ports
-                    .of_attempt(&holder, request)
-                    .into_iter()
-                    .map(|m| self.entry(&holder, m))
-                    .collect();
-                Some(Ok(json!(contract::PortsChangeResult { mappings })))
-            }
-            (Step::Forward { .. }, Err(message)) => {
-                self.ports.release_attempt(&holder, request);
-                Some(Err((-32009, message)))
+                (Phase::Listening, Ok(Reply::Listening)) => {
+                    match self.commit_listening(&holder, request) {
+                        Ok(()) => {
+                            *phase = Phase::Committing;
+                            None
+                        }
+                        Err(fault) => Some(Err(fault)),
+                    }
+                }
+                (Phase::Committing, Ok(Reply::Committed)) => {
+                    let mappings: Vec<_> = self
+                        .ports
+                        .of_attempt(&holder, request)
+                        .into_iter()
+                        .map(|m| self.entry(&holder, m))
+                        .collect();
+                    Some(Ok(json!(contract::PortsChangeResult { mappings })))
+                }
+                (_, Err(message)) => {
+                    // The owner closed the batch itself.
+                    self.ports.release_request(&holder, request);
+                    self.sync_ports();
+                    Some(Err((-32009, message)))
+                }
+                (_, Ok(_)) => {
+                    self.port_abort(&holder, request, "invalid port forward answer");
+                    self.sync_ports();
+                    Some(Err((-32009, "invalid port forward answer".into())))
+                }
+            },
+            (Step::Approve { permission, phase }, result) => {
+                let permission = permission.clone();
+                let wanted = self.approval_wanted(&permission, &session);
+                match (*phase, result) {
+                    // Decided otherwise, withdrawn or gone before the commit:
+                    // nothing it staged is published or relayed.
+                    (Phase::Binding | Phase::Listening, _) if !wanted => {
+                        self.port_abort(&holder, request, "the request is no longer pending");
+                        Some(Err((-32009, "the request is no longer pending".into())))
+                    }
+                    (Phase::Binding, Ok(Reply::Bound { forwards })) => {
+                        match self.admit_bound(&holder, request, &forwards, Source::Approved) {
+                            Ok(()) => {
+                                *phase = Phase::Listening;
+                                None
+                            }
+                            // The request stays pending for another decision.
+                            Err(fault) => Some(Err(fault)),
+                        }
+                    }
+                    (Phase::Listening, Ok(Reply::Listening)) => {
+                        match self.commit_listening(&holder, request) {
+                            Ok(()) => {
+                                // Decided: no denial can follow any more.
+                                if let Some(r) = self.permission_mut(&permission) {
+                                    r.approved = Some(true);
+                                    r.state = "realizing".into();
+                                }
+                                self.operation(
+                                    &permission,
+                                    "host",
+                                    crate::operation::Change::Decided { approved: true },
+                                );
+                                *phase = Phase::Committing;
+                                None
+                            }
+                            Err(fault) => Some(Err(fault)),
+                        }
+                    }
+                    (Phase::Committing, Ok(Reply::Committed))
+                        if !self
+                            .permissions
+                            .iter()
+                            .any(|r| r.id == permission && r.state == "realizing") =>
+                    {
+                        // Ended meanwhile, by a stop: the late success
+                        // publishes nothing.
+                        self.port_abort(&holder, request, "the request has ended");
+                        self.sync_ports();
+                        Some(Err((-32009, "the request has ended".into())))
+                    }
+                    (Phase::Committing, Ok(Reply::Committed)) => {
+                        let granted = self.ports.of_attempt(&holder, request);
+                        match granted.first() {
+                            Some(granted) => {
+                                self.grant_port(&permission, &session, granted);
+                                Some(Ok(json!(contract::PermissionDecisionResult {
+                                    accepted: true,
+                                    request: permission,
+                                    approved: true,
+                                })))
+                            }
+                            None => Some(Err((-32009, "the forward is gone".into()))),
+                        }
+                    }
+                    (phase, result) => {
+                        let message = match result {
+                            Err(message) => {
+                                self.ports.release_request(&holder, request);
+                                message
+                            }
+                            Ok(_) => {
+                                self.port_abort(&holder, request, "invalid port forward answer");
+                                "invalid port forward answer".into()
+                            }
+                        };
+                        self.sync_ports();
+                        if phase == Phase::Committing {
+                            self.fail_port_grant(&permission, &session, &message);
+                        }
+                        Some(Err((-32009, message)))
+                    }
+                }
             }
             (Step::Remove { removed }, Ok(Reply::Removed)) => {
                 let endpoints: Vec<Endpoint> = removed
@@ -692,11 +1094,15 @@ impl Controller {
                 })))
             }
             (Step::Remove { .. }, Err(message)) => Some(Err((-32009, message))),
+            (Step::Remove { .. }, Ok(_)) => {
+                Some(Err((-32009, "invalid port forward answer".into())))
+            }
             (
                 Step::Listeners {
                     waiting,
                     rows,
                     omitted,
+                    failure,
                     ..
                 },
                 result,
@@ -705,55 +1111,75 @@ impl Controller {
                 if let Some(member) = &member {
                     waiting.remove(member);
                 }
-                if let Ok(Reply::Listeners {
-                    listeners,
-                    omitted: left,
-                }) = result
-                {
-                    let agent = member
-                        .as_ref()
-                        .and_then(|m| self.sessions.get(m))
-                        .map(|a| a.record.agent_name.clone());
-                    *omitted = (*omitted).max(left);
-                    for listener in listeners {
-                        let row = rows
-                            .entry(listener.inode)
-                            .or_insert(contract::PortListener {
-                                address: listener.address.to_string(),
-                                port: listener.port,
-                                pid: None,
-                                program: None,
-                                agent_name: None,
-                            });
-                        if let Some(owner) = listener.owner
-                            && row.pid.is_none()
-                        {
-                            row.pid = Some(owner.pid);
-                            row.program = Some(owner.program);
-                            row.agent_name = agent.clone();
+                match result {
+                    Ok(Reply::Listeners {
+                        listeners,
+                        omitted: left,
+                    }) => {
+                        let agent = member
+                            .as_ref()
+                            .and_then(|m| self.sessions.get(m))
+                            .map(|a| a.record.agent_name.clone());
+                        // The most sockets any member saw in all: members
+                        // read the shared table at different moments.
+                        *omitted = (*omitted).max(listeners.len() as u64 + left);
+                        for listener in listeners {
+                            let row =
+                                rows.entry(listener.inode)
+                                    .or_insert(contract::PortListener {
+                                        address: listener.address.to_string(),
+                                        port: listener.port,
+                                        pid: None,
+                                        program: None,
+                                        agent_name: None,
+                                    });
+                            if let Some(owner) = listener.owner
+                                && row.pid.is_none()
+                            {
+                                row.pid = Some(owner.pid);
+                                row.program = Some(owner.program);
+                                row.agent_name = agent.clone();
+                            }
                         }
                     }
+                    Err(message) => *failure = Some(message),
+                    Ok(_) => *failure = Some("invalid listener answer".into()),
                 }
                 if waiting.is_empty() {
                     let Step::Listeners {
                         mappings,
                         rows,
                         omitted,
+                        failure,
                         ..
                     } = std::mem::replace(&mut pending.step, Step::Remove { removed: vec![] })
                     else {
                         unreachable!()
                     };
-                    Some(Ok(json!(contract::PortsListResult {
-                        mappings,
-                        listeners: Some(rows.into_values().collect()),
-                        omitted,
-                    })))
+                    match failure {
+                        Some(message) => Some(Err((
+                            -32009,
+                            format!("cannot read the listening sockets: {message}"),
+                        ))),
+                        None => {
+                            let mut listeners: Vec<_> = rows.into_values().collect();
+                            listeners.sort_by_key(|l| (l.port, l.address.clone()));
+                            // `omitted` holds the largest total a member
+                            // saw: an estimate when their samples differ.
+                            let total = omitted.max(listeners.len() as u64);
+                            listeners.truncate(goblins_runtime::ports::MAX_LISTENERS);
+                            let omitted = total - listeners.len() as u64;
+                            Some(Ok(json!(contract::PortsListResult {
+                                mappings,
+                                listeners: Some(listeners),
+                                omitted,
+                            })))
+                        }
+                    }
                 } else {
                     None
                 }
             }
-            (_, _) => Some(Err((-32009, "invalid port forward answer".into()))),
         };
         match answer {
             Some(result) => self.port_answer(pending.connection, pending.rpc, result),
@@ -762,6 +1188,69 @@ impl Controller {
             }
         }
         true
+    }
+
+    /// An approved port request whose forward failed after the decision.
+    fn fail_port_grant(&mut self, permission: &str, session: &str, message: &str) {
+        // Only an approval still realizing ends here; a stop already ended
+        // it otherwise.
+        if !self
+            .permissions
+            .iter()
+            .any(|r| r.id == permission && r.state == "realizing")
+        {
+            return;
+        }
+        let notify = self
+            .sessions
+            .get_mut(session)
+            .and_then(|a| a.pending.take())
+            .map(|p| p.notify)
+            .unwrap_or(false);
+        if let Some(r) = self.permission_mut(permission) {
+            r.state = "failed".into();
+            r.message = Some(message.to_string());
+        }
+        self.operation_finished(permission, notify, Some(message.to_string()));
+        self.reply_permission(permission, "error", Some(message.to_string()));
+        self.dirty = true;
+    }
+
+    /// A scope process was reaped: its reservations, the answers queued for
+    /// it and the calls waiting on it end, whatever replaces it.
+    pub(super) fn scope_process_ended(&mut self, name: &str) {
+        let holder = Holder::Scope(name.to_string());
+        if self.ports.release(&holder) {
+            self.dirty = true;
+        }
+        self.scope_port_calls.retain(|(scope, _)| scope != name);
+        self.port_aborts.retain(|(h, _, _)| h != &holder);
+        let waiting: Vec<u64> = self
+            .port_calls
+            .iter()
+            .filter(|(_, p)| p.holder == holder)
+            .map(|(r, _)| *r)
+            .collect();
+        for request in waiting {
+            let pending = self.port_calls.remove(&request).unwrap();
+            self.port_answer(
+                pending.connection,
+                pending.rpc,
+                Err((-32009, format!("scope {name} has stopped"))),
+            );
+        }
+    }
+
+    /// Whether a goblin holder may still take part in an activation: its
+    /// supervisor runs and it has not stopped.
+    fn holder_active(&self, holder: &Holder) -> bool {
+        match holder {
+            Holder::Session(id) => self
+                .sessions
+                .get(id)
+                .is_some_and(|a| a.live() && a.record.state == "running"),
+            Holder::Scope(name) => self.scopes.running(name),
+        }
     }
 
     /// Answer the calls whose owner has gone.
@@ -777,7 +1266,16 @@ impl Controller {
             .collect();
         for request in gone {
             let pending = self.port_calls.remove(&request).unwrap();
-            self.ports.release_attempt(&pending.holder, request);
+            self.ports.release_request(&pending.holder, request);
+            if let Step::Approve {
+                permission,
+                phase: Phase::Committing,
+            } = &pending.step
+                && let Holder::Session(session) = &pending.holder
+            {
+                let (permission, session) = (permission.clone(), session.clone());
+                self.fail_port_grant(&permission, &session, "the goblin has stopped");
+            }
             self.port_answer(
                 pending.connection,
                 pending.rpc,
@@ -795,16 +1293,48 @@ impl Controller {
                     .collect(),
                 _ => vec![],
             };
-            for member in stopped {
-                self.port_result(request, Some(&member), Err("stopped".into()));
+            if stopped.is_empty() {
+                continue;
+            }
+            // Members that stopped have nothing to list; the others answer.
+            if let Some(Step::Listeners { waiting, .. }) =
+                self.port_calls.get_mut(&request).map(|p| &mut p.step)
+            {
+                for member in &stopped {
+                    waiting.remove(member);
+                }
+                if waiting.is_empty() {
+                    // Complete it with an empty contribution.
+                    let member = stopped[0].clone();
+                    if let Some(Step::Listeners { waiting, .. }) =
+                        self.port_calls.get_mut(&request).map(|p| &mut p.step)
+                    {
+                        waiting.insert(member.clone());
+                    }
+                    self.port_result(
+                        request,
+                        Some(&member),
+                        Ok(Reply::Listeners {
+                            listeners: vec![],
+                            omitted: 0,
+                        }),
+                    );
+                }
             }
         }
     }
 
     /// A session's `Event::Ports` that answers a host call.
-    pub(super) fn port_event(&mut self, session: &str, event: Event) -> Option<Event> {
+    #[cfg(test)]
+    pub(super) fn port_event(
+        &mut self,
+        session: &str,
+        event: goblins_runtime::Event,
+    ) -> Option<goblins_runtime::Event> {
         match event {
-            Event::Ports { request, result } if self.port_calls.contains_key(&request) => {
+            goblins_runtime::Event::Ports { request, result }
+                if self.port_calls.contains_key(&request) =>
+            {
                 self.port_result(request, Some(session), result);
                 None
             }
@@ -870,7 +1400,14 @@ mod tests {
             (bound("[::1]:8080:1", "::1", 8080, 1), false),
             (bound("8081:3000", "127.0.0.1", 8081, 3000), false),
         ] {
-            let result = ports.admit(&b, "work", std::slice::from_ref(&forward), Source::Host, 1, name);
+            let result = ports.admit(
+                &b,
+                "work",
+                std::slice::from_ref(&forward),
+                Source::Host,
+                1,
+                name,
+            );
             assert_eq!(result.is_err(), conflict, "{forward:?}: {result:?}");
             if let Err(error) = result {
                 assert_eq!(
@@ -885,7 +1422,7 @@ mod tests {
                     )
                 );
             }
-            ports.release_attempt(&b, 1);
+            ports.release_request(&b, 1);
         }
         // Several forwards may share a goblin port.
         ports
@@ -996,7 +1533,7 @@ mod tests {
                 name,
             )
             .unwrap();
-        ports.release_attempt(&b, 7);
+        ports.release_request(&b, 7);
         assert!(!ports.release(&b));
     }
 

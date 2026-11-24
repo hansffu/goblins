@@ -326,6 +326,15 @@ fn a_configured_forward_listens_once_admitted_and_reaches_a_server_in_the_goblin
             std::io::ErrorKind::ConnectionRefused
         );
         admit.send(Call::Listen).unwrap();
+        // Ready: still nothing relays until the commit.
+        let Ok(Event::Ports {
+            request: 0,
+            result: Ok(Reply::Listening),
+        }) = received.recv_timeout(Duration::from_secs(30))
+        else {
+            panic!("the forwards did not report listening");
+        };
+        admit.send(Call::Commit).unwrap();
         endpoint
     });
     let mut shell = Shell::start(|session| {
@@ -393,5 +402,58 @@ fn a_refused_configured_forward_fails_the_launch_and_frees_its_endpoint() {
     };
     std::net::TcpListener::bind((forwards[0].host_address, forwards[0].host_port))
         .expect("a refused forward's endpoint is free again");
+    session.stop();
+}
+
+#[test]
+#[ignore = "needs user namespaces and the host store; run with `just test-rust-host`"]
+fn a_configured_forward_that_cannot_listen_ends_the_launch_with_its_error() {
+    use goblins_runtime::{
+        Event,
+        ports::{Call, Reply},
+    };
+    use std::sync::mpsc;
+    let (launch, _) = runtime();
+    let mut session = Session::new(launch, None, Cancel::default()).unwrap();
+    // Two binds of one port succeed while neither listens; the second
+    // listen cannot. A daemon that admits both makes the failure late.
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    session.launch.ports.forward = vec![format!("{port}:8001"), format!("{port}:8002")];
+    let (events, received) = mpsc::sync_channel(4);
+    let (admit, admissions) = mpsc::sync_channel(1);
+    admit.send(Call::Listen).unwrap();
+    // No further answer will come: a wrong wait for one fails at once on
+    // the closed channel, with its error instead of the listen error.
+    drop(admit);
+    session.scope_broker = Some(crate::scope_client::Broker {
+        events: crate::results::Results::new(events, Default::default()),
+        scope_failures: mpsc::sync_channel(1).0,
+        memberships: mpsc::sync_channel(1).1,
+        ports: admissions,
+    });
+    let error = {
+        let _forking = unix::forking();
+        session.start(None).unwrap_err().to_string()
+    };
+    assert!(error.contains("cannot listen on host"), "{error}");
+    assert!(matches!(
+        received.try_recv(),
+        Ok(Event::Ports {
+            result: Ok(Reply::Staged { .. }),
+            ..
+        })
+    ));
+    let Ok(Event::Ports {
+        result: Err(reported),
+        ..
+    }) = received.try_recv()
+    else {
+        panic!("the failure was not reported");
+    };
+    assert!(error.contains(&reported), "{error} / {reported}");
     session.stop();
 }

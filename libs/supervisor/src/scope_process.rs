@@ -603,14 +603,34 @@ fn ports_call(
     let Some(current) = state.as_mut().filter(|s| !s.admitted) else {
         return Ok(());
     };
+    // Admitted: listen and say so, then relay only once committed.
     let refusal = match call {
         Call::Listen => {
             let (forwarder, ids) = current.ports.as_mut().ok_or("no staged scope forwards")?;
-            forwarder
-                .listen(ids)
-                .and_then(|()| forwarder.enable(ids))
-                .err()
-                .map(|e| e.to_string())
+            let listening = forwarder.listen(ids).map_err(|e| e.to_string());
+            send_ports(
+                control,
+                CONFIGURED,
+                listening
+                    .clone()
+                    .map(|()| goblins_runtime::ports::Reply::Listening),
+            )?;
+            match listening {
+                Ok(()) => return Ok(()),
+                Err(error) => Some(format!("scope port forwards: {error}")),
+            }
+        }
+        Call::Commit => {
+            let (forwarder, ids) = current.ports.as_mut().ok_or("no staged scope forwards")?;
+            let enabled = forwarder.enable(ids).map_err(|e| e.to_string());
+            send_ports(
+                control,
+                CONFIGURED,
+                enabled
+                    .clone()
+                    .map(|()| goblins_runtime::ports::Reply::Committed),
+            )?;
+            enabled.err()
         }
         Call::Abort { reason } => Some(format!("scope port forwards refused: {reason}")),
         _ => Some("invalid scope port forward admission".into()),

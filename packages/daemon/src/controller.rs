@@ -1014,6 +1014,11 @@ pub struct Controller {
     ports: ports::Ports,
     /// Host calls waiting on a forwarder's owner, by request.
     port_calls: BTreeMap<u64, ports::Pending>,
+    /// Aborts an owner could not take yet: holder, request, reason.
+    port_aborts: Vec<(ports::Holder, u64, String)>,
+    /// Answers to scopes' configured forwards, in order, until their
+    /// channels take them.
+    scope_port_calls: Vec<(String, goblins_runtime::ports::Call)>,
     executable: Executable,
     backend: RuntimeBackend,
     /// Index retained handles through cleanup and later terminal service.
@@ -1121,6 +1126,8 @@ impl Controller {
             scopes: crate::scopes::Scopes::new(executable),
             ports: ports::Ports::default(),
             port_calls: BTreeMap::new(),
+            port_aborts: vec![],
+            scope_port_calls: vec![],
             execs: BTreeMap::new(),
             terminal_calls: BTreeMap::new(),
             edits: Vec::new(),
@@ -1608,17 +1615,9 @@ impl Controller {
         &mut self,
         id: &str,
         a: &mut Active,
-        request: u64,
         result: std::result::Result<goblins_runtime::ports::Reply, String>,
     ) {
-        use goblins_runtime::ports::{CONFIGURED, Call, Reply, Source};
-        if request != CONFIGURED {
-            return;
-        }
-        // A bind failure fails the launch on its own; nothing was reserved.
-        let Ok(Reply::Staged { forwards }) = result else {
-            return;
-        };
+        use goblins_runtime::ports::CONFIGURED;
         let holder = ports::Holder::Session(id.to_string());
         let network = a.member_scope.clone().unwrap_or_else(|| id.to_string());
         let names: BTreeMap<_, _> = self
@@ -1630,80 +1629,121 @@ impl Controller {
                 (h, name)
             })
             .collect();
-        let admitted = if ["stopped", "failed", "stopping"].contains(&a.record.state.as_str()) {
-            Err("the goblin is stopping".to_string())
-        } else {
-            self.ports.admit(
-                &holder,
-                &network,
-                &forwards,
-                Source::Configuration,
-                CONFIGURED,
-                |h| names.get(h).cloned().unwrap_or_else(|| self_name(h)),
-            )
-        };
-        let call = match admitted {
-            Ok(()) => Call::Listen,
-            Err(reason) => Call::Abort { reason },
-        };
-        if a.runtime.as_mut().is_none_or(|r| {
-            r.send(Command::Ports {
-                request: CONFIGURED,
-                call,
+        let stopping = ["stopped", "failed", "stopping"].contains(&a.record.state.as_str());
+        let call = self.configured_step(&holder, &network, result, stopping, &names);
+        if let Some(call) = call
+            && a.runtime.as_mut().is_none_or(|r| {
+                r.send(Command::Ports {
+                    request: CONFIGURED,
+                    call,
+                })
+                .is_err()
             })
-            .is_err()
-        }) {
-            self.ports.release_attempt(&holder, CONFIGURED);
+        {
+            self.ports.release_request(&holder, CONFIGURED);
             a.fail_launch("port forward admission could not be delivered");
-            self.dirty = true;
+        }
+        self.dirty = true;
+    }
+    /// One step of the configured forwards' handshake, for a goblin or a
+    /// scope: admit what was staged, commit what listens, release what
+    /// failed. What to send back, if anything.
+    fn configured_step(
+        &mut self,
+        holder: &ports::Holder,
+        network: &str,
+        result: std::result::Result<goblins_runtime::ports::Reply, String>,
+        stopping: bool,
+        names: &BTreeMap<ports::Holder, String>,
+    ) -> Option<goblins_runtime::ports::Call> {
+        use goblins_runtime::ports::{CONFIGURED, Call, Reply, Source};
+        match result {
+            Ok(Reply::Staged { forwards }) => {
+                // A holder starts over: nothing of an earlier batch is left.
+                self.ports.release_request(holder, CONFIGURED);
+                let admitted = if stopping {
+                    Err("the goblin is stopping".to_string())
+                } else {
+                    self.ports.admit(
+                        holder,
+                        network,
+                        &forwards,
+                        Source::Configuration,
+                        CONFIGURED,
+                        |h| names.get(h).cloned().unwrap_or_else(|| self_name(h)),
+                    )
+                };
+                Some(match admitted {
+                    Ok(()) => Call::Listen,
+                    Err(reason) => Call::Abort { reason },
+                })
+            }
+            // Ready: publish them, then authorize relaying.
+            Ok(Reply::Listening) if !stopping => {
+                self.ports.commit(holder, CONFIGURED);
+                Some(Call::Commit)
+            }
+            Ok(Reply::Listening) => {
+                self.ports.release_request(holder, CONFIGURED);
+                Some(Call::Abort {
+                    reason: "the goblin is stopping".into(),
+                })
+            }
+            Ok(Reply::Committed) => None,
+            // A bind, listen or relay failure: the holder closed the batch.
+            _ => {
+                self.ports.release_request(holder, CONFIGURED);
+                None
+            }
         }
     }
     /// Admit the forwards a scope process staged, and release the
     /// reservations of scope processes that are gone (ADR 0023).
     fn scope_ports(&mut self) {
-        use goblins_runtime::ports::{CONFIGURED, Call, Reply, Source};
+        use goblins_runtime::ports::CONFIGURED;
+        // A reaped scope process's work ends with it, before anything of a
+        // replacement with the same name is accepted.
+        for name in self.scopes.take_ended() {
+            self.scope_process_ended(&name);
+        }
         for (name, request, result) in self.scopes.take_ports() {
             let holder = ports::Holder::Scope(name.clone());
             if request != CONFIGURED {
                 self.port_result(request, None, result);
                 continue;
             }
-            if let Ok(Reply::Staged { forwards }) = result {
-                let names: BTreeMap<_, _> = self
-                    .ports
-                    .holders()
-                    .into_iter()
-                    .map(|h| {
-                        let name = match &h {
-                            ports::Holder::Session(id) => self.sessions.get(id).map_or_else(
-                                || self_name(&h),
-                                |a| format!("goblin {}", a.record.agent_name),
-                            ),
-                            ports::Holder::Scope(_) => self_name(&h),
-                        };
-                        (h, name)
-                    })
-                    .collect();
-                let call = match self.ports.admit(
-                    &holder,
-                    &name,
-                    &forwards,
-                    Source::Configuration,
-                    CONFIGURED,
-                    |h| names.get(h).cloned().unwrap_or_else(|| self_name(h)),
-                ) {
-                    Ok(()) => {
-                        // The scope process listens and relays on admission;
-                        // its members start only after.
-                        self.ports.commit(&holder, CONFIGURED);
-                        Call::Listen
-                    }
-                    Err(reason) => Call::Abort { reason },
-                };
-                if self.scopes.ports_call(&name, CONFIGURED, &call).is_err() {
-                    self.ports.release(&holder);
-                }
-                self.dirty = true;
+            let names: BTreeMap<_, _> = self
+                .ports
+                .holders()
+                .into_iter()
+                .map(|h| {
+                    let name = match &h {
+                        ports::Holder::Session(id) => self.sessions.get(id).map_or_else(
+                            || self_name(&h),
+                            |a| format!("goblin {}", a.record.agent_name),
+                        ),
+                        ports::Holder::Scope(_) => self_name(&h),
+                    };
+                    (h, name)
+                })
+                .collect();
+            if let Some(call) = self.configured_step(&holder, &name, result, false, &names) {
+                // A scope's waiting members depend on the answer: one its
+                // channel cannot take now is sent again, while it runs.
+                self.scope_port_calls.push((name.clone(), call));
+            }
+            self.dirty = true;
+        }
+        let queued = std::mem::take(&mut self.scope_port_calls);
+        let mut blocked = BTreeSet::new();
+        for (name, call) in queued {
+            if !self.scopes.running(&name) {
+                continue;
+            }
+            if blocked.contains(&name) || self.scopes.ports_call(&name, CONFIGURED, &call).is_err()
+            {
+                blocked.insert(name.clone());
+                self.scope_port_calls.push((name, call));
             }
         }
         for holder in self.ports.holders() {
@@ -1734,6 +1774,7 @@ impl Controller {
     /// goblin's live mappings into its record.
     fn sync_ports(&mut self) {
         self.port_calls_gone();
+        self.retry_port_aborts();
         for holder in self.ports.holders() {
             if let ports::Holder::Session(id) = &holder
                 && !self.sessions.get(id).is_some_and(Active::live)
@@ -2149,6 +2190,7 @@ impl Controller {
             }
         }
         if let Some((id, notify)) = gone {
+            self.cancel_approval(&id, "the request was withdrawn");
             if let Some(r) = self.permission_mut(&id) {
                 r.state = "withdrawn".into();
             }
@@ -2713,6 +2755,7 @@ impl Controller {
                     attached_since: self.sessions[scope].attach.since(),
                     nix: policy.is_some_and(|p| p.nix),
                     host_commands: policy.is_some_and(|p| p.host_commands),
+                    port_requests: policy.is_some_and(|p| p.port_requests),
                     permission_bypass: policy
                         .and_then(|p| p.integration.as_ref().map(|_| p.bypass_permissions)),
                     allowed_run_targets: policy.map_or_else(Vec::new, |p| p.run_targets.clone()),
@@ -2966,6 +3009,7 @@ impl Controller {
                 request: r.id.clone(),
                 approval: r.approval.clone(),
                 approved: true,
+                port: None,
             })
             .collect();
         for decision in decisions {
@@ -3303,6 +3347,25 @@ impl Controller {
                     &call.method,
                     call.params,
                 ),
+                Role::Host if call.method == contract::host::PermissionsDecide::NAME => {
+                    let decision =
+                        contract_params::<contract::host::PermissionsDecide>(call.params.clone());
+                    match decision {
+                        Ok(p)
+                            if self
+                                .permissions
+                                .iter()
+                                .any(|r| r.id == p.request && r.kind == "port") =>
+                        {
+                            self.decide_port(c, id.clone(), p, "host")
+                        }
+                        Ok(p) if p.port.is_some() => Err((
+                            -32602,
+                            "port changes the host side of a port request only".into(),
+                        )),
+                        _ => self.host(c, &call.method, call.params).map(Some),
+                    }
+                }
                 Role::Host if call.method.starts_with("ports.") => {
                     self.port_method(c, id.clone(), &call.method, call.params)
                 }
@@ -3340,6 +3403,15 @@ impl Controller {
                         return self
                             .editor_open(c, &session, id.clone(), call.params)
                             .map(|()| None);
+                    }
+                    if call.method.starts_with("ports.") {
+                        return self.sandbox_ports(
+                            c,
+                            &session,
+                            id.clone(),
+                            &call.method,
+                            call.params,
+                        );
                     }
                     if call.method.starts_with("terminals.") {
                         return self.sandbox_terminals(
@@ -3555,6 +3627,9 @@ impl Controller {
             host,
             detached,
         });
+        let port_preview = (p.kind == "port")
+            .then(|| ports::preview(&p.package))
+            .flatten();
         self.permissions.push_back(PermissionRecord {
             kind: p.kind.clone(),
             id: request.clone(),
@@ -3565,7 +3640,9 @@ impl Controller {
             reason: p.reason,
             state: if auto_approve { "realizing" } else { "pending" }.into(),
             approved: if auto_approve { Some(true) } else { None },
-            preview: host_preview.or_else(|| docker_scope.filter(|_| p.kind == "docker").map(|scope| json!(contract::DockerApprovalPreview { description: format!("Attach to the shared Docker engine of scope '{scope}': members control the same containers, volumes, network, and combined filesystem grants. Goblins this one runs start attached.") }))),
+            preview: host_preview
+                .or_else(|| docker_scope.filter(|_| p.kind == "docker").map(|scope| json!(contract::DockerApprovalPreview { description: format!("Attach to the shared Docker engine of scope '{scope}': members control the same containers, volumes, network, and combined filesystem grants. Goblins this one runs start attached.") })))
+                .or(port_preview),
             message: None,
             log: host_name.as_ref().map(|_| {
                 a.directory
@@ -3719,11 +3796,6 @@ impl Controller {
                     | Event::Exited { .. }
                     | Event::TerminalResult { .. }
                     | Event::InitLost => self.process_event(id, event),
-                    Event::Ports { request, .. }
-                        if request != goblins_runtime::ports::CONFIGURED =>
-                    {
-                        let _ = self.port_event(id, event);
-                    }
                     Event::HostJobPrepared { .. }
                     | Event::HostJobFailed { .. }
                     | Event::HostJobFinished { .. } => self.host_event(id, event),
@@ -3762,6 +3834,7 @@ impl Controller {
         for id in ids {
             let mut a = self.sessions.remove(&id).unwrap();
             let (results, runtime_ended) = polled.remove(&id).unwrap_or_default();
+            let mut port_replies = vec![];
             let mut payload_exited = false;
             for result in results {
                 match result {
@@ -3818,9 +3891,14 @@ impl Controller {
                         }
                     }
                     Event::PayloadExited => payload_exited = true,
-                    Event::Ports { request, result } => {
-                        self.ports_event(&id, &mut a, request, result)
+                    // Answers to host calls wait until this goblin's other
+                    // events of the batch, such as a withdrawal, are handled.
+                    Event::Ports { request, result }
+                        if request != goblins_runtime::ports::CONFIGURED =>
+                    {
+                        port_replies.push((request, result));
                     }
+                    Event::Ports { request: _, result } => self.ports_event(&id, &mut a, result),
                     // Handled before the sessions, above.
                     Event::Spawned { .. }
                     | Event::SpawnFailed { .. }
@@ -3904,11 +3982,6 @@ impl Controller {
                             a.record.state = "running".into();
                             self.record_started(&a);
                         }
-                        // Its configured forwards were admitted, and listen.
-                        let holder = ports::Holder::Session(id.clone());
-                        self.ports
-                            .commit(&holder, goblins_runtime::ports::CONFIGURED);
-                        a.record.ports = self.ports.of(&holder);
                         self.dirty = true;
                     }
                     Event::Mode { .. } => (),
@@ -4226,6 +4299,11 @@ impl Controller {
                 }
                 self.end_edits(&id);
                 self.end_host_jobs(&id);
+            }
+            // Port replies come after the batch's exits and withdrawals are
+            // applied: readiness never outruns a known end.
+            for (request, result) in port_replies {
+                self.port_result(request, Some(&id), result);
             }
         }
         self.reconcile_raids();
@@ -6254,6 +6332,7 @@ mod tests {
                     request: request.clone(),
                     approval: record.approval,
                     approved: true,
+                    port: None,
                 },
                 "host",
             )
@@ -6413,6 +6492,7 @@ mod tests {
                 request: record.id.clone(),
                 approval: record.approval.clone(),
                 approved: true,
+                port: None,
             },
             "host",
         )
@@ -6775,6 +6855,7 @@ mod tests {
             request: request.id.clone(),
             approval: request.approval.clone(),
             approved,
+            port: None,
         };
         // The preview is the approver's whole basis; nothing to approve yet.
         assert_eq!(
@@ -6877,6 +6958,7 @@ mod tests {
             request: request.id.clone(),
             approval: request.approval.clone(),
             approved: true,
+            port: None,
         };
         assert_eq!(d.decide(decision, "host").unwrap_err(), conflict());
         assert!(!d.sessions["a"].record.docker_enabled);
@@ -6893,6 +6975,7 @@ mod tests {
                 request: again.id,
                 approval: again.approval,
                 approved: true,
+                port: None,
             },
             "host",
         )
@@ -8390,6 +8473,7 @@ mod tests {
                 request: denied.id.clone(),
                 approval: denied.approval.clone(),
                 approved: false,
+                port: None,
             },
             "host",
         )
@@ -8760,6 +8844,7 @@ mod tests {
                 request: request.id.clone(),
                 approval: request.approval.clone(),
                 approved: false,
+                port: None,
             },
             "host",
         )
@@ -9412,7 +9497,8 @@ mod tests {
                     session: "a".into(),
                     request: request.id,
                     approval: request.approval,
-                    approved: false
+                    approved: false,
+                    port: None,
                 },
                 "host"
             )
@@ -9461,6 +9547,7 @@ mod tests {
                 request: request.id.clone(),
                 approval: request.approval,
                 approved: false,
+                port: None,
             },
             "host",
         )

@@ -42,6 +42,7 @@ class ClaudeConfigTests(unittest.TestCase):
         for skill in [
             "goblins-spawn", "goblins-messaging", "goblins-packages", "goblins-docker",
             "goblins-raids", "goblins-devshell", "goblins-worktrees", "goblins-terminals",
+            "goblins-ports",
         ]:
             self.assertEqual(self.settings["skillOverrides"][skill], "on")
 

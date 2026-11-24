@@ -757,6 +757,9 @@
             "$ref": "#/definitions/PortMapping"
           },
           "maxItems": 64
+        },
+        "port_requests": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -779,7 +782,8 @@
         "worktree",
         "created_by",
         "options",
-        "ports"
+        "ports",
+        "port_requests"
       ],
       "additionalProperties": true
     },
@@ -992,6 +996,10 @@
             "$ref": "#/definitions/PortMappingReply"
           },
           "default": []
+        },
+        "port_requests": {
+          "type": "boolean",
+          "default": true
         }
       },
       "required": [
@@ -5193,6 +5201,16 @@
         },
         "approved": {
           "type": "boolean"
+        },
+        "port": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -5261,7 +5279,8 @@
         "package",
         "docker",
         "devshell",
-        "host-command"
+        "host-command",
+        "port"
       ]
     },
     "PermissionPackage": {
@@ -5807,6 +5826,43 @@
       ],
       "additionalProperties": true
     },
+    "PortApprovalPreview": {
+      "type": "object",
+      "description": "A port request's preview: the forward the goblin asks for. The approver may change its host side.",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "spec": {
+          "type": "string"
+        },
+        "host_address": {
+          "type": "string"
+        },
+        "host_port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "x-json-integer": true
+        },
+        "goblin_port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "x-json-integer": true
+        }
+      },
+      "required": [
+        "description",
+        "spec",
+        "host_address",
+        "host_port",
+        "goblin_port"
+      ],
+      "additionalProperties": true
+    },
     "HostCommandApprovalPreview": {
       "type": "object",
       "properties": {
@@ -5942,6 +5998,7 @@
         "docker",
         "devshell",
         "host-command",
+        "port",
         "raid-owner"
       ]
     },
@@ -6066,6 +6123,29 @@
                 "anyOf": [
                   {
                     "$ref": "#/definitions/DockerApprovalPreview"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "port"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "preview": {
+                "anyOf": [
+                  {
+                    "$ref": "#/definitions/PortApprovalPreview"
                   },
                   {
                     "type": "null"
@@ -15625,7 +15705,8 @@
           "format": "uint64",
           "minimum": 0,
           "maximum": 18446744073709551615,
-          "x-json-integer": true
+          "x-json-integer": true,
+          "description": "Listening sockets left out beyond the 512 shown. In a scope, members read the table at different moments, so this is an estimate: the most any member saw, less those shown."
         }
       },
       "required": [
@@ -15704,6 +15785,23 @@
         "mappings"
       ],
       "additionalProperties": true
+    },
+    "SandboxPortsRemoveParams": {
+      "type": "object",
+      "properties": {
+        "selectors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 64
+        }
+      },
+      "required": [
+        "selectors"
+      ],
+      "additionalProperties": false
     }
   },
   "x-api-version": 1,
@@ -16543,10 +16641,20 @@
         },
         {
           "type": "boolean"
+        },
+        {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       ],
       "minItems": 4,
-      "maxItems": 4
+      "maxItems": 5
     },
     "HostCommandParams": {
       "type": "array",
@@ -17330,6 +17438,39 @@
             },
             "required": [
               "host"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "port"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "package": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "update": {
+                "type": "null"
+              },
+              "lock": {
+                "const": false
+              },
+              "host": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "package"
             ]
           }
         },

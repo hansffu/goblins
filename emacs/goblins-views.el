@@ -1215,10 +1215,20 @@ selected in the workspace."
         (funcall (plist-get edit (if approved :approve :deny)))
       (let ((record (car (goblins--popup-requests))))
         (unless record (user-error "Nothing waiting for a decision"))
-        (with-current-buffer goblins--view-source
-          ;; The popup shows a host command whole from its structured fields.
-          (goblins--decide-record record approved
-                                  (and (plist-get (plist-get record :preview) :command) t)))))))
+        (let ((port (and approved (equal (plist-get record :kind) "port")
+                         (goblins--read-host-side record))))
+          (with-current-buffer goblins--view-source
+            ;; The popup shows a host command whole from its structured fields.
+            (apply #'goblins--decide-record record approved
+                   (and (plist-get (plist-get record :preview) :command) t)
+                   (and port (list port)))))))))
+
+(defun goblins--read-host-side (record)
+  "Another host side for port request RECORD, or nil to forward it as asked."
+  (let ((side (string-trim
+               (read-string (format "Forward %s; host side [ADDR:]PORT (RET keeps it): "
+                                    (plist-get record :package))))))
+    (unless (string-empty-p side) side)))
 
 (defun goblins-request-popup-accept ()
   "Open the files in the popup, or accept its request.

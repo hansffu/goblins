@@ -50,6 +50,26 @@ fn forwards_reach_servers_on_either_loopback_inside_a_held_network() {
     let six = serve(&mut servers, (Ipv6Addr::LOCALHOST, 0).into());
     // The network's servers are not the host's.
     TcpListener::bind((Ipv4Addr::LOCALHOST, four)).expect("free on the host");
+    // A listing with no keeper running starts one of its own to read the
+    // network through, and reads that network after it is gone.
+    let holder = Holder::new(
+        None,
+        Some(Network {
+            helper: helper(),
+            user: network.user.try_clone().unwrap(),
+            net: network.net.try_clone().unwrap(),
+            directory: directory.clone(),
+        }),
+    );
+    let tables = holder.scan_source().unwrap().tables().unwrap();
+    let goblins_runtime::ports::Reply::Listeners {
+        listeners: rows, ..
+    } = listeners(tables, 0).unwrap()
+    else {
+        panic!("not a listing");
+    };
+    assert!(rows.iter().any(|l| l.port == four), "{rows:?}");
+    assert!(rows.iter().any(|l| l.port == six), "{rows:?}");
     let keeper = Keeper::start(&helper(), user, net).unwrap();
     let pid = keeper.pid();
     let listening = std::fs::read_to_string(format!("/proc/{pid}/net/tcp")).unwrap();

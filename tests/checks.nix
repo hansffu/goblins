@@ -743,6 +743,7 @@ in
           "goblins-docker"
           "goblins-messaging"
           "goblins-packages"
+          "goblins-ports"
           "goblins-raids"
           "goblins-spawn"
           "goblins-terminals"
@@ -752,6 +753,7 @@ in
           "goblins-docker"
           "goblins-messaging"
           "goblins-nix"
+          "goblins-ports"
           "goblins-raids"
           "goblins-spawn"
           "goblins-terminals"
@@ -782,8 +784,8 @@ in
       }
       ''
           # Claude enables exactly the skills it mounts, dev shell skill included.
-          test "$(jq -c '.skillOverrides | keys' ${settings "claude"})" = '["goblins-devshell","goblins-docker","goblins-messaging","goblins-packages","goblins-raids","goblins-spawn","goblins-terminals","goblins-worktrees"]'
-          test "$(jq -c '.skillOverrides | keys' ${settings "claude-nix"})" = '["goblins-docker","goblins-messaging","goblins-nix","goblins-raids","goblins-spawn","goblins-terminals","goblins-worktrees"]'
+          test "$(jq -c '.skillOverrides | keys' ${settings "claude"})" = '["goblins-devshell","goblins-docker","goblins-messaging","goblins-packages","goblins-ports","goblins-raids","goblins-spawn","goblins-terminals","goblins-worktrees"]'
+          test "$(jq -c '.skillOverrides | keys' ${settings "claude-nix"})" = '["goblins-docker","goblins-messaging","goblins-nix","goblins-ports","goblins-raids","goblins-spawn","goblins-terminals","goblins-worktrees"]'
           # With Nix, no installed skill offers the package or dev shell workflows.
           if grep -nE 'request-package|devshell (refresh|diff)|flake run|no `?nix`? command' ${installed "claude-nix"} ${installed "codex-nix"}; then
             echo 'A Nix goblin skill presents a workflow it does not have' >&2
@@ -1166,6 +1168,37 @@ in
       };
     };
   };
+  # Port forwards (ADR 0023): a configured forward on an offline goblin,
+  # whose network the supervisor holds, and a scope's own forward.
+  ports-goblins =
+    let
+      shell = options: mkGoblin (
+        base
+        // {
+          args = [
+            "--noprofile"
+            "--norc"
+            "-i"
+          ];
+          allowedDomains = [ ];
+          allowedPackages = [
+            pkgs.coreutils
+            pkgs.python3
+          ];
+        }
+        // options
+      );
+    in
+    mkGoblins {
+      scopes.work = mkScope {
+        persistent = false;
+        ports.forward = [ "0:8001" ];
+      };
+      goblins = {
+        shop = shell { ports.forward = [ "0:8000" ]; };
+        member = shell { scope = "work"; };
+      };
+    };
   network-goblins = mkGoblins {
     goblins = {
       online = mkGoblin {

@@ -181,6 +181,11 @@ pub enum Operation {
     RunMember {
         configuration: String,
     },
+    /// Ask for a port forward; `loopback` when its host side is the
+    /// loopback default.
+    Port {
+        loopback: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -257,6 +262,21 @@ impl Capabilities<'_> {
                     ));
                 }
                 Feature::HostJobs
+            }
+            Operation::Port { loopback } => {
+                if !self.policy.port_requests {
+                    return Err(policy(
+                        -32602,
+                        "this goblin may not request ports (mkGoblin ports.requests)",
+                    ));
+                }
+                if !loopback {
+                    return Err(policy(
+                        -32602,
+                        "a goblin may request forwards only on the host's 127.0.0.1",
+                    ));
+                }
+                Feature::PortForwards
             }
             Operation::Exec => Feature::Exec,
             Operation::Attach => {

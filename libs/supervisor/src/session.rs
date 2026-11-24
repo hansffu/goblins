@@ -1663,13 +1663,28 @@ impl Session {
             .as_ref()
             .ok_or("port forward admission unavailable")?;
         match broker.admit_ports(staged, &self.cancel)? {
-            Call::Listen => {
-                forwarder.listen(&ids)?;
-                forwarder.enable(&ids)?;
+            Call::Listen => {}
+            Call::Abort { reason } => return Err(format!("port forwards refused: {reason}").into()),
+            _ => return Err("invalid port forward admission".into()),
+        }
+        // Ready, then relaying only once the daemon committed them.
+        // A failure is reported, never waited on: the launch ends with it.
+        if let Err(error) = forwarder.listen(&ids) {
+            let error = error.to_string();
+            let _ = broker.fail_ports(error.clone());
+            return Err(error.into());
+        }
+        match broker.confirm_ports(&self.cancel)? {
+            Call::Commit => {
+                if let Err(error) = forwarder.enable(&ids) {
+                    let error = error.to_string();
+                    let _ = broker.fail_ports(error.clone());
+                    return Err(error.into());
+                }
                 Ok(forwarder)
             }
             Call::Abort { reason } => Err(format!("port forwards refused: {reason}").into()),
-            _ => Err("invalid port forward admission".into()),
+            _ => Err("invalid port forward commit".into()),
         }
     }
     /// Evaluation-time network for a refresh: the goblin's own.

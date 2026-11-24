@@ -137,6 +137,8 @@ struct View {
     owner_choice: usize,
     /// A raid-owner request whose "stop all" waits for a second press.
     confirm_stop: Option<String>,
+    /// The host side typed for a port request (h), approved with Enter.
+    host_side: Option<String>,
 }
 struct DiffView {
     request: String,
@@ -588,6 +590,7 @@ impl View {
             diff: None,
             owner_choice: 0,
             confirm_stop: None,
+            host_side: None,
         }
     }
     fn sync(&mut self, snapshot: &Snapshot) {
@@ -866,6 +869,15 @@ impl View {
                 .lines()
                 .map(|l| Line::raw(l.to_string()))
                 .collect();
+                if p.kind == "port" {
+                    text.push(Line::raw(match &self.host_side {
+                        Some(side) => format!(
+                            "Host side: {}_ · Enter approves with it, Esc keeps the request's",
+                            safe(side)
+                        ),
+                        None => "h: approve with another host side, [ADDR:]PORT".into(),
+                    }));
+                }
                 if let Some(v) = p.preview.as_ref().filter(|v| v["kind"] == "devshell") {
                     // Replace the generic preview line with the colored summary.
                     text.remove(2);
@@ -995,10 +1007,19 @@ impl View {
                 "The refresh is still being evaluated; decide once its preview is shown".into();
             return;
         }
-        self.notice = match client.decide(p, yes) {
+        let port = if p.kind == "port" && yes {
+            self.host_side.take().filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+        self.host_side = None;
+        let kind = p.kind.clone();
+        self.notice = match client.decide_port(p, yes, port) {
             Ok(_) => {
                 self.popup_open = false;
-                if yes {
+                if yes && kind == "port" {
+                    "Approved; forwarding"
+                } else if yes {
                     "Approved; waiting for package readiness"
                 } else {
                     "Denied"
@@ -1117,6 +1138,26 @@ impl View {
             _ => (),
         }
     }
+    /// Typing a port request's host side: true when the key was taken.
+    fn host_side_input(&mut self, code: KeyCode, client: &mut Client) -> bool {
+        let Some(side) = self.host_side.as_mut() else {
+            return false;
+        };
+        match code {
+            KeyCode::Char(c)
+                if (c.is_ascii_hexdigit() || ".:[]".contains(c)) && side.len() < 48 =>
+            {
+                side.push(c)
+            }
+            KeyCode::Backspace => {
+                side.pop();
+            }
+            KeyCode::Enter => self.decide(client, true),
+            KeyCode::Esc => self.host_side = None,
+            _ => (),
+        }
+        true
+    }
     fn input(&mut self, input: Event, snapshot: &Snapshot, client: &mut Client) -> bool {
         if let Event::Key(key) = &input
             && key.kind == KeyEventKind::Press
@@ -1126,6 +1167,24 @@ impl View {
                 return false;
             }
             self.diff_input(key.code, client);
+            return true;
+        }
+        if let Event::Key(key) = &input
+            && key.kind == KeyEventKind::Press
+            && self.host_side_input(key.code, client)
+        {
+            return true;
+        }
+        if let Event::Key(key) = &input
+            && key.kind == KeyEventKind::Press
+            && key.code == KeyCode::Char('h')
+            && self.popup_open
+            && self
+                .presented
+                .as_ref()
+                .is_some_and(|p| p.kind == "port" && p.state == "pending")
+        {
+            self.host_side = Some(String::new());
             return true;
         }
         if let Event::Key(key) = &input

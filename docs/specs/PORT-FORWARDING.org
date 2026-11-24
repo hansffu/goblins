@@ -123,6 +123,9 @@ Configured forward reachable from the host; =0:PORT= in configuration; a taken e
 
 ** Phase 5: goblin requests
 
+Decided while implementing: the spec travels as the request's =package=, its subject, as =docker= and =devshell= requests carry theirs, so =PermissionParams= and its positional form gain no field; and the granted host endpoint is the grant reply's =message=, so the closed =grant-cli= decoder reads a port grant unchanged and no second reply profile is needed. A port approval is sent to the goblin's supervisor as =Command.Ports=, not =Command.Decide=, so the worker event carries nothing new.
+
+
 - =permissions.request= =kind: "port"= with a =port= spec: =PermissionParams::validate=; the schema (=PermissionKind=, =PermissionParams=, positional, constraint and wire schemas, =PermissionRecordKind=, a =PortApprovalPreview=); =sandbox.rs::check= with a new =Operation::Port=; =Capabilities::check= refusing when =ports.requests= is false ("this goblin may not request ports (mkGoblin ports.requests)") and refusing non-loopback host addresses.
 - Decide with a changed host side: an optional =port= field on =PermissionDecisionParams= and its positional form, accepted only for =kind: "port"= with =approved: true=; the goblin port must stay as requested.
 - An approval follows the same sequence and is completed only at its end: =decide= with =approved: true= marks the attempt in flight, the owner binds, the daemon reserves, the owner listens and reports ready, and then the decision, the record and the reply to the goblin are committed with the granted endpoint, after which the owner is authorized to relay. The request stays pending meanwhile, with the usual session, request, approval and connection-liveness checks. A conflict at bind or reservation fails that =decide= call, releases what was staged, and leaves the request pending for another decision; a =listen= failure does the same, without a ready grant ever being reported.

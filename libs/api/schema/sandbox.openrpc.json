@@ -72,7 +72,7 @@
     },
     {
       "name": "sessions.set-variables",
-      "description": "Update 1\u201316 history variables atomically. Empty values remove keys; values are at most 256 UTF-8 bytes without control characters.",
+      "description": "Update 1–16 history variables atomically. Empty values remove keys; values are at most 256 UTF-8 bytes without control characters.",
       "paramStructure": "either",
       "params": [
         {
@@ -735,7 +735,7 @@
     },
     {
       "name": "devshell.lock",
-      "description": "Read this sandbox\u2019s current trusted dev shell lock without evaluation or mutation. The existing empty-struct decoder accepts {} and []; null is refused. A dev shell is required.",
+      "description": "Read this sandbox’s current trusted dev shell lock without evaluation or mutation. The existing empty-struct decoder accepts {} and []; null is refused. A dev shell is required.",
       "paramStructure": "either",
       "params": [],
       "result": {
@@ -768,7 +768,7 @@
     },
     {
       "name": "flake.run",
-      "description": "Build an app from this sandbox\u2019s trusted dev shell generation, mount its closure, and return its program. No new trust or approval is granted. App attributes are bounded ASCII names. Evaluation is bounded by the daemon; disconnect cancels work. The client has no response timeout and runs only an existing normalized store file. Trailing input is refused before parameter/policy validation.",
+      "description": "Build an app from this sandbox’s trusted dev shell generation, mount its closure, and return its program. No new trust or approval is granted. App attributes are bounded ASCII names. Evaluation is bounded by the daemon; disconnect cancels work. The client has no response timeout and runs only an existing normalized store file. Trailing input is refused before parameter/policy validation.",
       "paramStructure": "either",
       "params": [
         {
@@ -1704,6 +1704,84 @@
       },
       "x-client-result-schema": {
         "$ref": "common.json#/definitions/InboxStatusReply"
+      }
+    },
+    {
+      "name": "ports.list",
+      "description": "The port mappings in the caller's network, the scope's and every member's when it is in a scope, and the listening TCP sockets in it, as ports.list on the host endpoint does for the caller's goblin. An agent sees which localhost ports lead to the host and which of its servers are forwarded.",
+      "paramStructure": "by-name",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "common.json#/definitions/PortsListResult"
+        }
+      },
+      "errors": [
+        {
+          "$ref": "common.json#/components/errors/InvalidParameters"
+        },
+        {
+          "$ref": "common.json#/components/errors/RecordAbsent"
+        },
+        {
+          "$ref": "common.json#/components/errors/StaleOrConflictingOperation"
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/EmptyParams"
+      },
+      "x-rust-name": "PortsList",
+      "x-positional-schema": {
+        "not": {}
+      },
+      "x-client-result-schema": {
+        "$ref": "common.json#/definitions/PortsListReply"
+      },
+      "x-null-params-as-empty": true
+    },
+    {
+      "name": "ports.remove",
+      "description": "Remove forwards the caller's supervisor holds, whatever made them, by host endpoint [ADDR:]PORT or by the spec they were made with, as one batch. Removing a forward only gives access back, so it needs no approval. A goblin cannot remove its scope's forwards, another member's or a reverse: they do not match.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "selectors",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/SandboxPortsRemoveParams/properties/selectors"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "common.json#/definitions/PortsChangeResult"
+        }
+      },
+      "errors": [
+        {
+          "$ref": "common.json#/components/errors/InvalidParameters"
+        },
+        {
+          "$ref": "common.json#/components/errors/RecordAbsent"
+        },
+        {
+          "$ref": "common.json#/components/errors/StaleOrConflictingOperation"
+        },
+        {
+          "$ref": "common.json#/components/errors/ResourceLimitOrInitUnavailable"
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/SandboxPortsRemoveParams"
+      },
+      "x-rust-name": "PortsRemove",
+      "x-positional-schema": {
+        "not": {}
+      },
+      "x-client-result-schema": {
+        "$ref": "common.json#/definitions/PortsChangeReply"
       }
     }
   ],

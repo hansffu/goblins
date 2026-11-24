@@ -258,9 +258,12 @@ fn this_process_listeners_are_listed_and_attributed_to_its_own_mount_namespace()
     let mountns = std::fs::metadata(format!("/proc/{me}/ns/mnt"))
         .unwrap()
         .ino();
+    let tables = || Tables::open(me).unwrap();
+    // No such process: an error, not an empty listing.
+    assert!(Tables::open(u32::MAX).is_err());
     let goblins_runtime::ports::Reply::Listeners {
         listeners: rows, ..
-    } = listeners(me, mountns).unwrap()
+    } = listeners(tables(), mountns).unwrap()
     else {
         panic!("not a listing");
     };
@@ -273,7 +276,7 @@ fn this_process_listeners_are_listed_and_attributed_to_its_own_mount_namespace()
     // Another mount namespace attributes nothing.
     let goblins_runtime::ports::Reply::Listeners {
         listeners: rows, ..
-    } = listeners(me, 1).unwrap()
+    } = listeners(tables(), 1).unwrap()
     else {
         panic!("not a listing");
     };
@@ -345,6 +348,97 @@ fn a_holder_binds_listens_commits_and_removes_in_the_daemons_order() {
     };
     assert!(error.contains(&format!("127.0.0.1:{taken}")), "{error}");
     assert!(holder.call(10, Call::Listen).unwrap().is_err());
+}
+
+#[test]
+fn staged_listeners_close_even_while_a_copy_of_them_lives() {
+    // A forked child's copy of a descriptor must not keep a listener alive,
+    // however the forward goes: dropped, removed or discarded staged.
+    for how in ["drop", "remove", "discard"] {
+        let mut forwards = forwarder();
+        let (id, endpoint) = forwards.bind(&spec("0:3000")).unwrap();
+        forwards.listen(&[id]).unwrap();
+        let copy = forwards.staged[&id].socket.try_clone().unwrap();
+        match how {
+            "drop" => drop(forwards),
+            "remove" => forwards.remove(id).unwrap(),
+            _ => forwards.discard(&[id]),
+        }
+        TcpListener::bind(endpoint)
+            .unwrap_or_else(|e| panic!("{how}: the endpoint is still held: {e}"));
+        drop(copy);
+    }
+}
+
+#[test]
+fn a_commit_that_fails_closes_the_whole_batch() {
+    use goblins_runtime::ports::{Call, Reply};
+    let mut holder = Holder::new(Some(forwarder()), None);
+    let Some(Ok(Reply::Bound { forwards })) = holder.call(
+        5,
+        Call::Bind {
+            specs: vec!["0:3000".into(), "0:3001".into()],
+        },
+    ) else {
+        panic!("not bound");
+    };
+    assert_eq!(holder.call(5, Call::Listen), Some(Ok(Reply::Listening)));
+    // The relay is gone: nothing can be enabled.
+    holder.forwarder.as_mut().unwrap().stop_relay();
+    assert!(matches!(holder.call(5, Call::Commit), Some(Err(_))));
+    for forward in &forwards {
+        TcpListener::bind((forward.host_address, forward.host_port))
+            .expect("every endpoint of the failed batch is free again");
+    }
+    assert!(holder.live.is_empty());
+    // An abort after it has nothing left to find, and answers nothing.
+    assert_eq!(
+        holder.call(
+            5,
+            Call::Abort {
+                reason: "late".into()
+            }
+        ),
+        None
+    );
+}
+
+#[test]
+fn a_keeper_answering_late_is_retired_and_a_refusal_is_not() {
+    let (channel, peer) = seqpacket().unwrap();
+    let child = {
+        let _forking = unix::forking();
+        Command::new("sleep").arg("30").spawn().unwrap()
+    };
+    let mut keeper = Keeper {
+        channel,
+        child,
+        answered: None,
+        retired: false,
+        patience: 100,
+    };
+    let answer = |status: u8, socket: Option<&OwnedFd>| {
+        let fds: Vec<RawFd> = socket.map(AsRawFd::as_raw_fd).into_iter().collect();
+        unix::ancillary::send(peer.as_raw_fd(), &[status], &fds, 1).unwrap();
+    };
+    let mut request = [0u8; 1];
+    // A definite refusal leaves the channel in use.
+    answer(libc::EAFNOSUPPORT as u8, None);
+    let refused = keeper.socket(Family::V6).unwrap_err();
+    assert_eq!(refused.raw_os_error(), Some(libc::EAFNOSUPPORT));
+    unix::recv(peer.as_raw_fd(), &mut request).unwrap();
+    let socket = Local.socket(Family::V4).unwrap();
+    answer(0, Some(&socket));
+    assert!(keeper.socket(Family::V4).is_ok());
+    unix::recv(peer.as_raw_fd(), &mut request).unwrap();
+    // No answer in time: a late one must not answer the next request.
+    assert_eq!(
+        keeper.socket(Family::V4).unwrap_err().kind(),
+        io::ErrorKind::TimedOut
+    );
+    answer(0, Some(&socket));
+    let error = keeper.socket(Family::V6).unwrap_err();
+    assert_eq!(error.to_string(), "the socket keeper stopped answering");
 }
 
 mod host;

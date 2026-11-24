@@ -985,7 +985,7 @@
     {
       "name": "permissions.decide",
       "x-rust-name": "PermissionsDecide",
-      "description": "Approve or deny a pending request by immutable session, request and approval identities. All fields are required; named or ordered [session,request,approval,approved] forms are retained, unknown fields/null params are refused. String selectors are not prevalidated as identifiers: existing record lookup and identity/state checks determine absent versus stale errors. A located raid-owner request is refused before stale-identity checks; use raid methods instead. A dev shell approval requires its prepared preview identity; denial can cancel evaluation. Live requester/cancellation and runtime capacity checks retain their order. The result acknowledges the decision, not grant readiness, and echoes request/approved. No RPC parameter selects the deciding actor; the host endpoint supplies it.",
+      "description": "Approve or deny a pending request by immutable session, request and approval identities. All fields are required; named or ordered [session,request,approval,approved] forms are retained, unknown fields/null params are refused. String selectors are not prevalidated as identifiers: existing record lookup and identity/state checks determine absent versus stale errors. A located raid-owner request is refused before stale-identity checks; use raid methods instead. A dev shell approval requires its prepared preview identity; denial can cancel evaluation. Live requester/cancellation and runtime capacity checks retain their order. The result acknowledges the decision, not grant readiness, and echoes request/approved. No RPC parameter selects the deciding actor; the host endpoint supplies it. For a port request, an approval runs the whole forward sequence and answers once the forward is committed; port changes its host side, and an approval in flight makes a second one fail as busy.",
       "paramStructure": "either",
       "params": [
         {
@@ -1014,6 +1014,13 @@
           "required": true,
           "schema": {
             "$ref": "common.json#/definitions/PermissionDecisionParams/properties/approved"
+          }
+        },
+        {
+          "name": "port",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/PermissionDecisionParams/properties/port"
           }
         }
       ],

@@ -35,9 +35,33 @@ impl Broker {
         forwards: Vec<goblins_runtime::ports::Bound>,
         cancel: &Cancellation,
     ) -> Result<goblins_runtime::ports::Call> {
+        self.ports_step(
+            Ok(goblins_runtime::ports::Reply::Staged { forwards }),
+            cancel,
+        )
+    }
+    /// Report that the admitted forwards listen, and wait for the daemon's
+    /// commit before relaying, or its abort.
+    pub fn confirm_ports(&self, cancel: &Cancellation) -> Result<goblins_runtime::ports::Call> {
+        self.ports_step(Ok(goblins_runtime::ports::Reply::Listening), cancel)
+    }
+    /// Report that configured forwards failed; the daemon answers nothing,
+    /// it releases them.
+    pub fn fail_ports(&self, error: String) -> Result<()> {
         self.events.send(Event::Ports {
             request: goblins_runtime::ports::CONFIGURED,
-            result: Ok(goblins_runtime::ports::Reply::Staged { forwards }),
+            result: Err(error),
+        })?;
+        Ok(())
+    }
+    fn ports_step(
+        &self,
+        result: std::result::Result<goblins_runtime::ports::Reply, String>,
+        cancel: &Cancellation,
+    ) -> Result<goblins_runtime::ports::Call> {
+        self.events.send(Event::Ports {
+            request: goblins_runtime::ports::CONFIGURED,
+            result,
         })?;
         loop {
             cancel.check()?;

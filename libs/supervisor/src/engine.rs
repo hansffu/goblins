@@ -49,6 +49,8 @@ use goblins_runtime::{
 };
 use std::os::unix::net::UnixListener;
 
+/// A listener scan's answer.
+type ScanResult = std::result::Result<goblins_runtime::ports::Reply, String>;
 pub(crate) struct Engine {
     worker: Worker,
     /// Tokens of cancellable work sent to the worker, by cancel id.
@@ -79,9 +81,12 @@ pub(crate) struct Engine {
     jobs: Vec<HostJob>,
     /// The goblin's port forwards, from `Started` (ADR 0023).
     ports: Option<crate::ports::Holder>,
-    /// The sandbox's process and mount namespace, from `Started`: where
-    /// listening sockets are read and attributed.
+    /// The sandbox's process and mount namespace, from `Started`: whose
+    /// processes listening sockets are attributed to.
     identity: Option<(u32, u64)>,
+    /// The listener scan running off the control loop, and the requests
+    /// waiting for it.
+    port_scan: Option<(Vec<u64>, mpsc::Receiver<ScanResult>)>,
     stopping: bool,
     /// Events reported and not yet polled.
     events: VecDeque<Event>,
@@ -149,6 +154,7 @@ impl Engine {
             jobs: vec![],
             ports: None,
             identity: None,
+            port_scan: None,
             cancels: BTreeMap::new(),
             init: None,
             listener: None,
@@ -197,6 +203,11 @@ impl Engine {
     /// output stays available until its queued result has been delivered.
     fn release_resources(&mut self) {
         self.log_directory = None;
+        // A stopped goblin's forwards and network close now, whatever
+        // keeps the engine alive: the daemon has already released them.
+        self.ports = None;
+        self.identity = None;
+        self.port_scan = None;
         self.deferred.close_record_events();
         self.prepared.clear();
         if self.jobs.is_empty()
@@ -267,6 +278,35 @@ impl Engine {
                 self.deferred.restore_front(command);
                 break;
             }
+        }
+    }
+    /// Report a finished listener scan to every listing that waited for
+    /// it, as capacity allows.
+    fn collect_port_scans(&mut self) {
+        let Some((mut waiting, received)) = self.port_scan.take() else {
+            return;
+        };
+        let result = match received.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => {
+                self.port_scan = Some((waiting, received));
+                return;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => Err("the listener scan failed".into()),
+        };
+        while !waiting.is_empty() {
+            if self.events.len() >= EVENTS {
+                // The rest wait for capacity, with the result kept.
+                let (sender, kept) = mpsc::sync_channel(1);
+                let _ = sender.send(result);
+                self.port_scan = Some((waiting, kept));
+                return;
+            }
+            let request = waiting.remove(0);
+            self.report(Event::Ports {
+                request,
+                result: result.clone(),
+            });
         }
     }
     fn collect_worker(&mut self) {
@@ -433,7 +473,10 @@ impl Engine {
         for offset in 0..8 {
             match (self.collect_cursor + offset) % 8 {
                 0 => self.collect_deferred(),
-                1 => self.collect_worker(),
+                1 => {
+                    self.collect_worker();
+                    self.collect_port_scans();
+                }
                 2 => self.collect_scope_failure(),
                 3 => self.receive_init(),
                 4 => self.collect_sandbox(),
@@ -790,8 +833,44 @@ impl Engine {
             }
             Command::Ports { request, call } => {
                 let result = match (call, &mut self.ports, self.identity) {
-                    (goblins_runtime::ports::Call::Listeners, _, Some((pid, mountns))) => {
-                        Some(crate::ports::listeners(pid, mountns).map_err(|e| e.to_string()))
+                    _ if self.stopping => Some(Err("the goblin is stopping".into())),
+                    // Reading /proc may take a while: off the control loop.
+                    // One scan at a time, which every listing waiting
+                    // meanwhile shares; reading /proc may take a while, so
+                    // it runs off the control loop, on tables already open.
+                    (goblins_runtime::ports::Call::Listeners, Some(ports), Some((_, mountns))) => {
+                        if let Some((waiting, _)) = &mut self.port_scan {
+                            waiting.push(request);
+                            None
+                        } else {
+                            match ports.scan_source() {
+                                Ok(source) => {
+                                    let (sender, received) = mpsc::sync_channel(1);
+                                    let spawned = std::thread::Builder::new()
+                                        .name("port-listeners".into())
+                                        .spawn(move || {
+                                            let _ = sender.send(
+                                                source
+                                                    .tables()
+                                                    .and_then(|tables| {
+                                                        crate::ports::listeners(tables, mountns)
+                                                    })
+                                                    .map_err(|e| e.to_string()),
+                                            );
+                                        });
+                                    match spawned {
+                                        Ok(_) => {
+                                            self.port_scan = Some((vec![request], received));
+                                            None
+                                        }
+                                        Err(error) => {
+                                            Some(Err(format!("cannot scan listeners: {error}")))
+                                        }
+                                    }
+                                }
+                                Err(error) => Some(Err(error.to_string())),
+                            }
+                        }
                     }
                     (call, Some(ports), _) => ports.call(request, call),
                     _ => Some(Err("the goblin has not started".into())),
@@ -816,6 +895,9 @@ impl Engine {
                 }
             }
             Command::Stop => {
+                // Its forwards end with the goblin.
+                self.ports = None;
+                self.port_scan = None;
                 // Children of the worker's token see it cancelled too.
                 self.worker.cancel.cancel();
                 self.cancels.clear();
@@ -947,10 +1029,15 @@ impl Runtime for Engine {
                 self.preserve_exports();
                 self.dispatch(command)
             }
+            // Configured forwards' admission reports nothing; other port
+            // calls report, so they wait for capacity like other work.
             command @ (Command::SandboxSend { .. }
             | Command::SandboxClose { .. }
             | Command::ScopeMembership { .. }
-            | Command::Ports { .. }) => self.dispatch(command),
+            | Command::Ports {
+                request: goblins_runtime::ports::CONFIGURED,
+                ..
+            }) => self.dispatch(command),
             command => {
                 if self.events.len() + 2 > EVENTS || !self.deferred.work_is_empty() {
                     self.deferred.push(command)
@@ -1012,6 +1099,7 @@ impl Runtime for Engine {
 #[cfg(test)]
 mod tests {
     mod actor;
+    mod host;
     mod logging;
     use super::*;
     use crate::process::Cancellation as Cancel;
@@ -1778,6 +1866,96 @@ mod tests {
         let mut local = Engine::new(worker, PathBuf::from("/nonexistent"));
         local.capabilities = Some((Policy::fixture("shell", &[]), Support::linux()));
         local
+    }
+
+    #[test]
+    fn listings_share_one_scan_of_the_goblins_network() {
+        use goblins_runtime::ports::Call;
+        use std::os::unix::fs::MetadataExt;
+        use std::time::{Duration, Instant};
+        // A worker that still runs: an ended one releases everything.
+        let (worker, _commands, _results) = worker();
+        let mut local = ready(worker);
+        let me = std::process::id();
+        let open = |ns: &str| fs::File::open(format!("/proc/{me}/ns/{ns}")).unwrap();
+        local.ports = Some(crate::ports::Holder::new(
+            None,
+            Some(crate::ports::Network {
+                helper: "/unused".into(),
+                user: open("user"),
+                net: open("net"),
+                directory: "/unused".into(),
+            }),
+        ));
+        local.identity = Some((me, open("mnt").metadata().unwrap().ino()));
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        for request in [11, 12] {
+            local
+                .send(Command::Ports {
+                    request,
+                    call: Call::Listeners,
+                })
+                .unwrap();
+        }
+        assert!(
+            local
+                .port_scan
+                .as_ref()
+                .is_some_and(|(w, _)| w == &[11, 12])
+        );
+        let mut answered = vec![];
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while answered.len() < 2 && Instant::now() < deadline {
+            for event in std::iter::from_fn(|| local.poll()) {
+                if let Event::Ports { request, result } = event {
+                    answered.push((request, result));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(answered.iter().map(|a| a.0).collect::<Vec<_>>(), [11, 12]);
+        // One scan answered both: with no socket keeper to start here, both
+        // get its failure. The host test checks a successful scan.
+        assert_eq!(answered[0].1, answered[1].1);
+        assert!(
+            matches!(&answered[0].1, Err(e) if e.contains("socket keeper")),
+            "{:?}",
+            answered[0].1
+        );
+        let _ = port;
+    }
+
+    #[test]
+    fn stopping_closes_the_goblins_forwards_whatever_keeps_the_engine_alive() {
+        use goblins_protocol::ports::Spec;
+        use goblins_runtime::ports::Call;
+        let (worker, _, _) = worker();
+        let mut local = ready(worker);
+        let mut forwarder =
+            crate::ports::Forwarder::new(Box::new(crate::ports::Local), Box::new(|_, _| ()))
+                .unwrap();
+        let (_, endpoint) = forwarder.forward(&Spec::parse("0:9").unwrap()).unwrap();
+        local.ports = Some(crate::ports::Holder::new(Some(forwarder), None));
+        local.identity = Some((1, 1));
+        local.send(Command::Stop).unwrap();
+        // The endpoint is free again at once, for a sibling or anyone.
+        std::net::TcpListener::bind(endpoint).expect("the forward is closed");
+        assert!(local.ports.is_none());
+        // Port calls of a stopping goblin are refused, not served.
+        local
+            .send(Command::Ports {
+                request: 3,
+                call: Call::Bind {
+                    specs: vec!["0:9".into()],
+                },
+            })
+            .unwrap();
+        let answered = std::iter::from_fn(|| local.poll()).find_map(|event| match event {
+            Event::Ports { request: 3, result } => Some(result),
+            _ => None,
+        });
+        assert!(matches!(answered, Some(Err(_))), "{answered:?}");
     }
 
     #[test]

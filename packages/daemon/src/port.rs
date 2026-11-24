@@ -117,8 +117,8 @@ fn listener(port: u16, listeners: Option<&Vec<contract::PortListener>>) -> Strin
     let Some(listeners) = listeners else {
         return "-".into();
     };
-    let loopback =
-        |a: &str| matches!(a, "127.0.0.1" | "::1" | "0.0.0.0" | "::") || a.starts_with("127.");
+    // The relay connects to 127.0.0.1, then ::1; wildcards include them.
+    let loopback = |a: &str| matches!(a, "127.0.0.1" | "::1" | "0.0.0.0" | "::");
     match listeners
         .iter()
         .find(|l| l.port == port && loopback(&l.address))
@@ -280,6 +280,12 @@ fn call(client: &mut Client, command: PortCommand) -> Result<String> {
                 &STOP,
             )?;
             changed(&mut out, &result, "freed")?;
+            if result.mappings.iter().any(|m| m.source == "configuration") {
+                writeln!(
+                    out,
+                    "A configured mapping comes back when its goblin or scope starts again."
+                )?;
+            }
         }
         PortCommand::List {
             goblin,

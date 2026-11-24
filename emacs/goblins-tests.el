@@ -134,6 +134,24 @@
             (setf (plist-get expected :approved) (if approved t :json-false))
             (should (equal sent (list 'permissions.decide expected)))))))))
 
+;; Only an approved port request carries another host side.
+(ert-deftest goblins-port-approval-sends-the-host-side ()
+  (dolist (case '(("port" t "9000" "9000")
+                  ("port" t nil nil)
+                  ("port" nil "9000" nil)
+                  ("package" t "9000" nil)))
+    (goblins-test--buffer
+      (let ((goblins--connection 'test)
+            (record (plist-put (copy-sequence (goblins-test--request "a")) :kind (nth 0 case)))
+            sent)
+        (cl-letf (((symbol-function 'goblins--request)
+                   (lambda (method request callback)
+                     (setq sent (list method request))
+                     (funcall callback nil))))
+          (goblins--decide-record record (nth 1 case) nil (nth 2 case)))
+        (should (equal (plist-get (nth 1 sent) :port) (nth 3 case)))
+        (should (equal (plist-member (nth 1 sent) :port) (and (nth 3 case) t (plist-member (nth 1 sent) :port))))))))
+
 (ert-deftest goblins-live-details-and-approval-use-the-displayed-identity ()
   (goblins-test--buffer
     (goblins-test--goto-agent "session-a")

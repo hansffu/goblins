@@ -1482,12 +1482,13 @@ name have their candidates numbered apart."
 (declare-function goblins--review-request "goblins-views" (source record))
 (declare-function goblins--popup-show "goblins-views" (source id))
 
-(defun goblins--decide-record (record approved &optional shown)
+(defun goblins--decide-record (record approved &optional shown port)
   "Send the decision APPROVED for RECORD, a pending request, from a status buffer.
 SHOWN means the caller displays the whole request.  A host command is
 accepted only then: its command, directory, variables and time limit are
 what the approval grants, and a list or completion shows only a label.
-Otherwise its details open instead."
+Otherwise its details open instead.  PORT, for an approved port request,
+is another host side to forward instead, [ADDR:]PORT."
   (let ((id (plist-get record :id)))
     (unless (and goblins--connection goblins--subscription)
       (user-error "Disconnected; use M-x goblins-refresh to reconnect"))
@@ -1510,16 +1511,21 @@ Otherwise its details open instead."
     (puthash id t goblins--decisions)
     (goblins--request
      'permissions.decide
-     (list :session (plist-get record :session) :request id
-           :approval (plist-get record :approval)
-           :approved (if approved t :json-false))
+     (append
+      (list :session (plist-get record :session) :request id
+            :approval (plist-get record :approval)
+            :approved (if approved t :json-false))
+      (and approved port (equal (plist-get record :kind) "port")
+           (list :port port)))
      (lambda (_result)
        (puthash id 'acknowledged goblins--decisions)
        (setq goblins--notice
              (format "%s %s / %s%s"
                      (if approved "Accepted" "Denied")
                      (plist-get record :agent_name) (plist-get record :package)
-                     (if approved "; provisioning continues" "")))
+                     (cond ((not approved) "")
+                           ((equal (plist-get record :kind) "port") "; forwarded")
+                           (t "; provisioning continues"))))
        (goblins--render)))))
 
 (defun goblins-accept ()
