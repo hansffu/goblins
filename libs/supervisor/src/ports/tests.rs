@@ -1,0 +1,239 @@
+use super::*;
+use std::net::IpAddr;
+use std::{
+    io::{Read, Write},
+    net::{Shutdown, TcpListener, TcpStream},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+fn spec(text: &str) -> Spec {
+    Spec::parse(text).unwrap()
+}
+
+fn forwarder() -> Forwarder {
+    Forwarder::new(Box::new(Local), Box::new(|_, _| ())).unwrap()
+}
+
+/// Echo every connection until its client shuts down, then close.
+fn echo(listener: TcpListener) -> u16 {
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            thread::spawn(move || {
+                let mut buffer = [0u8; 4096];
+                while let Ok(n) = stream.read(&mut buffer) {
+                    if n == 0 || stream.write_all(&buffer[..n]).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+fn client(endpoint: SocketAddr) -> TcpStream {
+    let stream = TcpStream::connect(endpoint).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream
+}
+
+fn roundtrip(stream: &mut TcpStream, payload: &[u8]) {
+    stream.write_all(payload).unwrap();
+    let mut answer = vec![0; payload.len()];
+    stream.read_exact(&mut answer).unwrap();
+    assert_eq!(answer, payload);
+}
+
+/// The connection ends: end of stream or a reset, not a timeout.
+fn ended(stream: &mut TcpStream) {
+    let mut byte = [0u8; 1];
+    match stream.read(&mut byte) {
+        Ok(0) => {}
+        Ok(_) => panic!("unexpected data"),
+        Err(e) => assert!(
+            matches!(
+                e.kind(),
+                io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe
+            ),
+            "{e}"
+        ),
+    }
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+#[test]
+fn bytes_flow_both_ways_through_a_kernel_assigned_host_port() {
+    let goblin = echo(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
+    let mut forwards = forwarder();
+    let (_, endpoint) = forwards.forward(&spec(&format!("0:{goblin}"))).unwrap();
+    assert_eq!(endpoint.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+    assert_ne!(endpoint.port(), 0);
+    let mut stream = client(endpoint);
+    roundtrip(&mut stream, b"hello");
+    // Larger than one buffer, both ways, then a half close.
+    let payload: Vec<u8> = (0..BUFFER * 3).map(|i| (i % 251) as u8).collect();
+    let mut writer = stream.try_clone().unwrap();
+    let sent = payload.clone();
+    let sender = thread::spawn(move || {
+        writer.write_all(&sent).unwrap();
+        writer.shutdown(Shutdown::Write).unwrap();
+    });
+    let mut received = vec![];
+    stream.read_to_end(&mut received).unwrap();
+    sender.join().unwrap();
+    assert_eq!(received, payload);
+}
+
+#[test]
+fn a_server_only_on_ipv6_loopback_is_reached() {
+    let Ok(listener) = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)) else {
+        eprintln!("no IPv6 loopback here");
+        return;
+    };
+    let goblin = echo(listener);
+    if TcpListener::bind((Ipv4Addr::LOCALHOST, goblin)).is_err() {
+        return; // Something holds the IPv4 port; the test would prove nothing.
+    }
+    let mut forwards = forwarder();
+    let (_, endpoint) = forwards.forward(&spec(&format!("0:{goblin}"))).unwrap();
+    roundtrip(&mut client(endpoint), b"six");
+}
+
+#[test]
+fn with_no_server_the_accepted_connection_is_closed_at_once() {
+    let mut forwards = forwarder();
+    let (id, endpoint) = forwards
+        .forward(&spec(&format!("0:{}", free_port())))
+        .unwrap();
+    ended(&mut client(endpoint));
+    assert_eq!(forwards.connections(Some(id)).unwrap(), 0);
+}
+
+#[test]
+fn a_server_started_after_the_forward_is_reached() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let goblin = listener.local_addr().unwrap().port();
+    drop(listener);
+    let mut forwards = forwarder();
+    let (_, endpoint) = forwards.forward(&spec(&format!("0:{goblin}"))).unwrap();
+    ended(&mut client(endpoint));
+    let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, goblin)) else {
+        return; // Taken meanwhile.
+    };
+    echo(listener);
+    roundtrip(&mut client(endpoint), b"later");
+}
+
+#[test]
+fn removal_cuts_live_connections_and_frees_the_endpoint() {
+    let goblin = echo(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
+    let mut forwards = forwarder();
+    let (id, endpoint) = forwards.forward(&spec(&format!("0:{goblin}"))).unwrap();
+    let mut stream = client(endpoint);
+    roundtrip(&mut stream, b"live");
+    assert_eq!(forwards.connections(Some(id)).unwrap(), 1);
+    forwards.remove(id).unwrap();
+    ended(&mut stream);
+    assert_eq!(forwards.connections(None).unwrap(), 0);
+    assert!(TcpStream::connect(endpoint).is_err());
+    // SO_REUSEADDR: the endpoint can be bound again at once.
+    let (_, again) = forwards
+        .forward(&spec(&format!("{}:{goblin}", endpoint.port())))
+        .unwrap();
+    assert_eq!(again, endpoint);
+    assert!(forwards.remove(id).is_err());
+}
+
+#[test]
+fn a_taken_host_endpoint_fails_and_names_it() {
+    let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let error = forwarder()
+        .bind(&spec(&format!("{port}:3000")))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains(&format!("cannot bind host 127.0.0.1:{port}")),
+        "{error}"
+    );
+}
+
+#[test]
+fn two_forwards_to_one_goblin_port_are_independent() {
+    let goblin = echo(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
+    let mut forwards = forwarder();
+    let (first, one) = forwards.forward(&spec(&format!("0:{goblin}"))).unwrap();
+    let (_, two) = forwards.forward(&spec(&format!("0:{goblin}"))).unwrap();
+    let mut kept = client(two);
+    roundtrip(&mut kept, b"a");
+    forwards.remove(first).unwrap();
+    assert!(TcpStream::connect(one).is_err());
+    roundtrip(&mut kept, b"b");
+    roundtrip(&mut client(two), b"c");
+}
+
+#[test]
+fn a_staged_endpoint_accepts_nothing_until_it_listens_and_discarding_frees_it() {
+    let goblin = echo(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
+    let mut forwards = forwarder();
+    let (a, first) = forwards.bind(&spec(&format!("0:{goblin}"))).unwrap();
+    let (b, second) = forwards.bind(&spec(&format!("0:{goblin}"))).unwrap();
+    assert_eq!(
+        TcpStream::connect(first).unwrap_err().kind(),
+        io::ErrorKind::ConnectionRefused
+    );
+    assert!(forwards.enable(&[a]).is_err(), "not listening yet");
+    forwards.discard(&[a]);
+    TcpListener::bind(first).expect("a discarded endpoint is free");
+    forwards.listen(&[b]).unwrap();
+    forwards.enable(&[b]).unwrap();
+    roundtrip(&mut client(second), b"batch");
+    assert!(forwards.listen(&[a]).is_err());
+}
+
+#[test]
+fn connections_beyond_the_limit_are_closed_and_logged_once() {
+    let goblin = echo(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
+    let logged = Arc::new(Mutex::new(vec![]));
+    let log = logged.clone();
+    let mut forwards = Forwarder::with_limits(
+        Box::new(Local),
+        Box::new(move |event, _| log.lock().unwrap().push(event.to_string())),
+        1,
+        10,
+    )
+    .unwrap();
+    let (_, endpoint) = forwards.forward(&spec(&format!("0:{goblin}"))).unwrap();
+    let mut first = client(endpoint);
+    roundtrip(&mut first, b"1");
+    ended(&mut client(endpoint));
+    ended(&mut client(endpoint));
+    roundtrip(&mut first, b"2");
+    assert_eq!(*logged.lock().unwrap(), ["port-forward-full"]);
+}
+
+#[test]
+fn dropping_the_forwarder_closes_everything() {
+    let goblin = echo(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
+    let mut forwards = forwarder();
+    let (_, endpoint) = forwards.forward(&spec(&format!("0:{goblin}"))).unwrap();
+    let mut stream = client(endpoint);
+    roundtrip(&mut stream, b"x");
+    drop(forwards);
+    ended(&mut stream);
+    assert!(TcpStream::connect(endpoint).is_err());
+}
+
+mod host;
