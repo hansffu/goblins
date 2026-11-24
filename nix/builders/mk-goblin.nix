@@ -80,6 +80,9 @@ let
       # { description ? null; args; }; }; }. A choice's args follow `args`.
       # Not a scope default. See docs/specs/LAUNCH-OPTIONS.org.
       launchOptions ? { },
+      # Port forwards (ADR 0023): forward lists specs [[ADDR:]HOST:]GOBLIN made
+      # while this goblin runs; requests: false refuses `goblin request-port`.
+      ports ? { },
     }@options:
     let
       worktreeOptions = {
@@ -94,6 +97,11 @@ let
         enable = false;
       }
       // hostCommands;
+      portOptions = {
+        forward = [ ];
+        requests = true;
+      }
+      // ports;
       # In PATH order; where two provide the same command, the earlier wins.
       initialPackages =
         allowedPackages
@@ -178,6 +186,7 @@ let
         bypassPermissions
         launchOptions
         worktrees
+        ports
         ;
       docker = dockerOptions;
       hostCommands = hostCommandOptions;
@@ -237,7 +246,13 @@ let
       }
       # Omitted when empty, so a manifest without options stays readable by
       # a daemon that predates them.
-      // lib.optionalAttrs (launchOptions != { }) { launch_options = launchManifest; };
+      // lib.optionalAttrs (launchOptions != { }) { launch_options = launchManifest; }
+      # Omitted at the defaults, as launch_options is.
+      // lib.optionalAttrs (portOptions.forward != [ ] || !portOptions.requests) {
+        ports = {
+          inherit (portOptions) forward requests;
+        };
+      };
     };
 in
 mkGoblin

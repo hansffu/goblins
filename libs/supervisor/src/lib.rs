@@ -12,10 +12,8 @@ mod evaluator;
 mod logging;
 mod maintenance;
 mod network;
-mod preflight;
-// Wired to sessions and scopes by the admission phase.
-#[allow(dead_code)]
 mod ports;
+mod preflight;
 mod process;
 mod relay;
 mod results;

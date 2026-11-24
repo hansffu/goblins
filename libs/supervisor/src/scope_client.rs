@@ -24,8 +24,30 @@ pub(crate) struct Broker {
     pub events: crate::results::Results,
     pub scope_failures: SyncSender<String>,
     pub memberships: Receiver<std::result::Result<Fd, String>>,
+    /// The daemon's answer to configured forwards staged before the start.
+    pub ports: Receiver<goblins_runtime::ports::Call>,
 }
 impl Broker {
+    /// Report configured forwards bound but not listening, and wait for the
+    /// daemon to admit or refuse them (ADR 0023).
+    pub fn admit_ports(
+        &self,
+        forwards: Vec<goblins_runtime::ports::Bound>,
+        cancel: &Cancellation,
+    ) -> Result<goblins_runtime::ports::Call> {
+        self.events.send(Event::Ports {
+            request: goblins_runtime::ports::CONFIGURED,
+            result: Ok(goblins_runtime::ports::Reply::Staged { forwards }),
+        })?;
+        loop {
+            cancel.check()?;
+            match self.ports.recv_timeout(Duration::from_millis(20)) {
+                Ok(call) => return Ok(call),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => (),
+                Err(_) => return Err("port forward admission was cancelled".into()),
+            }
+        }
+    }
     pub fn request(&self, launch: &Launch, cancel: &Cancellation) -> Result<Client> {
         let selected = launch.scope.as_ref().ok_or("launch has no scope")?;
         self.events.send(Event::ScopeNeeded {
@@ -172,6 +194,7 @@ impl Client {
                 pid: false,
                 docker: true,
                 storage: vec![],
+                ports: None,
             },
             namespaces: NamespaceFds {
                 outer: File::open("/dev/null").unwrap(),
@@ -583,6 +606,7 @@ mod tests {
                 pid: false,
                 docker: true,
                 storage: vec![],
+                ports: None,
             },
             namespaces: NamespaceFds {
                 outer: File::open("/dev/null").unwrap(),
@@ -685,6 +709,7 @@ mod tests {
                 pid: false,
                 docker: false,
                 storage: vec![],
+                ports: None,
             },
             namespaces: NamespaceFds {
                 outer: File::open("/dev/null").unwrap(),
@@ -722,6 +747,7 @@ mod tests {
             pid: false,
             docker: false,
             storage: names.clone(),
+            ports: None,
         };
         let mut launch: Launch = serde_json::from_value(serde_json::json!({
             "shell":"/unused", "posix_shell":"/unused", "helper":"/unused", "bwrap":"/unused", "flake":"unused", "client_package":"/unused"

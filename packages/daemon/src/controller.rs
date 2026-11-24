@@ -34,6 +34,7 @@ mod editor;
 mod exec;
 mod host;
 pub(crate) mod policy;
+mod ports;
 mod raids;
 mod terminals;
 pub use raids::{RaidMemberRecord, RaidMembership, RaidRecord};
@@ -134,6 +135,10 @@ pub struct SessionRecord {
     /// The launch options a raid owner chose (`goblin run -o NAME=CHOICE`).
     #[serde(default)]
     pub options: BTreeMap<String, String>,
+    /// The port mappings the goblin's supervisor holds (ADR 0023), copied
+    /// from the daemon's table.
+    #[serde(default)]
+    pub ports: Vec<contract::PortMapping>,
 }
 
 // Public projections contain data only. Runtime leases and capabilities never cross here.
@@ -201,6 +206,7 @@ impl From<&SessionRecord> for contract::HostSession {
             }),
             checkout: r.checkout.clone(),
             options: r.options.clone(),
+            ports: r.ports.clone(),
         }
     }
 }
@@ -285,8 +291,39 @@ impl TryFrom<contract::HostSessionReply> for SessionRecord {
             }),
             checkout: r.checkout,
             options: r.options,
+            ports: r
+                .ports
+                .into_iter()
+                .map(port_mapping)
+                .collect::<std::result::Result<_, _>>()?,
         })
     }
+}
+/// A holder named without the session map.
+fn self_name(holder: &ports::Holder) -> String {
+    match holder {
+        ports::Holder::Session(id) => format!("goblin {id}"),
+        ports::Holder::Scope(name) => format!("scope {name}"),
+    }
+}
+/// A snapshot's port mapping, as this daemon version knows them.
+fn port_mapping(
+    r: contract::PortMappingReply,
+) -> std::result::Result<contract::PortMapping, &'static str> {
+    Ok(contract::PortMapping {
+        direction: r
+            .direction
+            .parse()
+            .map_err(|_| "invalid snapshot port direction")?,
+        host_address: r.host_address,
+        host_port: r.host_port,
+        goblin_port: r.goblin_port,
+        spec: r.spec,
+        source: r
+            .source
+            .parse()
+            .map_err(|_| "invalid snapshot port source")?,
+    })
 }
 impl SessionRecord {
     /// True when the visible activity changed; the change is timestamped.
@@ -378,6 +415,8 @@ pub struct Snapshot {
     pub permissions: Vec<PermissionRecord>,
     pub raids: Vec<RaidRecord>,
     pub messaging: crate::mailbox::Health,
+    /// Scopes holding port mappings, with them.
+    pub scopes: Vec<(String, Vec<contract::PortMapping>)>,
 }
 impl<'de> Deserialize<'de> for Snapshot {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
@@ -397,6 +436,16 @@ impl<'de> Deserialize<'de> for Snapshot {
                 audit_failed: value.messaging.audit_failed,
                 raid_audit_failed: value.messaging.raid_audit_failed,
             },
+            scopes: value
+                .scopes
+                .into_iter()
+                .map(|s| {
+                    let ports: std::result::Result<Vec<_>, _> =
+                        s.ports.into_iter().map(port_mapping).collect();
+                    ports.map(|ports| (s.name, ports))
+                })
+                .collect::<std::result::Result<_, _>>()
+                .map_err(serde::de::Error::custom)?,
         })
     }
 }
@@ -419,6 +468,14 @@ impl From<&Snapshot> for contract::StateSnapshot {
                 audit_failed: value.messaging.audit_failed,
                 raid_audit_failed: value.messaging.raid_audit_failed,
             },
+            scopes: value
+                .scopes
+                .iter()
+                .map(|(name, ports)| contract::ScopeRecord {
+                    name: name.clone(),
+                    ports: ports.clone(),
+                })
+                .collect(),
         }
     }
 }
@@ -953,6 +1010,8 @@ pub struct Controller {
     connections: Vec<Connection>,
     sessions: BTreeMap<String, Active>,
     scopes: crate::scopes::Scopes,
+    /// Every port mapping and reservation (ADR 0023).
+    ports: ports::Ports,
     executable: Executable,
     backend: RuntimeBackend,
     /// Index retained handles through cleanup and later terminal service.
@@ -1058,6 +1117,7 @@ impl Controller {
             connections: vec![],
             sessions: BTreeMap::new(),
             scopes: crate::scopes::Scopes::new(executable),
+            ports: ports::Ports::default(),
             execs: BTreeMap::new(),
             terminal_calls: BTreeMap::new(),
             edits: Vec::new(),
@@ -1516,6 +1576,18 @@ impl Controller {
             permissions: self.permissions.iter().cloned().collect(),
             raids: self.raid_records(),
             messaging: self.messaging_health,
+            scopes: self
+                .ports
+                .holders()
+                .into_iter()
+                .filter_map(|holder| match &holder {
+                    ports::Holder::Scope(name) => {
+                        let live = self.ports.of(&holder);
+                        (!live.is_empty()).then(|| (name.clone(), live))
+                    }
+                    ports::Holder::Session(_) => None,
+                })
+                .collect(),
         }
     }
     pub fn shutdown_ready(&self) -> bool {
@@ -1527,7 +1599,151 @@ impl Controller {
                     .any(|c| c.id == connection && c.queued != 0)
         })
     }
+    /// The pre-start exchange for configured forwards, and later the
+    /// answers to port commands (ADR 0023).
+    fn ports_event(
+        &mut self,
+        id: &str,
+        a: &mut Active,
+        request: u64,
+        result: std::result::Result<goblins_runtime::ports::Reply, String>,
+    ) {
+        use goblins_runtime::ports::{CONFIGURED, Call, Reply, Source};
+        if request != CONFIGURED {
+            return;
+        }
+        // A bind failure fails the launch on its own; nothing was reserved.
+        let Ok(Reply::Staged { forwards }) = result else {
+            return;
+        };
+        let holder = ports::Holder::Session(id.to_string());
+        let network = a.member_scope.clone().unwrap_or_else(|| id.to_string());
+        let names: BTreeMap<_, _> = self
+            .ports
+            .holders()
+            .into_iter()
+            .map(|h| {
+                let name = self.holder_name(&h, id, a);
+                (h, name)
+            })
+            .collect();
+        let admitted = if ["stopped", "failed", "stopping"].contains(&a.record.state.as_str()) {
+            Err("the goblin is stopping".to_string())
+        } else {
+            self.ports.admit(
+                &holder,
+                &network,
+                &forwards,
+                Source::Configuration,
+                CONFIGURED,
+                |h| names.get(h).cloned().unwrap_or_else(|| self_name(h)),
+            )
+        };
+        let call = match admitted {
+            Ok(()) => Call::Listen,
+            Err(reason) => Call::Abort { reason },
+        };
+        if a.runtime.as_mut().is_none_or(|r| {
+            r.send(Command::Ports {
+                request: CONFIGURED,
+                call,
+            })
+            .is_err()
+        }) {
+            self.ports.release_attempt(&holder, CONFIGURED);
+            a.fail_launch("port forward admission could not be delivered");
+            self.dirty = true;
+        }
+    }
+    /// Admit the forwards a scope process staged, and release the
+    /// reservations of scope processes that are gone (ADR 0023).
+    fn scope_ports(&mut self) {
+        use goblins_runtime::ports::{CONFIGURED, Call, Reply, Source};
+        for (name, request, result) in self.scopes.take_ports() {
+            let holder = ports::Holder::Scope(name.clone());
+            if let (CONFIGURED, Ok(Reply::Staged { forwards })) = (request, result) {
+                let names: BTreeMap<_, _> = self
+                    .ports
+                    .holders()
+                    .into_iter()
+                    .map(|h| {
+                        let name = match &h {
+                            ports::Holder::Session(id) => self.sessions.get(id).map_or_else(
+                                || self_name(&h),
+                                |a| format!("goblin {}", a.record.agent_name),
+                            ),
+                            ports::Holder::Scope(_) => self_name(&h),
+                        };
+                        (h, name)
+                    })
+                    .collect();
+                let call = match self.ports.admit(
+                    &holder,
+                    &name,
+                    &forwards,
+                    Source::Configuration,
+                    CONFIGURED,
+                    |h| names.get(h).cloned().unwrap_or_else(|| self_name(h)),
+                ) {
+                    Ok(()) => {
+                        // The scope process listens and relays on admission;
+                        // its members start only after.
+                        self.ports.commit(&holder, CONFIGURED);
+                        Call::Listen
+                    }
+                    Err(reason) => Call::Abort { reason },
+                };
+                if self.scopes.ports_call(&name, CONFIGURED, &call).is_err() {
+                    self.ports.release(&holder);
+                }
+                self.dirty = true;
+            }
+        }
+        for holder in self.ports.holders() {
+            if let ports::Holder::Scope(name) = &holder
+                && !self.scopes.running(name)
+                && self.ports.release(&holder)
+            {
+                self.dirty = true;
+            }
+        }
+    }
+    /// How a refusal names a mapping's holder. `current` is the session
+    /// being handled, which is out of the session map meanwhile.
+    fn holder_name(&self, holder: &ports::Holder, current: &str, a: &Active) -> String {
+        match holder {
+            ports::Holder::Session(id) => {
+                let name = if id == current {
+                    Some(a.record.agent_name.clone())
+                } else {
+                    self.sessions.get(id).map(|s| s.record.agent_name.clone())
+                };
+                format!("goblin {}", name.unwrap_or_else(|| id.clone()))
+            }
+            ports::Holder::Scope(name) => format!("scope {name}"),
+        }
+    }
+    /// Release the reservations of supervisors that are gone, and copy each
+    /// goblin's live mappings into its record.
+    fn sync_ports(&mut self) {
+        for holder in self.ports.holders() {
+            if let ports::Holder::Session(id) = &holder
+                && !self.sessions.get(id).is_some_and(Active::live)
+                && self.ports.release(&holder)
+            {
+                self.dirty = true;
+            }
+        }
+        for (id, a) in &mut self.sessions {
+            let live = self.ports.of(&ports::Holder::Session(id.clone()));
+            if serde_json::to_value(&a.record.ports).ok() != serde_json::to_value(&live).ok() {
+                a.record.ports = live;
+                self.dirty = true;
+            }
+        }
+    }
     fn publish(&mut self) {
+        self.sync_ports();
         // A stop dispatched just before must not publish the old membership.
         self.reconcile_raids();
         self.refresh_raid_prompts();
@@ -1739,6 +1955,7 @@ impl Controller {
             terminal_attached: r.terminal_attached,
             worktree: r.worktree,
             options: r.options,
+            ports: r.ports,
         }
     }
     /// `mkGoblins.worktrees.directory` of the current configuration, expanded;
@@ -2186,6 +2403,7 @@ impl Controller {
             worktree: None,
             checkout: None,
             options: p.options.clone(),
+            ports: vec![],
         };
         let result = json!(contract::HostLaunchResult {
             session: id.clone(),
@@ -2507,6 +2725,7 @@ impl Controller {
                         agent_name: c.agent_name.clone()
                     }),
                     options: record.options.clone(),
+                    ports: record.ports.clone(),
                 }))
             }
             contract::sandbox::DevShellLock::NAME => {
@@ -3444,6 +3663,7 @@ impl Controller {
     }
     pub fn tick(&mut self) -> Result<()> {
         self.scopes.tick(&self.state);
+        self.scope_ports();
         self.expire_activity(Instant::now());
         self.poll_history();
         self.poll_deletes();
@@ -3581,6 +3801,9 @@ impl Controller {
                         }
                     }
                     Event::PayloadExited => payload_exited = true,
+                    Event::Ports { request, result } => {
+                        self.ports_event(&id, &mut a, request, result)
+                    }
                     // Handled before the sessions, above.
                     Event::Spawned { .. }
                     | Event::SpawnFailed { .. }
@@ -3664,6 +3887,11 @@ impl Controller {
                             a.record.state = "running".into();
                             self.record_started(&a);
                         }
+                        // Its configured forwards were admitted, and listen.
+                        let holder = ports::Holder::Session(id.clone());
+                        self.ports
+                            .commit(&holder, goblins_runtime::ports::CONFIGURED);
+                        a.record.ports = self.ports.of(&holder);
                         self.dirty = true;
                     }
                     Event::Mode { .. } => (),
@@ -4323,6 +4551,7 @@ mod tests {
                     worktree: None,
                     checkout: None,
                     options: BTreeMap::new(),
+                    ports: vec![],
                 },
                 runtime: Some(Box::new(goblins_runtime::Fake::ended(results))),
                 preparing: None,
@@ -10256,6 +10485,63 @@ mod tests {
         fs::remove_dir_all(path).unwrap();
     }
 
+
+    #[test]
+    fn full_port_tables_of_every_goblin_and_scope_fit_the_snapshot_budget() {
+        use goblins_runtime::ports::{Bound, Source};
+        let _no_forks = unix::no_forks();
+        let mut d = daemon();
+        let path = d.state.clone();
+        // The longest mapping: a full IPv6 address and a spec at its limit.
+        let address: std::net::IpAddr = "ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffe".parse().unwrap();
+        let forwards = |base: u16| -> Vec<Bound> {
+            (0..goblins_runtime::config::MAX_PORT_MAPPINGS as u16)
+                .map(|i| Bound {
+                    spec: format!("[{address}]:{}:65535/tcp", base + i),
+                    host_address: address,
+                    host_port: base + i,
+                    goblin_port: 65535,
+                })
+                .collect()
+        };
+        let mut base = 1000;
+        let name = |h: &ports::Holder| self_name(h);
+        for i in 0..SESSIONS {
+            let id = session_with_results_id(&mut d, &format!("s{i}"), vec![]);
+            let holder = ports::Holder::Session(id.clone());
+            d.ports
+                .admit(&holder, &id, &forwards(base), Source::Host, 1, name)
+                .unwrap();
+            d.ports.commit(&holder, 1);
+            base += 100;
+        }
+        for i in 0..SESSIONS {
+            let scope = format!("scope{i}");
+            let holder = ports::Holder::Scope(scope.clone());
+            d.ports
+                .admit(
+                    &holder,
+                    &scope,
+                    &forwards(base),
+                    Source::Configuration,
+                    0,
+                    name,
+                )
+                .unwrap();
+            d.ports.commit(&holder, 0);
+            base += 100;
+        }
+        d.sync_ports();
+        let snapshot = d.snapshot();
+        assert_eq!(snapshot.scopes.len(), SESSIONS);
+        assert!(snapshot.sessions.iter().all(|s| s.ports.len() == 64));
+        let size = serde_json::to_vec(&contract::StateSnapshot::from(&snapshot))
+            .unwrap()
+            .len();
+        assert!(size <= 900 * 1024, "{size} bytes");
+        drop(d);
+        fs::remove_dir_all(path).unwrap();
+    }
 
     #[test]
     fn c15_snapshot_eviction_retains_authority_and_queue_bounds() {

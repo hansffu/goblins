@@ -750,6 +750,13 @@
           "additionalProperties": {
             "type": "string"
           }
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortMapping"
+          },
+          "maxItems": 64
         }
       },
       "required": [
@@ -771,7 +778,8 @@
         "raid",
         "worktree",
         "created_by",
-        "options"
+        "options",
+        "ports"
       ],
       "additionalProperties": true
     },
@@ -977,6 +985,13 @@
               "type": "null"
             }
           ]
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortMappingReply"
+          },
+          "default": []
         }
       },
       "required": [
@@ -1277,6 +1292,138 @@
       ],
       "additionalProperties": true
     },
+    "PortMapping": {
+      "type": "object",
+      "description": "A port mapping (ADR 0023). A forward connects host_address:host_port to goblin_port on the goblin's loopback. spec is the text it was made with; for 0:GOBLIN, host_port is the port the kernel assigned.",
+      "properties": {
+        "direction": {
+          "type": "string",
+          "enum": [
+            "forward"
+          ]
+        },
+        "host_address": {
+          "type": "string"
+        },
+        "host_port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "x-json-integer": true
+        },
+        "goblin_port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "x-json-integer": true,
+          "description": "The port on the goblin's loopback, 1-65535."
+        },
+        "spec": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "configuration",
+            "approved",
+            "host"
+          ]
+        }
+      },
+      "required": [
+        "direction",
+        "host_address",
+        "host_port",
+        "goblin_port",
+        "spec",
+        "source"
+      ],
+      "additionalProperties": true
+    },
+    "PortMappingReply": {
+      "type": "object",
+      "description": "Compatibility reader for PortMapping: direction and source stay strings, including future values.",
+      "properties": {
+        "direction": {
+          "type": "string"
+        },
+        "host_address": {
+          "type": "string"
+        },
+        "host_port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "x-json-integer": true
+        },
+        "goblin_port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "x-json-integer": true,
+          "description": "The port on the goblin's loopback, 1-65535."
+        },
+        "spec": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "direction",
+        "host_address",
+        "host_port",
+        "goblin_port",
+        "spec",
+        "source"
+      ],
+      "additionalProperties": true
+    },
+    "ScopeRecord": {
+      "type": "object",
+      "description": "A scope with members and the port mappings its scope process holds.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortMapping"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "ports"
+      ],
+      "additionalProperties": true
+    },
+    "ScopeRecordReply": {
+      "type": "object",
+      "description": "Compatibility reader for ScopeRecord.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortMappingReply"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": true
+    },
     "HostSession": {
       "type": "object",
       "properties": {
@@ -1529,6 +1676,13 @@
           "additionalProperties": {
             "type": "string"
           }
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortMapping"
+          },
+          "maxItems": 64
         }
       },
       "required": [
@@ -1569,7 +1723,8 @@
         "skipped",
         "worktree",
         "checkout",
-        "options"
+        "options",
+        "ports"
       ],
       "additionalProperties": true
     },
@@ -1827,6 +1982,13 @@
           "additionalProperties": {
             "type": "string"
           }
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortMappingReply"
+          },
+          "default": []
         }
       },
       "required": [
@@ -1984,6 +2146,13 @@
           "additionalProperties": {
             "type": "string"
           }
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortMapping"
+          },
+          "maxItems": 64
         }
       },
       "required": [
@@ -2006,7 +2175,8 @@
         "terminal_detached",
         "terminal_attached",
         "worktree",
-        "options"
+        "options",
+        "ports"
       ],
       "additionalProperties": true
     },
@@ -2125,6 +2295,13 @@
           "additionalProperties": {
             "type": "string"
           }
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortMappingReply"
+          },
+          "default": []
         }
       },
       "required": [
@@ -9548,6 +9725,12 @@
         },
         "messaging": {
           "$ref": "#/definitions/StateMessagingHealth"
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ScopeRecord"
+          }
         }
       },
       "required": [
@@ -9555,7 +9738,8 @@
         "sessions",
         "permissions",
         "raids",
-        "messaging"
+        "messaging",
+        "scopes"
       ],
       "additionalProperties": true
     },
@@ -9585,6 +9769,13 @@
         },
         "messaging": {
           "$ref": "#/definitions/StateMessagingHealth"
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ScopeRecordReply"
+          },
+          "default": []
         }
       },
       "required": [
@@ -11625,6 +11816,73 @@
       ],
       "additionalProperties": false
     },
+    "SupervisorPortsCall": {
+      "type": "string",
+      "description": "Opaque serde_json encoding of goblins_runtime::ports::Call: {\"bind\":{\"specs\":[SPEC,...]}}, \"listen\", \"commit\", {\"abort\":{\"reason\":STRING}} or {\"remove\":{\"endpoints\":[{\"host_address\":ADDRESS,\"host_port\":U16},...]}}. Malformed inner JSON is rejected at the original field extraction point.",
+      "x-json-content-schema": {}
+    },
+    "SupervisorPortsResult": {
+      "type": "string",
+      "description": "Opaque serde_json encoding of standard Result<goblins_runtime::ports::Reply,String>: {\"Ok\":REPLY} or {\"Err\":STRING}, where REPLY is {\"staged\":{\"forwards\":[BOUND,...]}}, {\"bound\":{\"forwards\":[BOUND,...]}}, \"listening\", \"committed\" or \"removed\", and BOUND is {\"spec\",\"host_address\",\"host_port\",\"goblin_port\"}.",
+      "x-json-content-schema": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "Ok": {}
+            },
+            "required": [
+              "Ok"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Err": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "Err"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    },
+    "SupervisorCommandPortsParams": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "$ref": "#/definitions/SupervisorSequence"
+        },
+        "call": {
+          "$ref": "#/definitions/SupervisorPortsCall"
+        }
+      },
+      "required": [
+        "request",
+        "call"
+      ],
+      "additionalProperties": false
+    },
+    "SupervisorEventPortsParams": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "$ref": "#/definitions/SupervisorSequence"
+        },
+        "result": {
+          "$ref": "#/definitions/SupervisorPortsResult"
+        }
+      },
+      "required": [
+        "request",
+        "result"
+      ],
+      "additionalProperties": false
+    },
     "SupervisorApprovalRequest": {
       "type": "object",
       "properties": {
@@ -12784,6 +13042,11 @@
           "x-rust-field-name": "host_commands",
           "x-rust-type": "bool"
         },
+        "port_requests": {
+          "type": "boolean",
+          "x-rust-field-name": "port_requests",
+          "x-rust-type": "bool"
+        },
         "scope": {
           "anyOf": [
             {
@@ -12836,6 +13099,7 @@
         "bypass_permissions",
         "nix",
         "host_commands",
+        "port_requests",
         "initial_packages"
       ],
       "additionalProperties": true,
@@ -12850,6 +13114,7 @@
         "editor",
         "nix",
         "host_commands",
+        "port_requests",
         "scope",
         "dev_shell",
         "initial_packages",
@@ -12876,7 +13141,8 @@
             "attach-clients",
             "scopes",
             "shared-pid",
-            "docker"
+            "docker",
+            "port-forwards"
           ]
         }
       ],
@@ -12933,6 +13199,10 @@
         },
         {
           "name": "Docker",
+          "kind": "unit"
+        },
+        {
+          "name": "PortForwards",
           "kind": "unit"
         }
       ]
@@ -13480,6 +13750,13 @@
           "x-rust-type": "bool",
           "x-rust-field-name": "docker",
           "x-rust-default": true
+        },
+        "ports": {
+          "$ref": "#/definitions/ScopePorts",
+          "x-rust-type": "Option<ScopePorts>",
+          "x-rust-field-name": "ports",
+          "x-rust-default": true,
+          "x-rust-skip-serializing-if": "Option::is_none"
         }
       },
       "required": [
@@ -13493,7 +13770,40 @@
         "persistent",
         "pid",
         "storage",
-        "docker"
+        "docker",
+        "ports"
+      ],
+      "x-rust-derives": [
+        "Clone",
+        "Debug",
+        "PartialEq",
+        "Eq",
+        "Serialize",
+        "Deserialize"
+      ]
+    },
+    "ScopePorts": {
+      "description": "mkScope's ports (ADR 0023): the forwards the scope process holds while the scope runs. Absent without forwards.",
+      "type": "object",
+      "properties": {
+        "forward": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "x-rust-type": "Vec<String>",
+          "x-rust-field-name": "forward"
+        }
+      },
+      "required": [
+        "forward"
+      ],
+      "additionalProperties": false,
+      "x-rust-name": "ScopePorts",
+      "x-rust-module": "scope_metadata",
+      "x-rust-field-order": [
+        "forward"
       ],
       "x-rust-derives": [
         "Clone",
@@ -14254,6 +14564,70 @@
         "Deserialize"
       ]
     },
+    "ScopePortsParams": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "$ref": "#/definitions/SupervisorSequence",
+          "x-rust-type": "u64",
+          "x-rust-field-name": "request"
+        },
+        "call": {
+          "$ref": "#/definitions/SupervisorPortsCall",
+          "x-rust-type": "String",
+          "x-rust-field-name": "call",
+          "description": "goblins_runtime::ports::Call as JSON."
+        }
+      },
+      "required": [
+        "request",
+        "call"
+      ],
+      "additionalProperties": false,
+      "x-rust-name": "ScopePortsParams",
+      "x-rust-module": "scope_metadata",
+      "x-rust-field-order": [
+        "request",
+        "call"
+      ],
+      "x-rust-derives": [
+        "Debug",
+        "Serialize",
+        "Deserialize"
+      ]
+    },
+    "ScopePortsResultParams": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "$ref": "#/definitions/SupervisorSequence",
+          "x-rust-type": "u64",
+          "x-rust-field-name": "request"
+        },
+        "result": {
+          "$ref": "#/definitions/SupervisorPortsResult",
+          "x-rust-type": "String",
+          "x-rust-field-name": "result",
+          "description": "Result<goblins_runtime::ports::Reply,String> as JSON."
+        }
+      },
+      "required": [
+        "request",
+        "result"
+      ],
+      "additionalProperties": false,
+      "x-rust-name": "ScopePortsResultParams",
+      "x-rust-module": "scope_metadata",
+      "x-rust-field-order": [
+        "request",
+        "result"
+      ],
+      "x-rust-derives": [
+        "Debug",
+        "Serialize",
+        "Deserialize"
+      ]
+    },
     "ScopeMessage": {
       "oneOf": [
         {
@@ -14635,6 +15009,44 @@
             "params"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "enum": [
+                "Ports"
+              ]
+            },
+            "params": {
+              "$ref": "#/definitions/ScopePortsParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "enum": [
+                "PortsResult"
+              ]
+            },
+            "params": {
+              "$ref": "#/definitions/ScopePortsResultParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
         }
       ],
       "x-rust-name": "Message",
@@ -14748,6 +15160,16 @@
           "name": "Error",
           "kind": "struct",
           "schema-ref": "#/definitions/ScopeErrorParams"
+        },
+        {
+          "name": "Ports",
+          "kind": "struct",
+          "schema-ref": "#/definitions/ScopePortsParams"
+        },
+        {
+          "name": "PortsResult",
+          "kind": "struct",
+          "schema-ref": "#/definitions/ScopePortsResultParams"
         }
       ]
     },
@@ -14897,7 +15319,7 @@
   },
   "x-protocol": {
     "framing": "Content-Length; 256-byte headers; duplicate keys and depth >32 rejected. See docs/API.org transport rules.",
-    "request_id": "1\u201364 ASCII letters/digits/underscore/hyphen, or unsigned integer <=9007199254740991. No null/boolean/fractional IDs. Notifications omit ID.",
+    "request_id": "1–64 ASCII letters/digits/underscore/hyphen, or unsigned integer <=9007199254740991. No null/boolean/fractional IDs. Notifications omit ID.",
     "notification_policy": "Ordinary notifications are ignored; active exec and attach have their own exchanges.",
     "connections": "Host: 4096 calls including initialize. Sandbox: initialize then one call, up to 8 connections.",
     "initialization": "Parameters are checked before repeated-initialize conflict, then unsupported-version refusal. api accepts u32; supported version is 1. configuration is null on host and the configuration key on sandbox (null if unavailable).",
@@ -16938,11 +17360,13 @@
         "sessions",
         "permissions",
         "raids",
-        "messaging"
+        "messaging",
+        "scopes"
       ],
       "emit-defaults": [
         "raids",
-        "messaging"
+        "messaging",
+        "scopes"
       ],
       "deserialize-with": {
         "sessions": "crate::contract::snapshot_sessions",
@@ -17647,6 +18071,7 @@
     "SupervisorEventStartedParams",
     "SupervisorRelayCall",
     "ScopeDefinition",
+    "ScopePorts",
     "ScopeJoin",
     "ScopeDockerConfig",
     "ScopeSetupParams",
@@ -17668,6 +18093,8 @@
     "ScopeLeaveParams",
     "ScopeLeftParams",
     "ScopeErrorParams",
+    "ScopePortsParams",
+    "ScopePortsResultParams",
     "GuardianLease",
     "GuardianRetainParams",
     "GuardianRetainedParams"

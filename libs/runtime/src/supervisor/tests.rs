@@ -4946,9 +4946,9 @@ fn c17d3a_membership_rejection_closes_duplicates_at_original_boundaries() {
 }
 fn c17d3b_policy_value(rich: bool) -> Value {
     if rich {
-        json!({"configuration":"../config\0雪","description":"odd","run_targets":["../bad",""],"integration":"future","bypass_permissions":true,"editor":{"kind":"future","command":""},"nix":true,"host_commands":true,"scope":{"name":"../scope\0","docker":true,"pid":true},"dev_shell":{"reference":"not a path#?","path":"relative\0"},"initial_packages":["relative/../pkg"],"handlers":{"on_attach":{"command":[],"timeout":u64::MAX,"wait_for":["INVALID SPACE","$fd"]},"on_detach":[]}})
+        json!({"configuration":"../config\0雪","description":"odd","run_targets":["../bad",""],"integration":"future","bypass_permissions":true,"editor":{"kind":"future","command":""},"nix":true,"host_commands":true,"port_requests":true,"scope":{"name":"../scope\0","docker":true,"pid":true},"dev_shell":{"reference":"not a path#?","path":"relative\0"},"initial_packages":["relative/../pkg"],"handlers":{"on_attach":{"command":[],"timeout":u64::MAX,"wait_for":["INVALID SPACE","$fd"]},"on_detach":[]}})
     } else {
-        json!({"configuration":"","description":"","run_targets":[],"integration":null,"bypass_permissions":false,"editor":null,"nix":false,"host_commands":false,"scope":null,"dev_shell":null,"initial_packages":[],"handlers":null})
+        json!({"configuration":"","description":"","run_targets":[],"integration":null,"bypass_permissions":false,"editor":null,"nix":false,"host_commands":false,"port_requests":true,"scope":null,"dev_shell":null,"initial_packages":[],"handlers":null})
     }
 }
 fn c17d3b_started(rich: bool) -> Message {
@@ -5323,7 +5323,8 @@ fn support_orders_and_deduplicates_features() {
             "attach-clients",
             "scopes",
             "shared-pid",
-            "docker"
+            "docker",
+            "port-forwards"
         ])
     );
 }

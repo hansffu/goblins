@@ -1065,7 +1065,7 @@ mod tests {
                         assert_eq!(Some(subscription.sequence), sequence);
                         assert_eq!(
                             json!(subscription.snapshot),
-                            json!({"instance":expected_instance.unwrap(),"sessions":[],"permissions":[],"raids":[],"messaging":{"audit_failed":false,"raid_audit_failed":false}})
+                            json!({"instance":expected_instance.unwrap(),"sessions":[],"permissions":[],"raids":[],"messaging":{"audit_failed":false,"raid_audit_failed":false},"scopes":[]})
                         );
                         drop(subscription);
                     }

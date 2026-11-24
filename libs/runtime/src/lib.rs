@@ -19,6 +19,7 @@ pub mod guardian;
 pub mod history;
 pub mod lease;
 pub mod policy;
+pub mod ports;
 pub mod sandbox;
 pub mod scope;
 pub mod supervisor;
@@ -322,6 +323,12 @@ pub enum Command {
     CancelHostJob {
         request: String,
     },
+    /// A step of a port forward's activation, or a removal
+    /// (`ports::Call`). Answered with `Event::Ports` under `request`.
+    Ports {
+        request: u64,
+        call: ports::Call,
+    },
     Stop,
 }
 
@@ -372,6 +379,13 @@ impl Command {
 
 /// What a runtime reports.
 pub enum Event {
+    /// The answer to `Command::Ports` under `request`, or, under
+    /// `ports::CONFIGURED`, the configured forwards bound before the goblin
+    /// starts.
+    Ports {
+        request: u64,
+        result: std::result::Result<ports::Reply, String>,
+    },
     /// Transitional daemon-side Docker bridge failure, until phase 4B.
     ScopeFailed {
         name: String,

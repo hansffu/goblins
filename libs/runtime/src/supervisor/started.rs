@@ -15,6 +15,7 @@ pub(super) fn encode_started_policy(value: &policy::Policy) -> wire::Policy {
         }),
         nix: value.nix,
         host_commands: value.host_commands,
+        port_requests: value.port_requests,
         scope: value.scope.as_ref().map(|v| wire::ScopePolicy {
             name: v.name.clone(),
             docker: v.docker,
@@ -49,6 +50,7 @@ pub(super) fn decode_started_policy(value: wire::Policy) -> Box<policy::Policy> 
         }),
         nix: value.nix,
         host_commands: value.host_commands,
+        port_requests: value.port_requests,
         scope: value.scope.map(|v| policy::ScopePolicy {
             name: v.name,
             docker: v.docker,
@@ -82,7 +84,7 @@ macro_rules! feature_bridge {
 }
 feature_bridge! {
     LivePackages, DevShells, FlakeApps, NixDaemon, HostJobs,
-    Exec, AttachClients, Scopes, SharedPid, Docker,
+    Exec, AttachClients, Scopes, SharedPid, Docker, PortForwards,
 }
 
 pub(super) fn encode_started_support(

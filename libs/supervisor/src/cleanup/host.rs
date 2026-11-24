@@ -71,7 +71,7 @@ fn manifest(root: &Path, helper: &Path) -> PathBuf {
     fs::write(
         &path,
         serde_json::json!({
-            "api": 3, "helper_api": 6,
+            "api": 4, "helper_api": 6,
             "goblins": {"shell": {
                 "allow_nix": false, "entry": "/unused", "posix_shell": "/unused",
                 "initial_packages": [], "initial_roots": "/unused", "binds": {},

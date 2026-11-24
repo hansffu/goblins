@@ -77,6 +77,8 @@ pub(crate) struct Engine {
     /// Pinned directories of host commands awaiting approval, by request.
     prepared: BTreeMap<String, File>,
     jobs: Vec<HostJob>,
+    /// The goblin's port forwards, from `Started` (ADR 0023).
+    ports: Option<crate::ports::Forwarder>,
     stopping: bool,
     /// Events reported and not yet polled.
     events: VecDeque<Event>,
@@ -142,6 +144,7 @@ impl Engine {
             log_directory,
             prepared: BTreeMap::new(),
             jobs: vec![],
+            ports: None,
             cancels: BTreeMap::new(),
             init: None,
             listener: None,
@@ -296,7 +299,9 @@ impl Engine {
                                     listener,
                                     exit_watch,
                                     master,
+                                    ports,
                                 } = *endpoints;
+                                self.ports = ports;
                                 if let Err(error) =
                                     self.terminals.started(master, policy.handlers.is_some())
                                 {
@@ -764,6 +769,20 @@ impl Engine {
                     .store(true, std::sync::atomic::Ordering::SeqCst);
                 return self.send(Command::Stop);
             }
+            Command::Ports {
+                request: goblins_runtime::ports::CONFIGURED,
+                call,
+            } => {
+                // The answer a starting worker waits for; a stopping one no
+                // longer does.
+                if !self.stopping {
+                    let _ = self.worker.port_admissions.try_send(call);
+                }
+            }
+            Command::Ports { request, .. } => self.report(Event::Ports {
+                request,
+                result: Err("runtime port forwards are not supported yet".into()),
+            }),
             Command::ScopeMembership { result } => {
                 if !self.stopping {
                     if let Err(
@@ -913,7 +932,8 @@ impl Runtime for Engine {
             }
             command @ (Command::SandboxSend { .. }
             | Command::SandboxClose { .. }
-            | Command::ScopeMembership { .. }) => self.dispatch(command),
+            | Command::ScopeMembership { .. }
+            | Command::Ports { .. }) => self.dispatch(command),
             command => {
                 if self.events.len() + 2 > EVENTS || !self.deferred.work_is_empty() {
                     self.deferred.push(command)
@@ -998,6 +1018,7 @@ mod tests {
             scope_failures: mpsc::sync_channel(1).1,
             commands: crate::worker::WorkSender::new(commands),
             memberships: mpsc::sync_channel(1).0,
+            port_admissions: mpsc::sync_channel(1).0,
             results,
             endpoints,
             thread: None,
@@ -1355,6 +1376,7 @@ mod tests {
                 pid: false,
                 docker: false,
                 storage: vec!["data".into()],
+                ports: None,
             },
         )
         .unwrap()
@@ -1805,6 +1827,7 @@ mod tests {
                 listener,
                 exit_watch,
                 master: unix::pty(24, 80).unwrap().0,
+                ports: None,
             }))
             .unwrap();
         let mut local = Engine::new(worker, directory.join("host-jobs"));

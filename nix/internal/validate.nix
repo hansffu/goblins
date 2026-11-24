@@ -78,6 +78,67 @@ let
     && builtins.length (builtins.attrNames option.choices) <= 64
     && builtins.all choiceName (builtins.attrNames option.choices)
     && builtins.all launchChoice (builtins.attrValues option.choices);
+  # An IPv4 address as Rust parses one: four decimal octets without leading
+  # zeros.
+  ipv4 =
+    text:
+    let
+      octets = lib.splitString "." text;
+    in
+    builtins.length octets == 4
+    && builtins.all (
+      octet: builtins.match "0|[1-9][0-9]{0,2}" octet != null && lib.toIntBase10 octet <= 255
+    ) octets;
+  # An IPv6 address as Rust parses one: hexadecimal groups, eight of them
+  # or fewer around one "::", the last two optionally written as IPv4.
+  ipv6 =
+    text:
+    let
+      halves = lib.splitString "::" text;
+      groups = half: if half == "" then [ ] else lib.splitString ":" half;
+      all = lib.concatMap groups halves;
+      # A dotted IPv4 tail must end the text, after any "::".
+      textual = lib.splitString ":" text;
+      dotted = lib.hasInfix "." (lib.last textual);
+      last = lib.last textual;
+      hex = if dotted then lib.init all else all;
+      count = builtins.length hex + (if dotted then 2 else 0);
+    in
+    (
+      builtins.length halves == 1 && count == 8
+      || builtins.length halves == 2 && count <= 7
+    )
+    && (!dotted || ipv4 last)
+    && builtins.all (group: !lib.hasInfix "." group) (lib.init textual)
+    && builtins.all (group: builtins.match "[0-9A-Fa-f]{1,4}" group != null) hex;
+  # A port mapping spec, [[ADDR:]HOST:]GOBLIN[/tcp] (ADR 0023); the daemon
+  # parses it again and is authoritative.
+  portSpec =
+    spec:
+    let
+      parts =
+        if builtins.isString spec && builtins.stringLength spec <= 64 then
+          builtins.match "((([0-9]+[.]){3}[0-9]+|\\[([0-9A-Fa-f:.]+)]):)?(([0-9]{1,5}):)?([0-9]{1,5})(/tcp)?" spec
+        else
+          null;
+      at = builtins.elemAt parts;
+      port = text: text == null || lib.toIntBase10 text <= 65535;
+      address =
+        if at 0 == null then
+          true
+        else if at 3 != null then
+          ipv6 (at 3)
+        else
+          ipv4 (at 1);
+    in
+    parts != null
+    && address
+    && (at 0 == null || at 4 != null)
+    && port (at 5)
+    && port (at 6)
+    && lib.toIntBase10 (at 6) > 0;
+  forwardSpecs =
+    specs: builtins.isList specs && builtins.length specs <= 64 && builtins.all portSpec specs;
   defaultKeys = [
     "allowedPackages"
     "env"
@@ -90,7 +151,12 @@ let
   ];
 in
 {
-  inherit scopes validName storageMounts;
+  inherit
+    scopes
+    validName
+    storageMounts
+    forwardSpecs
+    ;
   # Absolute, or beneath the sandbox home like file grants, and outside the
   # paths no mount may cover.
   worktreesDirectory = mountPath;
@@ -129,6 +195,7 @@ in
         bypassPermissions
         worktrees
         launchOptions
+        ports
         ;
     in
     if !validName binName then
@@ -171,6 +238,15 @@ in
       )
     then
       fail "worktrees accepts only enable (boolean)"
+    else if
+      !(
+        builtins.isAttrs ports
+        && onlyKeys [ "forward" "requests" ] ports
+        && forwardSpecs (ports.forward or [ ])
+        && builtins.isBool (ports.requests or true)
+      )
+    then
+      fail "ports accepts only forward (at most 64 specs [[ADDR:]HOST:]GOBLIN[/tcp], goblin port 1-65535) and requests (boolean)"
     else if !builtins.isBool bypassPermissions then
       fail "bypassPermissions must be a boolean"
     # Only an agent has permission prompts to bypass.

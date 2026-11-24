@@ -121,6 +121,7 @@ pub fn launch(config: &Configuration) -> Result<Launch> {
             docker: config.docker.clone(),
             worktrees: config.worktrees.clone(),
             binds: config.binds.clone(),
+            ports: config.ports.clone(),
         },
         cwd: None,
         handlers: config.on_attach.clone().map(|on_attach| Handlers {
@@ -161,7 +162,7 @@ mod tests {
     }
     fn manifest(goblins: Value) -> Value {
         json!({
-            "api": 3, "helper_api": 6, "goblins": goblins,
+            "api": 4, "helper_api": 6, "goblins": goblins,
             "scopes": {
                 "work": {"persistent": false, "pid": true},
                 "other": {"persistent": false, "pid": true},

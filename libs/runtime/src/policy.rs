@@ -20,6 +20,8 @@ pub struct Policy {
     pub nix: bool,
     /// `hostCommands.enable`.
     pub host_commands: bool,
+    /// `ports.requests`: the goblin may ask for port forwards.
+    pub port_requests: bool,
     pub scope: Option<ScopePolicy>,
     pub dev_shell: Option<DevShellPolicy>,
     /// Exact store outputs the sandbox starts with.
@@ -42,6 +44,7 @@ impl Policy {
             editor: None,
             nix: false,
             host_commands: false,
+            port_requests: true,
             scope: None,
             dev_shell: None,
             initial_packages: vec![],
@@ -100,6 +103,8 @@ pub enum Feature {
     SharedPid,
     /// Use the scope's Docker engine.
     Docker,
+    /// Forward host ports to the goblin's network (ADR 0023).
+    PortForwards,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +126,7 @@ impl Support {
                 Scopes,
                 SharedPid,
                 Docker,
+                PortForwards,
             ]
             .into(),
         )

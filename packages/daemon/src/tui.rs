@@ -1404,6 +1404,7 @@ mod tests {
             raids: vec![],
             sessions: vec![],
             messaging: Default::default(),
+            scopes: vec![],
         };
         let mut view = View::new();
         view.focus = Focus::Requests;
@@ -1497,6 +1498,7 @@ mod tests {
             raids: vec![],
             sessions: vec![s],
             messaging: Default::default(),
+            scopes: vec![],
         };
         // Navigation counts the auto-only row too.
         let mut view = View::new();
@@ -1526,6 +1528,7 @@ mod tests {
             raids: vec![],
             sessions: vec![session("alpha"), session("beta"), session("gamma")],
             messaging: Default::default(),
+            scopes: vec![],
         };
         let mut view = View::new();
         view.sync(&snapshot);
@@ -1673,6 +1676,7 @@ mod tests {
             raids: vec![],
             sessions,
             messaging: Default::default(),
+            scopes: vec![],
         }
     }
     /// Two goblins with a pending request each, as `test_tui.py` set up.

@@ -22,6 +22,7 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import patch
+import urllib.request
 import uuid
 
 from build_support import fixture_app, fixture_path
@@ -380,6 +381,11 @@ class DockerSharedScopeWorkflow(DockerWorkflow):
             self.ok(shell_b, "docker run --rm --network none -v shared:/data goblins-test sh -c 'test \"$(cat /data/value)\" = shared-value'")
             # Members share the scope network: published ports need no forwarding.
             self.ok(shell_b, "curl --retry 10 --retry-connrefused --retry-delay 1 --fail http://127.0.0.1:18082/sh -o /dev/null")
+            # The scope's own forward reaches the published port from the host.
+            [forward] = json.loads(self.d.cli("port", "list", "--scope", "work", "--json").stdout)["mappings"]
+            self.assertEqual((forward["scope"], forward["goblin_port"]), ("work", 18082))
+            with urllib.request.urlopen(f"http://127.0.0.1:{forward['host_port']}/sh", timeout=10) as reply:
+                self.assertEqual(reply.status, 200)
             self.ok(shell_b, 'test "$(ulimit -n)" = 128')
 
         with step("a goblin working inside a writable grant joins, and containers write its directory there"):

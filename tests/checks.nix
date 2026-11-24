@@ -127,6 +127,14 @@ let
       };
     }
     {
+      scopes.work = mkScope { ports.requests = true; };
+      goblins.shell = mkGoblin (base // { scope = "work"; });
+    }
+    {
+      scopes.work = mkScope { ports.forward = [ "0" ]; };
+      goblins.shell = mkGoblin (base // { scope = "work"; });
+    }
+    {
       scopes.work = mkScope { docker.enable = true; };
       goblins = {
         plain = mkGoblin (base // { scope = "work"; });
@@ -203,6 +211,16 @@ let
     { docker.enable = "yes"; }
     { hostCommands.enable = "yes"; }
     { hostCommands.unknown = true; }
+    { ports.reverse = [ "5432" ]; }
+    { ports.forward = "3000"; }
+    { ports.forward = [ "3000/udp" ]; }
+    { ports.forward = [ "0" ]; }
+    { ports.forward = [ "8080:0" ]; }
+    { ports.forward = [ "70000" ]; }
+    { ports.forward = [ "999.1.1.1:80:3000" ]; }
+    { ports.forward = [ "[1:2:3]:80:3000" ]; }
+    { ports.forward = [ "[192.0.2.1::]:8080:3000" ]; }
+    { ports.requests = "no"; }
     { docker.unknown = true; }
     { docker.defaultScope = "work"; }
     { docker.allowedScopes = [ "work" ]; }
@@ -847,7 +865,11 @@ in
     in
     mkGoblins {
       scopes = {
-        work = docker;
+        # Its own forward reaches a port its containers publish (ADR 0023).
+        work = mkScope {
+          docker.enable = true;
+          ports.forward = [ "0:18082" ];
+        };
         other = docker;
         online = temporary;
         offline-a = temporary;
@@ -1354,7 +1376,7 @@ in
     pkgs.runCommand "goblins-run-targets-manifest" { nativeBuildInputs = [ pkgs.jq ]; } ''
       # Resolved on top-level configurations (omitted means none) and never
       # carried by scope variants.
-      jq -e '.api == 3 and .helper_api == 6
+      jq -e '.api == 4 and .helper_api == 6
         and .goblins.claude.allowed_run_targets == ["claude", "codex"]
         and .goblins.codex.allowed_run_targets == []
         and .goblins.shell.allowed_run_targets == []
@@ -1668,6 +1690,24 @@ in
           ]
     ) removedOptions;
     assert builtins.all rejected invalid;
+    assert !((mkGoblin base).goblin ? ports);
+    # Addresses as the daemon parses them, the mixed IPv6 form included.
+    assert
+      (mkGoblin (base // { ports.forward = [ "[::ffff:127.0.0.1]:8080:3000" "[::1]:0:3000" ]; }))
+      .goblin.ports.forward == [
+        "[::ffff:127.0.0.1]:8080:3000"
+        "[::1]:0:3000"
+      ];
+    assert
+      (mkGoblin (base // { ports.forward = [ "0:9229" ]; })).goblin.ports == {
+        forward = [ "0:9229" ];
+        requests = true;
+      };
+    assert
+      (mkGoblin (base // { ports.requests = false; })).goblin.ports == {
+        forward = [ ];
+        requests = false;
+      };
     assert (mkGoblin (base // { scope = "work"; })).goblin.scope == "work";
     assert (mkCodexGoblin { allowedScopes = [ "work" ]; }).goblin.allowed_scopes == [ "work" ];
     assert (mkClaudeGoblin { scope = "work"; }).goblin.scope == "work";
