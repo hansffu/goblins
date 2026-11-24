@@ -73,6 +73,8 @@ struct State {
     /// daemon admitted them. Members wait for the admission to join.
     ports: Option<(crate::ports::Forwarder, Vec<crate::ports::Id>)>,
     admitted: bool,
+    /// The admitted forwards, which the daemon may remove.
+    holder: Option<crate::ports::Holder>,
     docker: crate::scope_docker::Docker,
     // Drop pasta before the keeper; drop storage last.
     _network: Option<crate::network::Network>,
@@ -111,6 +113,7 @@ impl State {
             join,
             ports: None,
             admitted: true,
+            holder: None,
             docker: crate::scope_docker::Docker::default(),
             _network: network,
             namespaces,
@@ -586,11 +589,16 @@ fn ports_call(
     use goblins_runtime::ports::{CONFIGURED, Call};
     let call: Call = serde_json::from_str(call)?;
     if request != CONFIGURED {
-        return send_ports(
-            control,
-            request,
-            Err("runtime port forwards are not supported yet".into()),
-        );
+        let result = match state.as_mut().and_then(|s| s.holder.as_mut()) {
+            Some(holder) => holder.call(request, call),
+            None => Some(Ok(goblins_runtime::ports::Reply::Removed))
+                .filter(|_| matches!(call, Call::Remove { .. }))
+                .or(Some(Err("the scope holds no port forwards".into()))),
+        };
+        return match result {
+            Some(result) => send_ports(control, request, result),
+            None => Ok(()),
+        };
     }
     let Some(current) = state.as_mut().filter(|s| !s.admitted) else {
         return Ok(());
@@ -610,6 +618,10 @@ fn ports_call(
     match refusal {
         None => {
             current.admitted = true;
+            current.holder = current
+                .ports
+                .take()
+                .map(|(forwarder, _)| crate::ports::Holder::new(Some(forwarder), None));
             for member in members.iter_mut().filter(|m| m.waiting) {
                 if finish_join(current, member, directory).is_err() {
                     member.channel.close();

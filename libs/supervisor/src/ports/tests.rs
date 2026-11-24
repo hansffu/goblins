@@ -236,4 +236,115 @@ fn dropping_the_forwarder_closes_everything() {
     assert!(TcpStream::connect(endpoint).is_err());
 }
 
+#[test]
+fn proc_net_addresses_read_as_the_kernel_writes_them() {
+    assert_eq!(
+        proc_address("0100007F", false),
+        Some(IpAddr::V4(Ipv4Addr::LOCALHOST))
+    );
+    assert_eq!(
+        proc_address("00000000000000000000000001000000", true),
+        Some(IpAddr::V6(Ipv6Addr::LOCALHOST))
+    );
+    assert_eq!(proc_address("zz", false), None);
+}
+
+#[test]
+fn this_process_listeners_are_listed_and_attributed_to_its_own_mount_namespace() {
+    use std::os::unix::fs::MetadataExt;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let me = std::process::id();
+    let mountns = std::fs::metadata(format!("/proc/{me}/ns/mnt"))
+        .unwrap()
+        .ino();
+    let goblins_runtime::ports::Reply::Listeners {
+        listeners: rows, ..
+    } = listeners(me, mountns).unwrap()
+    else {
+        panic!("not a listing");
+    };
+    let row = rows
+        .iter()
+        .find(|l| l.port == port)
+        .expect("the listener is listed");
+    assert_eq!(row.address, IpAddr::V4(Ipv4Addr::LOCALHOST));
+    assert!(row.owner.as_ref().is_some_and(|o| !o.program.is_empty()));
+    // Another mount namespace attributes nothing.
+    let goblins_runtime::ports::Reply::Listeners {
+        listeners: rows, ..
+    } = listeners(me, 1).unwrap()
+    else {
+        panic!("not a listing");
+    };
+    assert!(rows.iter().all(|l| l.owner.is_none()));
+}
+
+#[test]
+fn a_holder_binds_listens_commits_and_removes_in_the_daemons_order() {
+    use goblins_runtime::ports::{Call, Endpoint, Reply};
+    let goblin = echo(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
+    let mut holder = Holder::new(Some(forwarder()), None);
+    let Some(Ok(Reply::Bound { forwards })) = holder.call(
+        7,
+        Call::Bind {
+            specs: vec![format!("0:{goblin}")],
+        },
+    ) else {
+        panic!("not bound");
+    };
+    let endpoint: SocketAddr = (forwards[0].host_address, forwards[0].host_port).into();
+    assert_eq!(
+        TcpStream::connect(endpoint).unwrap_err().kind(),
+        io::ErrorKind::ConnectionRefused
+    );
+    assert_eq!(holder.call(7, Call::Listen), Some(Ok(Reply::Listening)));
+    assert_eq!(holder.call(7, Call::Commit), Some(Ok(Reply::Committed)));
+    let mut stream = client(endpoint);
+    roundtrip(&mut stream, b"runtime");
+    let remove = Call::Remove {
+        endpoints: vec![Endpoint {
+            host_address: endpoint.ip(),
+            host_port: endpoint.port(),
+        }],
+    };
+    assert_eq!(holder.call(8, remove), Some(Ok(Reply::Removed)));
+    ended(&mut stream);
+    // An aborted batch frees its endpoints and answers nothing.
+    let Some(Ok(Reply::Bound { forwards })) = holder.call(
+        9,
+        Call::Bind {
+            specs: vec![format!("0:{goblin}"), "0:2".into()],
+        },
+    ) else {
+        panic!("not bound");
+    };
+    assert_eq!(forwards.len(), 2);
+    assert_eq!(holder.call(9, Call::Listen), Some(Ok(Reply::Listening)));
+    assert_eq!(
+        holder.call(
+            9,
+            Call::Abort {
+                reason: "denied".into()
+            }
+        ),
+        None
+    );
+    TcpListener::bind((forwards[0].host_address, forwards[0].host_port))
+        .expect("an aborted forward's endpoint is free");
+    // A batch with a failing bind binds nothing.
+    let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let taken = taken.local_addr().unwrap().port();
+    let Some(Err(error)) = holder.call(
+        10,
+        Call::Bind {
+            specs: vec![format!("0:{goblin}"), format!("{taken}:1")],
+        },
+    ) else {
+        panic!("bound a taken endpoint");
+    };
+    assert!(error.contains(&format!("127.0.0.1:{taken}")), "{error}");
+    assert!(holder.call(10, Call::Listen).unwrap().is_err());
+}
+
 mod host;

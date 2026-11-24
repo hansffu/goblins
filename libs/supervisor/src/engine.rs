@@ -78,7 +78,10 @@ pub(crate) struct Engine {
     prepared: BTreeMap<String, File>,
     jobs: Vec<HostJob>,
     /// The goblin's port forwards, from `Started` (ADR 0023).
-    ports: Option<crate::ports::Forwarder>,
+    ports: Option<crate::ports::Holder>,
+    /// The sandbox's process and mount namespace, from `Started`: where
+    /// listening sockets are read and attributed.
+    identity: Option<(u32, u64)>,
     stopping: bool,
     /// Events reported and not yet polled.
     events: VecDeque<Event>,
@@ -145,6 +148,7 @@ impl Engine {
             prepared: BTreeMap::new(),
             jobs: vec![],
             ports: None,
+            identity: None,
             cancels: BTreeMap::new(),
             init: None,
             listener: None,
@@ -290,8 +294,12 @@ impl Engine {
                         }
                         // The worker hands the endpoints over just before.
                         Event::Started {
-                            policy, support, ..
+                            policy,
+                            support,
+                            identity,
+                            ..
                         } => {
+                            self.identity = Some((identity.pid, identity.mountns));
                             self.capabilities = Some(((**policy).clone(), support.clone()));
                             if let Ok(endpoints) = self.worker.endpoints.try_recv() {
                                 let Endpoints {
@@ -300,8 +308,9 @@ impl Engine {
                                     exit_watch,
                                     master,
                                     ports,
+                                    ports_network,
                                 } = *endpoints;
-                                self.ports = ports;
+                                self.ports = Some(crate::ports::Holder::new(ports, ports_network));
                                 if let Err(error) =
                                     self.terminals.started(master, policy.handlers.is_some())
                                 {
@@ -779,10 +788,18 @@ impl Engine {
                     let _ = self.worker.port_admissions.try_send(call);
                 }
             }
-            Command::Ports { request, .. } => self.report(Event::Ports {
-                request,
-                result: Err("runtime port forwards are not supported yet".into()),
-            }),
+            Command::Ports { request, call } => {
+                let result = match (call, &mut self.ports, self.identity) {
+                    (goblins_runtime::ports::Call::Listeners, _, Some((pid, mountns))) => {
+                        Some(crate::ports::listeners(pid, mountns).map_err(|e| e.to_string()))
+                    }
+                    (call, Some(ports), _) => ports.call(request, call),
+                    _ => Some(Err("the goblin has not started".into())),
+                };
+                if let Some(result) = result {
+                    self.report(Event::Ports { request, result });
+                }
+            }
             Command::ScopeMembership { result } => {
                 if !self.stopping {
                     if let Err(
@@ -1828,6 +1845,7 @@ mod tests {
                 exit_watch,
                 master: unix::pty(24, 80).unwrap().0,
                 ports: None,
+                ports_network: None,
             }))
             .unwrap();
         let mut local = Engine::new(worker, directory.join("host-jobs"));

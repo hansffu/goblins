@@ -93,6 +93,58 @@ pub fn run(destination: &str, program: &str, args: &[String]) -> io::Error {
     )
 }
 
+/// `port open` on another machine's daemon: forward the port there and say
+/// where it is; no browser opens, since the endpoint is on that machine.
+/// `ask` decides whether to forward any free host port when the port is
+/// taken there.
+pub fn open(
+    destination: &str,
+    program: &str,
+    args: &[String],
+    ask: impl Fn(u16) -> bool,
+) -> io::Result<String> {
+    let mut args = forwarded(args);
+    let open = args
+        .iter()
+        .position(|a| a == "open")
+        .ok_or_else(|| io::Error::other("no port open command"))?;
+    args[open] = "forward".into();
+    let port: u16 = args
+        .last()
+        .and_then(|p| p.parse().ok())
+        .ok_or_else(|| io::Error::other("port open takes a port"))?;
+    let ssh = std::env::var_os("GOBLINS_SSH").unwrap_or_else(|| "ssh".into());
+    let forward = |args: &[String]| -> io::Result<std::process::Output> {
+        Command::new(&ssh)
+            .args(command(destination, program, args, false)?)
+            .stdin(std::process::Stdio::null())
+            .output()
+    };
+    let mut output = forward(&args)?;
+    if !output.status.success()
+        && crate::port::taken(&String::from_utf8_lossy(&output.stderr))
+        && ask(port)
+    {
+        *args.last_mut().unwrap() = format!("0:{port}");
+        output = forward(&args)?;
+    }
+    if !output.status.success() {
+        return Err(io::Error::other(
+            String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let endpoint = stdout
+        .lines()
+        .next()
+        .and_then(|line| line.split('\t').next())
+        .filter(|e| !e.is_empty())
+        .ok_or_else(|| io::Error::other("the remote forward printed no endpoint"))?;
+    Ok(format!(
+        "http://{endpoint} on {destination}: the forward is on the daemon's machine; open it there, or reach it with ssh -L"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,6 +160,51 @@ mod tests {
         assert_eq!(quote(r"a'b\c d"), r"'a'\''b'\\'c d'");
         assert_eq!(quote("'"), r"\'");
         assert_eq!(quote(r"\\x"), r"\\\\'x'");
+    }
+
+    #[test]
+    fn a_remote_port_open_forwards_there_and_opens_nothing_here() {
+        use std::os::unix::fs::PermissionsExt;
+        let _forking = goblins_unix::forking();
+        let directory = goblins_unix::temp_directory().unwrap();
+        let log = directory.join("calls");
+        // A fake ssh: the first forward finds the port taken, the second
+        // gets a free one. An opener on PATH would leave a mark.
+        let ssh = directory.join("ssh");
+        std::fs::write(
+            &ssh,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {log}\ncase \"$*\" in\n  *\"'0:8080'\"*) printf '127.0.0.1:41234\\t8080\\n' ;;\n  *) echo 'goblins: 8080: cannot bind host 127.0.0.1:8080: Address in use' >&2; exit 1 ;;\nesac\n",
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: no other thread of this test reads the environment.
+        unsafe { std::env::set_var("GOBLINS_SSH", &ssh) };
+        let asked = std::cell::Cell::new(None);
+        let message = open(
+            "box",
+            "goblins",
+            &words(&["--host", "box", "port", "open", "snikk", "8080"]),
+            |port| {
+                asked.set(Some(port));
+                true
+            },
+        )
+        .unwrap();
+        unsafe { std::env::remove_var("GOBLINS_SSH") };
+        assert_eq!(asked.get(), Some(8080));
+        assert!(
+            message.starts_with("http://127.0.0.1:41234 on box:"),
+            "{message}"
+        );
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            calls,
+            "-T box 'goblins' 'port' 'forward' 'snikk' '8080'\n-T box 'goblins' 'port' 'forward' 'snikk' '0:8080'\n"
+        );
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

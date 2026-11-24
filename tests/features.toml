@@ -67,7 +67,7 @@ paths = ["libs/supervisor/src/scope*.rs", "libs/supervisor/src/cleanup.rs", "lib
 description = "Port forwards: the spec grammar, the forwarder and its socket keeper, admission, host and sandbox methods and CLIs, requests and listing"
 python = []
 checks = ["rust", "rust-host"]
-paths = ["libs/api/src/ports.rs", "libs/runtime/src/ports.rs", "libs/supervisor/src/ports.rs", "libs/supervisor/src/ports/*", "packages/mount-helper/src/sockets.rs", "packages/daemon/src/controller/ports.rs"]
+paths = ["libs/api/src/ports.rs", "libs/runtime/src/ports.rs", "libs/supervisor/src/ports.rs", "libs/supervisor/src/ports/*", "packages/mount-helper/src/sockets.rs", "packages/daemon/src/controller/ports.rs", "packages/daemon/src/controller/tests/port_calls.rs", "packages/daemon/src/port.rs"]
 
 [features.docker]
 description = "Sandbox Docker engines and their cross-feature integrations"

@@ -88,6 +88,7 @@ impl Keeper {
     }
 
     /// A process that stays in the network while the keeper runs.
+    #[cfg(test)]
     pub fn pid(&self) -> u32 {
         self.child.id()
     }
@@ -128,7 +129,9 @@ impl Drop for Keeper {
 }
 
 /// Sockets in this process's own network, for tests.
+#[cfg(test)]
 pub struct Local;
+#[cfg(test)]
 impl Sockets for Local {
     fn socket(&mut self, family: Family) -> io::Result<OwnedFd> {
         socket(match family {
@@ -271,6 +274,7 @@ enum Request {
         id: Id,
         done: mpsc::Sender<()>,
     },
+    #[cfg(test)]
     Count {
         id: Option<Id>,
         reply: mpsc::Sender<usize>,
@@ -432,6 +436,7 @@ impl Forwarder {
     }
 
     /// Bind, listen and enable one forward; for callers without admission.
+    #[cfg(test)]
     pub fn forward(&mut self, spec: &Spec) -> Result<(Id, SocketAddr)> {
         let (id, endpoint) = self.bind(spec)?;
         self.listen(&[id])?;
@@ -455,11 +460,296 @@ impl Forwarder {
     }
 
     /// Connections being relayed, by one forward or in all.
+    #[cfg(test)]
     pub fn connections(&self, id: Option<Id>) -> Result<usize> {
         let (reply, count) = mpsc::channel();
         self.send(Request::Count { id, reply })?;
         Ok(count.recv().map_err(|_| "the port forwarder stopped")?)
     }
+}
+
+impl Forwarder {
+    /// The endpoints of the enabled forwards.
+    pub fn endpoints(&self) -> impl Iterator<Item = (Id, SocketAddr)> + '_ {
+        self.enabled.iter().map(|(id, endpoint)| (*id, *endpoint))
+    }
+}
+
+/// Starts a socket keeper in one network when the first forward needs it.
+pub struct Network {
+    pub helper: std::path::PathBuf,
+    pub user: std::fs::File,
+    pub net: std::fs::File,
+    pub directory: std::path::PathBuf,
+}
+
+/// The forwards of one holder, a supervisor or a scope process, as the
+/// daemon drives them (`goblins_runtime::ports::Call`).
+pub struct Holder {
+    network: Option<Network>,
+    forwarder: Option<Forwarder>,
+    /// Bound or listening batches, by the request that bound them.
+    attempts: BTreeMap<u64, Vec<Id>>,
+    /// Relaying forwards, by host endpoint.
+    live: BTreeMap<goblins_runtime::ports::Endpoint, Id>,
+}
+
+impl Holder {
+    /// `forwarder` holds forwards that already relay, such as configured
+    /// ones; `network` is where a first forward starts a keeper.
+    pub fn new(forwarder: Option<Forwarder>, network: Option<Network>) -> Self {
+        let live = forwarder
+            .iter()
+            .flat_map(|f| f.endpoints())
+            .map(|(id, endpoint)| {
+                (
+                    goblins_runtime::ports::Endpoint {
+                        host_address: endpoint.ip(),
+                        host_port: endpoint.port(),
+                    },
+                    id,
+                )
+            })
+            .collect();
+        Self {
+            network,
+            forwarder,
+            attempts: BTreeMap::new(),
+            live,
+        }
+    }
+
+    fn forwarder(&mut self) -> Result<&mut Forwarder> {
+        if self.forwarder.is_none() {
+            let network = self
+                .network
+                .as_ref()
+                .ok_or("this goblin has no network for port forwards")?;
+            let keeper = Keeper::start(
+                &network.helper,
+                network.user.as_raw_fd(),
+                network.net.as_raw_fd(),
+            )?;
+            let directory = network.directory.clone();
+            self.forwarder = Some(Forwarder::new(
+                Box::new(keeper),
+                Box::new(move |event, fields| crate::logging::log_event(&directory, event, fields)),
+            )?);
+        }
+        Ok(self.forwarder.as_mut().unwrap())
+    }
+
+    /// One step of the daemon's sequence. None when the call has no answer
+    /// (`Abort`).
+    pub fn call(
+        &mut self,
+        request: u64,
+        call: goblins_runtime::ports::Call,
+    ) -> Option<std::result::Result<goblins_runtime::ports::Reply, String>> {
+        use goblins_runtime::ports::{Bound, Call, Reply};
+        let result = match call {
+            Call::Bind { specs } => (|| -> Result<Reply> {
+                if self.attempts.contains_key(&request) {
+                    return Err("this request already bound forwards".into());
+                }
+                let forwarder = self.forwarder()?;
+                let mut ids = vec![];
+                let mut forwards = vec![];
+                for text in &specs {
+                    let bound = Spec::parse(text)
+                        .map_err(Into::into)
+                        .and_then(|spec| forwarder.bind(&spec).map(|bound| (spec, bound)));
+                    match bound {
+                        Ok((spec, (id, endpoint))) => {
+                            ids.push(id);
+                            forwards.push(Bound {
+                                spec: text.clone(),
+                                host_address: endpoint.ip(),
+                                host_port: endpoint.port(),
+                                goblin_port: spec.goblin,
+                            });
+                        }
+                        Err(error) => {
+                            forwarder.discard(&ids);
+                            return Err(format!("{text}: {error}").into());
+                        }
+                    }
+                }
+                self.attempts.insert(request, ids);
+                Ok(Reply::Bound { forwards })
+            })(),
+            Call::Listen => (|| -> Result<Reply> {
+                let ids = self
+                    .attempts
+                    .get(&request)
+                    .ok_or("no bound forwards")?
+                    .clone();
+                let listened = self.forwarder()?.listen(&ids);
+                if listened.is_err() {
+                    self.attempts.remove(&request);
+                }
+                listened.map(|()| Reply::Listening)
+            })(),
+            Call::Commit => (|| -> Result<Reply> {
+                let ids = self
+                    .attempts
+                    .remove(&request)
+                    .ok_or("no listening forwards")?;
+                let forwarder = self.forwarder()?;
+                forwarder.enable(&ids)?;
+                let endpoints: BTreeMap<_, _> = forwarder.endpoints().collect();
+                for id in ids {
+                    let endpoint = endpoints[&id];
+                    self.live.insert(
+                        goblins_runtime::ports::Endpoint {
+                            host_address: endpoint.ip(),
+                            host_port: endpoint.port(),
+                        },
+                        id,
+                    );
+                }
+                Ok(Reply::Committed)
+            })(),
+            Call::Abort { .. } => {
+                if let (Some(ids), Some(forwarder)) =
+                    (self.attempts.remove(&request), self.forwarder.as_mut())
+                {
+                    forwarder.discard(&ids);
+                }
+                return None;
+            }
+            Call::Remove { endpoints } => (|| -> Result<Reply> {
+                for endpoint in endpoints {
+                    if let Some(id) = self.live.remove(&endpoint)
+                        && let Some(forwarder) = self.forwarder.as_mut()
+                    {
+                        forwarder.remove(id)?;
+                    }
+                }
+                Ok(Reply::Removed)
+            })(),
+            Call::Listeners => Err("this holder does not list listeners".into()),
+        };
+        Some(result.map_err(|e| e.to_string()))
+    }
+}
+
+/// The listening TCP sockets in the network of process `pid`, and which of
+/// them processes in mount namespace `mountns`, a goblin's, hold (ADR 0023).
+/// Best-effort: a process that exits during the scan is skipped.
+pub fn listeners(pid: u32, mountns: u64) -> Result<goblins_runtime::ports::Reply> {
+    use goblins_runtime::ports::{Listener, MAX_LISTENERS, Owner, Reply};
+    use std::os::unix::fs::MetadataExt;
+    let mut listeners = vec![];
+    for (file, v6) in [("tcp", false), ("tcp6", true)] {
+        let text = match std::fs::read_to_string(format!("/proc/{pid}/net/{file}")) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && v6 => continue,
+            Err(error) => return Err(error.into()),
+        };
+        for line in text.lines().skip(1) {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            if fields.len() < 10 || fields[3] != "0A" {
+                continue;
+            }
+            let Some((address, port)) = fields[1].split_once(':') else {
+                continue;
+            };
+            let (Some(address), Ok(port), Ok(inode)) = (
+                proc_address(address, v6),
+                u16::from_str_radix(port, 16),
+                fields[9].parse::<u64>(),
+            ) else {
+                continue;
+            };
+            listeners.push(Listener {
+                address,
+                port,
+                inode,
+                owner: None,
+            });
+        }
+    }
+    listeners.sort_by_key(|l| (l.port, l.address));
+    let omitted = listeners.len().saturating_sub(MAX_LISTENERS) as u64;
+    listeners.truncate(MAX_LISTENERS);
+    let wanted: HashMap<u64, usize> = listeners
+        .iter()
+        .enumerate()
+        .map(|(index, l)| (l.inode, index))
+        .collect();
+    for entry in std::fs::read_dir("/proc")?.flatten() {
+        let Some(process) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if std::fs::metadata(format!("/proc/{process}/ns/mnt"))
+            .map(|m| m.ino())
+            .ok()
+            != Some(mountns)
+        {
+            continue;
+        }
+        let Ok(fds) = std::fs::read_dir(format!("/proc/{process}/fd")) else {
+            continue;
+        };
+        for fd in fds.flatten() {
+            let Ok(target) = std::fs::read_link(fd.path()) else {
+                continue;
+            };
+            let Some(inode) = target
+                .to_str()
+                .and_then(|t| t.strip_prefix("socket:["))
+                .and_then(|t| t.strip_suffix(']'))
+                .and_then(|t| t.parse::<u64>().ok())
+            else {
+                continue;
+            };
+            let Some(&index) = wanted.get(&inode) else {
+                continue;
+            };
+            if listeners[index].owner.is_some() {
+                continue;
+            }
+            // The PID as the goblin sees it: the last NSpid entry. A
+            // process that cannot be placed is left unattributed.
+            let status =
+                std::fs::read_to_string(format!("/proc/{process}/status")).unwrap_or_default();
+            let Some(own) = status
+                .lines()
+                .find_map(|l| l.strip_prefix("NSpid:"))
+                .and_then(|l| l.split_whitespace().last())
+                .and_then(|p| p.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let program = std::fs::read_to_string(format!("/proc/{process}/comm"))
+                .map(|c| c.trim().to_string())
+                .unwrap_or_default();
+            listeners[index].owner = Some(Owner { pid: own, program });
+        }
+    }
+    Ok(Reply::Listeners { listeners, omitted })
+}
+
+/// An address as `/proc/net/tcp` writes it: 32-bit words in host order.
+fn proc_address(text: &str, v6: bool) -> Option<std::net::IpAddr> {
+    if !v6 {
+        let word = u32::from_str_radix(text, 16).ok()?;
+        return Some(Ipv4Addr::from(word.to_ne_bytes()).into());
+    }
+    if text.len() != 32 {
+        return None;
+    }
+    let mut octets = [0u8; 16];
+    for word in 0..4 {
+        let value = u32::from_str_radix(&text[word * 8..word * 8 + 8], 16).ok()?;
+        octets[word * 4..word * 4 + 4].copy_from_slice(&value.to_ne_bytes());
+    }
+    Some(Ipv6Addr::from(octets).into())
 }
 
 impl Drop for Forwarder {
@@ -695,6 +985,7 @@ impl Relay {
                             self.connections.retain(|c| c.forward != id);
                             let _ = done.send(());
                         }
+                        #[cfg(test)]
                         Request::Count { id, reply } => {
                             let _ = reply.send(
                                 self.connections

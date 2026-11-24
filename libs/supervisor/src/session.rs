@@ -1605,6 +1605,24 @@ impl Session {
         }
         Ok(())
     }
+    /// The goblin's network, for runtime port forwards: its own, or its
+    /// scope's (ADR 0023).
+    pub(crate) fn ports_network(&self) -> Result<Option<crate::ports::Network>> {
+        let (user, net) = match (&self.network, &self.scope) {
+            (Some(network), _) => (network.user.try_clone()?, network.net.try_clone()?),
+            (None, Some(scope)) => (
+                scope.namespaces.user.try_clone()?,
+                scope.namespaces.net.try_clone()?,
+            ),
+            (None, None) => return Ok(None),
+        };
+        Ok(Some(crate::ports::Network {
+            helper: self.launch.helper.clone(),
+            user,
+            net,
+            directory: self.directory.clone(),
+        }))
+    }
     /// Bind the configured forwards, have the daemon admit them, then
     /// listen, all before the goblin's program starts (ADR 0023). A taken
     /// endpoint or a refusal fails the launch and names the endpoint.

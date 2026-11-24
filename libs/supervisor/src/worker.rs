@@ -98,6 +98,8 @@ pub(super) struct Endpoints {
     pub exit_watch: OwnedFd,
     /// Forwards the goblin holds, once configured ones listen.
     pub ports: Option<crate::ports::Forwarder>,
+    /// Where runtime forwards start their socket keeper.
+    pub ports_network: Option<crate::ports::Network>,
 }
 impl Worker {
     pub fn start(
@@ -373,6 +375,7 @@ impl Worker {
                     listener: session.listener.take().unwrap(),
                     exit_watch: session.exit_watch()?,
                     ports: session.ports.take(),
+                    ports_network: session.ports_network()?,
                 }))?;
                 let inheritance = session.inheritance();
                 let started = Event::Started {

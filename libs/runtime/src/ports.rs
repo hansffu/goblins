@@ -60,6 +60,33 @@ pub enum Call {
     /// Close these forwards and every connection they carry; answered with
     /// `Reply::Removed` once they are closed.
     Remove { endpoints: Vec<Endpoint> },
+    /// The listening TCP sockets in the goblin's network, and which of them
+    /// the goblin's own processes hold; answered with `Reply::Listeners`.
+    Listeners,
+}
+
+/// The most listening sockets one answer lists.
+pub const MAX_LISTENERS: usize = 512;
+
+/// A listening TCP socket in a goblin's network.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Listener {
+    pub address: std::net::IpAddr,
+    pub port: u16,
+    /// The socket's inode, which tells answers from several members apart.
+    pub inode: u64,
+    /// The answering goblin's process that holds it, when one does.
+    pub owner: Option<Owner>,
+}
+
+/// A process holding a listening socket, as its goblin sees it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Owner {
+    /// The PID in the goblin's own PID namespace.
+    pub pid: u32,
+    pub program: String,
 }
 
 /// What a forwarder's owner answers.
@@ -76,6 +103,11 @@ pub enum Reply {
     Listening,
     Committed,
     Removed,
+    /// At most `MAX_LISTENERS`; `omitted` counts the rest.
+    Listeners {
+        listeners: Vec<Listener>,
+        omitted: u64,
+    },
 }
 
 /// Where a mapping came from.

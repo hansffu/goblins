@@ -7,6 +7,7 @@ mod exec;
 #[cfg(test)]
 mod fake_daemon;
 mod plain;
+mod port;
 mod records;
 mod remote;
 mod server;
@@ -449,6 +450,7 @@ fn execute(cli: Cli) -> Result<i32> {
             return attachment::attach(state, session, instance);
         }
         Command::Terminal { command } => return terminal::run(state, command),
+        Command::Port { command } => return port::run(state, command),
         Command::Completions { shell } => cli::completions(shell, cli.runtime.as_deref())?,
         Command::CompleteNames { words } => {
             return Ok(cli::complete_names(
@@ -463,6 +465,16 @@ fn main() {
     let cli = Cli::parse();
     // Before anything is set up here: ssh inherits this process as it is.
     let result = match &cli.host {
+        Some(host)
+            if matches!(
+                &cli.command,
+                Some(Command::Port {
+                    command: cli::PortCommand::Open { .. }
+                })
+            ) =>
+        {
+            remote_open(host, cli.remote_program.as_deref())
+        }
         Some(host) => Err(remote(host, cli.remote_program.as_deref()).into()),
         None => {
             goblins_unix::raise_descriptor_limit();
@@ -478,6 +490,20 @@ fn main() {
         }
     };
     std::process::exit(code);
+}
+
+/// `--host` with `port open`: forward on the other machine and say where.
+fn remote_open(host: &str, program: Option<&str>) -> Result<i32> {
+    let args: std::result::Result<Vec<String>, _> = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string())
+        .collect();
+    let args = args.map_err(|_| "--host needs arguments that are valid UTF-8")?;
+    println!(
+        "{}",
+        remote::open(host, program.unwrap_or("goblins"), &args, port::ask)?
+    );
+    Ok(0)
 }
 
 /// `--host`: hand this command line to the other machine. Returns only when

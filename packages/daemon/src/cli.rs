@@ -177,6 +177,11 @@ pub enum Command {
         #[command(subcommand)]
         command: TerminalCommand,
     },
+    /// Forward host ports to goblins and see what Goblins holds (ADR 0023)
+    Port {
+        #[command(subcommand)]
+        command: PortCommand,
+    },
     /// Detach a sandbox's terminal by live name or immutable session ID
     Detach { id_or_name: String },
     /// List agent names, session IDs, configurations and lifecycle state
@@ -209,6 +214,62 @@ pub enum Command {
     CompleteNames {
         #[arg(last = true)]
         words: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum PortCommand {
+    /// Forward host ports to ports in a goblin's network: [[ADDR:]HOST:]GOBLIN;
+    /// prints the host endpoint each forward got
+    Forward {
+        /// Agent name or session ID
+        goblin: String,
+        #[arg(required = true, value_name = "SPEC")]
+        specs: Vec<String>,
+    },
+    /// Forward PORT and open http://127.0.0.1:PORT; if that host port is
+    /// taken, offer any free one
+    Open {
+        /// Agent name or session ID
+        goblin: String,
+        port: u16,
+    },
+    /// Remove mappings a goblin or a scope holds, by host endpoint [ADDR:]PORT
+    /// or by the spec they were made with
+    Remove {
+        /// The scope's own mappings (mkScope ports) instead of a goblin's
+        #[arg(long, value_name = "NAME")]
+        scope: Option<String>,
+        /// Only forwards
+        #[arg(long, conflicts_with = "reverse")]
+        forward: bool,
+        /// Only reverses
+        #[arg(long)]
+        reverse: bool,
+        /// The goblin (agent name or session ID), unless --scope is given,
+        /// then the selectors
+        #[arg(required = true, value_name = "GOBLIN SELECTOR")]
+        words: Vec<String>,
+    },
+    /// Remove the forward holding a host endpoint [ADDR:]PORT, whoever holds it
+    Free {
+        #[arg(value_name = "[ADDR:]PORT")]
+        endpoint: String,
+    },
+    /// List port mappings: all, a goblin's network or a scope's, with its
+    /// listening sockets
+    List {
+        /// Agent name or session ID
+        goblin: Option<String>,
+        /// A scope's network
+        #[arg(long, value_name = "NAME", conflicts_with = "goblin")]
+        scope: Option<String>,
+        /// Only the mapping at this host endpoint
+        #[arg(long, value_name = "[ADDR:]PORT")]
+        port: Option<String>,
+        /// Print the listing as JSON
+        #[arg(long)]
+        json: bool,
     },
 }
 

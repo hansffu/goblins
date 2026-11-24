@@ -174,6 +174,7 @@ def implementation_sources():
         "gate": "libs/runtime/src/sandbox.rs",
         "raids": "packages/daemon/src/controller/raids.rs",
         "terminals": "packages/daemon/src/controller/terminals.rs",
+        "ports": "packages/daemon/src/controller/ports.rs",
         "exec_input": "packages/daemon/src/controller/exec.rs",
         "exec_client": "packages/daemon/src/exec.rs",
         "host_client": "packages/daemon/src/host.rs",
@@ -493,6 +494,7 @@ def implementation_methods(sources):
     host = (dispatch_pattern_names(rust_function(controller, "host")) |
             dispatch_pattern_names(rust_function(sources["raids"], "host_raids")) |
             dispatch_pattern_names(rust_function(sources["terminals"], "terminals")) |
+            dispatch_pattern_names(rust_function(sources["ports"], "port_method")) |
             method_names(host_role) | method_names(messaging) | {"initialize"})
     refused = {"sessions.attach"}
     sandbox = (method_names(sandbox_role) |

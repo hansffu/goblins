@@ -1012,6 +1012,8 @@ pub struct Controller {
     scopes: crate::scopes::Scopes,
     /// Every port mapping and reservation (ADR 0023).
     ports: ports::Ports,
+    /// Host calls waiting on a forwarder's owner, by request.
+    port_calls: BTreeMap<u64, ports::Pending>,
     executable: Executable,
     backend: RuntimeBackend,
     /// Index retained handles through cleanup and later terminal service.
@@ -1118,6 +1120,7 @@ impl Controller {
             sessions: BTreeMap::new(),
             scopes: crate::scopes::Scopes::new(executable),
             ports: ports::Ports::default(),
+            port_calls: BTreeMap::new(),
             execs: BTreeMap::new(),
             terminal_calls: BTreeMap::new(),
             edits: Vec::new(),
@@ -1661,7 +1664,11 @@ impl Controller {
         use goblins_runtime::ports::{CONFIGURED, Call, Reply, Source};
         for (name, request, result) in self.scopes.take_ports() {
             let holder = ports::Holder::Scope(name.clone());
-            if let (CONFIGURED, Ok(Reply::Staged { forwards })) = (request, result) {
+            if request != CONFIGURED {
+                self.port_result(request, None, result);
+                continue;
+            }
+            if let Ok(Reply::Staged { forwards }) = result {
                 let names: BTreeMap<_, _> = self
                     .ports
                     .holders()
@@ -1726,6 +1733,7 @@ impl Controller {
     /// Release the reservations of supervisors that are gone, and copy each
     /// goblin's live mappings into its record.
     fn sync_ports(&mut self) {
+        self.port_calls_gone();
         for holder in self.ports.holders() {
             if let ports::Holder::Session(id) = &holder
                 && !self.sessions.get(id).is_some_and(Active::live)
@@ -3216,6 +3224,7 @@ impl Controller {
                             "exec",
                             "recreate",
                             "terminals",
+                            "ports",
                         ]
                     } else {
                         match &c.role {
@@ -3294,6 +3303,9 @@ impl Controller {
                     &call.method,
                     call.params,
                 ),
+                Role::Host if call.method.starts_with("ports.") => {
+                    self.port_method(c, id.clone(), &call.method, call.params)
+                }
                 Role::Host if call.method == contract::host::HistoryPrune::NAME => {
                     self.history_prune(c, id.clone(), call.params)
                 }
@@ -3707,6 +3719,11 @@ impl Controller {
                     | Event::Exited { .. }
                     | Event::TerminalResult { .. }
                     | Event::InitLost => self.process_event(id, event),
+                    Event::Ports { request, .. }
+                        if request != goblins_runtime::ports::CONFIGURED =>
+                    {
+                        let _ = self.port_event(id, event);
+                    }
                     Event::HostJobPrepared { .. }
                     | Event::HostJobFailed { .. }
                     | Event::HostJobFinished { .. } => self.host_event(id, event),
@@ -4423,6 +4440,7 @@ impl Drop for Controller {
 mod tests {
     mod attachment;
     mod pinning;
+    mod port_calls;
     mod supervised;
     mod terminals;
     use super::*;

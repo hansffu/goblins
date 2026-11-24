@@ -1292,15 +1292,26 @@
       ],
       "additionalProperties": true
     },
+    "PortDirection": {
+      "type": "string",
+      "enum": [
+        "forward"
+      ]
+    },
+    "PortSource": {
+      "type": "string",
+      "enum": [
+        "configuration",
+        "approved",
+        "host"
+      ]
+    },
     "PortMapping": {
       "type": "object",
       "description": "A port mapping (ADR 0023). A forward connects host_address:host_port to goblin_port on the goblin's loopback. spec is the text it was made with; for 0:GOBLIN, host_port is the port the kernel assigned.",
       "properties": {
         "direction": {
-          "type": "string",
-          "enum": [
-            "forward"
-          ]
+          "$ref": "#/definitions/PortDirection"
         },
         "host_address": {
           "type": "string"
@@ -1324,12 +1335,7 @@
           "type": "string"
         },
         "source": {
-          "type": "string",
-          "enum": [
-            "configuration",
-            "approved",
-            "host"
-          ]
+          "$ref": "#/definitions/PortSource"
         }
       },
       "required": [
@@ -15302,6 +15308,402 @@
       "additionalProperties": {
         "type": "string"
       }
+    },
+    "HostPortsListParams": {
+      "type": "object",
+      "description": "Filters, all optional: session (a goblin's ID or name) or scope selects one network and adds its listening sockets; endpoint is a host endpoint [ADDR:]PORT.",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "endpoint": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "HostPortsForwardParams": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "specs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 64
+        }
+      },
+      "required": [
+        "session",
+        "specs"
+      ],
+      "additionalProperties": false
+    },
+    "HostPortsRemoveParams": {
+      "type": "object",
+      "description": "Exactly one of session and scope names the holder.",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "selectors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "forward",
+            "reverse"
+          ]
+        }
+      },
+      "required": [
+        "selectors"
+      ],
+      "additionalProperties": false
+    },
+    "HostPortsFreeParams": {
+      "type": "object",
+      "properties": {
+        "endpoint": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "endpoint"
+      ],
+      "additionalProperties": false
+    },
+    "PortListEntry": {
+      "type": "object",
+      "description": "A PortMapping with its holder: the goblin (session and agent_name) whose supervisor holds it, or the scope whose process does (scope, with session and agent_name null).",
+      "properties": {
+        "direction": {
+          "$ref": "#/definitions/PortDirection"
+        },
+        "host_address": {
+          "type": "string"
+        },
+        "host_port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "x-json-integer": true
+        },
+        "goblin_port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "x-json-integer": true,
+          "description": "The port on the goblin's loopback, 1-65535."
+        },
+        "spec": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/definitions/PortSource"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "agent_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "direction",
+        "host_address",
+        "host_port",
+        "goblin_port",
+        "spec",
+        "source",
+        "session",
+        "agent_name",
+        "scope"
+      ],
+      "additionalProperties": true
+    },
+    "PortListEntryReply": {
+      "type": "object",
+      "description": "Compatibility reader for PortListEntry.",
+      "properties": {
+        "direction": {
+          "type": "string"
+        },
+        "host_address": {
+          "type": "string"
+        },
+        "host_port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "x-json-integer": true
+        },
+        "goblin_port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "x-json-integer": true,
+          "description": "The port on the goblin's loopback, 1-65535."
+        },
+        "spec": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "agent_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "direction",
+        "host_address",
+        "host_port",
+        "goblin_port",
+        "spec",
+        "source",
+        "session",
+        "agent_name",
+        "scope"
+      ],
+      "additionalProperties": true
+    },
+    "PortListener": {
+      "type": "object",
+      "description": "A listening TCP socket in the network. pid, program and agent_name name the member process that holds it, pid in that member's PID namespace; all null when no known process holds it (unattributed).",
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "x-json-integer": true
+        },
+        "pid": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "maximum": 4294967295,
+              "x-json-integer": true
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "program": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "agent_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "address",
+        "port",
+        "pid",
+        "program",
+        "agent_name"
+      ],
+      "additionalProperties": true
+    },
+    "PortsListResult": {
+      "type": "object",
+      "properties": {
+        "mappings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortListEntry"
+          }
+        },
+        "listeners": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/PortListener"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "omitted": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "x-json-integer": true
+        }
+      },
+      "required": [
+        "mappings",
+        "listeners",
+        "omitted"
+      ],
+      "additionalProperties": true
+    },
+    "PortsListReply": {
+      "type": "object",
+      "description": "Compatibility reader for PortsListResult.",
+      "properties": {
+        "mappings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortListEntryReply"
+          }
+        },
+        "listeners": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/PortListener"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "omitted": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "x-json-integer": true
+        }
+      },
+      "required": [
+        "mappings",
+        "listeners",
+        "omitted"
+      ],
+      "additionalProperties": true
+    },
+    "PortsChangeResult": {
+      "type": "object",
+      "description": "The mappings a call made or removed.",
+      "properties": {
+        "mappings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortListEntry"
+          }
+        }
+      },
+      "required": [
+        "mappings"
+      ],
+      "additionalProperties": true
+    },
+    "PortsChangeReply": {
+      "type": "object",
+      "description": "Compatibility reader for PortsChangeResult.",
+      "properties": {
+        "mappings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortListEntryReply"
+          }
+        }
+      },
+      "required": [
+        "mappings"
+      ],
+      "additionalProperties": true
     }
   },
   "x-api-version": 1,
@@ -16475,6 +16877,78 @@
       ],
       "minItems": 0,
       "maxItems": 4
+    },
+    "HostPortsListParams": {
+      "type": "array",
+      "items": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "minItems": 0,
+      "maxItems": 3
+    },
+    "HostPortsForwardParams": {
+      "type": "array",
+      "items": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 64
+        }
+      ],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "HostPortsRemoveParams": {
+      "type": "array",
+      "items": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        {
+          "type": "string",
+          "enum": [
+            "forward",
+            "reverse"
+          ]
+        }
+      ],
+      "minItems": 3,
+      "maxItems": 4
+    },
+    "HostPortsFreeParams": {
+      "type": "array",
+      "items": [
+        {
+          "type": "string"
+        }
+      ],
+      "minItems": 1,
+      "maxItems": 1
     }
   },
   "x-request-constraints": {
