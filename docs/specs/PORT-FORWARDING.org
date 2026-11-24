@@ -45,6 +45,19 @@ Settles the ADR's open question. Not merged as product code; record the result i
 - Compare a fork per socket with one long-lived process per network that answers "connect PORT" requests. Recommendation unless the numbers say otherwise: one long-lived process per network, started with the network and owned like =pasta='s keeper, since dev servers open many short connections.
 - That process is also the live process in the network whose =/proc/PID/net/tcp= the listing reads (phase 4). Today =Network::start= keeps the =pasta= child and the namespace descriptors but uses the keeper's PID only while starting; whichever process is chosen, the supervisor or scope process must keep a PID that stays in the network for the network's lifetime.
 
+*** Result
+
+Run on 2026-11-24 as an ignored Rust host test (not merged) on three kinds of network: an online goblin's =pasta= namespaces (=Network::start=), a scope's from =scope_keeper::Namespaces::start=, and a user and network namespace the test created and held itself (=unshare=, its own UID and GID mapped, no subordinate IDs, =lo= up with =SIOCSIFFLAGS=), as phase 1 will.
+
+- In all three, a child that did =setns(user)=, =setns(net)= created TCP sockets and passed them back with =SCM_RIGHTS=. The parent bound and listened on one at the namespace's =127.0.0.1:0=, connected others to it and exchanged bytes; the same port stayed free on the host's loopback. A connection to a port with no listener was refused at once.
+- The process only needs to create sockets. =connect=, =bind= and =listen= work from the supervisor on a socket created in the namespace, and act there. So the long-lived process answers "a socket of family F" requests, never blocks on a connect, and the same request serves step 2's reverse listeners. The supervisor connects nonblocking in its own loop.
+- =::1= exists on the loopback in all three, and a socket created there bound and connected on =[::1]=.
+- The parent could bind =127.0.0.1:80= in all three: it owns the user namespace that owns the network namespace, so it holds =CAP_NET_BIND_SERVICE= there.
+- Cost, 300 iterations each, with four busy threads in the parent: a socket from a fork per socket took 235–301 µs, from the long-lived process 8–11 µs; a connection with one round trip took 294–365 µs against 43–52 µs. The test process's RSS was 11–14 MB; a real supervisor is larger, and =fork= costs more with its page tables.
+- =/proc/PID/net/tcp= and =tcp6= of the long-lived process listed the namespace's listener.
+
+Decision: the recommendation stands. One long-lived socket process per network, started with the network and held like =pasta='s keeper, whose PID is also the one the listing reads. Two things for the product version, both seen in the prototype: it must be an executed process that closes every descriptor it was not given (=close_range=, as =network.rs= does), not a fork of the multithreaded supervisor running Rust code, and it must not hold the supervisor's end of its own channel, or EOF never ends it (the prototype's first run hung on exactly that); and it must die with its owner (=PR_SET_PDEATHSIG=).
+
 ** Phase 1: a held network for unscoped offline goblins
 
 - In =session.rs=, replace =--unshare-net= for an unscoped offline goblin with a namespace the supervisor creates and holds, with =lo= brought up as =packages/mount-helper/src/scope.rs= does. Pass it to Bubblewrap and the mount helper (=--network-namespaces=) like an online goblin's. It must not need scope-only prerequisites such as subordinate IDs: unscoped offline goblins work today without them.
