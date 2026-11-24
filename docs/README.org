@@ -40,6 +40,7 @@ Accepted decisions:
 - [[file:adr/0017-claude-integration-in-goblin.md][ADR 0017]]: Claude wakeup integration lives inside the goblin
 - [[file:adr/0018-per-goblin-supervisors.md][ADR 0018]]: supervisor processes own runtime, relay, terminals and scoped capabilities
 - [[file:adr/0020-catalogue-from-the-pinned-store-path.md][ADR 0020]]: the pinned catalogue is imported from its store path in restricted evaluation
+- [[file:adr/0023-port-forwarding.md][ADR 0023]]: port forwards between the host and goblins, admitted by the daemon and relayed by the supervisor
 
 * Build and run from a checkout
 

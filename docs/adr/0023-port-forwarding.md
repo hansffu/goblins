@@ -2,7 +2,7 @@
 
 Date: 2026-11-24
 
-Status: Proposed. Forwards are implemented first, reverses after them on the same mechanism. The plan is [PORT-FORWARDING.org](../specs/PORT-FORWARDING.org).
+Status: Accepted. Forwards are implemented (step 1); reverses follow on the same mechanism (step 2). The plan is [PORT-FORWARDING.org](../specs/PORT-FORWARDING.org).
 
 ## Context
 
