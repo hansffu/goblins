@@ -354,6 +354,10 @@ Agent terminals draw no-break spaces without an underline, which fixes
 Claude's thinking indicator; set =goblins-remove-nobreak-underline= to nil to
 disable.
 
+** Ports
+
+=M-x goblins-ports= lists the port mappings of a goblin's network, or with a prefix argument a scope's, and the sockets listening in it, one per line: who holds each mapping and which goblin's program holds each listener. =RET= on a listener forwards its port from the host and reports the host endpoint it got; on a scope's list it forwards to the member that holds the listener, and asks only when none does. =d= removes the mapping at point, =g= reads the list again. Approving a goblin's port request in the request popup asks for a host side; =RET= keeps the one it asked for.
+
 * Inside goblins: TRAMP, shells and the editor
 
 =goblins-tramp.el= loads with TRAMP and adds the =/goblins:= method:

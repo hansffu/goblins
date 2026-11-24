@@ -1586,5 +1586,137 @@ prompt.  New ones are passed to `goblins-attention-notify-function' and
 (declare-function goblins-requests "goblins-completion" (source record))
 (declare-function goblins-workspace "goblins-workspace" (&optional directory))
 
+;;;; Ports (ADR 0023): a plain list of one network's port mappings
+
+(defvar-local goblins--ports-source nil
+  "The status buffer whose server this port list shows.")
+(defvar-local goblins--ports-target nil
+  "What the port list shows: (session . ID) or (scope . NAME).")
+(defvar-local goblins--ports-list nil
+  "The last `ports.list' result.")
+
+(defvar-keymap goblins-ports-mode-map
+  :parent special-mode-map
+  "RET" #'goblins-ports-forward
+  "d" #'goblins-ports-remove
+  "g" #'goblins-ports-refresh)
+
+(define-derived-mode goblins-ports-mode special-mode "Goblins-Ports"
+  "Port mappings of a goblin's or scope's network, and what listens in it.
+\\<goblins-ports-mode-map>\\[goblins-ports-forward] on a listener forwards its port, \\[goblins-ports-remove] on a mapping
+removes it, \\[goblins-ports-refresh] reads the list again.")
+
+(defun goblins--ports-endpoint (address port)
+  (if (string-search ":" address) (format "[%s]:%s" address port) (format "%s:%s" address port)))
+
+(defun goblins--ports-holder (mapping)
+  (cond ((plist-get mapping :agent_name) (goblins--safe (plist-get mapping :agent_name)))
+        ((plist-get mapping :scope) (format "scope %s" (goblins--safe (plist-get mapping :scope))))
+        (t "-")))
+
+(defun goblins--ports-render ()
+  "Show `goblins--ports-list': one line per mapping, then per listener."
+  (let ((inhibit-read-only t)
+        (line (line-number-at-pos)))
+    (erase-buffer)
+    (insert (format "Ports of %s %s\n\n" (car goblins--ports-target)
+                    (goblins--safe (cdr goblins--ports-target))))
+    (let ((mappings (append (plist-get goblins--ports-list :mappings) nil))
+          (listeners (append (plist-get goblins--ports-list :listeners) nil)))
+      (unless mappings (insert "No port mappings.\n"))
+      (dolist (m mappings)
+        (insert (propertize
+                 (format "%-22s %s -> %-6s %-12s %s\n"
+                         (goblins--ports-endpoint (plist-get m :host_address) (plist-get m :host_port))
+                         (plist-get m :direction) (plist-get m :goblin_port)
+                         (goblins--ports-holder m) (goblins--safe (plist-get m :spec)))
+                 'goblins-port-mapping m)))
+      (when listeners (insert "\nListening:\n"))
+      (dolist (l listeners)
+        (insert (propertize
+                 (format "%-22s %s\n"
+                         (goblins--ports-endpoint (plist-get l :address) (plist-get l :port))
+                         (if (plist-get l :pid)
+                             (format "%s (pid %s, %s)" (goblins--safe (plist-get l :program))
+                                     (plist-get l :pid) (goblins--safe (plist-get l :agent_name)))
+                           "unattributed"))
+                 'goblins-port-listener l))))
+    (goto-char (point-min))
+    (forward-line (1- line))))
+
+(defun goblins-ports-refresh ()
+  "Read the port list again."
+  (interactive)
+  (setq goblins--ports-list
+        (goblins--host-call goblins--ports-source 'ports.list
+                            (list (intern (format ":%s" (car goblins--ports-target)))
+                                  (cdr goblins--ports-target))))
+  (goblins--ports-render))
+
+(defun goblins--ports-member (listener)
+  "The session that serves LISTENER: its owner, the listed goblin, or one chosen."
+  (or (and (plist-get listener :agent_name)
+           (let ((session (cl-find (plist-get listener :agent_name)
+                                   (append (plist-get (buffer-local-value 'goblins--snapshot goblins--ports-source)
+                                                      :sessions)
+                                           nil)
+                                   :key (lambda (s) (plist-get s :agent_name)) :test #'equal)))
+             (plist-get session :id)))
+      (and (eq (car goblins--ports-target) 'session) (cdr goblins--ports-target))
+      (cdr (goblins--read-goblin "Forward to goblin: " goblins--ports-source))))
+
+(defun goblins-ports-forward ()
+  "Forward the port of the listener at point and report the endpoint it got."
+  (interactive)
+  (let ((listener (get-text-property (point) 'goblins-port-listener)))
+    (unless listener (user-error "Place point on a listener"))
+    (let* ((result (goblins--host-call
+                    goblins--ports-source 'ports.forward
+                    (list :session (goblins--ports-member listener)
+                          :specs (vector (format "%s" (plist-get listener :port))))))
+           (made (aref (plist-get result :mappings) 0)))
+      (message "Forwarded %s to port %s"
+               (goblins--ports-endpoint (plist-get made :host_address) (plist-get made :host_port))
+               (plist-get made :goblin_port))
+      (goblins-ports-refresh))))
+
+(defun goblins-ports-remove ()
+  "Remove the mapping at point."
+  (interactive)
+  (let ((mapping (get-text-property (point) 'goblins-port-mapping)))
+    (unless mapping (user-error "Place point on a port mapping"))
+    (goblins--host-call
+     goblins--ports-source 'ports.remove
+     (append (if (plist-get mapping :scope)
+                 (list :scope (plist-get mapping :scope))
+               (list :session (plist-get mapping :session)))
+             (list :selectors (vector (goblins--ports-endpoint (plist-get mapping :host_address)
+                                                               (plist-get mapping :host_port))))))
+    (goblins-ports-refresh)))
+
+(defun goblins-ports (source target)
+  "List the port mappings of a goblin's network, or with a prefix argument a
+scope's, and what listens in it.  TARGET is (session . ID) or (scope . NAME)."
+  (interactive
+   (let ((source (goblins--default-source)))
+     (list source
+           (if current-prefix-arg
+               (cons 'scope
+                     (completing-read
+                      "Scope: "
+                      (delete-dups
+                       (delq nil (mapcar (lambda (s) (plist-get s :scope))
+                                         (goblins--running-sessions
+                                          (buffer-local-value 'goblins--snapshot source)))))
+                      nil t))
+             (cons 'session (cdr (goblins--read-goblin "Ports of goblin: " source)))))))
+  (let ((buffer (get-buffer-create (format "*Goblins ports: %s %s*" (car target) (cdr target)))))
+    (with-current-buffer buffer
+      (goblins-ports-mode)
+      (setq goblins--ports-source source
+            goblins--ports-target target)
+      (goblins-ports-refresh))
+    (pop-to-buffer buffer)))
+
 (provide 'goblins-views)
 ;;; goblins-views.el ends here

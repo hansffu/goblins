@@ -7308,3 +7308,49 @@ status buffer that could not connect; second and big have none.  `remote' and
     (ert-info ("read messages and observe a reply without a snapshot") (goblins-test-messages-live))
     (ert-info ("accept, deny, reconnect and close") (goblins-test-live))
     (ert-info ("choose and resume a recorded conversation") (goblins-test-resume-live))))
+
+(ert-deftest goblins-ports-lists-forwards-removes-and-forwards-listeners ()
+  (let ((source (generate-new-buffer " *goblins test source*"))
+        calls)
+    (unwind-protect
+        (progn
+          (with-current-buffer source
+            (setq-local goblins--snapshot
+                        (list :sessions [(:id "s1" :agent_name "snikk" :state "running" :scope "work")])))
+          (cl-letf (((symbol-function 'goblins--host-call)
+                     (lambda (_source method params)
+                       (push (list method params) calls)
+                       (pcase method
+                         ('ports.list
+                          (list :mappings [(:direction "forward" :host_address "127.0.0.1" :host_port 41000
+                                            :goblin_port 3000 :spec "0:3000" :source "host"
+                                            :session "s1" :agent_name "snikk" :scope nil)]
+                                :listeners [(:address "127.0.0.1" :port 3000 :pid 41 :program "node"
+                                             :agent_name "snikk")
+                                            (:address "0.0.0.0" :port 5173 :pid nil :program nil
+                                             :agent_name nil)]
+                                :omitted 0))
+                         ('ports.forward
+                          (list :mappings [(:direction "forward" :host_address "127.0.0.1" :host_port 5173
+                                            :goblin_port 5173 :spec "5173" :source "host")]))
+                         (_ (list :mappings []))))))
+            (goblins-ports source '(scope . "work"))
+            (with-current-buffer "*Goblins ports: scope work*"
+              (should (equal (car calls) '(ports.list (:scope "work"))))
+              (goto-char (point-min))
+              (should (search-forward "127.0.0.1:41000" nil t))
+              (should (search-forward "snikk" nil t))
+              (should (search-forward "node (pid 41, snikk)" nil t))
+              (should (search-forward "unattributed" nil t))
+              ;; RET on the unattributed listener asks for the member.
+              (cl-letf (((symbol-function 'goblins--read-goblin)
+                         (lambda (&rest _) (cons source "s1"))))
+                (goblins-ports-forward))
+              (should (equal (nth 1 calls) '(ports.forward (:session "s1" :specs ["5173"]))))
+              (goto-char (point-min))
+              (search-forward "127.0.0.1:41000")
+              (goblins-ports-remove)
+              (should (equal (nth 1 calls)
+                             '(ports.remove (:session "s1" :selectors ["127.0.0.1:41000"]))))
+              (kill-buffer))))
+      (kill-buffer source))))
