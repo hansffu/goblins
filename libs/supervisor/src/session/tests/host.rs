@@ -268,3 +268,27 @@ fn the_mount_helper_keeps_only_the_capabilities_it_mounts_with() {
     // sandbox root.
     assert_eq!(effective, (1 << 21) | (1 << 18));
 }
+
+#[test]
+#[ignore = "needs user namespaces and the host store; run with `just test-rust-host`"]
+fn an_unscoped_offline_goblin_runs_in_a_network_the_supervisor_holds() {
+    let mut shell = Shell::start(|_| ());
+    let network = shell.session.network.as_ref().expect("a held network");
+    let keeper = network.pid();
+    let held = network.net.metadata().unwrap().ino();
+    // Only the loopback device, up: a server on 127.0.0.1 answers.
+    let seen = shell.probe(
+        r#"import json,os,socket
+s=socket.socket(); s.bind(("127.0.0.1",0)); s.listen()
+c=socket.create_connection(s.getsockname(),timeout=5); a,_=s.accept(); c.sendall(b"x")
+print(json.dumps([os.stat("/proc/self/ns/net").st_ino, a.recv(1).decode(), [n for _,n in socket.if_nameindex()]]))"#,
+    );
+    assert_eq!(seen, json!([held, "x", ["lo"]]));
+    assert!(Path::new(&format!("/proc/{keeper}")).exists());
+    shell.session.stop();
+    assert!(shell.session.network.is_none());
+    assert!(
+        !Path::new(&format!("/proc/{keeper}")).exists(),
+        "the network keeper outlived the session"
+    );
+}

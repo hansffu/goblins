@@ -1173,6 +1173,7 @@ in
         allowedPackages = [
           pkgs.coreutils
           pkgs.curl
+          pkgs.python3
         ];
         env.PS1 = "network-test> ";
       };

@@ -895,6 +895,15 @@ impl Session {
                 )?);
             }
             fs::write(self.directory.join("resolv.conf"), "nameserver 10.0.2.3\n")?;
+        } else if self.scope.is_none() {
+            // An unscoped offline goblin's network is empty, but held here
+            // rather than created by Bubblewrap, so its forwards have a
+            // namespace to use (ADR 0023).
+            self.network = Some(crate::network::Network::hold(
+                &self.launch.posix_shell,
+                &self.directory,
+                &self.cancel,
+            )?);
         }
         let shared_pid = self
             .scope
@@ -932,10 +941,11 @@ impl Session {
         ]
         .map(String::from)
         .to_vec();
-        // The helper joins the scope's (or pasta's) network namespace, and the
-        // scope's PID namespace when shared; otherwise Bubblewrap creates them.
+        // The helper joins the scope's network namespace, or the one held
+        // for this goblin, and the scope's PID namespace when shared;
+        // otherwise Bubblewrap creates the PID namespace.
         if self.scope.is_none() && self.network.is_none() {
-            namespace_args.push("--unshare-net".into());
+            return Err("an unscoped goblin has no network namespace".into());
         }
         if !shared_pid {
             namespace_args.push("--unshare-pid".into());
