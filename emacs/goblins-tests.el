@@ -7309,48 +7309,595 @@ status buffer that could not connect; second and big have none.  `remote' and
     (ert-info ("accept, deny, reconnect and close") (goblins-test-live))
     (ert-info ("choose and resume a recorded conversation") (goblins-test-resume-live))))
 
-(ert-deftest goblins-ports-lists-forwards-removes-and-forwards-listeners ()
-  (let ((source (generate-new-buffer " *goblins test source*"))
-        calls)
+;;; Ports
+
+(defconst goblins-test--port-sessions
+  [(:id "s1" :agent_name "moggle" :name "claude" :state "running" :scope "work"
+    :initial_packages [] :packages []
+    :ports [(:direction "forward" :host_address "127.0.0.1" :host_port 41873
+             :goblin_port 9229 :spec "0:9229" :source "host")])
+   (:id "s2" :agent_name "snaggle" :name "codex" :state "running" :scope "work"
+    :initial_packages [] :packages [] :ports [])
+   (:id "s3" :agent_name "brindle" :name "claude" :state "running"
+    :initial_packages [] :packages []
+    :ports [(:direction "forward" :host_address "127.0.0.1" :host_port 9000
+             :goblin_port 9000 :spec "9000" :source "approved")])]
+  "Goblins moggle and snaggle in scope work, and brindle alone.")
+
+(defconst goblins-test--port-scopes
+  [(:name "work"
+    :ports [(:direction "forward" :host_address "127.0.0.1" :host_port 5173
+             :goblin_port 5173 :spec "5173" :source "configuration")
+            (:direction "forward" :host_address "0.0.0.0" :host_port 8080
+             :goblin_port 3000 :spec "0.0.0.0:8080:3000" :source "configuration")])])
+
+(defun goblins-test--port-request (id session spec)
+  (list :id id :session session :approval (concat "approval-" id) :agent_name session
+        :kind "port" :package spec :reason "Preview the docs" :state "pending"))
+
+(defun goblins-test--port-snapshot (&rest requests)
+  (list :instance "daemon-a" :sessions goblins-test--port-sessions
+        :scopes goblins-test--port-scopes :permissions (vconcat requests)))
+
+(defconst goblins-test--port-listing
+  (list :mappings []
+        :listeners [(:address "127.0.0.1" :port 5173 :pid 41 :program "node" :agent_name "moggle")
+                    (:address "127.0.0.1" :port 9229 :pid 41 :program "node" :agent_name "moggle")
+                    (:address "127.0.0.1" :port 8000 :pid 88 :program "python3" :agent_name "snaggle")
+                    (:address "0.0.0.0" :port 5432 :pid nil :program nil :agent_name nil)]
+        :omitted 0))
+
+(defmacro goblins-test--ports (requests &rest body)
+  "Run BODY with `source', a connected status buffer holding the port goblins
+and REQUESTS, `calls', the host calls made, newest first, and `scans', the
+targets whose listeners were read, newest first; a read answers at once."
+  (declare (indent 1))
+  `(let ((source (generate-new-buffer " *goblins test source*"))
+         (goblins-ports-refresh-interval nil)
+         calls scans)
+     (unwind-protect
+         (progn
+           (with-current-buffer source
+             (goblins-status-mode)
+             (setq goblins--directory "/tmp/goblins-test" goblins--instance "daemon-a"
+                   goblins--connection 'test goblins--subscription "subscription-a"
+                   goblins--decisions (make-hash-table :test #'equal)
+                   goblins--snapshot (apply #'goblins-test--port-snapshot ,requests)))
+           (cl-letf (((symbol-function 'goblins--ports-scan-start)
+                      (lambda (_source target callback)
+                        (push target scans)
+                        (funcall callback goblins-test--port-listing)
+                        nil))
+                     ((symbol-function 'goblins--host-call)
+                      (lambda (_source method params)
+                        (push (list method params) calls)
+                        (pcase method
+                          ('ports.forward
+                           (list :mappings
+                                 (vector (list :direction "forward" :host_address "127.0.0.1"
+                                               :host_port 8000 :goblin_port 8000 :spec "8000"
+                                               :source "host"))))
+                          (_ (list :mappings []))))))
+             ,@body))
+       (dolist (b (buffer-list))
+         (when (string-prefix-p "*Goblins ports" (buffer-name b)) (kill-buffer b)))
+       (with-current-buffer source (setq goblins--connection nil))
+       (kill-buffer source))))
+
+(ert-deftest goblins-port-labels-urls-and-requests ()
+  (let ((snapshot (goblins-test--port-snapshot)))
+    (should (equal (goblins--port-label '(:host_address "127.0.0.1" :host_port 5173 :goblin_port 5173))
+                   "5173"))
+    (should (equal (goblins--port-label '(:host_address "127.0.0.1" :host_port 41873 :goblin_port 9229))
+                   "41873 → 9229"))
+    (should (equal (goblins--port-label '(:host_address "0.0.0.0" :host_port 8080 :goblin_port 3000))
+                   "0.0.0.0:8080 → 3000 ⚠"))
+    (should (equal (goblins--port-label '(:host_address "::1" :host_port 80 :goblin_port 3000) t)
+                   "[::1]:80→3000"))
+    (should (equal (goblins--port-url '(:host_address "0.0.0.0" :host_port 8080)) "http://127.0.0.1:8080/"))
+    (should (equal (goblins--port-url '(:host_address "::" :host_port 8080)) "http://[::1]:8080/"))
+    ;; A request's sides come from its preview, else its spec.
+    (should (equal (goblins--port-request-sides '(:package "8000")) '("127.0.0.1" 8000 8000)))
+    (should (equal (goblins--port-request-sides '(:package "18000:8000/tcp")) '("127.0.0.1" 18000 8000)))
+    (should (equal (goblins--port-request-sides
+                    '(:package "x" :preview (:host_address "127.0.0.1" :host_port 0 :goblin_port 3)))
+                   '("127.0.0.1" 0 3)))
+    ;; Every forward of the server: the goblins', then the scopes'.
+    (should (equal (mapcar (lambda (m) (list (plist-get m :host_port) (goblins--port-tag m)
+                                             (goblins--port-holder m)))
+                           (goblins--snapshot-forwards snapshot))
+                   '((41873 "host" "moggle") (9000 "req" "brindle")
+                     (5173 "scope" "scope work") (8080 "scope" "scope work"))))
+    ;; A wildcard bind holds the port on loopback too; any free port never collides.
+    (should (goblins--port-holding snapshot "127.0.0.1" 8080))
+    (should-not (goblins--port-holding snapshot "127.0.0.1" 8000))
+    (should-not (goblins--port-holding snapshot "127.0.0.1" 0))
+    (should (equal (goblins--port-conflict snapshot (goblins-test--port-request "r" "s3" "5173"))
+                   "127.0.0.1:5173 is held by scope work (scope)"))
+    (should (equal (goblins--port-free-after snapshot "127.0.0.1" 5173) 5174))
+    (should (equal (goblins--port-side-spec (goblins-test--port-request "r" "s3" "5173") "0")
+                   "0:5173"))))
+
+(ert-deftest goblins-status-shows-ports-and-asks-for-a-free-host-side ()
+  (goblins-test--ports (list (goblins-test--port-request "p1" "s2" "8000")
+                             (goblins-test--port-request "p2" "s3" "5173"))
+    (with-current-buffer source
+      (goblins--render)
+      (let ((text (buffer-string)))
+        ;; Agent rows carry their own forwards and what they ask for.
+        (should (string-match-p "moggle .*↦ 41873→9229" text))
+        (should (string-match-p "snaggle .*◆ wants 8000" text))
+        (should (string-match-p "brindle .*↦ 9000  ◆ wants 5173" text))
+        ;; A request whose host side is taken says so and what is free.
+        (should (string-match-p "brindle  5173  \\[pending\\]  ✕ 127.0.0.1:5173 is held by scope work (scope) · a offers 5174" text))
+        (should-not (string-match-p "snaggle  8000  \\[pending\\]  ✕" text))
+        ;; Every forward, folded under one heading that counts the exposed.
+        (should (string-match-p "Forwards (4)  1 exposed" text)))
+      (magit-section-show (magit-get-section '((goblins-section . forwards) (goblins-section . root))))
+      (should (string-match-p "⚠ 0.0.0.0:8080 +→ scope work:3000 +scope work +scope +0.0.0.0:8080:3000"
+                              (buffer-string)))
+      (should (string-match-p "127.0.0.1:41873 +→ scope work:9229 +moggle +host +0:9229"
+                              (buffer-string)))
+      ;; a on the taken one offers the free port; on the free one, it asks nothing.
+      (let (sent prompts)
+        (cl-letf (((symbol-function 'goblins--request)
+                   (lambda (_method params _callback) (push params sent)))
+                  ((symbol-function 'read-string)
+                   (lambda (prompt &optional initial &rest _) (push (list prompt initial) prompts)
+                     initial)))
+          (goblins-test--goto "p2")
+          (goblins-accept)
+          (should (equal (plist-get (car sent) :port) "5174"))
+          (should (equal (cadr (car prompts)) "5174"))
+          (goblins-test--goto "p1")
+          (goblins-accept)
+          (should-not (plist-member (car sent) :port))
+          (should (= (length prompts) 1))))
+      ;; P on an agent opens its network.
+      (goblins-test--goto-agent "s1")
+      (let (opened)
+        (cl-letf (((symbol-function 'goblins-ports)
+                   (lambda (source target) (setq opened (list source target)))))
+          (call-interactively (key-binding "P")))
+        (should (equal opened (list source '(session . "s1"))))))))
+
+(ert-deftest goblins-ports-shows-requests-forwards-and-unforwarded-listeners ()
+  (goblins-test--ports (list (goblins-test--port-request "p1" "s2" "8000"))
+    (with-current-buffer (goblins--ports-buffer source '(session . "s2"))
+      ;; A member of a scope shows the scope's network.
+      (should (equal (buffer-name) "*Goblins ports: scope work*"))
+      (should (equal scans '((scope . "work"))))
+      (should-not calls)
+      (let ((text (buffer-string)))
+        (should (string-match-p "Ports of scope work  3 forwarded · 2 listening only · 1 request" text))
+        (should (string-match-p "members moggle, snaggle" text))
+        (should (string-match-p "◆ snaggle +wants 8000 +\"Preview the docs\"\n +● listening: python3 (snaggle, pid 88)  · no Goblins forward holds 127.0.0.1:8000" text))
+        (should (string-match-p "● 127.0.0.1:5173 +→ 5173 +node (moggle, pid 41) +scope work +scope" text))
+        (should (string-match-p "◌ 0.0.0.0:8080 +→ 3000 +nothing listening +scope work +scope +⚠ every interface" text))
+        (should (string-match-p "● 127.0.0.1:41873 +→ 9229 .*moggle +host +0:9229" text))
+        (should (string-match-p "○ 8000 +127.0.0.1 +python3 (snaggle, pid 88)" text))
+        (should (string-match-p "○ 5432 +0.0.0.0 +unattributed" text))
+        (should-not (string-match-p "brindle\\|9000" text)))
+      (let ((goto (lambda (text) (goto-char (point-min)) (search-forward text) (beginning-of-line))))
+        ;; RET opens a forward, w copies its URL.
+        (let (browsed)
+          (cl-letf (((symbol-function 'browse-url) (lambda (url &rest _) (setq browsed url))))
+            (funcall goto "0.0.0.0:8080")
+            (goblins-ports-dwim))
+          (should (equal browsed "http://127.0.0.1:8080/")))
+        (let ((kill-ring nil))
+          (goblins-ports-copy-url)
+          (should (equal (car kill-ring) "http://127.0.0.1:8080/")))
+        ;; RET on a listener forwards the same port for the goblin holding it.
+        (funcall goto "○ 8000")
+        (goblins-ports-dwim)
+        (should (equal (car calls) '(ports.forward (:session "s2" :specs ["8000"]))))
+        ;; It reads the listeners again.
+        (should (= (length scans) 2))
+        ;; f offers 0:PORT where the host port is taken, and asks for the member.
+        (funcall goto "○ 5432")
+        (cl-letf (((symbol-function 'read-string) (lambda (_p &optional initial &rest _) initial))
+                  ((symbol-function 'goblins--read-goblin)
+                   (lambda (_prompt _source sessions)
+                     (should (equal (mapcar (lambda (s) (plist-get s :id)) sessions) '("s1" "s2")))
+                     (cons source "s1"))))
+          (call-interactively #'goblins-ports-forward))
+        (should (equal (car calls) '(ports.forward (:session "s1" :specs ["5432"]))))
+        ;; d removes a forward from its holder after confirming.
+        (funcall goto "127.0.0.1:41873")
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) nil)))
+          (goblins-ports-remove))
+        (should-not (eq (caar calls) 'ports.remove))
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
+          (goblins-ports-remove)
+          (should (equal (car calls) '(ports.remove (:session "s1" :selectors ["127.0.0.1:41873"]))))
+          (funcall goto "0.0.0.0:8080")
+          (goblins-ports-remove)
+          (should (equal (car calls) '(ports.remove (:scope "work" :selectors ["0.0.0.0:8080"])))))
+        ;; a, h and d decide the request.
+        (let (decided)
+          (cl-letf (((symbol-function 'goblins--decide-record)
+                     (lambda (record approved &optional _shown port)
+                       (push (list (plist-get record :id) approved port) decided)))
+                    ((symbol-function 'read-string) (lambda (&rest _) "0")))
+            (funcall goto "◆ snaggle")
+            (goblins-ports-approve)
+            (goblins-ports-host-side)
+            (forward-line 1)
+            (goblins-ports-remove))
+          (should (equal (reverse decided) '(("p1" t nil) ("p1" t "0:8000") ("p1" nil nil))))))
+      ;; A folded group stays folded when the snapshot redraws it.
+      (let ((group (magit-get-section '((goblins-section . listeners) (goblins-section . root)))))
+        (magit-section-hide group))
+      (goblins--ports-render)
+      (should (oref (magit-get-section '((goblins-section . listeners) (goblins-section . root))) hidden))
+      ;; A failed read says so and drops the listeners it had.
+      (setq goblins--ports-list nil goblins--ports-error "gone")
+      (goblins--ports-render)
+      (should (string-match-p "listeners not read: gone" (buffer-string)))
+      (should (string-match-p "3 forwarded · \\? listening only" (buffer-string)))
+      (should-not (string-match-p "○\\|●\\|◌\\|python3" (buffer-string)))
+      ;; The forwards and the request stay usable.
+      (goto-char (point-min))
+      (search-forward "0.0.0.0:8080")
+      (should (goblins--ports-at-point 'forward))
+      (goto-char (point-min))
+      (search-forward "◆ snaggle")
+      (should (goblins--ports-at-point 'request)))))
+
+(ert-deftest goblins-ports-reads-listeners-only-while-shown ()
+  (goblins-test--ports nil
+    (let ((goblins-ports-refresh-interval 5) timers fetched)
+      (cl-letf (((symbol-function 'run-with-timer)
+                 (lambda (delay repeat fn arg) (push (list delay repeat fn arg) timers) 'timer))
+                ((symbol-function 'cancel-timer) (lambda (timer) (push (list 'cancel timer) timers))))
+        (let ((buffer (goblins--ports-buffer source '(scope . "work"))))
+          (setq fetched (length scans))
+          (should (equal (car timers) (list 5 5 #'goblins--ports-tick buffer)))
+          (goblins--ports-tick buffer)
+          (should (= (length scans) fetched))
+          (cl-letf (((symbol-function 'get-buffer-window) (lambda (&rest _) t)))
+            (goblins--ports-tick buffer))
+          (should (= (length scans) (1+ fetched)))
+          (kill-buffer buffer)
+          (should (equal (car timers) '(cancel timer))))))))
+
+(ert-deftest goblins-ports-keys-work-under-evil ()
+  (skip-unless (require 'evil nil t))
+  (evil-define-key* 'motion goblins-test-shadow-mode-map "f" #'ignore "d" #'ignore)
+  (with-temp-buffer
+    (goblins-ports-mode)
+    (evil-local-mode 1)
+    (goblins-test-shadow-mode 1)
+    (evil-normalize-keymaps)
     (unwind-protect
         (progn
-          (with-current-buffer source
-            (setq-local goblins--snapshot
-                        (list :sessions [(:id "s1" :agent_name "snikk" :state "running" :scope "work")])))
+          (should (eq evil-state 'motion))
+          (dolist (binding '(("RET" . goblins-ports-dwim) ("f" . goblins-ports-forward)
+                             ("a" . goblins-ports-approve) ("h" . goblins-ports-host-side)
+                             ("d" . goblins-ports-remove) ("w" . goblins-ports-copy-url)
+                             ("o" . goblins-ports-browse) ("gr" . goblins-ports-refresh)
+                             ("j" . magit-section-forward) ("k" . magit-section-backward)
+                             ("TAB" . magit-section-toggle) ("q" . quit-window)))
+            (should (eq (key-binding (kbd (car binding))) (cdr binding))))
+          (should (eq (key-binding "gg") #'evil-goto-first-line)))
+      (evil-local-mode -1)))
+  ;; The status buffer, the popup and the sidebar take the new keys too.
+  (with-temp-buffer
+    (goblins-status-mode)
+    (evil-local-mode 1)
+    (unwind-protect (should (eq (key-binding "P") #'goblins-status-ports))
+      (evil-local-mode -1)))
+  (with-temp-buffer
+    (goblins-request-popup-mode)
+    (evil-local-mode 1)
+    (unwind-protect
+        (progn (should (eq (key-binding "h") #'goblins-request-popup-host-side))
+               (should (eq (key-binding "0") #'goblins-request-popup-any-port)))
+      (evil-local-mode -1)))
+  (with-temp-buffer
+    (goblins-sidebar-mode)
+    (evil-local-mode 1)
+    (unwind-protect
+        (progn (should (eq (key-binding "P") #'goblins-sidebar-ports))
+               (should (eq (key-binding "w") #'goblins-sidebar-copy-url))
+               (should (eq (key-binding "K") #'goblins-sidebar-stop)))
+      (evil-local-mode -1))))
+
+(ert-deftest goblins-request-popup-shows-and-decides-a-port-request ()
+  (goblins-test--ports (list (goblins-test--port-request "p2" "s3" "5173"))
+    (let ((popup (goblins--popup-buffer))
+          (goblins-request-popups t)
+          decided)
+      (unwind-protect
+          (with-current-buffer popup
+            (setq goblins--view-source source goblins--view-session "s3"
+                  goblins--popup-listeners nil)
+            ;; Read once per request, in the background.
+            (let (reads)
+              (cl-letf (((symbol-function 'goblins--ports-scan-start)
+                         (lambda (_source target callback) (push (cons target callback) reads) nil)))
+                (goblins--popup-render)
+                (should (string-match-p "Right now: +reading…" (buffer-string)))
+                (goblins--popup-render)
+                (should (equal (mapcar #'car reads) '((session . "s3"))))
+                ;; A failed read says so; the rest still shows.
+                (funcall (cdar reads) "no such goblin")
+                (should (string-match-p "Right now: +not read: no such goblin" (buffer-string)))
+                (should (string-match-p "Host side: +✕" (buffer-string)))))
+            (setq goblins--popup-listeners (append (list source "p2") goblins-test--port-listing))
+            (goblins--popup-render)
+            (let ((text (buffer-string)))
+              (should (string-match-p "brindle asks to forward a port" text))
+              (should (string-match-p "Wants: +127.0.0.1:5173 → 5173" text))
+              (should (string-match-p "Reason: +Preview the docs" text))
+              (should (string-match-p "Right now: +● 5173 is listening: node (moggle, pid 41)" text))
+              (should (string-match-p "Host side: +✕ 127.0.0.1:5173 is held by scope work (scope); 5174 had no Goblins forward" text))
+              ;; Taken: a is not offered.
+              (should (string-match-p "^h other host side   0 any free host port   d deny" text)))
+            (cl-letf (((symbol-function 'goblins--decide-record)
+                       (lambda (record approved &optional _shown port)
+                         (push (list (plist-get record :id) approved port) decided)))
+                      ((symbol-function 'read-string) (lambda (_p &optional initial &rest _) initial)))
+              (goblins-request-popup-any-port)
+              (goblins-request-popup-host-side)
+              ;; a asks too, as its host side is taken, offering the free port.
+              (goblins-request-popup-accept))
+            (should (equal (reverse decided)
+                           '(("p2" t "0:5173") ("p2" t "5174") ("p2" t "5174")))))
+        (kill-buffer popup)))))
+
+(ert-deftest goblins-sidebar-lists-forwards-in-unfolded-goblins-only ()
+  (goblins-test--sidebar (append goblins-test--port-sessions nil)
+    (with-current-buffer source
+      (setq goblins--snapshot (plist-put goblins--snapshot :scopes goblins-test--port-scopes)
+            goblins--snapshot (plist-put goblins--snapshot :permissions [])))
+    (let ((goblins-sidebar-port-icon '(:text "↦")))
+      (goblins-test--show-all)
+      (let ((plain (goblins-test--sidebar-plain)))
+        ;; Own forwards first, then the scope's, the tag at the right edge.
+        (should (string-match-p
+                 (regexp-quote (concat "  › moggle\n    claude\n"
+                                       (goblins-test--row "    ↦ 41873 → 9229" "host")
+                                       (goblins-test--row "    ↦ 5173" "scope")
+                                       (goblins-test--row "    ↦ 0.0.0.0:8080 → 3000 ⚠" "scope")))
+                 plain))
+        (should (string-match-p (regexp-quote (goblins-test--row "    ↦ 9000" "req")) plain)))
+      ;; Folded: nothing new.
+      (setq goblins--sidebar-view 'overview)
+      (goblins--sidebar-render)
+      (should-not (string-match-p "↦" (goblins-test--sidebar-plain)))
+      ;; Past the limit, the last line counts the rest and opens the network.
+      (let ((goblins-sidebar-port-lines 2))
+        (goblins-test--show-all)
+        (should (string-match-p "    ↦ 41873 → 9229 +host\n    ↦ \\+ 2 more ports\n"
+                                (goblins-test--sidebar-plain)))
+        (goto-char (goblins--sidebar-find '(port "s1" more)))
+        (let (shown)
+          (cl-letf (((symbol-function 'goblins--ports-buffer)
+                     (lambda (_source target) (setq shown target) (current-buffer)))
+                    ((symbol-function 'goblins--display-main) #'ignore))
+            (goblins-sidebar-dwim))
+          (should (equal shown '(session . "s1"))))
+        ;; K there removes nothing and never stops the goblin.
+        (cl-letf (((symbol-function 'goblins--host-call)
+                   (lambda (&rest _) (error "No call may be made")))
+                  ((symbol-function 'y-or-n-p) (lambda (&rest _) (error "Nothing to confirm"))))
+          (should-error (goblins-sidebar-stop) :type 'user-error)))
+      (goblins-test--show-all)
+      ;; Point stops on a forward and is restored there.
+      (goto-char (goblins--sidebar-find '(id . "s1")))
+      (goblins-sidebar-next)
+      (should (equal (goblins--sidebar-key-at (point)) '(port "s1" "127.0.0.1" 41873)))
+      (goblins-sidebar-next)
+      (should (equal (goblins--sidebar-key-at (point)) '(port "s1" "127.0.0.1" 5173)))
+      (goblins--sidebar-render)
+      (should (equal (goblins--sidebar-key-at (point)) '(port "s1" "127.0.0.1" 5173)))
+      (should (equal (goblins--sidebar-goblin-at-point) (cons source "s1")))
+      ;; RET opens it, w copies its URL, K removes the scope's forward.
+      (let (browsed (kill-ring nil) calls)
+        (cl-letf (((symbol-function 'browse-url) (lambda (url &rest _) (setq browsed url)))
+                  ((symbol-function 'y-or-n-p) (lambda (prompt) (push prompt calls) t))
+                  ((symbol-function 'goblins--host-call)
+                   (lambda (_source method params) (push (list method params) calls))))
+          (goblins-sidebar-dwim)
+          (goblins-sidebar-copy-url)
+          (goblins-sidebar-stop))
+        (should (equal browsed "http://127.0.0.1:5173/"))
+        (should (equal (car kill-ring) "http://127.0.0.1:5173/"))
+        (should (equal (reverse calls)
+                       '("Remove forward 127.0.0.1:5173 → 5173 until scope work starts again? "
+                         (ports.remove (:scope "work" :selectors ["127.0.0.1:5173"])))))))))
+
+(ert-deftest goblins-sidebar-port-icon-is-a-port-with-a-text-fallback ()
+  (should (equal goblins-sidebar-port-icon '(:svg "ethernet-port.svg" :color goblins-dim :text "↦")))
+  (should (file-readable-p (expand-file-name "ethernet-port.svg" goblins--icons-directory))))
+
+(ert-deftest goblins-ports-read-listeners-on-a-connection-of-their-own ()
+  ;; The read is the CLI's, never a call on the status buffer's connection.
+  (let* ((script (make-temp-file "goblins-test-cli"))
+         (args-file (make-temp-file "goblins-test-args"))
+         (source (generate-new-buffer " *goblins test source*"))
+         (goblins-executable script)
+         results)
+    (unwind-protect
+        (progn
+          (with-temp-file script
+            (insert "#!/bin/sh\nprintf '%s\\n' \"$@\" > " args-file "\n"
+                    "case \"$*\" in *fail*) echo 'goblins: no such goblin' >&2; exit 1;; esac\n"
+                    "echo '{\"mappings\": [], \"listeners\": [{\"address\": \"127.0.0.1\", \"port\": 3000, \"pid\": 4, \"program\": \"node\", \"agent_name\": \"a\"}], \"omitted\": 0}'\n"))
+          (set-file-modes script #o700)
+          (with-current-buffer source (setq goblins--directory "/tmp/goblins-test"))
           (cl-letf (((symbol-function 'goblins--host-call)
-                     (lambda (_source method params)
-                       (push (list method params) calls)
-                       (pcase method
-                         ('ports.list
-                          (list :mappings [(:direction "forward" :host_address "127.0.0.1" :host_port 41000
-                                            :goblin_port 3000 :spec "0:3000" :source "host"
-                                            :session "s1" :agent_name "snikk" :scope nil)]
-                                :listeners [(:address "127.0.0.1" :port 3000 :pid 41 :program "node"
-                                             :agent_name "snikk")
-                                            (:address "0.0.0.0" :port 5173 :pid nil :program nil
-                                             :agent_name nil)]
-                                :omitted 0))
-                         ('ports.forward
-                          (list :mappings [(:direction "forward" :host_address "127.0.0.1" :host_port 5173
-                                            :goblin_port 5173 :spec "5173" :source "host")]))
-                         (_ (list :mappings []))))))
-            (goblins-ports source '(scope . "work"))
-            (with-current-buffer "*Goblins ports: scope work*"
-              (should (equal (car calls) '(ports.list (:scope "work"))))
-              (goto-char (point-min))
-              (should (search-forward "127.0.0.1:41000" nil t))
-              (should (search-forward "snikk" nil t))
-              (should (search-forward "node (pid 41, snikk)" nil t))
-              (should (search-forward "unattributed" nil t))
-              ;; RET on the unattributed listener asks for the member.
-              (cl-letf (((symbol-function 'goblins--read-goblin)
-                         (lambda (&rest _) (cons source "s1"))))
-                (goblins-ports-forward))
-              (should (equal (nth 1 calls) '(ports.forward (:session "s1" :specs ["5173"]))))
-              (goto-char (point-min))
-              (search-forward "127.0.0.1:41000")
-              (goblins-ports-remove)
-              (should (equal (nth 1 calls)
-                             '(ports.remove (:session "s1" :selectors ["127.0.0.1:41000"]))))
-              (kill-buffer))))
-      (kill-buffer source))))
+                     (lambda (&rest _) (error "Used the shared connection"))))
+            (dolist (target '((scope . "work") (session . "fail")))
+              (let ((done nil))
+                (goblins--ports-scan-start source target (lambda (r) (push r results) (setq done t)))
+                (goblins-test--wait (lambda () done)))))
+          (should (equal (cadr results)
+                         '(:mappings nil :listeners ((:address "127.0.0.1" :port 3000 :pid 4
+                                                      :program "node" :agent_name "a"))
+                           :omitted 0)))
+          (should (equal (car results) "goblins: no such goblin"))
+          (should (string-match-p "--state-dir\n/tmp/goblins-test\nport\nlist\n--json\nfail\n"
+                                  (with-temp-buffer (insert-file-contents args-file) (buffer-string)))))
+      (delete-file script) (delete-file args-file) (kill-buffer source))))
+
+(ert-deftest goblins-ports-drop-overtaken-reads-and-keep-daemons-apart ()
+  (goblins-test--ports nil
+    (let (pending)
+      (cl-letf (((symbol-function 'goblins--ports-scan-start)
+                 (lambda (_source target callback) (push (cons target callback) pending) nil)))
+        (with-current-buffer (goblins--ports-buffer source '(scope . "work"))
+          (should (string-match-p "reading listeners…" (buffer-string)))
+          (let ((old (cdr (car pending))))
+            ;; A newer read starts; the older answer arrives last and is dropped.
+            (goblins-ports-refresh)
+            (funcall (cdr (car pending)) goblins-test--port-listing)
+            (should (string-match-p "○ 8000" (buffer-string)))
+            (funcall old "stale failure")
+            (should-not goblins--ports-error)
+            (should (string-match-p "○ 8000" (buffer-string)))))
+        ;; Another daemon's scope of the same name has its own buffer.
+        (let ((other (generate-new-buffer " *goblins test other*")))
+          (unwind-protect
+              (progn
+                (with-current-buffer other
+                  (goblins-status-mode)
+                  (setq goblins--directory "/tmp/goblins-other"
+                        goblins--snapshot (goblins-test--port-snapshot)))
+                (let ((mine (goblins--ports-buffer source '(scope . "work")))
+                      (theirs (goblins--ports-buffer other '(scope . "work"))))
+                  (should-not (eq mine theirs))
+                  (should (eq (buffer-local-value 'goblins--ports-source mine) source))
+                  (should (eq (buffer-local-value 'goblins--ports-source theirs) other))
+                  (should (eq (goblins--ports-buffer source '(scope . "work")) mine))))
+            (kill-buffer other)))))))
+
+(ert-deftest goblins-ports-match-listeners-as-the-forward-reaches-them ()
+  (let ((listing (list :listeners '((:address "192.168.1.5" :port 5173 :pid 1 :program "lan" :agent_name "a")
+                                    (:address "::1" :port 5173 :pid 2 :program "v6" :agent_name "a")
+                                    (:address "0.0.0.0" :port 3000 :pid 3 :program "any" :agent_name "a"))
+                       :omitted 0)))
+    ;; Not a single other interface; IPv6 loopback when IPv4 has none.
+    (should (equal (plist-get (cdr (goblins--ports-listening listing 5173)) :program) "v6"))
+    (should (equal (plist-get (cdr (goblins--ports-listening listing 3000)) :program) "any"))
+    (should (equal (goblins--ports-listening listing 8000) '(idle)))
+    ;; A truncated listing does not claim nothing listens.
+    (should (equal (goblins--ports-listening (plist-put (copy-sequence listing) :omitted 3) 8000)
+                   '(unknown))))
+  (goblins-test--ports nil
+    (let ((goblins-test--port-listing
+           (list :listeners '((:address "192.168.1.5" :port 5173 :pid 1 :program "lan" :agent_name "moggle"))
+                 :omitted 2)))
+      (with-current-buffer (goblins--ports-buffer source '(scope . "work"))
+        (let ((text (buffer-string)))
+          ;; The interface-only socket is not behind the forward on 5173.
+          (should (string-match-p "· 127.0.0.1:5173 +→ 5173 +not among those shown" text))
+          (should (string-match-p "○ 5173 +192.168.1.5 +lan" text))
+          (should (string-match-p "2 listeners omitted" text)))
+        ;; RET will not forward a socket the forward would not reach.
+        (goto-char (point-min))
+        (search-forward "○ 5173")
+        (let ((err (should-error (goblins-ports-dwim) :type 'user-error)))
+          (should (string-match-p "would not reach 192.168.1.5:5173" (cadr err))))
+        (should-not calls)))))
+
+(ert-deftest goblins-ports-forward-only-for-a-goblin-of-the-network ()
+  (goblins-test--ports nil
+    (with-current-buffer (goblins--ports-buffer source '(scope . "work"))
+      ;; Scope work loses its last member while brindle still runs.
+      (with-current-buffer source
+        (setq goblins--snapshot
+              (plist-put goblins--snapshot :sessions
+                         (vconcat (mapcar (lambda (s) (if (equal (plist-get s :scope) "work")
+                                                          (plist-put (copy-sequence s) :state "stopped")
+                                                        s))
+                                          goblins-test--port-sessions)))))
+      (goblins--ports-render)
+      (goto-char (point-min))
+      (search-forward "○ 5432")
+      (cl-letf (((symbol-function 'goblins--read-goblin)
+                 (lambda (&rest _) (error "Offered goblins of another network")))
+                ((symbol-function 'read-string) (lambda (_p &optional initial &rest _) initial)))
+        (should-error (goblins-ports-dwim) :type 'user-error)
+        (should-error (call-interactively #'goblins-ports-forward) :type 'user-error))
+      (should-not calls))))
+
+(ert-deftest goblins-port-conflicts-and-exposure-follow-the-server ()
+  (let ((snapshot (list :sessions [] :scopes
+                        [(:name "w" :ports [(:host_address "::" :host_port 7000 :goblin_port 1 :spec "x" :source "host")
+                                            (:host_address "10.0.0.2" :host_port 7001 :goblin_port 1 :spec "x" :source "host")])])))
+    ;; Another address family never collides; a wildcard of the same one does.
+    (should-not (goblins--port-holding snapshot "127.0.0.1" 7000))
+    (should (goblins--port-holding snapshot "::1" 7000))
+    (should-not (goblins--port-holding snapshot "127.0.0.1" 7001))
+    (should (goblins--port-holding snapshot "0.0.0.0" 7001)))
+  (should-not (goblins--port-exposure "127.0.0.2"))
+  (should-not (goblins--port-exposure "::1"))
+  (should (equal (goblins--port-exposure "0.0.0.0") "every interface"))
+  (should (equal (goblins--port-exposure "10.0.0.2") "10.0.0.2 only"))
+  (should (equal (goblins--port-label '(:host_address "127.0.0.2" :host_port 80 :goblin_port 80))
+                 "127.0.0.2:80")))
+
+(ert-deftest goblins-forwards-of-a-remote-daemon-are-not-opened-here ()
+  (let ((source (generate-new-buffer " *goblins test source*"))
+        (mapping '(:host_address "127.0.0.1" :host_port 5173 :goblin_port 5173))
+        browsed (kill-ring nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'browse-url) (lambda (url &rest _) (setq browsed url)))
+                  ((symbol-function 'goblins--daemon-destination)
+                   (lambda (directory) (and (equal directory "/ssh:buildbox:/s") "buildbox"))))
+          (with-current-buffer source (setq goblins--directory "/ssh:buildbox:/s"))
+          (let ((err (should-error (goblins--browse-forward source mapping) :type 'user-error)))
+            (should (string-match-p "on buildbox, not this machine; reach it with ssh -L 5173:127.0.0.1:5173 buildbox"
+                                    (cadr err))))
+          (should-not browsed)
+          (should (equal (goblins--copy-forward-url source mapping) "Copied http://127.0.0.1:5173/ (on buildbox)"))
+          ;; The tunnel reaches the address the forward is bound to.
+          (let ((err (should-error (goblins--browse-forward
+                                    source '(:host_address "::" :host_port 8080 :goblin_port 1))
+                                   :type 'user-error)))
+            (should (string-match-p "http://\\[::1\\]:8080/ is on buildbox.*ssh -L 8080:\\[::1\\]:8080 buildbox"
+                                    (cadr err))))
+          (with-current-buffer source (setq goblins--directory "/tmp/goblins-test"))
+          (goblins--browse-forward source mapping)
+          (should (equal browsed "http://127.0.0.1:5173/"))
+          ;; With its status buffer gone, the machine is unknown: nothing opens.
+          (setq browsed nil)
+          (kill-buffer source)
+          (should-error (goblins--browse-forward source mapping) :type 'user-error)
+          (kill-new "kept")
+          (should-error (goblins--copy-forward-url source mapping) :type 'user-error)
+          (should (equal (car kill-ring) "kept"))
+          (should-not browsed))
+      (when (buffer-live-p source) (kill-buffer source)))))
+
+(ert-deftest goblins-ports-forward-only-for-a-running-goblin ()
+  (goblins-test--ports nil
+    (with-current-buffer (goblins--ports-buffer source '(scope . "work"))
+      ;; Scope work's last member is stopping; the other has stopped.
+      (with-current-buffer source
+        (setq goblins--snapshot
+              (plist-put goblins--snapshot :sessions
+                         (vconcat (mapcar (lambda (s)
+                                            (pcase (plist-get s :id)
+                                              ("s1" (plist-put (copy-sequence s) :state "stopping"))
+                                              ("s2" (plist-put (copy-sequence s) :state "stopped"))
+                                              (_ s)))
+                                          goblins-test--port-sessions)))))
+      (goblins--ports-render)
+      (cl-letf (((symbol-function 'goblins--read-goblin)
+                 (lambda (&rest _) (error "Offered a goblin")))
+                ((symbol-function 'read-string) (lambda (_p &optional initial &rest _) initial)))
+        (dolist (row '("○ 5432" "● 127.0.0.1:41873"))
+          (goto-char (point-min))
+          (search-forward row)
+          (beginning-of-line)
+          (when (goblins--ports-at-point 'listener)
+            (let ((err (should-error (goblins-ports-dwim) :type 'user-error)))
+              (should (equal (cadr err) "No goblin runs in this network to hold a forward")))))
+        (goto-char (point-min))
+        (search-forward "○ 5432")
+        (should-error (call-interactively #'goblins-ports-forward) :type 'user-error))
+      (should-not calls))))

@@ -538,6 +538,219 @@ package is the raid's name, says what it waits for."
                                 ": pick a new owner" "")))
       (_ subject))))
 
+;;;; Ports (ADR 0023): what every view says about a forward
+
+(defface goblins-port-live '((t :inherit success))
+  "A forward that something in the goblin's network listens behind."
+  :group 'goblins)
+(defface goblins-port-idle '((t :inherit warning))
+  "A forward that nothing listens behind yet." :group 'goblins)
+(defface goblins-port-unforwarded '((t :inherit shadow))
+  "A port something listens on in a goblin's network that nothing forwards."
+  :group 'goblins)
+(defface goblins-port-exposed '((t :inherit error))
+  "A forward bound beyond the host's loopback, and a refused host side."
+  :group 'goblins)
+(defface goblins-port-request '((t :inherit goblins-attention))
+  "A forward a goblin asks for." :group 'goblins)
+
+(defun goblins--port-endpoint (address port)
+  "ADDRESS and PORT as one endpoint, an IPv6 address in brackets."
+  (let ((address (goblins--safe address)))
+    (if (string-search ":" address) (format "[%s]:%s" address port) (format "%s:%s" address port))))
+
+(defun goblins--port-ipv6-p (address)
+  (and (stringp address) (string-search ":" address) t))
+
+(defun goblins--port-wildcard-p (address)
+  (member address '("0.0.0.0" "::")))
+
+(defun goblins--port-loopback-p (address)
+  "Whether ADDRESS is a loopback address: 127.0.0.0/8 or ::1."
+  (and (stringp address)
+       (or (equal address "::1") (string-prefix-p "127." address))))
+
+(defun goblins--port-exposure (address)
+  "How a forward bound at ADDRESS reaches beyond this machine, or nil: every
+interface for a wildcard, else that one address."
+  (cond ((goblins--port-loopback-p address) nil)
+        ((goblins--port-wildcard-p address) "every interface")
+        (t (format "%s only" (goblins--safe address)))))
+
+(defun goblins--port-label (mapping &optional compact)
+  "MAPPING as its host side, then where it leads when the port differs:
+\"5173\", \"41873 → 9229\", \"0.0.0.0:8080 → 3000 ⚠\".  The address shows only
+when it is not 127.0.0.1, and a bind beyond loopback ends in ⚠.  COMPACT
+leaves out the spaces around the arrow."
+  (let* ((address (plist-get mapping :host_address))
+         (host (plist-get mapping :host_port))
+         (goblin (plist-get mapping :goblin_port))
+         (exposed (not (goblins--port-loopback-p address))))
+    (concat (if (equal address "127.0.0.1") (format "%s" host) (goblins--port-endpoint address host))
+            (if (eql host goblin) "" (format (if compact "→%s" " → %s") goblin))
+            (if exposed (propertize (if compact "⚠" " ⚠") 'face 'goblins-port-exposed
+                                    'font-lock-face 'goblins-port-exposed)
+              ""))))
+
+(defun goblins--port-reach-address (mapping)
+  "The address that reaches MAPPING on the daemon's machine: its bind
+address, a wildcard as loopback of its family."
+  (pcase (plist-get mapping :host_address) ("0.0.0.0" "127.0.0.1") ("::" "::1") (a a)))
+
+(defun goblins--port-url (mapping)
+  "The URL that opens MAPPING on the daemon's machine."
+  (format "http://%s/" (goblins--port-endpoint (goblins--port-reach-address mapping)
+                                               (plist-get mapping :host_port))))
+
+(defun goblins--port-remote-host (source)
+  "The ssh destination of SOURCE's daemon, or nil for one on this machine.
+A killed SOURCE is a user error: which machine it named is not known."
+  (unless (buffer-live-p source)
+    (user-error "The Goblins status buffer of this forward is gone; open the ports again"))
+  (goblins--daemon-destination (buffer-local-value 'goblins--directory source)))
+
+(defun goblins--browse-forward (source mapping)
+  "Open MAPPING, a forward of SOURCE's daemon, in the browser.  A forward on
+another machine opens nothing here: its host side is on that machine."
+  (let ((url (goblins--port-url mapping)))
+    (if-let* ((host (goblins--port-remote-host source)))
+        (user-error "%s is on %s, not this machine; reach it with ssh -L %s:%s %s"
+                    url host (plist-get mapping :host_port)
+                    (goblins--port-endpoint (goblins--port-reach-address mapping)
+                                            (plist-get mapping :host_port))
+                    host)
+      (browse-url url))))
+
+(defun goblins--copy-forward-url (source mapping)
+  "Copy the URL of MAPPING, a forward of SOURCE's daemon, saying which
+machine it is on when that is not this one."
+  (let ((url (goblins--port-url mapping))
+        ;; Before the kill ring changes: a gone source is an error.
+        (host (goblins--port-remote-host source)))
+    (kill-new url)
+    (if host
+        (message "Copied %s (on %s)" url host)
+      (message "Copied %s" url))))
+
+(defun goblins--port-tag (mapping)
+  "Where MAPPING comes from, in short: scope, cfg, host or req."
+  (if (and (plist-get mapping :scope) (not (plist-get mapping :session)))
+      "scope"
+    (pcase (plist-get mapping :source)
+      ("configuration" "cfg") ("approved" "req") ("host" "host")
+      (other (goblins--safe (or other "?"))))))
+
+(defun goblins--port-holder (mapping)
+  "Who holds MAPPING: a goblin's name, or \"scope NAME\"."
+  (cond ((plist-get mapping :agent_name) (goblins--safe (plist-get mapping :agent_name)))
+        ((plist-get mapping :scope) (format "scope %s" (goblins--safe (plist-get mapping :scope))))
+        (t "-")))
+
+(defun goblins--port-sort (mappings)
+  "MAPPINGS sorted by host port, then address."
+  (sort (copy-sequence mappings)
+        (lambda (a b)
+          (let ((pa (plist-get a :host_port)) (pb (plist-get b :host_port)))
+            (if (eql pa pb)
+                (string< (or (plist-get a :host_address) "") (or (plist-get b :host_address) ""))
+              (< (or pa 0) (or pb 0)))))))
+
+(defun goblins--session-forwards (session)
+  "The forwards SESSION's supervisor holds, as `ports.list' entries, by host port."
+  (goblins--port-sort
+   (mapcar (lambda (m) (append (list :session (plist-get session :id)
+                                     :agent_name (plist-get session :agent_name)
+                                     :scope (plist-get session :scope))
+                               m))
+           (append (plist-get session :ports) nil))))
+
+(defun goblins--scope-forwards (snapshot scope)
+  "The forwards SCOPE's process holds in SNAPSHOT, as `ports.list' entries."
+  (when scope
+    (goblins--port-sort
+     (mapcar (lambda (m) (append (list :session nil :agent_name nil :scope scope) m))
+             (append (plist-get (cl-find scope (append (plist-get snapshot :scopes) nil)
+                                         :key (lambda (s) (plist-get s :name)) :test #'equal)
+                                :ports)
+                     nil)))))
+
+(defun goblins--snapshot-forwards (snapshot)
+  "Every forward of SNAPSHOT: each running goblin's, then each scope's."
+  (append (cl-mapcan (lambda (s)
+                       (unless (member (plist-get s :state) '("stopped" "failed"))
+                         (goblins--session-forwards s)))
+                     (append (plist-get snapshot :sessions) nil))
+          (cl-mapcan (lambda (scope) (goblins--scope-forwards snapshot (plist-get scope :name)))
+                     (append (plist-get snapshot :scopes) nil))))
+
+(defun goblins--port-request-sides (record)
+  "The host address, host port and goblin port RECORD, a port request, asks
+for, from its preview or else from its spec."
+  (let ((preview (plist-get record :preview)))
+    (if (and (listp preview) (integerp (plist-get preview :goblin_port)))
+        (list (plist-get preview :host_address) (plist-get preview :host_port)
+              (plist-get preview :goblin_port))
+      (let* ((spec (replace-regexp-in-string "/tcp\\'" "" (or (plist-get record :package) "")))
+             (parts (split-string spec ":"))
+             (number (lambda (s) (and s (string-match-p "\\`[0-9]+\\'" s) (string-to-number s)))))
+        (pcase (length parts)
+          (1 (list "127.0.0.1" (funcall number (nth 0 parts)) (funcall number (nth 0 parts))))
+          (2 (list "127.0.0.1" (funcall number (nth 0 parts)) (funcall number (nth 1 parts))))
+          (3 (list (nth 0 parts) (funcall number (nth 1 parts)) (funcall number (nth 2 parts)))))))))
+
+(defun goblins--port-holding (snapshot address port)
+  "The forward of SNAPSHOT that holds host PORT where ADDRESS would bind, or
+nil.  As the server decides: the same port and address family, with the same
+address or a wildcard on either side."
+  (unless (memq port '(nil 0))
+    (cl-find-if (lambda (m)
+                  (and (eql (plist-get m :host_port) port)
+                       (let ((held (plist-get m :host_address)))
+                         (and (eq (goblins--port-ipv6-p held) (goblins--port-ipv6-p address))
+                              (or (equal held address)
+                                  (goblins--port-wildcard-p held)
+                                  (goblins--port-wildcard-p address))))))
+                (goblins--snapshot-forwards snapshot))))
+
+(defun goblins--port-free-after (snapshot address port)
+  "The first host port after PORT that no forward of SNAPSHOT holds at ADDRESS."
+  (cl-loop for candidate from (1+ port) to (min 65535 (+ port 100))
+           unless (goblins--port-holding snapshot address candidate) return candidate))
+
+(defun goblins--port-conflict (snapshot record)
+  "Why RECORD, a port request, cannot be forwarded as asked, or nil: the
+forward of SNAPSHOT that holds its host side."
+  (pcase-let ((`(,address ,port ,_) (goblins--port-request-sides record)))
+    (when-let* ((held (goblins--port-holding snapshot address port)))
+      (format "%s is held by %s (%s)"
+              (goblins--port-endpoint (plist-get held :host_address) (plist-get held :host_port))
+              (goblins--port-holder held) (goblins--port-tag held)))))
+
+(defun goblins--port-badge (session)
+  "The forwards SESSION holds, in short, like \"↦ 5173 41873→9229\", or nil.
+More than three read \"↦ 5 ports\"."
+  (when-let* ((forwards (goblins--session-forwards session)))
+    (concat "↦ "
+            (if (> (length forwards) 3)
+                (format "%d ports" (length forwards))
+              (mapconcat (lambda (m) (goblins--port-label m t)) forwards " ")))))
+
+(defun goblins--read-host-side (record &optional initial)
+  "Another host side for RECORD, a port request, [ADDR:]PORT or a whole spec,
+with INITIAL as the text to edit; nil keeps the side it asked for."
+  (let ((side (string-trim
+               (read-string (format "Forward %s; host side [ADDR:]PORT, 0 for any free port: "
+                                    (goblins--safe (plist-get record :package)))
+                            initial))))
+    (unless (string-empty-p side) side)))
+
+(defun goblins--port-side-spec (record side)
+  "The forward RECORD's approval makes with host SIDE: \"0\" asks for any free
+port, as the spec 0:GOBLIN; anything else goes as typed."
+  (if (equal side "0")
+      (format "0:%s" (nth 2 (goblins--port-request-sides record)))
+    side))
+
 (defcustom goblins-messages-goblin-faces
   '(font-lock-keyword-face font-lock-warning-face font-lock-string-face
     font-lock-constant-face font-lock-function-name-face font-lock-type-face)
@@ -702,10 +915,11 @@ HIDE starts it folded and HEADING replaces the default heading text."
     (oset section details details)
     (magit-insert-heading
       (or heading
-          (format "  %s  %s  [%s]"
-                  (goblins--request-agent-label record)
-                  (goblins--request-subject record)
-                  (goblins--request-state record))))
+          (concat (format "  %s  %s  [%s]"
+                          (goblins--request-agent-label record)
+                          (goblins--request-subject record)
+                          (goblins--request-state record))
+                  (goblins--port-request-note record))))
     (when details
       (goblins--field "Reason:" (plist-get record :reason))
       (goblins--field "Session:" (plist-get record :session))
@@ -747,6 +961,19 @@ HIDE starts it folded and HEADING replaces the default heading text."
             (goblins--insert-diff (plist-get record :id) patch))))
       (insert "\n"))))
 
+(defun goblins--port-request-note (record)
+  "For RECORD, a pending port request whose host side is taken, what holds
+it and a free port to approve instead; else the empty string."
+  (if-let* (((equal (plist-get record :kind) "port"))
+            ((equal (plist-get record :state) "pending"))
+            (conflict (goblins--port-conflict goblins--snapshot record)))
+      (concat "  " (goblins--face (concat "✕ " conflict) 'goblins-port-exposed)
+              (pcase-let ((`(,address ,port ,_) (goblins--port-request-sides record)))
+                (if-let* ((free (goblins--port-free-after goblins--snapshot address port)))
+                    (goblins--face (format " · a offers %s" free) 'goblins-dim)
+                  "")))
+    ""))
+
 (defun goblins--request-agent-label (request)
   "Name REQUEST's sandbox, from the snapshot while its session is retained."
   (let ((agent (cl-find (plist-get request :session)
@@ -776,13 +1003,48 @@ HIDE starts it folded and HEADING replaces the default heading text."
   "Insert AGENT's line as a Magit section."
   (magit-insert-section (goblins-agent-section (plist-get agent :id))
     (magit-insert-heading
-      (format "  %-20s %-12s %-16s %s%s"
+      (format "  %-20s %-12s %-16s %s%s%s"
               (goblins--safe (plist-get agent :agent_name))
               (goblins--safe (plist-get agent :state))
               (goblins--safe (or (plist-get agent :agent_state) "unknown"))
               (goblins--safe (plist-get agent :name))
               (if (goblins--terminal-buffer (plist-get agent :id))
-                  "  [t: terminal]" "")))))
+                  "  [t: terminal]" "")
+              (concat
+               (if-let* (((not (goblins--finished-p agent)))
+                         (badge (goblins--port-badge agent)))
+                   (concat "  " badge) "")
+               (mapconcat (lambda (r)
+                            (concat "  " (goblins--face (format "◆ wants %s" (plist-get r :package))
+                                                        'goblins-port-request)))
+                          (goblins--pending-port-requests (plist-get agent :id)) ""))))))
+
+(defun goblins--pending-port-requests (id)
+  "The pending port requests of goblin ID in this status buffer's snapshot."
+  (cl-remove-if-not (lambda (r) (and (equal (plist-get r :session) id)
+                                     (equal (plist-get r :kind) "port")
+                                     (equal (plist-get r :state) "pending")))
+                    (append (plist-get goblins--snapshot :permissions) nil)))
+
+(defun goblins--insert-forwards (forwards)
+  "Insert FORWARDS, every forward the server holds, one line each by host port."
+  (dolist (m (goblins--port-sort forwards))
+    (let ((exposed (not (goblins--port-loopback-p (plist-get m :host_address)))))
+      (insert "  "
+              (if exposed (goblins--face "⚠ " 'goblins-port-exposed) "  ")
+              (goblins--face (format "%-22s" (goblins--port-endpoint (plist-get m :host_address)
+                                                                     (plist-get m :host_port)))
+                             (if exposed 'goblins-port-exposed 'default))
+              (format " → %-24s %-14s %-6s "
+                      ;; The network it leads into: a member's forward
+                      ;; reaches its scope's.
+                      (format "%s:%s" (if (plist-get m :scope)
+                                          (format "scope %s" (goblins--safe (plist-get m :scope)))
+                                        (goblins--safe (plist-get m :agent_name)))
+                              (plist-get m :goblin_port))
+                      (goblins--port-holder m) (goblins--port-tag m))
+              (goblins--face (plist-get m :spec) 'goblins-dim)
+              "\n"))))
 
 (defun goblins-toggle-section ()
   "Expand or collapse the section at point: a group of the overview, or a
@@ -919,6 +1181,19 @@ Messages stop then, while goblins keep running and raids keep their owners."
         (magit-insert-heading (format "Pending requests (%d)" (length pending)))
         (unless pending (insert "  No pending requests\n\n"))
         (mapc #'goblins--insert-request pending))
+      (when-let* ((forwards (goblins--snapshot-forwards goblins--snapshot)))
+        (magit-insert-section (goblins-section 'forwards t)
+          (let ((exposed (cl-count-if-not
+                          (lambda (m) (goblins--port-loopback-p (plist-get m :host_address)))
+                          forwards)))
+            (magit-insert-heading
+              (concat (format "Forwards (%d)" (length forwards))
+                      (if (> exposed 0)
+                          (concat "  " (goblins--face (format "%d exposed" exposed)
+                                                      'goblins-port-exposed))
+                        ""))))
+          (goblins--insert-forwards forwards)
+          (insert "\n")))
       (magit-insert-section (goblins-section 'recent t)
         (magit-insert-heading "Recent requests")
         (mapc #'goblins--insert-request (cl-set-difference requests pending)))
@@ -1326,7 +1601,28 @@ with its details, and neither it nor a parent folded."
             (goblins--ensure-connected)
             (goblins--read-request (if approved "Accept request: " "Deny request: ")
                                    (current-buffer)))))
-    (goblins--decide-record record approved (and section (goblins--section-shows-p section)))))
+    (goblins--decide-record record approved (and section (goblins--section-shows-p section))
+                            (and approved (goblins--port-approval-side record current-prefix-arg)))))
+
+(defun goblins--port-approval-side (record ask)
+  "The host side to approve RECORD with, if it is a pending port request: the
+one you type when ASK is non-nil or its own is taken, offering a free port
+then; nil to forward it as asked."
+  (when (and (equal (plist-get record :kind) "port")
+             (equal (plist-get record :state) "pending"))
+    (let ((conflict (goblins--port-conflict goblins--snapshot record)))
+      (when (or ask conflict)
+        (when conflict (message "%s" conflict))
+        (pcase-let ((`(,address ,port ,_) (goblins--port-request-sides record)))
+          (let ((side (goblins--read-host-side
+                       record
+                       (when-let* ((conflict)
+                                   (free (and port (goblins--port-free-after goblins--snapshot
+                                                                             address port))))
+                         (if (equal address "127.0.0.1") (format "%s" free)
+                           (goblins--port-endpoint address free))))))
+            (cond (side (goblins--port-side-spec record side))
+                  (conflict (user-error "%s; give another host side" conflict)))))))))
 
 (defun goblins--request-candidates (records)
   "RECORDS, pending requests, as completion candidates like \"gribble: jq\",
@@ -1529,7 +1825,9 @@ is another host side to forward instead, [ADDR:]PORT."
        (goblins--render)))))
 
 (defun goblins-accept ()
-  "Accept the request at point in status, or choose one from another buffer."
+  "Accept the request at point in status, or choose one from another buffer.
+A port request whose host side is taken asks for another, offering a free
+one; with a prefix argument, any port request asks."
   (interactive)
   (goblins--decide t))
 
@@ -1537,6 +1835,16 @@ is another host side to forward instead, [ADDR:]PORT."
   "Deny the request at point in status, or choose one from another buffer."
   (interactive)
   (goblins--decide nil))
+
+(declare-function goblins-ports "goblins-views" (source target))
+
+(defun goblins-status-ports ()
+  "Show the ports of the goblin at point's network, or of one you choose."
+  (interactive)
+  (let ((section (magit-current-section)))
+    (if (and section (object-of-class-p section 'goblins-agent-section))
+        (goblins-ports (current-buffer) (cons 'session (oref section value)))
+      (call-interactively #'goblins-ports))))
 
 (defun goblins-quit ()
   "Return from details, or close status without stopping agents."
@@ -2077,6 +2385,7 @@ Return the goblin's terminal buffer."
     (define-key map (kbd "g") #'goblins-refresh)
     (define-key map (kbd "r") #'goblins-refresh)
     (define-key map (kbd "R") #'goblins-run)
+    (define-key map (kbd "P") #'goblins-status-ports)
     (define-key map (kbd "a") #'goblins-accept)
     (define-key map (kbd "d") #'goblins-deny)
     (define-key map (kbd "q") #'goblins-quit)
@@ -2114,6 +2423,7 @@ Return the goblin's terminal buffer."
     (kbd "s") nil
     (kbd "S") nil
     (kbd "R") #'goblins-run
+    (kbd "P") #'goblins-status-ports
     (kbd "q") #'goblins-quit))
 
 (define-derived-mode goblins-status-mode magit-section-mode "Goblins"

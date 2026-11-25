@@ -112,6 +112,16 @@ of `goblins-agent-icons'.  A buffer sets its own with
 `goblins-external-agent-icon'."
   :type '(plist :options ((:svg file) (:color (choice color face)) (:text string)))
   :group 'goblins)
+(defcustom goblins-sidebar-port-icon
+  '(:svg "ethernet-port.svg" :color goblins-dim :text "↦")
+  "The icon before a forward in an unfolded goblin's block in the sidebar, a
+plist like the entries of `goblins-agent-icons'."
+  :type '(plist :options ((:svg file) (:color (choice color face)) (:text string)))
+  :group 'goblins)
+(defcustom goblins-sidebar-port-lines 4
+  "The most forwards an unfolded goblin lists in the sidebar.  When it has
+more, the last line counts the rest and opens its network's ports."
+  :type 'integer :group 'goblins)
 (defface goblins-sidebar-daemon '((t :inherit font-lock-constant-face :weight bold))
   "A daemon's heading in a sidebar that lists several." :group 'goblins)
 (defface goblins-sidebar-selected '((t :inherit region :extend t))
@@ -379,6 +389,8 @@ former owner is no longer one of its members."
                (cons 'session-terminal (get-text-property p 'goblins-session-terminal)))
           (and (get-text-property p 'goblins-host-job)
                (cons 'host-job (get-text-property p 'goblins-host-job)))
+          (and (get-text-property p 'goblins-port)
+               (cons 'port (get-text-property p 'goblins-port)))
           (and (get-text-property p 'goblins-external)
                (cons 'external (get-text-property p 'goblins-external)))
           (and (get-text-property p 'goblins-id)
@@ -412,7 +424,8 @@ holding it, for restoring point when a fold hides the line."
     (let ((prop (pcase (car key)
                   ('id 'goblins-id) ('terminal 'goblins-terminal)
                   ('session-terminal 'goblins-session-terminal)
-                  ('host-job 'goblins-host-job) ('external 'goblins-external)
+                  ('host-job 'goblins-host-job) ('port 'goblins-port)
+                  ('external 'goblins-external)
                   (_ 'goblins-group)))
           (pos (point-min)) found)
       (while (and (not found) (setq pos (next-single-property-change pos prop)))
@@ -574,6 +587,57 @@ dimmed once its process has exited."
             " " (if exited (propertize label 'face 'goblins-dim) label) "\n")
     (add-text-properties start (point) (list 'goblins-external buffer
                                              'goblins-in-group group-key))))
+
+(defvar goblins--sidebar-snapshot nil
+  "The snapshot of the daemon whose goblins are being drawn, bound while drawing.")
+
+(defun goblins--sidebar-forwards (session)
+  "The forwards that reach SESSION: its own, then its scope's, each by host port."
+  (append (goblins--session-forwards session)
+          (goblins--scope-forwards goblins--sidebar-snapshot (plist-get session :scope))))
+
+(defun goblins--sidebar-port-line (depth lead text tag)
+  "A port line at DEPTH under the goblin's name, after LEAD: the port icon and
+TEXT, and TAG dimmed at the right edge.  The tag is left out before TEXT is
+cut to fit."
+  (let* ((icon (goblins--icon goblins-sidebar-port-icon))
+         ;; The icon takes up to two columns, then a space either side; the
+         ;; tag ends a column short of the edge.
+         (room (- (goblins--sidebar-width) 1 (* 2 depth) (string-width lead) 2 1 1))
+         (tag (and tag (<= (+ (string-width text) 1 (string-width tag)) room) tag)))
+    (concat (make-string (* 2 depth) ?\s) lead icon " "
+            (truncate-string-to-width text (max 1 room) nil nil "…")
+            (if tag
+                (concat (propertize " " 'display `(space :align-to (- right ,(1+ (string-width tag)))))
+                        (propertize tag 'face 'goblins-dim))
+              "")
+            "\n")))
+
+(defun goblins--sidebar-insert-ports (session depth group-key lead)
+  "Insert a line for each forward that reaches SESSION, at DEPTH under its
+name after LEAD; past `goblins-sidebar-port-lines', a line that counts the rest."
+  (let* ((id (plist-get session :id))
+         (forwards (goblins--sidebar-forwards session))
+         (limit (max 1 goblins-sidebar-port-lines))
+         (shown (if (> (length forwards) limit) (seq-take forwards (1- limit)) forwards)))
+    (dolist (m shown)
+      (let ((start (point)))
+        (insert (goblins--sidebar-port-line depth lead (goblins--port-label m) (goblins--port-tag m)))
+        (add-text-properties start (point)
+                             (list 'goblins-port (list id (plist-get m :host_address)
+                                                       (plist-get m :host_port))
+                                   'goblins-port-mapping m
+                                   'goblins-parent id 'goblins-in-group group-key))))
+    (when (< (length shown) (length forwards))
+      (let ((start (point)))
+        (insert (goblins--sidebar-port-line
+                 depth lead
+                 (propertize (format "+ %d more ports" (- (length forwards) (length shown)))
+                             'face 'goblins-dim)
+                 nil))
+        (add-text-properties start (point)
+                             (list 'goblins-port (list id 'more)
+                                   'goblins-parent id 'goblins-in-group group-key))))))
 
 (defun goblins--sidebar-running-jobs (session-id permissions)
   "SESSION-ID's running host commands among PERMISSIONS, oldest first."
@@ -756,6 +820,8 @@ the shells follow it.  Only the name and the shells are stops for movement."
     (when-let* (((not folded))
                 (elsewhere (goblins--sidebar-elsewhere session own)))
       (goblins--sidebar-insert-detail depth id group-key elsewhere lead))
+    (unless (or folded finished)
+      (goblins--sidebar-insert-ports session depth group-key lead))
     (unless finished
       (dolist (record (append (plist-get session :terminals) nil))
         (goblins--sidebar-insert-terminal session record depth group-key)))
@@ -859,6 +925,7 @@ as FOLDS says, indented by BASE columns.  TAG is the daemon's, see
       (let* ((shells (if snapshot (goblins--sidebar-shells source)
                        (make-hash-table :test #'equal)))
              (permissions (append (plist-get snapshot :permissions) nil))
+             (goblins--sidebar-snapshot snapshot)
              (count (lambda (members)
                       (apply #'+ (mapcar (lambda (s) (goblins--sidebar-pending
                                                       (plist-get s :id) permissions))
@@ -1020,7 +1087,7 @@ from `window-selection-change-functions', shows the sidebar."
 
 (defconst goblins--sidebar-target-properties
   '(goblins-id goblins-detail goblins-terminal goblins-session-terminal
-    goblins-host-job goblins-external goblins-group)
+    goblins-host-job goblins-port goblins-external goblins-group)
   "Text properties of the sidebar lines that RET and a click act on.")
 
 (defun goblins--sidebar-target-p (pos)
@@ -1293,7 +1360,7 @@ movement treats as one line."
 
 (defun goblins--sidebar-lines (direction)
   "Move to the next line in DIRECTION (1 or -1): a group, a goblin, a terminal,
-a running host command or an external agent.
+a running host command, a forward or an external agent.
 A goblin's detail lines and blank lines are passed by."
   (let ((start (point)) found)
     (while (and (not found) (zerop (forward-line direction)))
@@ -1302,6 +1369,7 @@ A goblin's detail lines and blank lines are passed by."
                 (get-text-property (point) 'goblins-terminal)
                 (get-text-property (point) 'goblins-session-terminal)
                 (get-text-property (point) 'goblins-host-job)
+                (get-text-property (point) 'goblins-port)
                 (get-text-property (point) 'goblins-external)
                 (get-text-property (point) 'goblins-group)))
         (setq found t)))
@@ -1403,9 +1471,10 @@ only the headings, then every goblin on its name line, then everything."
 (defun goblins-sidebar-dwim ()
   "Act on the sidebar line at point, or select the sidebar.
 On a goblin show it beside the sidebar, attaching if necessary; on a terminal
-show or attach it; on a running host command follow its output; on an
-external agent show it as a goblin; on a raid heading open its page; on a directory heading fold or
-unfold it.  Outside the sidebar, select it, opening the workspace or showing
+show or attach it; on a running host command follow its output; on a forward
+open it in the browser, or on the line counting more, the goblin's ports; on
+an external agent show it as a goblin; on a raid heading open its page; on a
+directory heading fold or unfold it.  Outside the sidebar, select it, opening the workspace or showing
 the sidebar as needed."
   (interactive)
   (cond
@@ -1425,6 +1494,10 @@ the sidebar as needed."
    ((get-text-property (line-beginning-position) 'goblins-host-job)
     (goblins-host-job-log (goblins--sidebar-ensure-source)
                           (get-text-property (line-beginning-position) 'goblins-host-job)))
+   ((get-text-property (line-beginning-position) 'goblins-port)
+    (if-let* ((mapping (get-text-property (line-beginning-position) 'goblins-port-mapping)))
+        (goblins--browse-forward (goblins--sidebar-ensure-source) mapping)
+      (goblins-sidebar-ports)))
    ((get-text-property (line-beginning-position) 'goblins-external)
     (goblins-select-external (get-text-property (line-beginning-position) 'goblins-external)))
    ((or (get-text-property (line-beginning-position) 'goblins-id)
@@ -1613,15 +1686,38 @@ Goblins in folded groups count too, in the order of the unfolded sidebar."
   (goblins--sidebar-move-to-waiting t))
 
 (defun goblins-sidebar-stop ()
-  "Stop the host command at point, close the terminal at point, or else stop
-the goblin at point, after confirming."
+  "Stop the host command at point, close the terminal at point, remove the
+forward at point, or else stop the goblin at point, after confirming."
   (interactive)
-  (if-let* ((request (get-text-property (line-beginning-position) 'goblins-host-job)))
-      (goblins-stop-host-job (goblins--sidebar-ensure-source) request)
-    (if-let* ((terminal (get-text-property (line-beginning-position) 'goblins-session-terminal)))
-        (goblins-close-terminal (goblins--sidebar-ensure-source) (car terminal) (cdr terminal))
-      (let ((goblin (goblins--sidebar-goblin-at-point)))
-        (goblins-stop-goblin (car goblin) (cdr goblin))))))
+  (let ((line (line-beginning-position)))
+    (cond
+     ((get-text-property line 'goblins-host-job)
+      (goblins-stop-host-job (goblins--sidebar-ensure-source)
+                             (get-text-property line 'goblins-host-job)))
+     ((get-text-property line 'goblins-port-mapping)
+      (goblins--remove-forward (goblins--sidebar-ensure-source)
+                               (get-text-property line 'goblins-port-mapping)))
+     ;; The line counting more forwards: never the goblin itself.
+     ((get-text-property line 'goblins-port)
+      (user-error "Select one forward to remove; RET lists them all"))
+     ((get-text-property line 'goblins-session-terminal)
+      (let ((terminal (get-text-property line 'goblins-session-terminal)))
+        (goblins-close-terminal (goblins--sidebar-ensure-source) (car terminal) (cdr terminal))))
+     (t (let ((goblin (goblins--sidebar-goblin-at-point)))
+          (goblins-stop-goblin (car goblin) (cdr goblin)))))))
+
+(defun goblins-sidebar-copy-url ()
+  "Copy the URL of the forward at point."
+  (interactive)
+  (let ((mapping (get-text-property (line-beginning-position) 'goblins-port-mapping)))
+    (unless mapping (user-error "Select a forward"))
+    (goblins--copy-forward-url (goblins--sidebar-ensure-source) mapping)))
+
+(defun goblins-sidebar-ports ()
+  "Show the ports of the goblin at point's network in the main window."
+  (interactive)
+  (let ((goblin (goblins--sidebar-goblin-at-point)))
+    (goblins--display-main (goblins--ports-buffer (car goblin) (cons 'session (cdr goblin))))))
 
 (defun goblins--sidebar-open-in (open)
   "Call OPEN with the session record and status buffer of the goblin at
@@ -1676,10 +1772,12 @@ running; with a prefix argument STOP, they are stopped too."
              ("n / N" . "next / previous goblin waiting for a decision")
              ("TAB" . "fold or unfold the goblin or group")
              ("S-TAB" . "cycle: headings only, goblins folded, everything"))
-     ("Goblin" ("RET" . "show or attach its terminal; on a terminal, show or attach it; on a host command, follow its output; on an external agent, show it")
+     ("Goblin" ("RET" . "show or attach its terminal; on a terminal, show or attach it; on a host command, follow its output; on a forward, open it in the browser; on an external agent, show it")
                ("p" . "permission requests")
                ("I" . "info")
-               ("K" . "stop it; on a terminal, close it; on a host command, stop that command")
+               ("K" . "stop it; on a terminal, close it; on a host command, stop that command; on a forward, remove it")
+               ("P" . "its network's ports: forwards, requests and listeners")
+               ("w" . "on a forward: copy its URL")
                ("t" . "a shell terminal of it, listed below it")
                ("e" . "Eshell inside it")
                ("d" . "Dired inside it")
@@ -1908,6 +2006,8 @@ Moving keeps the menu open; any other key closes it and runs as usual."
   [["Request"
     ("a" "accept" goblins-request-popup-accept)
     ("d" "deny" goblins-request-popup-deny)
+    ("h" "port: other host side" goblins-request-popup-host-side)
+    ("0" "port: any free port" goblins-request-popup-any-port)
     ("r" "all requests" goblins-request-popup-all)]
    ["Workspace"
     ("t" "hide/show sidebar" goblins-sidebar-toggle)
@@ -1971,6 +2071,7 @@ On a raid, show those sent within it."
                        ("t" . goblins-sidebar-terminal) ("e" . goblins-sidebar-eshell)
                        ("d" . goblins-sidebar-dired) ("f" . goblins-sidebar-find-file)
                        ("X" . goblins-sidebar-kill-execs)
+                       ("P" . goblins-sidebar-ports) ("w" . goblins-sidebar-copy-url)
                        ("TAB" . goblins-sidebar-fold) ("<tab>" . goblins-sidebar-fold)
                        ("<backtab>" . goblins-sidebar-cycle)
                        ("g" . goblins-sidebar-refresh)
@@ -2011,6 +2112,8 @@ On a raid, show those sent within it."
     (kbd "d") #'goblins-sidebar-dired
     (kbd "f") #'goblins-sidebar-find-file
     (kbd "X") #'goblins-sidebar-kill-execs
+    (kbd "P") #'goblins-sidebar-ports
+    (kbd "w") #'goblins-sidebar-copy-url
     (kbd "TAB") #'goblins-sidebar-fold
     (kbd "<tab>") #'goblins-sidebar-fold
     (kbd "<backtab>") #'goblins-sidebar-cycle
