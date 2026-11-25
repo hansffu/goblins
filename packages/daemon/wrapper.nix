@@ -26,7 +26,7 @@ let
   # The daemon reads the manifest with this limit.
   maxManifestBytes = 1024 * 1024;
   manifest = builtins.toJSON {
-    api = 3;
+    api = 4;
     helper_api = 6;
     inherit scopes editor worktrees;
     goblins = lib.mapAttrs (

@@ -303,12 +303,16 @@ mod cleanup;
 mod docker;
 mod hostjob;
 mod scope;
+mod sockets;
 fn run() -> io::Result<i32> {
     if env::args().nth(1).as_deref() == Some("--clean-storage") {
         return cleanup::run();
     }
     if env::args().nth(1).as_deref() == Some("--host-job") {
         return hostjob::run();
+    }
+    if env::args().nth(1).as_deref() == Some("--socket-keeper") {
+        return sockets::run();
     }
     if env::args().nth(1).as_deref() == Some("--scope-keeper") {
         return scope::run();

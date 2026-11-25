@@ -291,6 +291,9 @@ mkGoblins {
   including detached daemons, so they never retain its mounts or grants.
 - Every goblin that may join a scope must have the same =allowedDomains=
   online/offline policy; =mkGoblins= rejects conflicting configurations.
+- =mkScope { ports.forward = [ SPEC... ]; }= forwards host ports into the
+  scope's network while the scope runs, whichever member listens, and so do a
+  member's own forwards. See [[*Ports][Ports]].
 - Scopes use the same subordinate-ID mapping as Docker, so they require the
   =newuidmap=/=newgidmap= and =/etc/subuid=/=/etc/subgid= prerequisites below.
 
@@ -437,6 +440,44 @@ PYTHONPATH=tests python -m unittest test_docker -v
 #+end_src
 
 An opt-in slow tier runs the real tools: Gradle daemons sharing a scope's Gradle home, Docker Compose with online networking, and a Java Testcontainers test that verifies Postgres startup, published-port access, SQL and Ryuk cleanup after JVM halt. The default suite checks what they rely on in a faster form. Run the slow tier with =just test-feature slow= (it sets =GOBLINS_TEST_SLOW=1=). For the Testcontainers test, also set =GOBLINS_TESTCONTAINERS_CLASSPATH= to a colon-separated list of Testcontainers Java dependency JAR paths (verified with 2.0.5). It uses registry access to pull =postgres:16-alpine= and Ryuk.
+
+* Ports
+
+A forward maps a host endpoint to a port on a goblin's =localhost= (ADR 0023): a host program that connects to the host port is connected to =127.0.0.1:GOBLIN= in the goblin's network, or to =[::1]:GOBLIN= when nothing listens on IPv4. Servers that listen only on loopback work. Goblins does the forwarding itself, in the supervisor or the scope process, so forwards come and go while the goblin runs; =pasta='s options do not change.
+
+| Spec | Forward |
+|------+---------|
+| =3000= | Host =127.0.0.1:3000= to goblin port 3000 |
+| =8080:3000= | Host =127.0.0.1:8080= to goblin port 3000 |
+| =0:3000= | Any free host port to goblin port 3000; the port it got is reported |
+| =0.0.0.0:8080:3000= | Host =0.0.0.0:8080=, every interface; configuration or host only |
+| =…/tcp= | The default and only protocol; =/udp= is reserved and refused |
+
+A taken host port fails the forward; nothing is remapped silently. A forward is named by its host endpoint, =[ADDR:]PORT=, or by the spec it was made with: =goblins port remove NAME 0:9229= removes the forward made as =0:9229=, and a selector that matches several forwards removes nothing and lists them.
+
+Where forwards come from:
+
+- =mkGoblin { ports.forward = [ ... ]; }=: bound before the goblin's program starts and listening only once the server admitted them. A taken port or a conflict fails the launch, naming the endpoint.
+- =mkScope { ports.forward = [ ... ]; }=: held by the scope process from its first member's join until the scope stops; members join only once they are admitted. A member leaving does not touch them.
+- =goblins port forward NAME SPEC...= and =goblins port open NAME PORT= from the host, without approval. =open= opens =http://127.0.0.1:PORT=, offers any free host port when =PORT= is taken, and with =--host= prints the endpoint on the server's machine instead of opening a browser.
+- =goblin request-port SPEC --reason TEXT= from inside a goblin, approved like a package. A goblin may only ask for its host's =127.0.0.1=. You can approve it with another host side, in the TUI with =h=, in =goblins tui --plain= with =approve TOKEN [ADDR:]PORT=, and in Emacs at the prompt; the goblin's reply names the endpoint it got. =ports.requests = false= refuses requests.
+
+Every forward goes through the same steps, whoever makes it: the holder binds the host endpoints without listening, the server checks them against every other forward and reserves them, the holder listens, and only then is the forward published and relayed. A failure at any step undoes the whole batch. The server is the one place that checks; a forward bound at =0.0.0.0:8080= conflicts with one at =127.0.0.1:8080=. Each goblin or scope holds at most 64 forwards.
+
+#+begin_src sh
+goblins port list                       # every forward of every goblin and scope
+goblins port list NAME                  # a goblin's network: forwards and listening sockets
+goblins port list --scope work --json
+goblins port remove NAME 127.0.0.1:9000
+goblins port remove --scope work 5173
+goblins port free 9000                  # the forward on host port 9000, whoever holds it
+#+end_src
+
+The listing of one network reads its listening sockets when you ask and attributes each to the member program that holds it, with its PID as that member sees it. A socket no member's process holds, such as one in a Docker container, is =unattributed=; a forwarded port with nothing listening shows =none=. Inside a goblin, =goblin port list= shows the same for its network and =goblin port remove SELECTOR...= removes forwards its own supervisor holds; it cannot remove the scope's or another member's.
+
+A forward ends when it is removed, or when its goblin, or for a scope forward its scope, stops; a crash closes it too. Removing it closes its listener and every connection it carries. A server that exits does not end a forward: start it again and the same host endpoint reaches it. =goblins resume= makes configured forwards again; runtime ones are not restored, since their ports may have been taken since. In a scope, a forward reaches whichever member listens on the port, including ports the scope's Docker containers publish.
+
+Servers started with their own =--state-dir= do not see each other's forwards; to each, the other's listeners are host processes, which Goblins never stops or reports as its own.
 
 * Server commands, help and completion
 
@@ -892,6 +933,8 @@ The daemon reads the manifest with a 1 MiB limit, a budget for the whole manifes
 | =hostCommands.enable= | =false= (default). =true=: the goblin may ask to run approved commands on the host, outside its sandbox. See [[*Host commands][Host commands]] |
 | =bypassPermissions= | =false= (default): Goblins asks the agent for no bypass, and its own permission settings decide. =true=: the agent skips its own permission prompts (Claude Code's =--dangerously-skip-permissions=, Codex's approval policy =never=). Agent goblins only. See [[*Codex configuration][Codex]] and [[*Claude Code configuration][Claude Code]] |
 | =launchOptions= | Options a raid owner picks when it runs this configuration; defaults to ={}=. See [[*Launch options][Launch options]] |
+| =ports.forward= | Port forwards made before the goblin starts and held while it runs, specs =[[ADDR:]HOST:]GOBLIN[/tcp]=; defaults to =[]=, at most 64. See [[*Ports][Ports]] |
+| =ports.requests= | =true= (default): the goblin may ask for forwards with =goblin request-port=. =false= refuses them; forwards from the configuration and the host still work |
 | =allowedDomains= | =null= (default): open internet; =[]= disables networking; domain filtering is not implemented |
 | =rwDirs=, =rwFiles=, =roDirs=, =roFiles= | Forwarded startup host bind paths; defaults to =[]= |
 

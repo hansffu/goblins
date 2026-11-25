@@ -16,6 +16,7 @@ let
     "goblins-raids"
     "goblins-worktrees"
     "goblins-terminals"
+    "goblins-ports"
   ];
 in
 {

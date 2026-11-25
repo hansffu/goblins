@@ -63,6 +63,12 @@ python = ["test_scopes", "test_cleanup", "test_network", "test_crashes.CrashWork
 checks = ["rust", "rust-host"]
 paths = ["libs/supervisor/src/scope*.rs", "libs/supervisor/src/cleanup.rs", "libs/supervisor/src/cleanup/*", "libs/supervisor/src/entry/*", "libs/supervisor/src/network.rs", "libs/supervisor/src/docker.rs", "nix/builders/mk-scope.nix", "nix/demo-goblins/scopes.nix"]
 
+[features.ports]
+description = "Port forwards: the spec grammar, the forwarder and its socket keeper, admission, host and sandbox methods and CLIs, requests and listing"
+python = ["test_ports", "test_network"]
+checks = ["rust", "rust-host"]
+paths = ["libs/api/src/ports.rs", "libs/runtime/src/ports.rs", "libs/supervisor/src/ports.rs", "libs/supervisor/src/ports/*", "packages/mount-helper/src/sockets.rs", "packages/daemon/src/controller/ports.rs", "packages/daemon/src/controller/tests/port_calls.rs", "packages/daemon/src/port.rs", "packages/sandbox-cli/src/port.rs", "skills/goblins-ports/*"]
+
 [features.docker]
 description = "Sandbox Docker engines and their cross-feature integrations"
 python = ["test_docker", "test_cleanup", "test_devshell.DevShellDockerWorkflow", "test_run_targets.RunTargetDockerTests", "test_host_commands.HostDockerAcceptance"]

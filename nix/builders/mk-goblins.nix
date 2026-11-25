@@ -174,12 +174,17 @@ import ../../packages/daemon/wrapper.nix {
       }
     else
       null;
-  scopes = lib.mapAttrs (_: scope: {
-    inherit (scope)
-      persistent
-      pid
-      storage
-      docker
-      ;
-  }) scopes;
+  scopes = lib.mapAttrs (
+    _: scope:
+    {
+      inherit (scope)
+        persistent
+        pid
+        storage
+        docker
+        ;
+    }
+    # Omitted without forwards, so the definition stays as it was.
+    // lib.optionalAttrs (scope.forward != [ ]) { ports.forward = scope.forward; }
+  ) scopes;
 }

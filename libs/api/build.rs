@@ -373,7 +373,12 @@ fn main() {
         [].into_iter(),
     );
     settings.with_replacement("SupervisorStartedDevShellText", "String", [].into_iter());
-    for name in ["SupervisorOpaqueJson", "SupervisorRelayCallText"] {
+    for name in [
+        "SupervisorOpaqueJson",
+        "SupervisorRelayCallText",
+        "SupervisorPortsCall",
+        "SupervisorPortsResult",
+    ] {
         settings.with_replacement(name, "String", [].into_iter());
     }
     let mut types = typify::TypeSpace::new(&settings);

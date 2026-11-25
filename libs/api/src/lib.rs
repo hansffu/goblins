@@ -143,6 +143,7 @@ pub mod editor;
 pub mod init;
 pub mod messages;
 pub mod patch;
+pub mod ports;
 pub mod rpc;
 pub mod terminal;
 /// `raid members` as text: one line per member, leading with the name a

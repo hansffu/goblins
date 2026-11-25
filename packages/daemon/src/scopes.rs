@@ -21,6 +21,11 @@ struct Process {
     channel: Channel,
     added: u64,
     stopping: bool,
+    /// Port results the controller has yet to take (ADR 0023).
+    ports: Vec<(
+        u64,
+        std::result::Result<goblins_runtime::ports::Reply, String>,
+    )>,
 }
 struct Pending {
     fd: OwnedFd,
@@ -34,6 +39,9 @@ struct Entry {
 #[derive(Default)]
 pub(crate) struct Scopes {
     entries: BTreeMap<String, Entry>,
+    /// Scopes whose process was reaped, in order, for the controller to
+    /// end that process's port work before a replacement's (ADR 0023).
+    ended: Vec<String>,
     shutting_down: bool,
     executable: crate::supervised::Executable,
 }
@@ -69,6 +77,7 @@ impl Process {
             channel,
             added: 0,
             stopping: false,
+            ports: vec![],
         }))
     }
     fn idle(&mut self, count: u64) -> Result<()> {
@@ -84,6 +93,9 @@ impl Process {
                 Ok(Some(frame)) => match scope::decode(frame.value)? {
                     Message::Idle { added } => self.idle(added)?,
                     Message::Stopping {} => self.stopping = true,
+                    Message::PortsResult { request, result } => {
+                        self.ports.push((request, serde_json::from_str(&result)?));
+                    }
                     Message::Error { message } => {
                         self.channel.close();
                         self.stopping = true;
@@ -110,6 +122,7 @@ impl Scopes {
     pub(crate) fn new(executable: crate::supervised::Executable) -> Self {
         Self {
             entries: BTreeMap::new(),
+            ended: vec![],
             shutting_down: false,
             executable,
         }
@@ -130,6 +143,7 @@ impl Scopes {
                     channel: Channel::new(stream).unwrap(),
                     added,
                     stopping: false,
+                    ports: vec![],
                 }),
                 pending: VecDeque::new(),
             },
@@ -143,6 +157,59 @@ impl Scopes {
             .is_some_and(|p| {
                 !p.stopping && !p.channel.closed() && matches!(p.child.exited(), Ok(false))
             })
+    }
+    /// Port results from scope processes, by scope.
+    pub fn take_ports(
+        &mut self,
+    ) -> Vec<(
+        String,
+        u64,
+        std::result::Result<goblins_runtime::ports::Reply, String>,
+    )> {
+        let mut taken = vec![];
+        for (name, entry) in &mut self.entries {
+            if let Some(process) = &mut entry.process {
+                for (request, result) in process.ports.drain(..) {
+                    taken.push((name.clone(), request, result));
+                }
+            }
+        }
+        taken
+    }
+    /// Send a port call to a scope's process.
+    pub fn ports_call(
+        &mut self,
+        name: &str,
+        request: u64,
+        call: &goblins_runtime::ports::Call,
+    ) -> Result<()> {
+        let process = self
+            .entries
+            .get_mut(name)
+            .and_then(|e| e.process.as_mut())
+            .filter(|p| !p.channel.closed())
+            .ok_or("the scope process has ended")?;
+        queue(
+            &mut process.channel,
+            Message::Ports {
+                request,
+                call: serde_json::to_string(call)?,
+            },
+            vec![],
+        )
+    }
+    /// The scopes whose process was reaped since the last call, in order.
+    pub fn take_ended(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.ended)
+    }
+    /// Record that a scope's process ended, as `tick` does on reaping it.
+    #[cfg(test)]
+    pub(crate) fn fake_ended(&mut self, name: &str) {
+        self.ended.push(name.into());
+    }
+    /// Whether a scope's process may still hold sockets: not yet reaped.
+    pub fn running(&self, name: &str) -> bool {
+        self.entries.get(name).is_some_and(|e| e.process.is_some())
     }
     pub fn membership(&mut self, state: &Path, name: &str, allow_start: bool) -> Result<Fd> {
         if self.shutting_down {
@@ -209,6 +276,7 @@ impl Scopes {
         }
     }
     pub fn tick(&mut self, state: &Path) {
+        let ended = &mut self.ended;
         self.entries.retain(|name, entry| {
             let result = (|| -> Result<()> {
                 if entry.process.as_ref().is_none_or(|p| p.stopping) {
@@ -220,6 +288,7 @@ impl Scopes {
                 if let Some(process) = &mut entry.process {
                     if !process.tick()? {
                         entry.process = None;
+                        ended.push(name.clone());
                     }
                 }
                 if !self.shutting_down && entry.process.is_none() {
@@ -427,6 +496,7 @@ mod tests {
             channel: Channel::new(daemon).unwrap(),
             added: 2,
             stopping: false,
+            ports: vec![],
         };
         process.idle(1).unwrap();
         assert!(!process.stopping);

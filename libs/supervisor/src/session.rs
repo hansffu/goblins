@@ -80,6 +80,7 @@ fn policy(launch: &Launch, configuration: &str, run_targets: &[String]) -> Polic
         editor: launch.editor.clone(),
         nix: launch.allow_nix,
         host_commands: launch.host_commands,
+        port_requests: launch.ports.requests,
         scope: launch.scope.as_ref().map(|s| ScopePolicy {
             name: s.name.clone(),
             docker: s.definition.docker,
@@ -295,6 +296,9 @@ pub struct Session {
     pub control: Option<OwnedFd>,
     helper: Option<Child>,
     network: Option<crate::network::Network>,
+    /// Configured port forwards, listening once the daemon admitted them;
+    /// taken by the event pump when the goblin started (ADR 0023).
+    pub(crate) ports: Option<crate::ports::Forwarder>,
     scope: Option<Arc<crate::scope_client::Client>>,
     pub(crate) scope_broker: Option<crate::scope_client::Broker>,
     docker: bool,
@@ -388,6 +392,7 @@ impl Session {
             network: None,
             scope: None,
             scope_broker: None,
+            ports: None,
             docker: false,
             docker_attached: Arc::new(AtomicBool::new(false)),
             docker_inherit_enabled: None,
@@ -895,6 +900,15 @@ impl Session {
                 )?);
             }
             fs::write(self.directory.join("resolv.conf"), "nameserver 10.0.2.3\n")?;
+        } else if self.scope.is_none() {
+            // An unscoped offline goblin's network is empty, but held here
+            // rather than created by Bubblewrap, so its forwards have a
+            // namespace to use (ADR 0023).
+            self.network = Some(crate::network::Network::hold(
+                &self.launch.posix_shell,
+                &self.directory,
+                &self.cancel,
+            )?);
         }
         let shared_pid = self
             .scope
@@ -932,10 +946,14 @@ impl Session {
         ]
         .map(String::from)
         .to_vec();
-        // The helper joins the scope's (or pasta's) network namespace, and the
-        // scope's PID namespace when shared; otherwise Bubblewrap creates them.
+        if !self.launch.ports.forward.is_empty() {
+            self.ports = Some(self.configured_forwards()?);
+        }
+        // The helper joins the scope's network namespace, or the one held
+        // for this goblin, and the scope's PID namespace when shared;
+        // otherwise Bubblewrap creates the PID namespace.
         if self.scope.is_none() && self.network.is_none() {
-            namespace_args.push("--unshare-net".into());
+            return Err("an unscoped goblin has no network namespace".into());
         }
         if !shared_pid {
             namespace_args.push("--unshare-pid".into());
@@ -1586,6 +1604,88 @@ impl Session {
             evaluator.bind_pinned(git, destination);
         }
         Ok(())
+    }
+    /// The goblin's network, for runtime port forwards: its own, or its
+    /// scope's (ADR 0023).
+    pub(crate) fn ports_network(&self) -> Result<Option<crate::ports::Network>> {
+        let (user, net) = match (&self.network, &self.scope) {
+            (Some(network), _) => (network.user.try_clone()?, network.net.try_clone()?),
+            (None, Some(scope)) => (
+                scope.namespaces.user.try_clone()?,
+                scope.namespaces.net.try_clone()?,
+            ),
+            (None, None) => return Ok(None),
+        };
+        Ok(Some(crate::ports::Network {
+            helper: self.launch.helper.clone(),
+            user,
+            net,
+            directory: self.directory.clone(),
+        }))
+    }
+    /// Bind the configured forwards, have the daemon admit them, then
+    /// listen, all before the goblin's program starts (ADR 0023). A taken
+    /// endpoint or a refusal fails the launch and names the endpoint.
+    fn configured_forwards(&self) -> Result<crate::ports::Forwarder> {
+        use goblins_runtime::ports::{Bound, Call};
+        let (user, net) = match (&self.network, &self.scope) {
+            (Some(network), _) => {
+                let [user, net] = network.fds();
+                (user, net)
+            }
+            (None, Some(scope)) => (scope.fds().0, scope.fds().1),
+            (None, None) => return Err("port forwards need a network namespace".into()),
+        };
+        let keeper = crate::ports::Keeper::start(&self.launch.helper, user, net)?;
+        let directory = self.directory.clone();
+        let mut forwarder = crate::ports::Forwarder::new(
+            Box::new(keeper),
+            Box::new(move |event, fields| crate::logging::log_event(&directory, event, fields)),
+        )?;
+        let mut ids = vec![];
+        let mut staged = vec![];
+        for text in &self.launch.ports.forward {
+            let spec = goblins_protocol::ports::Spec::parse(text)
+                .map_err(|e| format!("invalid port forward: {e}"))?;
+            let (id, endpoint) = forwarder
+                .bind(&spec)
+                .map_err(|e| format!("port forward {text}: {e}"))?;
+            ids.push(id);
+            staged.push(Bound {
+                spec: text.clone(),
+                host_address: endpoint.ip(),
+                host_port: endpoint.port(),
+                goblin_port: spec.goblin,
+            });
+        }
+        let broker = self
+            .scope_broker
+            .as_ref()
+            .ok_or("port forward admission unavailable")?;
+        match broker.admit_ports(staged, &self.cancel)? {
+            Call::Listen => {}
+            Call::Abort { reason } => return Err(format!("port forwards refused: {reason}").into()),
+            _ => return Err("invalid port forward admission".into()),
+        }
+        // Ready, then relaying only once the daemon committed them.
+        // A failure is reported, never waited on: the launch ends with it.
+        if let Err(error) = forwarder.listen(&ids) {
+            let error = error.to_string();
+            let _ = broker.fail_ports(error.clone());
+            return Err(error.into());
+        }
+        match broker.confirm_ports(&self.cancel)? {
+            Call::Commit => {
+                if let Err(error) = forwarder.enable(&ids) {
+                    let error = error.to_string();
+                    let _ = broker.fail_ports(error.clone());
+                    return Err(error.into());
+                }
+                Ok(forwarder)
+            }
+            Call::Abort { reason } => Err(format!("port forwards refused: {reason}").into()),
+            _ => Err("invalid port forward commit".into()),
+        }
     }
     /// Evaluation-time network for a refresh: the goblin's own.
     fn evaluation_network(&self) -> crate::evaluator::Network {

@@ -189,6 +189,7 @@ mod tests {
             pid: false,
             docker: false,
             storage: vec!["data".into()],
+            ports: None,
         };
         // Another server holds the scope's lock.
         let locks = cache.join("scopes/locks");
@@ -230,6 +231,7 @@ mod tests {
             pid: false,
             docker: false,
             storage: vec!["cache".into()],
+            ports: None,
         };
         let temporaries = || {
             fs::read_dir(cache.join("scopes"))

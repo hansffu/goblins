@@ -3,6 +3,7 @@ use goblins_protocol::contract::{self, Method};
 mod cli;
 mod host;
 mod init;
+mod port;
 mod preview;
 mod terminal;
 mod worktree;
@@ -144,6 +145,14 @@ fn run() -> Result<i32, String> {
             cli::Command::EnableDocker { reason } => {
                 return request_permission(docker_params(reason));
             }
+            cli::Command::RequestPort { spec, reason } => {
+                goblins_protocol::ports::Spec::parse(&spec)?;
+                return request_permission(contract::PermissionParams {
+                    package: spec,
+                    ..permission_params("port", reason)
+                });
+            }
+            cli::Command::Port { command } => return port::run(command),
             cli::Command::Devshell { command } => return devshell(command),
             cli::Command::Host { command } => return host::command(command),
             cli::Command::Terminal { command } => return terminal::run(command),
@@ -187,7 +196,7 @@ fn run() -> Result<i32, String> {
                     call_typed::<contract::sandbox::SessionsStatus>(contract::EmptyParams {})?;
                 let raid = record.raid.as_ref();
                 println!(
-                    "Sandbox: {}\nConfiguration: {}\nDescription: {}\nRun targets: {}\nLaunch options: {}\nState: {}\nActivity: {}\nAttached: {}\nScope: {}\nDocker: {}\nNix: {}\nHost commands: {}{}\nDev shell: {}\nRaid: {}\nID: {}",
+                    "Sandbox: {}\nConfiguration: {}\nDescription: {}\nRun targets: {}\nLaunch options: {}\nState: {}\nActivity: {}\nAttached: {}\nScope: {}\nDocker: {}\nNix: {}\nHost commands: {}\nPort requests: {}{}\nDev shell: {}\nRaid: {}\nID: {}",
                     record.agent_name.as_deref().unwrap_or("unknown"),
                     record.name.as_deref().unwrap_or("unknown"),
                     record.description.as_deref().unwrap_or("unknown"),
@@ -245,6 +254,11 @@ fn run() -> Result<i32, String> {
                         "available after approval"
                     } else {
                         "none"
+                    },
+                    if record.port_requests {
+                        "available after approval (goblin request-port)"
+                    } else {
+                        "refused (mkGoblin ports.requests)"
                     },
                     // What the configuration asks, not what the agent's own
                     // settings make of it; no line for a goblin without an agent.

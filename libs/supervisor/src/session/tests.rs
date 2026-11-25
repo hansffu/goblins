@@ -46,6 +46,7 @@ fn cancelled_docker_reply_does_not_fan_out_scope_failure_but_real_eof_does() {
         events: crate::results::Results::new(mpsc::sync_channel(1).0, Default::default()),
         scope_failures: critical,
         memberships: mpsc::sync_channel(1).1,
+        ports: mpsc::sync_channel(1).1,
     });
     let mut helper = Command::new("sh")
         .args(["-c", "read value || true"])
@@ -443,6 +444,7 @@ fn a_resumed_goblin_attaches_docker_at_start_only_in_a_scope_that_enables_it() {
                 pid: false,
                 docker,
                 storage: vec![],
+                ports: None,
             },
             mounts: BTreeMap::new(),
         });

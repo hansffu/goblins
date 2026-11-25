@@ -80,6 +80,8 @@ pub(super) struct Worker {
     pub scope_failures: Receiver<String>,
     pub commands: WorkSender,
     pub memberships: SyncSender<std::result::Result<goblins_runtime::Fd, String>>,
+    /// The daemon's answer to configured forwards (`Command::Ports` 0).
+    pub port_admissions: SyncSender<goblins_runtime::ports::Call>,
     pub results: Receiver<Event>,
     /// The running sandbox's endpoints, sent just before `Event::Started`.
     pub endpoints: Receiver<Box<Endpoints>>,
@@ -94,6 +96,10 @@ pub(super) struct Endpoints {
     pub listener: UnixListener,
     /// The helper's pidfd.
     pub exit_watch: OwnedFd,
+    /// Forwards the goblin holds, once configured ones relay.
+    pub ports: Option<crate::ports::Forwarder>,
+    /// Where runtime forwards start their socket keeper.
+    pub ports_network: Option<crate::ports::Network>,
 }
 impl Worker {
     pub fn start(
@@ -113,6 +119,7 @@ impl Worker {
         let (results, rx) = mpsc::sync_channel(16);
         let results = crate::results::Results::new(results, token.clone());
         let (memberships, membership_rx) = mpsc::sync_channel(1);
+        let (port_admissions, port_admission_rx) = mpsc::sync_channel(1);
         let (scope_failures, scope_failure_rx) = mpsc::sync_channel(1);
         let (endpoints, handed) = mpsc::sync_channel(1);
         let thread = thread::spawn(move || {
@@ -303,6 +310,7 @@ impl Worker {
                     events: results.clone(),
                     scope_failures,
                     memberships: membership_rx,
+                    ports: port_admission_rx,
                 });
                 let mut auto = Auto::default();
                 for (name, output) in copied {
@@ -366,6 +374,8 @@ impl Worker {
                     control: session.control.take().unwrap(),
                     listener: session.listener.take().unwrap(),
                     exit_watch: session.exit_watch()?,
+                    ports: session.ports.take(),
+                    ports_network: session.ports_network()?,
                 }))?;
                 let inheritance = session.inheritance();
                 let started = Event::Started {
@@ -585,6 +595,7 @@ impl Worker {
             scope_failures: scope_failure_rx,
             commands: tx,
             memberships,
+            port_admissions,
             results: rx,
             endpoints: handed,
             thread: Some(thread),

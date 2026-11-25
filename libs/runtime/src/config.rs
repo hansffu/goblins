@@ -84,6 +84,9 @@ pub struct Configuration {
     /// (docs/specs/LAUNCH-OPTIONS.org).
     #[serde(default)]
     pub launch_options: BTreeMap<String, LaunchOption>,
+    /// mkGoblin's `ports` (ADR 0023); absent at the defaults.
+    #[serde(default)]
+    pub ports: Ports,
     #[serde(skip)]
     pub selected_scope: Option<Scope>,
 }
@@ -184,6 +187,40 @@ impl Catalogue {
         }
         Ok(Some(arguments))
     }
+}
+/// mkGoblin's `ports` (ADR 0023).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ports {
+    /// Specs forwarded while the goblin runs.
+    #[serde(default)]
+    pub forward: Vec<String>,
+    /// False refuses the goblin's port requests.
+    #[serde(default = "enabled")]
+    pub requests: bool,
+}
+impl Default for Ports {
+    fn default() -> Self {
+        Self {
+            forward: vec![],
+            requests: true,
+        }
+    }
+}
+/// Forwards one goblin or scope may hold at once (ADR 0023).
+pub const MAX_PORT_MAPPINGS: usize = 64;
+/// Whether `specs` parse and stay within the per-holder limit.
+pub fn check_forwards(specs: &[String]) -> std::result::Result<(), String> {
+    if specs.len() > MAX_PORT_MAPPINGS {
+        return Err(format!(
+            "at most {MAX_PORT_MAPPINGS} port forwards, not {}",
+            specs.len()
+        ));
+    }
+    for spec in specs {
+        goblins_protocol::ports::Spec::parse(spec)?;
+    }
+    Ok(())
 }
 /// mkGoblin's `worktrees.enable`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -498,6 +535,9 @@ pub struct Launch {
     /// mkGoblin's `worktrees`.
     #[serde(default)]
     pub worktrees: WorktreeOptions,
+    /// mkGoblin's `ports`.
+    #[serde(default)]
+    pub ports: Ports,
 }
 fn default_args() -> Vec<String> {
     vec!["--noprofile".into(), "--norc".into()]

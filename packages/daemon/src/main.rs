@@ -7,6 +7,7 @@ mod exec;
 #[cfg(test)]
 mod fake_daemon;
 mod plain;
+mod port;
 mod records;
 mod remote;
 mod server;
@@ -449,6 +450,7 @@ fn execute(cli: Cli) -> Result<i32> {
             return attachment::attach(state, session, instance);
         }
         Command::Terminal { command } => return terminal::run(state, command),
+        Command::Port { command } => return port::run(state, command),
         Command::Completions { shell } => cli::completions(shell, cli.runtime.as_deref())?,
         Command::CompleteNames { words } => {
             return Ok(cli::complete_names(
@@ -463,7 +465,24 @@ fn main() {
     let cli = Cli::parse();
     // Before anything is set up here: ssh inherits this process as it is.
     let result = match &cli.host {
-        Some(host) => Err(remote(host, cli.remote_program.as_deref()).into()),
+        Some(host) => match &cli.command {
+            Some(Command::Port {
+                command: cli::PortCommand::Open { goblin, port },
+            }) => remote::open(
+                host,
+                cli.remote_program.as_deref().unwrap_or("goblins"),
+                cli.state_dir.as_deref(),
+                goblin,
+                *port,
+                port::ask,
+            )
+            .map(|message| {
+                println!("{message}");
+                0
+            })
+            .map_err(Into::into),
+            _ => Err(remote(host, cli.remote_program.as_deref()).into()),
+        },
         None => {
             goblins_unix::raise_descriptor_limit();
             signals();

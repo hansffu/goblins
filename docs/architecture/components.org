@@ -94,6 +94,17 @@ A live package grant resolves an approved output on the host, roots its closure,
 
 Namespace/mount failures have different consequences. A refused mount can leave already-mounted approved paths in place without publishing the new profile. An unacknowledged mount makes the actual mount state uncertain and stops the session. See [[file:../../libs/supervisor/src/session.rs][session.rs]], [[file:../../libs/supervisor/src/binds.rs][binds.rs]], [[file:../../libs/supervisor/src/seccomp.rs][seccomp.rs]] and [[file:../../packages/mount-helper/src/main.rs][the helper]].
 
+* Port forwards
+
+| Who                | Holds                                                                                   |
+|--------------------+-----------------------------------------------------------------------------------------|
+| Supervisor         | A goblin's forwards, whatever made them: the host listeners, every relayed connection, and the socket keeper for its network, started with its first forward |
+| Scope process      | The =mkScope= forwards and their socket keeper; members' own forwards stay with their supervisors |
+| Socket keeper      | Nothing but the user and network namespaces it joined; it creates sockets there on request and hands them over |
+| Controller         | The admission table and the records; no sockets                                         |
+
+An unscoped offline goblin's network namespace is held by its supervisor, with only =lo= up, rather than created by Bubblewrap, so its forwards have a namespace to connect into. Listing reads =/proc/PID/net/tcp= of a process in the network and attributes listeners by socket inode to the processes of each member's mount namespace.
+
 * Scopes and raids
 
 These are separate relationships, with separate authorization rules.

@@ -174,6 +174,7 @@ def implementation_sources():
         "gate": "libs/runtime/src/sandbox.rs",
         "raids": "packages/daemon/src/controller/raids.rs",
         "terminals": "packages/daemon/src/controller/terminals.rs",
+        "ports": "packages/daemon/src/controller/ports.rs",
         "exec_input": "packages/daemon/src/controller/exec.rs",
         "exec_client": "packages/daemon/src/exec.rs",
         "host_client": "packages/daemon/src/host.rs",
@@ -493,12 +494,14 @@ def implementation_methods(sources):
     host = (dispatch_pattern_names(rust_function(controller, "host")) |
             dispatch_pattern_names(rust_function(sources["raids"], "host_raids")) |
             dispatch_pattern_names(rust_function(sources["terminals"], "terminals")) |
+            dispatch_pattern_names(rust_function(sources["ports"], "port_method")) |
             method_names(host_role) | method_names(messaging) | {"initialize"})
     refused = {"sessions.attach"}
     sandbox = (method_names(sandbox_role) |
                dispatch_pattern_names(rust_function(controller, "sandbox_control")) |
                dispatch_pattern_names(rust_function(sources["raids"], "sandbox_raids")) |
                method_names(rust_function(sources["terminals"], "sandbox_terminals")) |
+               dispatch_pattern_names(rust_function(sources["ports"], "sandbox_ports")) |
                shared | {"initialize"}) - refused
     gate = rust_function(sources["gate"], "check")
     allowed = re.search(r'if\s+!matches!\(\s*method\s*,(.*?)\)\s*\{', rust_code_mask(gate), re.S)
@@ -1218,11 +1221,12 @@ def check_supervisor_started_policy_metadata():
             "editor":(opt(ref("Editor")),"Option<Editor>",{}),
             "nix":({"type":"boolean"},"bool",{}),
             "host_commands":({"type":"boolean"},"bool",{}),
+            "port_requests":({"type":"boolean"},"bool",{}),
             "scope":(opt(ref("ScopePolicy")),"Option<ScopePolicy>",{}),
             "dev_shell":(opt(ref("DevShellPolicy")),"Option<DevShellPolicy>",{}),
             "initial_packages":({"type":"array","items":path},"Vec<::std::path::PathBuf>",{}),
             "handlers":(opt(ref("Handlers")),"Option<Handlers>",{}),
-        },["configuration","description","run_targets","bypass_permissions","nix","host_commands","initial_packages"],traits),
+        },["configuration","description","run_targets","bypass_permissions","nix","host_commands","port_requests","initial_packages"],traits),
     }
     for name,value in expected.items():
         if {key:value for key,value in defs["SupervisorStarted"+name].items() if key!="description"}!=value:
@@ -1234,7 +1238,7 @@ def check_supervisor_started_policy_metadata():
 def check_supervisor_started_support_identity_metadata():
     """Pin declaration-ordered features, wire set type and native identity data."""
     defs=common()["definitions"]
-    variants=[("LivePackages","live-packages"),("DevShells","dev-shells"),("FlakeApps","flake-apps"),("NixDaemon","nix-daemon"),("HostJobs","host-jobs"),("Exec","exec"),("AttachClients","attach-clients"),("Scopes","scopes"),("SharedPid","shared-pid"),("Docker","docker")]
+    variants=[("LivePackages","live-packages"),("DevShells","dev-shells"),("FlakeApps","flake-apps"),("NixDaemon","nix-daemon"),("HostJobs","host-jobs"),("Exec","exec"),("AttachClients","attach-clients"),("Scopes","scopes"),("SharedPid","shared-pid"),("Docker","docker"),("PortForwards","port-forwards")]
     fields={"pid":({"$ref":"#/definitions/SupervisorStartedPid"},"u32"),**{name:({"$ref":"#/definitions/SupervisorSequence"},"u64") for name in ["helper_userns","mount_owner","source_mountns","mountns"]}}
     expected={
         "SupervisorStartedFeature":{
@@ -1363,6 +1367,8 @@ def check_private_contracts():
         'Event.SandboxOpened':('supervisor-to-daemon','SupervisorEventSandboxOpenedParams',['connection']),
         'Event.SandboxCall':('supervisor-to-daemon','SupervisorEventSandboxCallParams',['connection', 'call']),
         'Event.SandboxClosed':('supervisor-to-daemon','SupervisorEventSandboxClosedParams',['connection']),
+        'Command.Ports':('daemon-to-supervisor','SupervisorCommandPortsParams',['request', 'call']),
+        'Event.Ports':('supervisor-to-daemon','SupervisorEventPortsParams',['request', 'result']),
     }
     for endpoint in PRIVATE_ENDPOINTS:
         doc=document(endpoint)
@@ -1400,7 +1406,7 @@ def check_private_contracts():
             params=[{"name":field,"required":field in schema.get("required",[]),"schema":{"$ref":f"common.json#/definitions/{record}/properties/{field}"}} for field in order]
             if row.get("params")!=params:raise ValueError("private parameter catalog differs from DTO")
             schema_validator(pointer).check_schema(schema)
-    if common().get("x-rust-explicit-records")!=['SupervisorDescriptor', 'SupervisorRecreate', 'SupervisorWorktree', 'SupervisorDirectory', 'SupervisorLease', 'SupervisorHandoff', 'SupervisorTerminalStatus', 'SupervisorApprovalRequest', 'SupervisorApprovalReply', 'SupervisorPreview', 'SupervisorEventGrantedParams', 'SupervisorDevShellChanges', 'SupervisorDevShellSummary', 'SupervisorHostOutcome', 'SupervisorEventHostJobFinishedParams', 'SupervisorStartedEditor', 'SupervisorStartedOnAttach', 'SupervisorStartedHandlers', 'SupervisorStartedScopePolicy', 'SupervisorStartedDevShellPolicy', 'SupervisorStartedPolicy', 'SupervisorStartedIdentity', 'SupervisorStartedSkipped', 'SupervisorStartedRecreated', 'SupervisorStartedAuto', 'SupervisorStartedReport', 'SupervisorEventStartedParams', 'SupervisorRelayCall', 'ScopeDefinition', 'ScopeJoin', 'ScopeDockerConfig', 'ScopeSetupParams', 'ScopeAddMemberParams', 'ScopeStopParams', 'ScopeStoppingParams', 'ScopeIdleParams', 'ScopeJoinedParams', 'ScopeOpenStorageParams', 'ScopeStorageParams', 'ScopeRegisterMemberParams', 'ScopeRegisteredParams', 'ScopeAttachDockerParams', 'ScopeExtendDockerParams', 'ScopeDockerPendingParams', 'ScopeDockerAttachedParams', 'ScopeDetachDockerParams', 'ScopeDockerDetachedParams', 'ScopeLeaveParams', 'ScopeLeftParams', 'ScopeErrorParams', 'GuardianLease', 'GuardianRetainParams', 'GuardianRetainedParams']:
+    if common().get("x-rust-explicit-records")!=['SupervisorDescriptor', 'SupervisorRecreate', 'SupervisorWorktree', 'SupervisorDirectory', 'SupervisorLease', 'SupervisorHandoff', 'SupervisorTerminalStatus', 'SupervisorApprovalRequest', 'SupervisorApprovalReply', 'SupervisorPreview', 'SupervisorEventGrantedParams', 'SupervisorDevShellChanges', 'SupervisorDevShellSummary', 'SupervisorHostOutcome', 'SupervisorEventHostJobFinishedParams', 'SupervisorStartedEditor', 'SupervisorStartedOnAttach', 'SupervisorStartedHandlers', 'SupervisorStartedScopePolicy', 'SupervisorStartedDevShellPolicy', 'SupervisorStartedPolicy', 'SupervisorStartedIdentity', 'SupervisorStartedSkipped', 'SupervisorStartedRecreated', 'SupervisorStartedAuto', 'SupervisorStartedReport', 'SupervisorEventStartedParams', 'SupervisorRelayCall', 'ScopeDefinition', 'ScopePorts', 'ScopeJoin', 'ScopeDockerConfig', 'ScopeSetupParams', 'ScopeAddMemberParams', 'ScopeStopParams', 'ScopeStoppingParams', 'ScopeIdleParams', 'ScopeJoinedParams', 'ScopeOpenStorageParams', 'ScopeStorageParams', 'ScopeRegisterMemberParams', 'ScopeRegisteredParams', 'ScopeAttachDockerParams', 'ScopeExtendDockerParams', 'ScopeDockerPendingParams', 'ScopeDockerAttachedParams', 'ScopeDetachDockerParams', 'ScopeDockerDetachedParams', 'ScopeLeaveParams', 'ScopeLeftParams', 'ScopeErrorParams', 'ScopePortsParams', 'ScopePortsResultParams', 'GuardianLease', 'GuardianRetainParams', 'GuardianRetainedParams']:
         raise ValueError("private explicit record registry differs")
     descriptor=common()["definitions"]["SupervisorDescriptor"]
     expected_property={"$ref":"#/definitions/SupervisorDescriptorIndex","x-rust-type":"usize","x-rust-field-name":"index"}

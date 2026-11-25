@@ -1,0 +1,163 @@
+#+title: Port forwarding: implementation plan
+
+Status: step 1 (forwards) is complete and merged, 2026-11-25. Step 2 (reverses) is not started; it is tracked in [[file:TODO.org::*Reverse port forwards (ADR 0023 step 2)][TODO.org]]. The decision is [[file:../adr/0023-port-forwarding.md][ADR 0023]]; read it first. This plan says where the work goes and in which order. Where the two disagree, the ADR wins; record any change to a decision in the ADR in the same change.
+
+* How to work
+
+- Work in your own worktree (=goblin worktree port-forwards=) inside the Git-backed =nix develop= (not =path:.=), and follow =AGENTS.md=, with one exception the user chose for this work: review happens once per step, not once per phase. Commit each phase on the branch as its own logical change when its tests pass. When the step is complete, send a reviewer goblin of the other model the whole step (=git diff BASE...HEAD=, the commit list, this plan and the ADR), and fold each fix into the phase commit it belongs to (=git commit --fixup=, then =GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash BASE=) so the history shows the phases, not the review rounds. Merge only when the reviewer has no remaining findings.
+- Before committing a phase, run =just test-plan --changed BASE=, where =BASE= is the branch you will merge into, and run every task it names in one =just test-feature …= call. Most phases touch broad paths (=controller.rs=, =session.rs=, =libs/api=, =libs/runtime=) and so recommend =full=; run it. Send the step for review only after those runs pass on its last commit, and run =just test-merge= on the final candidate, after the review fixes, before merge. A change that only touches documentation paths is exempt, as =AGENTS.md= says.
+- Every RPC change updates =docs/API.org= and =libs/api/schema/= in the same phase, then =just api-generate=. =tests/api_contract.py= enforces coverage (=libs/api/schema/coverage.json=), the private supervisor metadata and the Emacs readers.
+- Add =[features.ports]= to =tests/features.toml= with the first test that needs it, and map each test and path as it is added, with the checks it needs (=rust-host= for the early namespace tests). =just test-feature-check= finds gaps.
+- Report skipped Docker or Testcontainers checks. The scope test with a Docker-published port (phase 3) must run before merge, or the blocker is reported.
+- Step 1 (forwards) is phases 0–7. Step 2 (reverses) is planned in detail after step 1 is merged.
+
+* Code map
+
+Line numbers drift; search for the names.
+
+| Concern | Where |
+|---|---|
+| Nix options | =nix/builders/mk-goblin.nix= (args, =validate.goblin=, manifest =goblin = {…}=), =mk-scope.nix=, =mk-goblins.nix= (scope cross-checks; =scopes = lib.mapAttrs … inherit (scope) …=), =nix/internal/validate.nix= |
+| Manifest version | =packages/daemon/wrapper.nix= (=api = 3=), =libs/runtime/src/config/manifest.rs= (=API=, fixtures), =tests/checks.nix= (=.api == 3=), current-version manifests in =libs/supervisor/src/{config.rs,entry/tests.rs,cleanup.rs,cleanup/host.rs}= |
+| Parsed configuration | =libs/runtime/src/config.rs= (=Configuration=, =deny_unknown_fields=; =Launch=), =ScopeDefinition= in =libs/api/schema/common.json= (=scope_metadata=), =libs/supervisor/src/config.rs::launch= |
+| Policy | =libs/runtime/src/policy.rs= (=Policy=, =Feature=, =Support::linux=, =Operation=, =Capabilities::check=), =libs/runtime/src/lib.rs::Command::operation=, =libs/runtime/src/supervisor/started.rs=, =session.rs::policy= |
+| Network | =libs/supervisor/src/network.rs= (=Network::start=, =attach=), =session.rs= (=network=, =--unshare-net=, =evaluation_network=, helper =--network-namespaces=), =scope_process.rs=, =scope_keeper.rs=, =scope_client.rs=, =packages/mount-helper/src/scope.rs= (=lo= up) |
+| Entering namespaces | =libs/supervisor/src/evaluator.rs= (=setns= user then net in =pre_exec=), =libs/unix/src/ancillary.rs= (=SCM_RIGHTS=) |
+| Daemon ↔ supervisor | =libs/runtime/src/lib.rs= (=Command=, =Event=), =libs/runtime/src/supervisor.rs= (wire), =libs/api/schema/supervisor.openrpc.json=, =libs/supervisor/src/engine.rs::dispatch=, =worker.rs= (start sequence, =Event::Started=) |
+| Daemon ↔ scope process | =packages/daemon/src/scopes.rs= (direct scope control), the control arm in =scope_process.rs=, =libs/api/schema/scope.openrpc.json= |
+| Permission requests | =packages/sandbox-cli/src/{cli,main}.rs= (=request_permission=, closed =grant= decoder), =libs/api/src/rpc.rs::PermissionParams::validate=, =libs/runtime/src/sandbox.rs::check= (allowlist; kind → =Operation=), =controller.rs= (=permissions.request= arm, =submit=, =decide=, =Event::Granted=, =reply_permission=), =packages/daemon/src/operation.rs::notice= |
+| Host methods and CLI | =controller.rs::dispatch= / =host=, =controller/terminals.rs= (prefix-routed group; caller-bound sandbox methods), =packages/daemon/src/{cli,main,terminal}.rs=, =host.openrpc.json=, =sandbox.openrpc.json= |
+| Records | =controller.rs::SessionRecord=, =HostSession=, =SandboxSession=, =SelfStatus=, =Snapshot= with =StateSnapshot= and its reader =StateSnapshotReply= in =common.json=; =packages/daemon/src/host.rs= (subscribe and updates); the pinned-data size budget in =controller/host.rs= |
+| History | =libs/runtime/src/history.rs=, =controller.rs::line_record=, =prepare_recreate=, =worker.rs::prepare_recreate= |
+| Approval UIs | =packages/daemon/src/tui.rs= (popup by kind, =decide=), =plain.rs=, =host.rs::Client::decide=, =emacs/goblins.el= (=goblins--decide-record=), =emacs/goblins-views.el= (popup, permissions), =emacs/goblins-completion.el= |
+| Tests | =tests/test_network.py= (model), =tests/test_docker.py=, =tests/test_host_commands.py=, =tests/checks.nix= (=invalid= options; installed skills and Claude =skillOverrides= lists), =tests/test_dependencies.py=, Rust host tests (=libs/supervisor/src/session/tests/host.rs=, =just test-rust-host=), =emacs/goblins-tests.el= |
+| Skills | =nix/goblins/skills.nix= (=common=; =managed= follows it), =skills/goblins-packages/SKILL.md= (model) |
+
+Crate rules (=tests/test_dependencies.py=): the sandbox CLI may not reach =libs/runtime= or =libs/supervisor=, even transitively, and the daemon may not link =libs/supervisor=. Shared types that the sandbox CLI uses go in =libs/api= (=goblins-protocol=); namespace and socket code stays in =libs/supervisor=.
+
+* Step 1: forwards
+
+** Phase 0: prototype the goblin-side socket and its process
+
+Settles the ADR's open question. Not merged as product code; record the result in the ADR's Forwarder section and here (a documentation-only change).
+
+- In a Rust host test, take a goblin's user and net namespace descriptors, fork a child that does =setns(user)=, =setns(net)= as =evaluator.rs= does, connects a TCP socket to =127.0.0.1:PORT= and returns it over a socketpair with =SCM_RIGHTS=. Check that the parent can use it and that it reaches a listener inside the namespace. Repeat with a scope's descriptors from =scope_client::Client=.
+- Compare a fork per socket with one long-lived process per network that answers "connect PORT" requests. Recommendation unless the numbers say otherwise: one long-lived process per network, started with the network and owned like =pasta='s keeper, since dev servers open many short connections.
+- That process is also the live process in the network whose =/proc/PID/net/tcp= the listing reads (phase 4). Today =Network::start= keeps the =pasta= child and the namespace descriptors but uses the keeper's PID only while starting; whichever process is chosen, the supervisor or scope process must keep a PID that stays in the network for the network's lifetime.
+
+*** Result
+
+Run on 2026-11-24 as an ignored Rust host test (not merged) on three kinds of network: an online goblin's =pasta= namespaces (=Network::start=), a scope's from =scope_keeper::Namespaces::start=, and a user and network namespace the test created and held itself (=unshare=, its own UID and GID mapped, no subordinate IDs, =lo= up with =SIOCSIFFLAGS=), as phase 1 will.
+
+- In all three, a child that did =setns(user)=, =setns(net)= created TCP sockets and passed them back with =SCM_RIGHTS=. The parent bound and listened on one at the namespace's =127.0.0.1:0=, connected others to it and exchanged bytes; the same port stayed free on the host's loopback. A connection to a port with no listener was refused at once.
+- The process only needs to create sockets. =connect=, =bind= and =listen= work from the supervisor on a socket created in the namespace, and act there. So the long-lived process answers "a socket of family F" requests, never blocks on a connect, and the same request serves step 2's reverse listeners. The supervisor connects nonblocking in its own loop.
+- =::1= exists on the loopback in all three, and a socket created there bound and connected on =[::1]=.
+- The parent could bind =127.0.0.1:80= in all three: it owns the user namespace that owns the network namespace, so it holds =CAP_NET_BIND_SERVICE= there.
+- Cost, 300 iterations each, with four busy threads in the parent: a socket from a fork per socket took 235–301 µs, from the long-lived process 8–11 µs; a connection with one round trip took 294–365 µs against 43–52 µs. The test process's RSS was 11–14 MB; a real supervisor is larger, and =fork= costs more with its page tables.
+- =/proc/PID/net/tcp= and =tcp6= of the long-lived process listed the namespace's listener.
+
+Decision: the recommendation stands. One long-lived socket process per network, started with the network and held like =pasta='s keeper, whose PID is also the one the listing reads. Two things for the product version, both seen in the prototype: it must be an executed process that closes every descriptor it was not given (=close_range=, as =network.rs= does), not a fork of the multithreaded supervisor running Rust code, and it must not hold the supervisor's end of its own channel, or EOF never ends it (the prototype's first run hung on exactly that); and it must die with its owner (=PR_SET_PDEATHSIG=).
+
+** Phase 1: a held network for unscoped offline goblins
+
+- In =session.rs=, replace =--unshare-net= for an unscoped offline goblin with a namespace the supervisor creates and holds, with =lo= brought up as =packages/mount-helper/src/scope.rs= does. Pass it to Bubblewrap and the mount helper (=--network-namespaces=) like an online goblin's. It must not need scope-only prerequisites such as subordinate IDs: unscoped offline goblins work today without them.
+- =evaluation_network= keeps returning =Network::None= for offline goblins: the evaluator stays offline.
+- Applies with or without mappings. No API change.
+- Tests: in =tests/test_network.py=, keep the failed-egress assertions and add a positive one: a server on =127.0.0.1= inside an offline goblin is reachable from inside it. A Rust host test that the supervisor holds the descriptors and leaves nothing behind on stop.
+
+** Phase 2: spec grammar and the forwarder
+
+- Spec and selector types in =libs/api= (=goblins-protocol=), so the daemon, the supervisor and both CLIs share one grammar: =GOBLIN=, =HOST:GOBLIN=, =0:GOBLIN=, =ADDR:HOST:GOBLIN=, optional =/tcp=; =/udp= refused as reserved; port 0 on the goblin side, out-of-range ports and malformed addresses refused. The original text is kept as =spec=. Selectors are =[ADDR:]PORT= or a spec. Unit tests for every form and refusal. Parsing in the CLIs is for early errors only; the daemon parses again and is authoritative.
+- The socket keeper is =goblins-mount-helper --socket-keeper USER NET CHANNEL=: it checks that the user namespace owns the network namespace, joins both and answers a family byte (4 or 6) with a status byte and the socket. Each holder runs its own (decided after phase 0): the scope process for scope forwards, a member's supervisor for its own forwards, started when its first forward is. The listing reads a process that lives as long as the network instead: the keeper of an unscoped goblin's network (=Network::pid=) or the scope's namespace keeper, so it works before any forward exists.
+- New =libs/supervisor/src/ports.rs=: a forwarder that owns host listeners (=127.0.0.1= by default, =SO_REUSEADDR=) and, per accepted connection, gets a goblin-side socket (phase 0) to =127.0.0.1:GOBLIN=, then =[::1]:GOBLIN= if refused, and copies both ways. With no listener on the far side, it closes the accepted connection at once.
+- Removing a forward closes its listener and every connection it carries; dropping the forwarder (stop or crash) closes everything.
+- It must not block the engine loop. Bound connections per forward and in total, and define what happens at the bound (new connections are closed, logged once).
+- Several forwards may point at the same goblin port, from the same holder or different ones; that is normal (ADR: two =0:9229= forwards).
+- Not reachable from configuration or RPC yet. Rust host tests: bytes both ways; a server only on =127.0.0.1=; only on =::1=; no listener (accept, then close); removal cuts a live connection; =0:GOBLIN= reports the kernel's port; a taken host endpoint fails; two forwards to one goblin port, removing one leaves the other working.
+
+** Phase 3: configuration, admission and records
+
+One change: configured forwards never become active without admission.
+
+*** Configuration
+
+- =mkGoblin { ports.forward = [ SPEC… ]; ports.requests = BOOL; }= (defaults =[]= and =true=), =mkScope { ports.forward = [ … ]; }=. Validate specs in =nix/internal/validate.nix=; add refusals to =tests/checks.nix= =invalid= (unknown =ports= keys, a non-list, =/udp=, goblin port 0, a non-boolean =ports.requests=, keys other than =forward= on a scope).
+- Manifest: emit =ports= only when it differs from the defaults. Add the fields to =Configuration= and to =ScopeDefinition= in =common.json= (with =x-rust-field-order=), carry them through =mk-goblins.nix='s scope =inherit= and scope variants, =supervisor/src/config.rs::launch= and =Launch=. An omitted =ports.requests= must decode as =true= (a serde default function, not =bool::default=), including in scope variants.
+- Bump =api= to 4 in =wrapper.nix=, =manifest.rs= and every current-version fixture (=tests/checks.nix=, =libs/supervisor/src/{config.rs,entry/tests.rs,cleanup.rs,cleanup/host.rs}=, =manifest.rs= tests), and keep a test that an =api= 3 manifest is refused with the version error.
+- =ports.requests= becomes a =Policy= bit, wired like =host_commands=: =policy.rs=, =started.rs=, the =SupervisorStartedPolicy= schema and =api_contract.py=. Port requests also need a backend =Feature= (=Support::linux=, the started-feature codec and schema) and an arm in =Command::operation=, which today returns =None= for unknown =Decide= kinds. A goblin with =ports.requests = false= still gets configured and host forwards and the sandbox =ports.list= / =ports.remove=.
+
+*** Admission and activation
+
+- The daemon keeps one table of mappings: holder (session or scope), network, direction, host endpoint, goblin port, spec, source, state (=pending=, =live=). It enforces the 64-mapping limit per holder and, in step 2, the relay rules. Host endpoint conflicts are enforced by the kernel when the owner binds; the daemon records the endpoint it got. Several forwards may share a goblin port.
+- Every activation follows one sequence: (1) the attempt is marked in flight in the daemon's table; (2) the owner binds the host endpoints without calling =listen= and reports the endpoints it got (the kernel's port for =0:GOBLIN=); (3) the daemon admits and reserves those concrete endpoints as one batch; (4) the owner calls =listen= on every socket of the batch and, once all have succeeded, reports them ready while relaying stays disabled; (5) the daemon commits: it publishes the mappings as live, completes the call or decision, and only then authorizes the owner to relay. The commit in (5) is serialized in the daemon with everything that can cancel the attempt (denial, withdrawal, stop, removal), so either the cancellation wins and the owner closes the staged listeners, or the commit wins and a later cancellation sees an already decided request or a live mapping to remove. A refusal at (3) closes the sockets before any of them listened, so no client can connect. A =listen= failure at (4), or a cancellation before (5), closes the whole batch and releases it without reporting success; a client may already have completed a TCP handshake with a listening socket by then, but no byte is relayed to the goblin and no mapping is committed. Atomicity is therefore about the committed mappings, the relayed data and the call's outcome.
+- Configured forwards use a pre-start exchange for this, because the worker only consumes ordinary commands after =session.start()= has sent =Event::Started=, and waiting there for a queued command would deadlock: during =start=, after the network exists and before the program is released, the supervisor stages the configured endpoints, sends them to the daemon in a dedicated event, and waits, cancellably, for the daemon's admission reply on that same exchange. Admitted: it listens and continues. Refused, or a bind failed: it closes what it staged and the launch fails, naming the endpoint. Stop cancels the wait.
+- The same exchange covers every launch path: a host launch, a raid member's launch, resume, and a launch that is the first member of its scope.
+- Scope forwards belong to the scope, not to the member whose join started it. The scope definition first arrives on the first =Message::Join=, so the scope process stages them then, and admits them with the daemon over the daemon's direct scope-control connection (=packages/daemon/src/scopes.rs=, the control arm in =scope_process.rs=, =scope.openrpc.json=). The same connection carries host =remove= / =free= of scope forwards and their teardown acknowledgement. A scope forward's reservation is held until the scope process confirms its listeners and connections are closed, or the daemon sees that process die; a member leaving does not touch it. The scope process's control and event loop stays responsive while an admission is pending, so other joins and controls are not blocked behind it.
+- Failures release only what they staged. If the scope's own setup fails, the scope process rolls back the scope forwards it staged. A member's launch failing after its join, the first member's included, releases only that member's own reservations and membership; the scope's forwards close only when the scope itself tears down.
+- Runtime forwards (phases 4 and 5) follow the same sequence, through a command to the supervisor or scope process instead of the pre-start exchange.
+- New messages: the pre-start exchange, add/remove forward commands with their result events, and the scope-channel equivalents, in =libs/runtime/src/lib.rs=, =supervisor.rs=, =supervisor.openrpc.json=, =scope.openrpc.json=, the =api_contract.py= metadata tables and =engine.rs::dispatch=.
+
+*** Records
+
+- =SessionRecord.ports=, and =ports= on =HostSession=, =SandboxSession= and =SelfStatus= with =direction=, =host_address=, =host_port=, =goblin_port=, =spec=, =source=.
+- Scope-held forwards are on no session: add =scopes: [{"name", "ports"}]= (scopes with members only) to both =StateSnapshot= and its reader =StateSnapshotReply=, and to =host.rs='s handling of subscribe and updates. An absent =scopes= or =ports= from an older daemon reads as empty; a present malformed one stays an error, like the other snapshot fields. Update fixtures for both projections.
+- Budget the snapshot as a whole: the 64 limit bounds one holder, not the sum. Count mappings in the existing serialized size budget (=controller/host.rs=) or publish a bounded summary with the full list in =ports.list=, and add a regression that fills many sessions and scopes and checks the published size.
+- History stores nothing new. Resume derives configured forwards again; runtime forwards are not restored.
+
+*** Tests
+
+Configured forward reachable from the host; =0:PORT= in configuration; a taken endpoint fails the launch and names it; a scope forward reaching a member's server and a port the scope's Docker containers publish; first member exits while a sibling remains and the scope forward keeps working; private scope teardown releasing the scope's reservations; the first member failing after a second member has joined, with the scope's forwards intact; a refused reservation where no client can connect while it is pending; resume restores configured forwards; an =api= 3 manifest is refused; snapshot size regression.
+
+** Phase 4: host methods and CLI
+
+- Host methods in =host.openrpc.json=, routed by a =ports.= prefix in =controller.rs::dispatch= to a new =packages/daemon/src/controller/ports.rs=, with a ="ports"= host feature in =initialize=:
+  - =ports.list=: filters =session=, =scope=, host endpoint; for one session or scope it also returns the listening sockets. It needs no pages: at most 64 mappings for each of at most 16 goblins and their scopes, and at most 512 listener rows, fit the 1 MiB response limit with room to spare (decided while implementing; a regression test fills every table).
+  - =ports.forward=: session and specs; returns the endpoints got.
+  - =ports.remove=: session or scope, selectors, optional direction (for step 2).
+  - =ports.free=: host endpoint.
+- Batches are atomic: a call with several specs or selectors either applies all of them or none, and a refusal names the item that failed. An ambiguous selector refuses the call and returns the matches with their endpoints.
+- Listening sockets: a supervisor (or scope-process) command that reads =/proc/PID/net/tcp= and =tcp6= of the network's live process (phase 0), keeps =LISTEN= rows and attributes them best-effort by socket inode against =/proc/PID/fd= of the goblin's processes, or every member's in a scope. PIDs are given with their owning member, in that member's PID namespace (=NSpid= in =/proc/PID/status=): the scope's when shared, else the member's own; a PID that cannot be placed is left out and the row kept. =unattributed= and =none= as in the ADR. Cap the rows and report how many were left out.
+- Host CLI in =packages/daemon/src/cli.rs= and a new =packages/daemon/src/port.rs= modeled on =terminal.rs=: =goblins port forward NAME SPEC…=, =remove TARGET SELECTOR…=, =free [ADDR:]PORT=, =list [TARGET] [--port …]=, =open NAME PORT=. =TARGET= is =NAME= or =--scope NAME=. Table output as in the ADR, =--json= like other list commands.
+- =open= forwards =PORT=; if that host port is taken it asks before using =0:PORT=, and then opens the endpoint actually returned. For a remote daemon (=goblins --host=), the endpoint is on the daemon's machine: print the daemon host and address instead of opening a local browser. =packages/daemon/src/remote.rs::forwarded= strips =--host= before it runs ssh, so the remote process cannot tell; handle =port open= at that local dispatch boundary: run the forward remotely, print the endpoint it returns with the remote host, and invoke no opener. A fake-SSH regression checks that it prints the assigned endpoint and runs no opener.
+- Tests (=tests/test_ports.py=): runtime forward; =free= and =remove= of a scope forward after the member that started the scope has exited; remove cutting a live connection, =free= by endpoint and the ambiguity refusal, atomic batch refusal, forward before the server starts, the 64 limit, a global list across two goblins, a paginated list and a truncated listener list, listener attribution with =unattributed= and =none=, resume not restoring runtime forwards, and that host calls can act on any holder.
+
+** Phase 5: goblin requests
+
+Decided while implementing: the spec travels as the request's =package=, its subject, as =docker= and =devshell= requests carry theirs, so =PermissionParams= and its positional form gain no field; and the granted host endpoint is the grant reply's =message=, so the closed =grant-cli= decoder reads a port grant unchanged and no second reply profile is needed. A port approval is sent to the goblin's supervisor as =Command.Ports=, not =Command.Decide=, so the worker event carries nothing new.
+
+
+- =permissions.request= =kind: "port"= with a =port= spec: =PermissionParams::validate=; the schema (=PermissionKind=, =PermissionParams=, positional, constraint and wire schemas, =PermissionRecordKind=, a =PortApprovalPreview=); =sandbox.rs::check= with a new =Operation::Port=; =Capabilities::check= refusing when =ports.requests= is false ("this goblin may not request ports (mkGoblin ports.requests)") and refusing non-loopback host addresses.
+- Decide with a changed host side: an optional =port= field on =PermissionDecisionParams= and its positional form, accepted only for =kind: "port"= with =approved: true=; the goblin port must stay as requested.
+- An approval follows the same sequence and is completed only at its end: =decide= with =approved: true= marks the attempt in flight, the owner binds, the daemon reserves, the owner listens and reports ready, and then the decision, the record and the reply to the goblin are committed with the granted endpoint, after which the owner is authorized to relay. The request stays pending meanwhile, with the usual session, request, approval and connection-liveness checks. A conflict at bind or reservation fails that =decide= call, releases what was staged, and leaves the request pending for another decision; a =listen= failure does the same, without a ready grant ever being reported.
+- One approval attempt per request at a time: a second =decide= with =approved: true= while an attempt is in flight is refused as busy. A denial (=decide= with =approved: false=), a withdrawal, the goblin stopping or a failure to send to the owner is accepted at any time and invalidates the attempt in flight. Every owner reply carries the attempt it answers; a reply for an invalidated attempt is never published, and any socket it reports is closed.
+- The granted endpoint travels in the worker event, =reply_permission=, the operation notice (=operation.rs=, =subject= is the granted mapping) and the reply to the goblin. The sandbox CLI's =grant= decoder is closed, so an unknown field would turn a success into "outcome unknown": add a =port= reply profile and leave the package, Docker and dev shell replies unchanged. =tests/api_contract.py= requires exactly one =permissions.request= result profile, =grant-cli=; extend that allowlist to both profiles, with fixtures that the existing =grant-cli= decoder still rejects unexpected fields.
+- Sandbox methods =ports.list= and =ports.remove= in =sandbox.openrpc.json=, the =sandbox.rs= allowlist and a caller-bound handler like =sandbox_terminals=: list the caller's network; remove only forwards the caller's supervisor holds, whatever their source; never a scope's or another member's.
+- Sandbox CLI: =goblin request-port SPEC --reason TEXT= (prints the granted endpoint), =goblin port list=, =goblin port remove SELECTOR…=; =goblin status= shows whether port requests are allowed.
+- Approval UIs: the TUI popup (=tui.rs=) shows the mapping and reason and lets the approver change the host side; =plain.rs= accepts =approve TOKEN [ADDR:]HOST=; Emacs (=goblins-views.el= popup, =goblins.el= =goblins--decide-record=) reads an optional new host side. =emacs/goblins-tests.el= covers it.
+- Skill =skills/goblins-ports/SKILL.md=, added once to =common= in =nix/goblins/skills.nix= (=managed= follows): when to request, the spec format, that the granted host side may differ, =goblin port list=, and the refusal when =ports.requests= is false. Update =tests/checks.nix='s installed-skill and Claude =skillOverrides= lists and map the skill path in =features.toml=.
+- Tests: approved as asked; approved with a different host port; an occupied replacement refused, then a second decision succeeding; a second approval while the first is in flight refused as busy; a denial while an approval is in flight, followed by a late success from the cancelled attempt that is discarded and its socket closed; pausing an approval after =listen=, sending a distinctive payload from a host client, letting a denial win, and asserting the goblin's server received no bytes; a withdrawal and a goblin stop doing the same; a late =listen= failure in a batch rolling back without a ready grant; denied; withdrawn while the bind is outstanding; refused by policy; refused for =0.0.0.0=; the agent sees the granted endpoint; the notice is delivered; the goblin removes its own forward but not a scope's or a sibling's; existing package and Docker replies unchanged.
+
+** Phase 6: a simple Emacs port view
+
+Keep this minimal: a full design round for the Emacs side comes later, so build only what makes the feature usable and avoid new layout or navigation patterns.
+
+As built, the Emacs side went further than this minimal view: a ports buffer with a network's requests, forwards and listeners, forwards in the status buffer and the sidebar, and a host side chosen in the request popup (see =emacs/README.org=).
+
+- A plain port list buffer for a goblin or scope (=ports.list=), one line per mapping or listener. =RET= on a listener forwards =PORT= and reports the endpoint returned; =d= removes a mapping; =g= refreshes. On a scope listing, =RET= uses the member that owns the listener and asks only when none does. No other view changes. Tests in =emacs/goblins-tests.el=; a short entry in =emacs/README.org=.
+
+** Phase 7: documentation
+
+- =README.org=: the configuration table (=ports=), a short Ports section after Docker, the Scopes risk list (forwards on the shared network), Command line (both CLIs), Security model (forwards and non-loopback binds).
+- =docs/USAGE.org=: option reference under Nix API; a ports section with the CLI, the request flow, listing, freeing and resume.
+- =docs/architecture/workflows.org= (request and grant a port), =daemon.org= (admission), =components.org= (who holds which sockets).
+- Set the ADR's status to accepted and list it in =docs/README.org=.
+
+* Step 2: reverses
+
+Planned in detail once step 1 is merged, on the same table, forwarder and commands. Outline:
+
+1. Reverse forwarder: listening sockets on the goblin's =127.0.0.1= and =::1= created by the phase 0 process and passed back; both bound before use; IPv4 only when IPv6 is disabled; host-side connects to =127.0.0.1:HOST=.
+2. The relay rules in the admission table, in both creation orders, ignoring addresses.
+3. =ports.reverse= in =mkGoblin= and =mkScope= (another =api= bump), a =ports.reverse= host method, =goblins port reverse=, =--forward= / =--reverse= on =remove=, reverses in listings (never shown as listeners) and in =goblin port list=; no request kind.
+4. Tests: =localhost= and =::1= clients in the goblin reach a host server; a client that tries =::1= first; the goblin cannot bind a reversed port; relay refusals in both orders and across goblins; scope members reach a scope reverse; an offline goblin reaches only that port; the IPv6-disabled fallback.
+5. Documentation as in phase 7, including the warning about unauthenticated host services.

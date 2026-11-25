@@ -92,11 +92,19 @@ class NetworkWorkflow(unittest.TestCase):
             offline = self.terminal(self.d.start("offline")["session"])
             offline.send(f"curl -sS --max-time 2 {self.url} >/tmp/output 2>/tmp/error; printf 'FETCH=%s\\n' \"$?\"\n")
             offline.expect(r"(?:^|\n)FETCH=[1-9]\d*\n")
+            offline.expect("network-test>")
+
+        with step("an offline goblin's own loopback works"):
+            offline.send("python3 -m http.server --bind 127.0.0.1 8123 >/tmp/server 2>&1 &\n")
+            offline.expect("network-test>")
+            offline.send("for _ in $(seq 100); do curl -s -o /dev/null http://127.0.0.1:8123/ && break; sleep 0.1; done; "
+                         "curl -sS -o /dev/null -w 'LOCAL=%{http_code}\\n' http://127.0.0.1:8123/\n")
+            offline.expect(r"(?:^|\n)LOCAL=200\n")
 
 class KeeperStartupFileTests(unittest.TestCase):
     def test_the_network_keeper_reads_no_startup_files(self):
-        # An unscoped online goblin starts a keeper; a scoped one joins its
-        # scope's network instead.
+        # An unscoped goblin starts a keeper; a scoped one joins its scope's
+        # network instead.
         directory = Path(tempfile.mkdtemp(prefix="goblins-keeper-"))
         self.addCleanup(shutil.rmtree, directory, True)
         marker = directory / "marker"
@@ -114,8 +122,10 @@ class KeeperStartupFileTests(unittest.TestCase):
         marker.unlink()
         d = Daemon(fixture_app("network-goblins"), env={**os.environ, "BASH_ENV": str(bash_env), "ENV": str(env_file)})
         self.addCleanup(d.close)
-        # Running means the keeper reported ready.
+        # Running means the keeper reported ready. An unscoped offline goblin
+        # has a keeper too, for the namespace Goblins holds for it.
         d.start("online", agent_name="keeper")
+        d.start("offline", agent_name="offline-keeper")
         self.assertFalse(marker.exists(), marker.read_text() if marker.exists() else "")
 
 

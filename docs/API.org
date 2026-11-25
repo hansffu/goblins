@@ -87,7 +87,7 @@ Negotiates the API version and identifies the daemon.
 
 - Input :: ={"api": 1}=
 - Parameter forms :: The existing decoder also accepts =[1]=. =api= is a required unsigned 32-bit integer; unsupported versions return =-32002=. Unknown named parameters, missing/null values and extra positional values return =-32602=. Parameter validation precedes repeated-initialize =-32009= and unsupported-version checks.
-- Output :: ={"api": 1, "instance", "role": "host"|"sandbox", "configuration", "features": [...], "limits": {...}}=. =instance= identifies this daemon run. =configuration= is the caller's configuration name on the sandbox endpoint, null on the host endpoint. =features= lists capability strings (for example =state-subscribe=, =raids=, =exec=, =terminals=, =host-commands=, and =attach-handlers= for =attach.sock=). =limits= has =header=, =body=, =frame_seconds=, =depth=, =response_body=, =calls=, =connections=, =sessions=, =output_queue=, =snapshot= and =terminal_buffer=.
+- Output :: ={"api": 1, "instance", "role": "host"|"sandbox", "configuration", "features": [...], "limits": {...}}=. =instance= identifies this daemon run. =configuration= is the caller's configuration name on the sandbox endpoint, null on the host endpoint. =features= lists capability strings (for example =state-subscribe=, =raids=, =exec=, =terminals=, =ports=, =host-commands=, and =attach-handlers= for =attach.sock=). =limits= has =header=, =body=, =frame_seconds=, =depth=, =response_body=, =calls=, =connections=, =sessions=, =output_queue=, =snapshot= and =terminal_buffer=.
 
 * Host endpoint
 
@@ -288,6 +288,42 @@ All six sandbox =terminals.*= methods take named objects only; =null= is treated
 - Authority :: the goblin can list, read, send to and wait on all of its terminals, those the human created (origin =host=) included, and create new ones, whose origin is =agent=. It can close only terminals with origin =agent=: closing a =host= terminal is refused with =-32009= and a message saying that only the human can close it.
 - =terminals.create= also takes =notify= (a boolean, default false; refused on the host endpoint). With it, the daemon puts one operation notice from =goblins= in the goblin's inbox when the terminal's program exits, whether or not the goblin's configuration has an agent integration. A program that was ended by =terminals.close=, or by the goblin stopping, sends none. The notice is the operation notice of an outcome with =message.operation= ={"request": "SESSION-tN", "kind": "terminal", "subject": LABEL, "status": "exited", "message"}= (=request= is the goblin's session ID and the terminal's ID joined by =-=, which names it for good as an ID is not reused in a goblin's run), where =message= is =exit code N= or =killed by signal N=, then the last 20 lines of the terminal's screen at the end, cut to 4 KiB with the newest lines kept (a cut starts with =…=). The notice body says =terminal LABEL exited=, then =message=. The daemon asks the supervisor to report the exit when it starts the terminal, as a wait that exists from the start and counts toward no limit, so a program that exits at once still sends its notice.
 
+** Ports
+
+A port forward maps a host endpoint to a port on a goblin's loopback (ADR 0023): a host program that connects to =host_address:host_port= is connected to =goblin_port= in the goblin's network, on =127.0.0.1= or, when nothing listens there, =::1=. Specs are =[[ADDR:]HOST:]GOBLIN[/tcp]=: a bare port is the same port on both sides, =0:GOBLIN= takes any free host port, the host side binds =127.0.0.1= unless an address is given, and =/udp= is refused. A taken host endpoint fails the forward; nothing is remapped. =ports= in =features= says the daemon has these methods.
+
+The daemon is the single admission point: every forward, configured, made here or approved, is checked against every recorded and pending mapping and reserved before its owner relays. A goblin or a scope holds at most 64 mappings. A goblin's forwards are held by its supervisor, a scope's (=mkScope ports.forward=) by the scope process; in a scope both are on the scope's shared network. Mappings end when removed, or when their holder stops; a restarted server on the goblin side is reached again without touching the mapping. Runtime mappings are not restored by =goblins resume=; configured ones are made again.
+
+Errors: =-32602= for a malformed spec or selector, =-32004= for a goblin, scope or mapping that does not exist, =-32009= for a stopped goblin, a refused admission (the message names the endpoint and who holds it), a bind or listen failure, or an ambiguous selector (the message lists the matching endpoints), =-32010= when the goblin cannot take more work.
+
+*** =ports.list=
+
+- Input :: ={"session"?, "scope"?, "endpoint"?}=: a goblin (ID or agent name) or a scope selects that network; =endpoint= =[ADDR:]PORT= keeps the mappings bound there (a bare port matches every address).
+- Output :: ={"mappings": [PortListEntry], "listeners": [PortListener] | null, "omitted": U64}=. Without =session= or =scope=, every mapping of every goblin and scope, and =listeners= is null. With one, the mappings in that network, the scope's and every member's, and the listening TCP sockets in it, read on demand from =/proc/PID/net/tcp= and =tcp6= of each member's supervisor; at most 512, and =omitted= counts the rest. In a scope each member reads the shared table at its own moment, so there =omitted= is an estimate: the most sockets any member saw, less those shown. The table always fits one response (at most 64 mappings for each of at most 16 goblins and their scopes), so there are no pages.
+
+=PortListEntry= is a =PortMapping= with =session=, =agent_name= and =scope=: the goblin whose supervisor holds it, or, with =session= and =agent_name= null, the scope whose process does. =PortListener= is ={"address", "port", "pid", "program", "agent_name"}=: the member process that holds the socket, with its PID in that member's PID namespace, found by matching socket inodes against the processes of each member's mount namespace. All three are null for an unattributed socket, one no member's process holds, such as one in a scope's Docker container or one whose process exited during the scan. A goblin port no listener has shows as no row.
+
+*** =ports.forward=
+
+- Input :: ={"session", "specs": [SPEC, ...]}=, 1 to 64 specs, for a running goblin.
+- Output :: ={"mappings": [PortListEntry]}=, with the host endpoints the forwards got.
+
+The batch is atomic. The supervisor binds every host endpoint without listening and reports them, the daemon admits and reserves them, the supervisor listens on all of them, and only then does the daemon publish them, answer and let the supervisor relay. A refusal or failure at any step closes the whole batch and answers with an error naming the spec or endpoint; a client that connected meanwhile reaches nothing and no byte is relayed. A goblin's =ports.requests= does not restrict host calls.
+
+*** =ports.remove=
+
+- Input :: ={"session"? | "scope"?, "selectors": [SELECTOR, ...], "direction"?: "forward" | "reverse"}=: exactly one of =session= and =scope=; a selector is a host endpoint =[ADDR:]PORT= or the spec a mapping was made with, so =0:9229= removes the forward made as =0:9229=. =reverse= selects nothing until reverses exist.
+- Output :: ={"mappings": [PortListEntry]}=: the mappings removed.
+
+Every selector must match exactly one mapping the holder holds; one that matches none or several removes nothing, and the error lists the matches. The answer comes once the holder has closed their listeners and every connection they carried. Removing a configured mapping lasts until its goblin or scope starts again.
+
+*** =ports.free=
+
+- Input :: ={"endpoint"}=: a host endpoint =[ADDR:]PORT=.
+- Output :: ={"mappings": [PortListEntry]}=: the forward removed.
+
+Removes the forward bound at that endpoint, whoever holds it, as =ports.remove= would. A bare port held on several addresses removes nothing and lists them. An endpoint no Goblins forward holds fails with =-32004=: Goblins does not look for or stop host processes, and another Goblins server's forwards (=--state-dir=) are host processes to this one.
+
 ** Permissions
 
 *** =permissions.list=
@@ -312,10 +348,10 @@ The positional form is =[request]=. Strings are compared as supplied, without an
 
 Approves or denies a pending request. All three identities must match the pending record; a raid-owner request is resolved with =raids.set_owner= or =raids.destroy= instead.
 
-- Input :: ={"session", "request", "approval", "approved": bool}=
-- Output :: ={"accepted": true, "request", "approved"}=. Acceptance of an approval does not mean the grant is ready; follow the record's =state=. All three result fields are required; =request= and =approved= echo the decision, and result additions are allowed.
+- Input :: ={"session", "request", "approval", "approved": bool, "port"?}=. =port= is for an approved =port= request only: the forward to make instead, =[ADDR:]PORT= for another host side or a whole spec, with the goblin port as requested; any other use is refused with =-32602=.
+- Output :: ={"accepted": true, "request", "approved"}=. Acceptance of an approval does not mean the grant is ready; follow the record's =state=. An approved =port= request is different: the call answers only once the forward is bound, admitted, listening and committed, and the record is then =ready= with the granted endpoint as =message=. A conflict or failure on the way fails the call, closes what was staged and leaves the request pending for another decision. While one approval is in flight a second fails with =-32009= (busy); a denial, the goblin withdrawing or stopping cancels it, its approver gets =-32009=, and nothing it staged is ever relayed or published. All three result fields are required; =request= and =approved= echo the decision, and result additions are allowed.
 
-The positional request is =[session, request, approval, approved]=; all four fields are required. Null params, wrong types and unknown fields are refused. String selectors retain structural string decoding without an early identifier check: absent records return =-32004=, and mismatched identities/non-pending state return =-32009=. A located =raid-owner= record is refused with =-32602= before the stale-identity check. Approving a dev shell refresh requires its prepared preview identity; denial can cancel the evaluation. Withdrawn requesters and runtime capacity retain their existing checks; queue capacity is =-32010=. The host endpoint derives the actor. The same acknowledgment shape covers host-command decisions, and acceptance still does not imply that the command started or the grant is ready.
+The positional request is =[session, request, approval, approved, port?]=; the first four fields are required. Null params, wrong types and unknown fields are refused. String selectors retain structural string decoding without an early identifier check: absent records return =-32004=, and mismatched identities/non-pending state return =-32009=. A located =raid-owner= record is refused with =-32602= before the stale-identity check. Approving a dev shell refresh requires its prepared preview identity; denial can cancel the evaluation. Withdrawn requesters and runtime capacity retain their existing checks; queue capacity is =-32010=. The host endpoint derives the actor. The same acknowledgment shape covers host-command decisions, and acceptance still does not imply that the command started or the grant is ready.
 
 Compatible frontends retain success for any otherwise-valid result body, including non-objects; they ignore the acknowledgment fields. The Rust client projects recognized fields into a generated reply while returning the original validated JSON for the plain frontend's =DECISION= output. Emacs keeps its ignored-result callback and checked request fixture.
 
@@ -487,7 +523,7 @@ The self-reporting methods below have executable OpenRPC contracts and generated
 *** =sessions.status=
 
 - Input :: ={}=
-- Output :: ={"id", "agent_name", "name", "description", "state", "agent_state", "scope", "docker_enabled", "dev_shell", "attached", "attached_since", "nix", "host_commands", "permission_bypass", "allowed_run_targets", "raid", "worktree", "created_by", "options"}=. =worktree= is the =Worktree= the goblin works in, or null. =options= is the caller's own launch options, as in =Session=. =attached= is whether a frontend is attached. =attached_since= is when the attached client started, in Unix milliseconds, for a goblin with =onAttach=; otherwise null. =raid= is ={"id", "name", "role", "owner", "paused", "owner_name"}= or null.
+- Output :: ={"id", "agent_name", "name", "description", "state", "agent_state", "scope", "docker_enabled", "dev_shell", "attached", "attached_since", "nix", "host_commands", "permission_bypass", "allowed_run_targets", "raid", "worktree", "created_by", "options", "ports", "port_requests"}=. =ports= is the caller's own =[PortMapping]=, as in =Session=; =port_requests= is whether it may ask for forwards (=ports.requests=). =worktree= is the =Worktree= the goblin works in, or null. =options= is the caller's own launch options, as in =Session=. =attached= is whether a frontend is attached. =attached_since= is when the attached client started, in Unix milliseconds, for a goblin with =onAttach=; otherwise null. =raid= is ={"id", "name", "role", "owner", "paused", "owner_name"}= or null.
 
 *** =sessions.set-state=
 
@@ -520,6 +556,7 @@ Asks the host for a grant. The reply arrives after the decision and its executio
   - =kind: "package"=: =package= is the Nix attribute name. Unless stated, =package= is empty and =update=, =lock= and =host= are absent.
   - =kind: "docker"=: attach the scope's Docker engine; =package= empty.
   - =kind: "devshell"=: refresh the dev shell; =update= lists flake inputs to update (empty for all) or =lock= locks inputs =flake.nix= declares but the lock lacks; not both. =update= holds at most 32 names of 1–200 bytes: =/=-separated parts that start with a letter or =_= and continue with letters, digits, =_=, =-= or ='=.
+  - =kind: "port"=: ask for a port forward; =package= is its spec, =[HOST:]GOBLIN[/tcp]= or =127.0.0.1:HOST:GOBLIN=. Another host address is refused (=-32602=), and so is any port request when the configuration sets =ports.requests = false= (="this goblin may not request ports (mkGoblin ports.requests)"=). The reply's =message= is the granted host endpoint, =ADDR:PORT=, which may differ from the request when the human changed its host side.
   - =kind: "host-command"=: =host= is ={"argv", "cwd", "env"?, "timeout"?, "detach"?, "name"?}=. =argv= has 1–1024 entries and a non-empty program; =cwd= is an absolute sandbox path; =env= is at most 256 =[name, value]= pairs and cannot set =GOBLINS_HOST_JOB=; =timeout= is a positive number of seconds. =name= is a label of 1–32 characters: ASCII letters, digits, the space and =._-:=, not starting or ending with a space; anything else is refused with a message saying what is allowed. Without it the label is the basename of =argv[0]=, cut to 32 characters and escaped like the approval preview (the sandbox CLI always sends one). Names need not be unique. Strings contain no NUL, and =argv=, =env= and =cwd= together are at most 12 KiB.
 - Output :: ={"request", "status", "message"}= with known =status= values =ready=, =denied=, =failed=, =withdrawn= or =error=; the daemon preserves other private reply status strings verbatim. A host command that ran returns ={"request", "status", "message", "name", "started_at", "exit_code", "signal", "code", "log"}= instead (a =HostJob= without =subject= and =reason=): =status= is =finished= (whatever its exit code, and after a timeout, with a message starting =timed out;=), =cancelled= (cancelled by the goblin or host, or stopped with the goblin) or =failed= (not started). A host command denied or withdrawn before running returns the plain result above. A detached host command returns ={"request", "status": "pending"}= at once and its outcome arrives as an inbox notice.
 - Notifications :: an attached host command sends ={"method": "host.submitted", "params": {"request"}}= before its result.
@@ -533,6 +570,20 @@ The grant CLI reads a closed object: request identifier, message and =ready=, =d
 *** =host.list= / =host.status= / =host.cancel=
 
 As on the host endpoint, limited to the caller's own host commands.
+
+** Ports
+
+*** =ports.list=
+
+- Input :: ={}= or null.
+- Output :: as =ports.list= on the host endpoint for the caller's goblin: every mapping in its network, its scope's and every member's when it is in a scope, with who holds each, and the listening sockets in it.
+
+*** =ports.remove=
+
+- Input :: ={"selectors": [SELECTOR, ...]}=, 1 to 64 host endpoints or specs.
+- Output :: ={"mappings": [PortListEntry]}=, the forwards removed.
+
+Removes forwards the caller's own supervisor holds, whatever made them; giving access back needs no approval. The scope's forwards and other members' do not match. Both methods take named objects only and need no permission; =ports.requests= does not restrict them.
 
 ** Terminals
 
@@ -585,7 +636,7 @@ A raid owner sees and stops only the goblins it ran in its raid, while it owns i
 *** =sessions.list= / =sessions.get=
 
 - Input :: ={}= / ={"session"}=
-- Output :: =[SandboxSession]= / =SandboxSession=. List includes only live controlled members: their runtime has not yet been released, so a retiring member can still have a stopped lifecycle state. Released-but-retained records are omitted. Get resolves an ID or live agent name and returns =-32004= when the member is absent or outside the caller's control. The record is a subset of =Session=: =id, agent_name, name, created_by, description, state, agent_state, initial_packages, packages, auto_approve, scope, docker_enabled, exit_code, stop_reason, terminal_complete, terminal_interrupted, terminal_detached, terminal_attached, worktree, options=.
+- Output :: =[SandboxSession]= / =SandboxSession=. List includes only live controlled members: their runtime has not yet been released, so a retiring member can still have a stopped lifecycle state. Released-but-retained records are omitted. Get resolves an ID or live agent name and returns =-32004= when the member is absent or outside the caller's control. The record is a subset of =Session=: =id, agent_name, name, created_by, description, state, agent_state, initial_packages, packages, auto_approve, scope, docker_enabled, exit_code, stop_reason, terminal_complete, terminal_interrupted, terminal_detached, terminal_attached, worktree, options, ports=.
 
 *** =sessions.start=
 
@@ -658,10 +709,11 @@ Optional values are JSON null. Timestamps are Unix milliseconds.
 | =permissions= | =[Permission]=                                                  |
 | =raids=       | =[Raid]=                                                        |
 | =messaging=   | ={"audit_failed", "raid_audit_failed"}=: messaging stops while the log fails |
+| =scopes=      | =[{"name", "ports"}]=: scopes whose scope process holds live port mappings (=[PortMapping]=), the forwards their =mkScope= declares |
 
-Current snapshot producers emit all five fields. Rust readers require all five. A present malformed array or health object remains an error; unknown top-level fields are accepted. Sessions, permission and raid row validation occurs during each field's deserialization, retaining original error precedence; a missing session field or an invalid AgentState is an error. Messaging audit_failed stops mailbox operations; raid_audit_failed stops raid routes while existing control/cleanup authority remains in the state machine.
+Current snapshot producers emit all six fields. Rust readers require the first five; an absent =scopes=, from an older daemon, reads as empty, and a present malformed one is an error. A present malformed array or health object remains an error; unknown top-level fields are accepted. Sessions, permission and raid row validation occurs during each field's deserialization, retaining original error precedence; a missing session field or an invalid AgentState is an error. Messaging audit_failed stops mailbox operations; raid_audit_failed stops raid routes while existing control/cleanup authority remains in the state machine.
 
-Publication aims for 900 KiB of serialized snapshot data. It evicts finalized permission rows first, then oldest evictable sessions without a runtime, and stops if further eviction would discard active authority. Unevictable pending/realizing/mounting/publishing/running permissions remain. Snapshots fully replace the prior view, including evicted rows. Encoded frame and connection output-queue bounds remain hard limits; a subscriber exceeding them is disconnected.
+Publication aims for 900 KiB of serialized snapshot data, port mappings included: a goblin or scope holds at most 64, and at most 16 goblins and their scopes are live, so full tables take well under half of it. It evicts finalized permission rows first, then oldest evictable sessions without a runtime, and stops if further eviction would discard active authority. Unevictable pending/realizing/mounting/publishing/running permissions remain. Snapshots fully replace the prior view, including evicted rows. Encoded frame and connection output-queue bounds remain hard limits; a subscriber exceeding them is disconnected.
 
 ** Session
 
@@ -694,6 +746,20 @@ Publication aims for 900 KiB of serialized snapshot data. It evicts finalized pe
 | =stop_reason=, =detail=                       | Why it stopped; diagnostic detail                                        |
 | =recreated_from=                              | History record it was recreated from, or null                            |
 | =skipped=                                     | =[{"name", "reason"}]= that a recreate could not restore                 |
+| =ports=                                       | =[PortMapping]=: the port mappings the goblin's supervisor holds, at most 64 |
+
+** PortMapping
+
+A port mapping (ADR 0023). Readers accept an absent =ports= as empty, and keep =direction= and =source= as strings.
+
+| Field          | Type and meaning                                                                 |
+|----------------+----------------------------------------------------------------------------------|
+| =direction=    | =forward=: host programs connecting to the host endpoint reach =goblin_port= on the goblin's loopback |
+| =host_address= | Host address the forward is bound to: =127.0.0.1= unless the spec gave another |
+| =host_port=    | Host port; for a =0:GOBLIN= spec, the port the kernel assigned                    |
+| =goblin_port=  | Port in the goblin's network, 1-65535                                            |
+| =spec=         | The text the mapping was made with, =[[ADDR:]HOST:]GOBLIN[/tcp]=                  |
+| =source=       | =configuration= (=mkGoblin= or =mkScope= =ports.forward=), =approved= (a goblin's request) or =host= |
 
 ** Terminal
 
@@ -718,12 +784,12 @@ Publication aims for 900 KiB of serialized snapshot data. It evicts finalized pe
 | =id=        | Request ID                                                                                                   |
 | =session=, =agent_name= | Requesting session and its name (kept after the session is evicted)                              |
 | =approval=  | Approval identity, required by =permissions.decide=                                                          |
-| =kind=      | =package=, =docker=, =devshell=, =host-command= or =raid-owner=                                              |
+| =kind=      | =package=, =docker=, =devshell=, =host-command=, =port= or =raid-owner=                                      |
 | =package=   | Subject: package name, Docker scope label, refresh or command summary                                        |
 | =reason=    | The agent's reason                                                                                           |
 | =state=     | Known states are =pending=, =realizing=, =mounting=, =publishing=, =running=, =ready=, =finished= (host command ran), =approved= (raid owner chosen), =denied=, =withdrawn=, =failed= or =cancelled= |
 | =approved=  | Decision, or null before one                                                                                 |
-| =preview=   | Kind-specific, or null: =package= ={"in_store", "download", "build_required"}= or ={"error"}=; =docker= ={"description"}=; =devshell= =DevShellPreview=; =host-command= ={"kind": "host-command", "description", "name", "command", "directory", "environment", "time_limit"}= (=description= has a =Name: NAME= line after its warning; =name= is the host command's label) |
+| =preview=   | Kind-specific, or null: =package= ={"in_store", "download", "build_required"}= or ={"error"}=; =docker= ={"description"}=; =port= ={"description", "spec", "host_address", "host_port", "goblin_port"}= (the forward asked for; =host_port= 0 asks for any free port); =devshell= =DevShellPreview=; =host-command= ={"kind": "host-command", "description", "name", "command", "directory", "environment", "time_limit"}= (=description= has a =Name: NAME= line after its warning; =name= is the host command's label) |
 | =message=   | Outcome message or null                                                                                      |
 | =name=      | Host commands only, else absent: the label (the agent's =name=, or the program's base name)                  |
 | =started_at= | Host commands only: Unix seconds when the approved job was sent to the runtime; absent before approval and for other kinds |
@@ -847,6 +913,10 @@ Each message is a JSON-RPC 2.0 notification, ={"jsonrpc":"2.0","method":METHOD,"
 | Scope to daemon | =Idle= | ={"added":COUNT}= | No membership connections remain. COUNT is the total number of =AddMember= messages received by this process. |
 | Scope to daemon | =Stopping= | ={}= | Process teardown has begun; its entry stays registered until process exit and storage-lock release. |
 | Scope to daemon | =Error= | ={"message":TEXT}= | Scope setup or control processing failed; the process exits. |
+| Daemon to scope | =Ports= | ={"request":U64,"call":PORTS_CALL}= | A step of a scope forward's activation (see =Command.Ports=). Request 0 carries the forwards the scope staged: =listen= admits them, the scope reports =listening= (or the error), =commit= publishes them and the scope relays and reports =committed=, =abort= refuses them. Other requests remove scope forwards (=ports.remove --scope=, =ports.free=). |
+| Scope to daemon | =PortsResult= | ={"request":U64,"result":PORTS_RESULT}= | The answer to =Ports= under the same request, or, under request 0, the =mkScope= forwards the scope bound but did not listen on when its first member joined. |
+
+A scope with =ports.forward= binds those host endpoints when its first member joins, reports them =staged= under request 0, and tells no member that it joined until they are committed. On =listen= it listens and reports =listening=; on =commit= it relays, reports =committed= and lets every waiting member join. On =abort=, or when listening or relaying fails, it reports the failure, sends =Error= to the waiting members, closes the forwards and drops its namespaces; a later join starts over. The daemon releases the reservation on any failure. The forwards belong to the scope: a member leaving does not touch them, and they close when the scope process stops. The daemon reserves them while the scope process runs and releases them once it has exited.
 
 The daemon counts queued =AddMember= messages and sends =Stop= only when an =Idle= count matches its own count. An older =Idle= crossing a newer membership cannot stop that scope. A stopping entry accepts no new raid-member lease; other launches wait for exit before a replacement scope starts. A pending launch waiting for an old process or a guardian-held runtime lock has the existing 15-second release budget; expiry reports =Error= with a stopping-scope diagnostic and closes that pending membership without deleting the locked directory. Control EOF also tears the process down. Before replacement or collection, the directory and lock are opened relative to pinned descriptors without crossing mount points, and an exclusive lock must succeed on the old runtime directory's lock file. Deletion uses the same descriptor-relative no-mount-crossing walk as storage cleanup, including same-device bind mounts; persistent and temporary storage under the cache have separate lifetime rules.
 
@@ -854,7 +924,7 @@ The daemon counts queued =AddMember= messages and sends =Stop= only when an =Idl
 
 | Direction | Method | Parameters | Effect |
 |-----------+--------+------------+--------|
-| Runtime to scope | =Join= | ={"definition":{"persistent":BOOL,"pid":BOOL,"storage":[NAME...],"docker":BOOL},"bwrap":PATH,"helper":PATH,"pasta":PATH_OR_NULL,"allow_nix":BOOL}= | Initializes the scope on its first successful join, or checks definition, online/offline policy and, for Docker scopes, allowNix compatibility. |
+| Runtime to scope | =Join= | ={"definition":{"persistent":BOOL,"pid":BOOL,"storage":[NAME...],"docker":BOOL,"ports"?:{"forward":[SPEC...]}},"bwrap":PATH,"helper":PATH,"pasta":PATH_OR_NULL,"allow_nix":BOOL}= | Initializes the scope on its first successful join, or checks definition, online/offline policy and, for Docker scopes, allowNix compatibility. |
 | Scope to runtime | =Joined= | ={"outer":DESCRIPTOR,"user":DESCRIPTOR,"net":DESCRIPTOR,"pid":DESCRIPTOR_OR_NULL,"directory":PATH}= | Returns the outer user, shared user/network and optional shared PID namespaces, plus the scope runtime directory. |
 | Runtime to scope | =OpenStorage= | ={"names":[NAME...]}= | Opens named scope storage directories in batches of at most 240 names; names must be declared and unique within the request. |
 | Scope to runtime | =Storage= | ={"directories":{NAME:DESCRIPTOR,...}}= | Returns one directory descriptor for each requested name. |
@@ -1012,7 +1082,10 @@ All methods in this table are daemon-to-supervisor notifications. Approval, seri
 | =Command.PrepareHostJob= | ={"request":STRING,"cwd":PATH}= | Resolves a permitted host directory for approval. |
 | =Command.RunHostJob= | ={"request":STRING,"argv":[STRING,...],"env":[[KEY,VALUE],...],"timeout":U64_OR_NULL}= | Runs the approved host job; timeout is seconds. |
 | =Command.CancelHostJob= | ={"request":STRING}= | Cancels a host job. |
+| =Command.Ports= | ={"request":U64,"call":PORTS_CALL}= | A step of a port forward's activation, or a removal (ADR 0023). Request 0 carries the configured forwards a starting supervisor reported =staged=: =listen= admits them, the supervisor listens and reports =listening=, and =commit= publishes them and lets it relay before the goblin's program starts; =abort= fails the launch with its =reason=. Other requests carry the host's and approved forwards through bind, listen and commit, removals and listings; a supervisor starts its socket keeper with its first runtime forward. |
 | =Command.Stop= | ={}= | Begins cancellation and teardown. |
+
+=PORTS_CALL= is a string holding the JSON of one call: ={"bind":{"specs":[SPEC,...]}}= binds those host endpoints without listening, ="listen"= listens on the bound batch once the daemon admitted it, ="commit"= starts relaying it, ={"abort":{"reason":STRING}}= closes the batch at whatever step it reached and is not answered, and ={"remove":{"endpoints":[{"host_address":ADDRESS,"host_port":U16},...]}}= closes those forwards and every connection they carry, and ="listeners"= reads the listening TCP sockets in the goblin's network. =PORTS_RESULT= is a string holding the JSON of =Result<REPLY,String>=, where =REPLY= is ={"staged":{"forwards":[BOUND,...]}}=, ={"bound":{"forwards":[BOUND,...]}}=, ="listening"=, ="committed"= (the owner relays), ="removed"= or ={"listeners":{"listeners":[LISTENER,...],"omitted":U64}}=, =LISTENER= is ={"address":ADDRESS,"port":U16,"inode":U64,"owner":{"pid":U32,"program":STRING}_OR_NULL}= with the owner when a process in this goblin's mount namespace holds the socket and the PID as the goblin sees it, and =BOUND= is ={"spec":SPEC,"host_address":ADDRESS,"host_port":U16,"goblin_port":U16}= with the port the kernel assigned for =0:GOBLIN=. Every activation is: bind, report the endpoints, admission and reservation in the daemon's table, listen on the whole batch and report =listening=, commit (published, relaying authorized), and the owner's =committed=, after which a host call or approval is answered. Configured forwards follow the same steps under request 0, before the goblin's program or the scope's members start. A failure at any step is reported as an error under the same request, and the daemon releases what the attempt reserved.
 
 =TerminalId= is ="Main"= or ={"Process":U64}=. =SpawnKind= is ="Exec"=, ="Attach"= or ={"Terminal": {"exit_report": U64_OR_NULL}}=. A =Terminal= spawn is checked as an exec; with an =exit_report= request ID the supervisor holds a wait for the exit from the start and answers that request with =Event.TerminalResult= (the exit's result, with the last 20 lines) before it reports the exit, so a program that ends at once cannot outrun it; its =NewPty= is owned by the supervisor, which emulates its screen (see Terminals), and an =Attach= of its =Process= ID is checked as an exec, not as attaching an =onAttach= client. Its =Event.Exited= is reported once its output has been read and the waits on it have been answered, and the supervisor then cancels everything it started. =Stdio= uses =kind:"Fds"= with =fds:[DESCRIPTOR,DESCRIPTOR,DESCRIPTOR]=, =kind:"Tty"= with =slave:DESCRIPTOR=, or =kind:"NewPty"= with =rows:U16= and =cols:U16=. NewPty allocates a terminal owned by the runtime; no master comes back to the daemon. =Changes= has =update:[INPUT_NAME,...]_OR_NULL= and =lock:BOOL=; a non-null empty update array selects all inputs. =Request= is the existing permission request record, with =id=, =kind=, =package= and =reason= strings.
 
@@ -1070,6 +1143,7 @@ All methods in this table are supervisor-to-daemon notifications. There is no co
 | =Event.HostJobPrepared= | ={"request":STRING,"result":Result<PATH,String>}= | Returns the host directory shown by approval. |
 | =Event.HostJobFailed= | ={"request":STRING,"error":STRING}= | Reports failure to start an approved job. |
 | =Event.HostJobFinished= | ={"request":STRING,"outcome":Result<HostOutcome,String>}= | Returns the supervisor's recorded outcome or its diagnostic. |
+| =Event.Ports= | ={"request":U64,"result":PORTS_RESULT}= | The answer to =Command.Ports= under the same request, or, under request 0 while the sandbox starts, its configured forwards bound but not listening. A bind failure fails the launch instead, naming the endpoint. |
 | =Event.Failed= | ={"error":STRING}= | Reports launch/runtime failure. |
 | =Event.Stopped= | ={"exit_code":I32_OR_NULL}= | Reports sandbox, host-job and resource cleanup complete, independently of retained terminal output. |
 
@@ -1090,14 +1164,14 @@ All methods in this table are supervisor-to-daemon notifications. There is no co
 | =DevShellSummary= | =identity:STRING=, =generation:U32=, =lock:JSON=. The entire summary is opaque on the transport. |
 | =DevShell= | =reference:STRING=, =path:PATH=, =attr:STRING=, =generation:U32=, =source:PATH=, =flake:PATH=, =lock:JSON=, =profile:PATH=, =variables:[[KEY,VALUE],...]=, =script:STRING=, =summary:Summary=. Handoff contains an opaque optional DevShell. |
 | =Summary= | =packages:{PACKAGE:[PATH,...],...}=, =env:{KEY:STRING,...}=, =derivation:PATH=. |
-| =Policy= | =configuration:STRING=, =description:STRING=, =run_targets:[STRING,...]=, =integration:STRING_OR_NULL=, =bypass_permissions:BOOL=, =editor:Editor_OR_NULL=, =nix:BOOL=, =host_commands:BOOL=, =scope:ScopePolicy_OR_NULL=, =dev_shell:DevShellPolicy_OR_NULL=, =initial_packages:[PATH,...]=, =handlers:Handlers_OR_NULL=. |
+| =Policy= | =configuration:STRING=, =description:STRING=, =run_targets:[STRING,...]=, =integration:STRING_OR_NULL=, =bypass_permissions:BOOL=, =editor:Editor_OR_NULL=, =nix:BOOL=, =host_commands:BOOL=, =port_requests:BOOL= (=ports.requests=), =scope:ScopePolicy_OR_NULL=, =dev_shell:DevShellPolicy_OR_NULL=, =initial_packages:[PATH,...]=, =handlers:Handlers_OR_NULL=. |
 | =Editor= | =kind:STRING= and =command:STRING=; currently kind is emacs. |
 | =ScopePolicy= | =name:STRING=, =docker:BOOL=, =pid:BOOL=. |
 | =DevShellPolicy= | =reference:STRING= and =path:PATH=. |
 | =Handlers= | =on_attach:OnAttach= and =on_detach:[STRING,...]_OR_NULL=. |
 | =OnAttach= | =command:[STRING,...]=, =timeout:U64= (seconds), =wait_for:[VARIABLE,...]=. |
 
-=Support= is a set serialized as an array of feature names: =live-packages=, =dev-shells=, =flake-apps=, =nix-daemon=, =host-jobs=, =exec=, =attach-clients=, =scopes=, =shared-pid= and =docker=. The private codec preserves the existing permission reply serialization.
+=Support= is a set serialized as an array of feature names: =live-packages=, =dev-shells=, =flake-apps=, =nix-daemon=, =host-jobs=, =exec=, =attach-clients=, =scopes=, =shared-pid=, =docker= and =port-forwards=. The private codec preserves the existing permission reply serialization.
 
 Attachment/terminal metadata for =Command.Attach=, =Command.Detach=, =Command.Resize=, =Command.TerminalCall=, =Command.TerminalCancel=, =Event.Terminal= and =Event.TerminalResult= uses generated parameter records and identities. =TerminalId= keeps =Main= and ={Process:U64}= with original ordering traits; =TerminalStatus= keeps its six required bool fields and open record reader, with Default producing six false values rather than making missing fields optional. Generated =terminal_metadata::{Source,Condition,Call}= types retain their original Serde names in a separate module, including newtype/struct variants, optional-null emission, accepted payload extras and legacy unit-map/sequence forms. Runtime paths reexport these types and preserve the original public documentation, including Condition semantics and Wait.timeout milliseconds. Full native u16/u64/usize ranges remain structural wire metadata; terminal size, line, timeout, regex and key validation remains at the existing operation boundaries. Attach consumes its stream capability after terminal decoding and before rows/cols or unknown-root rejection; sender and receiver ownership and no-adoption behavior stay unchanged. TerminalResult.result remains a String containing standard =Result<Value,String>= JSON, with its inner shape documented by =x-json-content-schema=; arbitrary JSON, including descriptor-looking keys, is data. Inner parsing and its original errors still happen after request extraction and before root finish.
 
