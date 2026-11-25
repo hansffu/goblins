@@ -1,6 +1,6 @@
 #+title: Port forwarding: implementation plan
 
-Status: proposed, 2026-11-24. The decision is [[file:../adr/0023-port-forwarding.md][ADR 0023]]; read it first. This plan says where the work goes and in which order. Where the two disagree, the ADR wins; record any change to a decision in the ADR in the same change.
+Status: step 1 (forwards) is complete and merged, 2026-11-25. Step 2 (reverses) is not started; it is tracked in [[file:TODO.org::*Reverse port forwards (ADR 0023 step 2)][TODO.org]]. The decision is [[file:../adr/0023-port-forwarding.md][ADR 0023]]; read it first. This plan says where the work goes and in which order. Where the two disagree, the ADR wins; record any change to a decision in the ADR in the same change.
 
 * How to work
 
@@ -140,6 +140,8 @@ Decided while implementing: the spec travels as the request's =package=, its sub
 ** Phase 6: a simple Emacs port view
 
 Keep this minimal: a full design round for the Emacs side comes later, so build only what makes the feature usable and avoid new layout or navigation patterns.
+
+As built, the Emacs side went further than this minimal view: a ports buffer with a network's requests, forwards and listeners, forwards in the status buffer and the sidebar, and a host side chosen in the request popup (see =emacs/README.org=).
 
 - A plain port list buffer for a goblin or scope (=ports.list=), one line per mapping or listener. =RET= on a listener forwards =PORT= and reports the endpoint returned; =d= removes a mapping; =g= refreshes. On a scope listing, =RET= uses the member that owns the listener and asks only when none does. No other view changes. Tests in =emacs/goblins-tests.el=; a short entry in =emacs/README.org=.
 

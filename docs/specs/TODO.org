@@ -396,3 +396,7 @@ Found while implementing [[file:REMOTE-GOBLINS.org][REMOTE-GOBLINS.org]] step 1,
 Every state change sends each subscriber a full replacement snapshot of up to 900 KiB (=Controller::publish= in =packages/daemon/src/controller.rs=), and the daemon drops a connection whose unsent output passes 2 MiB (=QUEUE=). Locally Emacs reads fast enough. Through =goblins --host … rpc --stdio= the ssh link sets the pace, so a busy daemon on a slow link can drop the connection, and Emacs then reconnects and receives a fresh snapshot, possibly in a loop.
 
 Nothing was changed for this. First measure it in the real-machine check of the spec's last step. Options, cheapest first: recommend =Compression yes= for the host in =~/.ssh/config= (JSON compresses well); send changes instead of replacement snapshots; or let the relay drop superseded snapshots, which needs Emacs to accept a gap in the sequence.
+
+* TODO Reverse port forwards (ADR 0023 step 2)
+
+Forwards (host to goblin) are done; reverses (goblin to host) are not. A reverse lets a goblin reach a server on the host's =127.0.0.1= through a port on its own localhost, set only from the host or configuration, never requested by a goblin. Plan it in detail from the outline in [[file:PORT-FORWARDING.org::*Step 2: reverses][PORT-FORWARDING.org]], "Step 2: reverses", on the forwards' admission table, socket keeper and commands; [[file:../adr/0023-port-forwarding.md][ADR 0023]] holds the decision, including the relay rules between forwards and reverses. The user will follow up on it.
