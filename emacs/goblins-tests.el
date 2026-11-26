@@ -87,8 +87,8 @@
 (ert-deftest goblins-details-are-separate-from-section-folding ()
   (goblins-test--buffer
     (should buffer-read-only)
-    (should (string-match-p "Agents (1)" (buffer-string)))
-    (should-not (string-match-p "Session:\\|Startup:\\|Reason:\\|Details" (buffer-string)))
+    (should (string-match-p "snikk +— +shell +running" (buffer-string)))
+    (should-not (string-match-p "Session:\\|Startup:\\|Reason:\\|Goblins details" (buffer-string)))
     (goblins-test--goto-agent "session-a")
     (call-interactively (key-binding (kbd "TAB")))
     (should-not (string-match-p "Session:" (buffer-string)))
@@ -96,7 +96,7 @@
     (should goblins--details)
     (should (string-match-p "Session:.*session-a" (buffer-string)))
     (should (string-match-p "Startup:.*fish" (buffer-string)))
-    (should-not (string-match-p "Pending requests" (buffer-string)))
+    (should-not (string-match-p "Needs you" (buffer-string)))
     (let ((text (buffer-string)))
       (call-interactively (key-binding (kbd "TAB")))
       (should (equal text (buffer-string))))
@@ -361,10 +361,9 @@
                                               :name "shell" :state state))
                                       '("starting" "running" "stopping" "stopped" "failed")))))
     (goblins--render)
-    (let* ((groups (oref magit-root-section children))
-           (agents (nth 0 groups))
-           (stopped (nth 3 groups)))
-      (should (equal (mapcar (lambda (s) (oref s value)) (oref agents children))
+    (let* ((agents (magit-get-section '((goblins-section . agents) (goblins-section . root))))
+           (stopped (magit-get-section '((goblins-section . stopped) (goblins-section . root)))))
+      (should (equal (mapcar (lambda (s) (oref s value)) (oref (car (oref agents children)) children))
                      '("starting" "running" "stopping")))
       (should (equal (mapcar (lambda (s) (oref s value)) (oref stopped children))
                      '("stopped" "failed")))
@@ -374,12 +373,13 @@
       (plist-put (aref (plist-get goblins--snapshot :sessions) 1) :state "stopped")
       (goblins--render)
       (should (= (point) (point-min)))
-      (setq stopped (nth 3 (oref magit-root-section children)))
+      (setq stopped (magit-get-section '((goblins-section . stopped) (goblins-section . root))))
       (should (= 3 (length (oref stopped children))))
       (should (oref stopped hidden))
       (magit-section-show stopped)
       (goblins--render)
-      (should-not (oref (nth 3 (oref magit-root-section children)) hidden)))))
+      (should-not (oref (magit-get-section '((goblins-section . stopped) (goblins-section . root)))
+                        hidden)))))
 
 (ert-deftest goblins-decisions-use-displayed-identities ()
   (dolist (approved '(t nil))
@@ -471,11 +471,11 @@
                         :created_by (:id "chief" :agent_name "chief"))]
             :permissions []))
     (goblins--render)
-    (should (string-match-p "Agents (3)\n  leaf +running.*\n  chief +running.*\n  kid +running"
+    (should (string-match-p "no directory  no raid\n  · +› +leaf .*running.*\n  · +› +chief .*running.*\n  · +› +kid .*running"
                             (buffer-string)))
     (should-not (string-match-p "host\\|├\\|└" (buffer-string)))
     (goblins-test--goto-agent "kid")
-    (should (equal (oref (oref (magit-current-section) parent) value) 'agents))
+    (should (equal (oref (oref (oref (magit-current-section) parent) parent) value) 'agents))
     ;; A goblin inserted ahead of the selected one cannot move selection.
     (plist-put goblins--snapshot :sessions
                (vconcat [(:id "new" :agent_name "new" :name "shell" :state "running")]
@@ -485,13 +485,12 @@
     ;; A stopped goblin moves to collapsed history, whoever created it.
     (plist-put (aref (plist-get goblins--snapshot :sessions) 2) :state "stopped")
     (goblins--render)
-    (should (string-match-p "Agents (3)" (buffer-string)))
-    (should (string-match-p "Stopped agents (1)" (buffer-string)))
+    (should (string-match-p "Stopped (1)" (buffer-string)))
     (goblins-test--goto-agent "chief")
     (should (equal (oref (oref (magit-current-section) parent) value) 'stopped))
     (should (invisible-p (point)))
     (goblins-test--goto-agent "kid")
-    (should (equal (oref (oref (magit-current-section) parent) value) 'agents))
+    (should (equal (oref (oref (oref (magit-current-section) parent) parent) value) 'agents))
     ;; Details name the goblin's creator and its auto-approved packages.
     (plist-put (aref (plist-get goblins--snapshot :sessions) 3) :auto_approve ["jq" "ripgrep"])
     (goblins--render)
@@ -505,7 +504,7 @@
   (goblins-test--buffer
     (plist-put (aref (plist-get goblins--snapshot :sessions) 0) :agent_name "gribble")
     (goblins--render)
-    (should (string-match-p "gribble  hello" (buffer-string)))))
+    (should (string-match-p "◆ gribble +packages +hello" (buffer-string)))))
 
 (ert-deftest goblins-terminal-links-use-session-identities ()
   (goblins-test--buffer
@@ -519,7 +518,6 @@
             (should-error (goblins-visit) :type 'user-error)
             (puthash key terminal goblins--terminal-buffers)
             (goblins--render)
-            (should (string-match-p "t: terminal" (buffer-string)))
             (goblins-visit)
             (should (eq (current-buffer) terminal))
             (set-buffer status)
@@ -947,7 +945,12 @@ history, without a terminal; print the new goblin's ID."
                                (cl-find id (plist-get goblins--snapshot :sessions)
                                         :key (lambda (s) (plist-get s :id)) :test #'equal)
                                :agent_state))))
-              (should (string-match-p state (buffer-string))))
+              ;; The overview says it in a word.
+              (should (string-match-p (pcase state
+                                        ("working" "● +› +[a-z]+ .*working")
+                                        ("waiting-input" "◐ +› +[a-z]+ .*needs input")
+                                        ("idle" "○ +› +[a-z]+ .*idle"))
+                                      (buffer-string))))
             (with-current-buffer info
               (should (string-match-p (concat "Activity +" state) (buffer-string))))
             (with-current-buffer sidebar
@@ -7622,14 +7625,14 @@ targets whose listeners were read, newest first; a read answers at once."
       (goblins--render)
       (let ((text (buffer-string)))
         ;; Agent rows carry their own forwards and what they ask for.
-        (should (string-match-p "moggle .*↦ 41873→9229" text))
-        (should (string-match-p "snaggle .*◆ wants 8000" text))
-        (should (string-match-p "brindle .*↦ 9000  ◆ wants 5173" text))
+        (should (string-match-p "moggle .*⇄ 41873→9229" text))
+        (should (string-match-p "snaggle .*◆ port" text))
+        (should (string-match-p "brindle .*⇄ 9000  ◆ port" text))
         ;; A request whose host side is taken says so and what is free.
-        (should (string-match-p "brindle  5173  \\[pending\\]  ✕ 127.0.0.1:5173 is held by scope work (scope) · a offers 5174" text))
-        (should-not (string-match-p "snaggle  8000  \\[pending\\]  ✕" text))
+        (should (string-match-p "brindle +port +5173  ✕ 127.0.0.1:5173 is held by scope work (scope) · a offers 5174" text))
+        (should-not (string-match-p "snaggle +port +8000  ✕" text))
         ;; Every forward, folded under one heading that counts the exposed.
-        (should (string-match-p "Forwards (4)  1 exposed" text)))
+        (should (string-match-p "Forwards (4)  ⚠ 1 exposed" text)))
       (magit-section-show (magit-get-section '((goblins-section . forwards) (goblins-section . root))))
       (should (string-match-p "⚠ 0.0.0.0:8080 +→ scope work:3000 +scope work +scope +0.0.0.0:8080:3000"
                               (buffer-string)))
@@ -8546,3 +8549,319 @@ last message.  `status' is the status buffer."
         (setq answers '("loud"))
         (should-error (goblins-launch) :type 'user-error)
         (should (= 1 (length calls)))))))
+
+;;;; The status buffer's overview (docs/specs/EMACS-DASHBOARD.org)
+
+(defun goblins-test--header ()
+  "This status buffer's header line as plain text, as it displays."
+  (string-replace "%%" "%" (substring-no-properties header-line-format)))
+
+(ert-deftest goblins-status-header-counts-what-matters ()
+  (goblins-test--buffer
+    (setq goblins--snapshot
+          (list :sessions [(:id "a" :agent_name "a" :name "shell" :state "running" :agent_state "working")
+                           (:id "b" :agent_name "b" :name "shell" :state "running" :agent_state "working")
+                           (:id "c" :agent_name "c" :name "shell" :state "running" :agent_state "waiting-input")
+                           (:id "d" :agent_name "d" :name "shell" :state "running" :agent_state "idle"
+                            :ports [(:direction "forward" :host_address "0.0.0.0" :host_port 8080
+                                     :goblin_port 3000 :spec "0.0.0.0:8080:3000")])]
+                :permissions (vector (goblins-test--request "r1") (goblins-test--request "r2"))))
+    (goblins--render)
+    (let ((header (goblins-test--header)))
+      (should (string-match-p "\\` Goblins  local  state /tmp/goblins-test" header))
+      (should (string-match-p "● 2 working   ◐ 1 needs input   ◆ 2 requests   ⚠ 1 exposed port\\'"
+                              header)))
+    ;; A count of zero is left out.
+    (setq goblins--snapshot
+          (list :sessions [(:id "a" :agent_name "a" :name "shell" :state "running"
+                            :agent_state "waiting-approval")]
+                :permissions []))
+    (goblins--render)
+    (should (string-match-p "◐ 1 needs input\\'" (goblins-test--header)))
+    (should-not (string-match-p "working\\|request\\|exposed" (goblins-test--header)))
+    ;; A running goblin with nothing to count shows no counts.
+    (setq goblins--snapshot (list :sessions [(:id "a" :agent_name "a" :name "shell" :state "running"
+                                              :agent_state "idle")]
+                                  :permissions []))
+    (goblins--render)
+    (should (string-match-p "/tmp/goblins-test *\\'" (goblins-test--header)))
+    ;; Nothing running, and no connection.
+    (setq goblins--snapshot (list :sessions [(:id "a" :agent_name "a" :name "shell" :state "stopped")]
+                                  :permissions []))
+    (goblins--render)
+    (should (string-match-p "no goblins running\\'" (goblins-test--header)))
+    (setq goblins--subscription nil)
+    (goblins--render)
+    (should (string-match-p "✖ server not running\\'" (goblins-test--header)))))
+
+(ert-deftest goblins-status-header-abbreviates-the-state-directory ()
+  (goblins-test--buffer
+    (setq goblins--directory (expand-file-name "goblins-state" "~"))
+    (goblins--render)
+    (should (string-match-p "state ~/goblins-state" (goblins-test--header)))
+    ;; A % in a path is shown, not read as a mode line construct.
+    (setq goblins--directory "/tmp/100%")
+    (goblins--render)
+    (should (string-match-p "state /tmp/100%" (goblins-test--header)))
+    ;; Key hints moved to the end of the buffer.
+    (should-not (string-match-p "RET details" (goblins-test--header)))
+    (should (string-match-p "R run   RET details.*q quit\n\\'" (buffer-string)))))
+
+(ert-deftest goblins-status-messaging-warnings-come-first ()
+  (dolist (case '(((:audit_failed t :raid_audit_failed :false) . "\\`Messaging stopped")
+                  ((:audit_failed :false :raid_audit_failed t) . "\\`Raid messages stopped")
+                  ((:audit_failed t :raid_audit_failed t) . "\\`Messaging stopped")
+                  ((:audit_failed :false :raid_audit_failed :false) . nil)))
+    (goblins-test--buffer
+      (setq goblins--notice "Connected")
+      (plist-put goblins--snapshot :messaging (car case))
+      (goblins--render)
+      (if (cdr case)
+          (should (string-match-p (cdr case) (buffer-string)))
+        (should-not (string-match-p "stopped" (buffer-string)))))))
+
+(ert-deftest goblins-status-activity-has-a-word-glyph-and-face ()
+  (dolist (case '(("running" "working" "working" "●" goblins-status-working)
+                  ("running" "waiting-input" "needs input" "◐" goblins-status-input)
+                  ("running" "waiting-approval" "needs approval" "◆" goblins-status-approval)
+                  ("running" "idle" "idle" "○" goblins-status-quiet)
+                  ("running" "unknown" "running" "·" goblins-status-quiet)
+                  ("running" nil "running" "·" goblins-status-quiet)
+                  ("starting" nil "starting" "◌" goblins-status-transition)
+                  ("stopping" "working" "stopping" "◌" goblins-status-transition)
+                  ("failed" nil "failed" "✖" goblins-status-failed)
+                  ("stopped" nil "stopped" "■" goblins-status-quiet)))
+    (pcase-let ((`(,state ,agent ,word ,glyph ,face) case))
+      (should (equal (goblins--activity (list :state state :agent_state agent))
+                     (list word glyph face)))
+      ;; The row carries both, in the activity's face.
+      (goblins-test--buffer
+        (setq goblins--snapshot
+              (list :sessions (vector (list :id "s" :agent_name "snikk" :name "shell"
+                                            :state state :agent_state agent))
+                    :permissions []))
+        (goblins--render)
+        (goblins-test--goto-agent "s")
+        (let ((row (buffer-substring (line-beginning-position) (line-end-position))))
+          (should (string-match (format "\\`  %s +› +snikk .*  %s\\(  \\|\\'\\)"
+                                        (regexp-quote glyph) word)
+                                row))
+          (should (eq (get-text-property 2 'font-lock-face row) face))
+          (should (eq (get-text-property (match-beginning 1) 'font-lock-face
+                                         (substring row 0 (match-beginning 1)))
+                      nil))
+          (should (eq (get-text-property (- (match-beginning 1) 1) 'font-lock-face row) face)))))))
+
+(ert-deftest goblins-status-rows-show-options-location-and-badges ()
+  (goblins-test--buffer
+    (setq goblins--snapshot
+          (list :sessions
+                [(:id "a" :agent_name "rukk" :name "goblins-claude" :state "running" :agent_state "working"
+                  :options (:model "opus" :effort "high") :scope "work" :inbox 2
+                  :cwd "/p/api" :checkout "/p/api"
+                  :worktree (:name "fix-auth" :path "/wt/api/fix-auth")
+                  :ports [(:direction "forward" :host_address "127.0.0.1" :host_port 3000
+                           :goblin_port 3000 :spec "3000")])
+                 ;; It left its worktree: its checkout, never the stale cwd.
+                 (:id "b" :agent_name "gnask" :name "shell" :state "running" :agent_state "idle"
+                  :cwd "/wt/api/old" :checkout "/p/api" :options nil :scope nil)]
+                :permissions (vector (list :id "r1" :session "b" :agent_name "gnask" :kind "port"
+                                           :package "5173" :state "pending" :approval "t"))))
+    (goblins--render)
+    (goblins-test--goto-agent "a")
+    (let ((row (buffer-substring-no-properties (line-beginning-position) (line-end-position))))
+      (should (string-match-p "rukk +— +goblins-claude +opus · high +working +work +/wt/api/fix-auth ⎇ fix-auth +✉ 2  ⇄ 3000\\'"
+                              row)))
+    (goblins-test--goto-agent "b")
+    (let ((row (buffer-substring-no-properties (line-beginning-position) (line-end-position))))
+      (should (string-match-p "gnask +— +shell +idle +— +/p/api +◆ port\\'" row))
+      (should-not (string-match-p "/wt/api/old" row)))
+    ;; The time in its activity is in its details.
+    (plist-put (aref (plist-get goblins--snapshot :sessions) 0)
+               :agent_state_since (* 1000 (- (float-time) 300)))
+    (goblins--render)
+    (goblins-test--goto-agent "a")
+    (goblins-details)
+    (should (string-match-p "Activity: +working for 5m0[0-9]s" (buffer-string)))))
+
+(ert-deftest goblins-status-the-name-at-point-is-bold ()
+  (goblins-test--buffer
+    (setq goblins--snapshot
+          (list :sessions [(:id "session-a" :agent_name "snikk" :name "shell" :state "running")]
+                :permissions (vector (goblins-test--request "a"))))
+    (goblins--render)
+    (goblins-test--goto-agent "session-a")
+    (goblins--status-highlight-name)
+    (should (overlayp goblins--name-overlay))
+    (should (equal (buffer-substring-no-properties (overlay-start goblins--name-overlay)
+                                                   (overlay-end goblins--name-overlay))
+                   "snikk"))
+    (should (eq (overlay-get goblins--name-overlay 'face) 'bold))
+    (goblins-test--goto "a")
+    (goblins--status-highlight-name)
+    (should-not (overlay-buffer goblins--name-overlay))))
+
+(ert-deftest goblins-status-groups-goblins-as-the-sidebar-does ()
+  (goblins-test--buffer
+    (setq goblins--notice "Connected"
+          goblins--snapshot
+          (list :sessions
+                [(:id "o" :agent_name "rukk" :name "shell" :state "running" :cwd "/p/goblins"
+                  :raid (:id "r1" :name "polish" :role "planner" :owner "o" :paused :false))
+                 (:id "m" :agent_name "review" :name "shell" :state "running" :cwd "/p/goblins"
+                  :raid (:id "r1" :name "polish" :role "reviewer" :owner "o" :paused :false))
+                 (:id "x" :agent_name "gnask" :name "shell" :state "running" :cwd "/p/api"
+                  :raid (:id "r2" :name "api-fix" :role nil :owner nil :paused t))
+                 (:id "y" :agent_name "brakk" :name "shell" :state "running" :cwd "/p/web"
+                  :raid (:id "r2" :name "api-fix" :role nil :owner nil :paused t))
+                 (:id "z" :agent_name "tusse" :name "shell" :state "running" :cwd "/p/billing")
+                 (:id "w" :agent_name "vrask" :name "shell" :state "running"
+                  :cwd "/p/billing/sub" :checkout "/p/billing")]
+                :raids [(:id "r1" :name "polish" :owner "o" :paused :false
+                         :members [(:id "o") (:id "m")])
+                        (:id "r2" :name "api-fix" :owner nil :paused t
+                         :members [(:id "x") (:id "y")])]
+                :permissions []))
+    (goblins--render)
+    (let ((text (buffer-substring-no-properties (point-min) (point-max))))
+      ;; Raids first by name, then goblins in no raid by directory.  A raid
+      ;; in one directory names it on its heading; one spread over several
+      ;; has a subgroup per directory.
+      (should (string-match-p
+               (concat "Goblins (6)\n"
+                       "Raid api-fix  ⏸ paused  2 members\n"
+                       "  /p/api\n  .*gnask.*\n"
+                       "  /p/web\n  .*brakk.*\n\n"
+                       "Raid polish  owner rukk · 2 members · /p/goblins\n"
+                       "  .*rukk +planner.*\n  .*review +reviewer.*\n\n"
+                       "/p/billing  no raid\n  .*tusse.*\n  .*vrask.*\n")
+               text)))
+    ;; The same groups as the sidebar's.
+    (should (equal (mapcar (lambda (g) (cons (car g) (mapcar #'car (cddr g))))
+                           (goblins--sidebar-groups (append (plist-get goblins--snapshot :sessions) nil)))
+                   '(("r2" "/p/api" "/p/web") ("r1" "/p/goblins") (nil "/p/billing"))))))
+
+(ert-deftest goblins-status-needs-you-lists-requests-and-paused-raids ()
+  (goblins-test--buffer
+    (let ((created (- (truncate (float-time)) 120)))
+      (setq goblins--snapshot
+            (list :sessions [(:id "session-a" :agent_name "snikk" :name "shell" :state "running")]
+                  :permissions
+                  (vector (append (goblins-test--request "r1") (list :created_at created))
+                          '(:id "r2" :session "session-a" :agent_name "snikk" :kind "host-command"
+                            :package "just test" :state "pending" :approval "t")
+                          '(:id "r3" :session "session-a" :agent_name "snikk" :kind "raid-owner"
+                            :package "crew" :state "pending" :approval "t" :reason "the owner stopped"
+                            :preview (:raid "r9" :name "crew" :former_owner (:id "g" :agent_name "skarn")))
+                          '(:id "r5" :session "g" :agent_name "g" :kind "raid-owner"
+                            :package "band" :state "pending" :approval "t"
+                            :reason "the owner was removed by the host"
+                            :preview (:raid "r8" :name "band" :former_owner nil))
+                          (goblins-test--request "r4" "approved"))))
+      (goblins--render)
+      (let ((text (buffer-substring-no-properties (point-min) (point-max))))
+        (should (string-match-p
+                 (concat "Needs you (4)   a accept  d deny  RET review\n"
+                         "  ◆ snikk  packages  hello +2m\n"
+                         "  ◆ snikk  host      just test\n"
+                         "  ⏸ crew   raid      paused: owner skarn stopped  o choose owner\n"
+                         "  ⏸ band   raid      paused: the owner was removed by the host  o choose owner\n")
+                 text))
+        ;; Only a request that says when it was made shows an age.
+        (should-not (string-match-p "just test +[0-9<]" text)))
+      ;; o on the paused raid chooses its owner; elsewhere it refuses.
+      (let (picked)
+        (cl-letf (((symbol-function 'goblins-raid-owner-pick)
+                   (lambda (_source record) (setq picked (plist-get record :id)))))
+          (goblins-test--goto "r3")
+          (call-interactively (key-binding (kbd "o")))
+          (should (equal picked "r3"))
+          (goblins-test--goto "r1")
+          (should-error (goblins-choose-owner) :type 'user-error)))
+      ;; Hidden when nothing is pending.
+      (setq goblins--snapshot (list :sessions [] :permissions (vector (goblins-test--request "r4" "approved"))))
+      (goblins--render)
+      (should-not (string-match-p "Needs you" (buffer-string)))
+      (should (string-match-p "Recent requests (1)" (buffer-string))))))
+
+(ert-deftest goblins-status-server-section-shows-what-the-server-reports ()
+  (goblins-test--buffer
+    (setq goblins--server-status
+          '(:instance "daemon-a" :state "running" :sessions 1 :manifest "/nix/store/x-manifest.json"
+            :worktrees_directory "/w/trees"
+            :history (:directory "/h" :owner t :keep 100 :recording t)))
+    (goblins--render)
+    (let ((server (magit-get-section '((goblins-section . server) (goblins-section . root)))))
+      (should (oref server hidden))
+      (let ((text (buffer-substring-no-properties (oref server start) (oref server end))))
+        (should (string-match-p "state +/tmp/goblins-test" text))
+        (should (string-match-p "manifest +/nix/store/x-manifest.json" text))
+        (should (string-match-p "worktrees +/w/trees" text))
+        (should (string-match-p "history +/h  recording" text))))
+    (setq goblins--server-status
+          '(:manifest nil :worktrees_directory nil
+            :history (:directory "/h" :owner :false :reason "another server records")))
+    (goblins--render)
+    (should (string-match-p "worktrees +off" (buffer-string)))
+    (should (string-match-p "history +/h  another server records" (buffer-string)))))
+
+(ert-deftest goblins-status-a-regrouped-goblin-keeps-point ()
+  (goblins-test--buffer
+    (setq goblins--snapshot
+          (list :sessions [(:id "a" :agent_name "rukk" :name "shell" :state "running" :cwd "/p/one")
+                           (:id "b" :agent_name "gnask" :name "shell" :state "running" :cwd "/p/two")]
+                :permissions []))
+    (goblins--render)
+    (goblins-test--goto-agent "b")
+    (forward-char 4)
+    (let ((column (current-column)))
+      ;; Into a worktree, then into a raid: its parents change, not its row.
+      (plist-put (aref (plist-get goblins--snapshot :sessions) 1)
+                 :worktree '(:name "fix" :path "/wt/fix"))
+      (goblins--render)
+      (should (equal (oref (magit-current-section) value) "b"))
+      (should (= (current-column) column))
+      (plist-put (aref (plist-get goblins--snapshot :sessions) 1)
+                 :raid '(:id "r1" :name "crew" :role nil :owner "b" :paused :false))
+      (goblins--render)
+      (should (equal (oref (magit-current-section) value) "b")))))
+
+(ert-deftest goblins-status-icons-of-different-widths-keep-columns ()
+  (goblins-test--buffer
+    (setq goblins--snapshot
+          (list :sessions [(:id "a" :agent_name "rukk" :name "shell" :state "running")
+                           (:id "b" :agent_name "gnask" :name "shell" :state "running")]
+                :permissions []))
+    (cl-letf (((symbol-function 'goblins--agent-icon)
+               (lambda (session) (if (equal (plist-get session :id) "a") "ABC" "›"))))
+      (goblins--render))
+    (let ((column (lambda (id)
+                    (goblins-test--goto-agent id)
+                    (- (text-property-any (point) (line-end-position) 'goblins-name t)
+                       (line-beginning-position)))))
+      (should (= (funcall column "a") (funcall column "b"))))))
+
+(ert-deftest goblins-status-server-section-follows-the-server ()
+  (goblins-test--buffer
+    (let ((goblins--connection 'test) answers)
+      (cl-letf (((symbol-function 'jsonrpc-async-request)
+                 (lambda (_connection method _params &rest handlers)
+                   (should (eq method 'server.status))
+                   (push handlers answers))))
+        (goblins--fetch-server-status)
+        ;; One request at a time.
+        (goblins--fetch-server-status)
+        (should (= 1 (length answers)))
+        (funcall (plist-get (car answers) :error-fn) '(:code -32009 :message "stopping"))
+        (should (string-match-p "server.status failed: stopping" (buffer-string)))
+        ;; A change without a new goblin does not ask again: a host
+        ;; connection may make only so many calls.  A launch does, and
+        ;; shows the new manifest.
+        (goblins--refresh-server-status '(:sessions [(:id "a")]) '(:sessions [(:id "a")]))
+        (should (= 1 (length answers)))
+        (goblins--refresh-server-status '(:sessions [(:id "a")]) '(:sessions [(:id "a") (:id "b")]))
+        (should (= 2 (length answers)))
+        (funcall (plist-get (car answers) :success-fn)
+                 '(:manifest "/nix/store/new-manifest.json" :worktrees_directory nil :history nil))
+        (should (string-match-p "manifest +/nix/store/new-manifest.json" (buffer-string)))
+        (should-not (string-match-p "failed" (buffer-string)))))))

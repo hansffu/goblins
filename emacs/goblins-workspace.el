@@ -296,12 +296,6 @@ The process keeps its own sentinel; the redraw runs after it."
 
 ;;;; Data
 
-(defun goblins--sidebar-directory (session)
-  "The directory SESSION is grouped under: its worktree when it works in
-one, else its working directory, without a trailing slash; \"\" if unknown."
-  (let ((directory (goblins--session-directory session)))
-    (if directory (directory-file-name directory) "")))
-
 (defun goblins--sidebar-group-worktree (dir sessions)
   "The worktree (REPOSITORY . NAME) that SESSIONS share as directory DIR, or nil.
 REPOSITORY is the name of the folder that holds it, the main checkout's
@@ -314,33 +308,6 @@ basename."
     (cons (file-name-nondirectory
            (directory-file-name (file-name-directory (directory-file-name dir))))
           (plist-get worktree :name))))
-
-(defun goblins--sidebar-groups (sessions &optional externals)
-  "Return SESSIONS as ((RAID-KEY RAID-NAME (DIR . SESSIONS)...)...).
-Raids come first by name, then goblins outside any raid (RAID-KEY nil).
-Directories and sessions keep snapshot order inside each group.  The
-EXTERNALS, external agents' buffers, join the goblins outside any raid,
-after those in their directory."
-  (let (raids)
-    (dolist (session (append sessions externals))
-      (let* ((raid (and (not (bufferp session)) (plist-get session :raid)))
-             (rkey (plist-get raid :id))
-             (dir (if (bufferp session)
-                      (goblins--external-agent-directory session)
-                    (goblins--sidebar-directory session)))
-             (entry (or (assoc rkey raids)
-                        (car (push (list rkey (plist-get raid :name)) raids))))
-             (dirs (cddr entry))
-             (group (or (assoc dir dirs)
-                        (let ((new (list dir)))
-                          (setcdr (cdr entry) (append dirs (list new)))
-                          new))))
-        (setcdr group (append (cdr group) (list session)))))
-    (sort raids
-          (lambda (a b)
-            (cond ((and (car a) (null (car b))) t)
-                  ((and (null (car a)) (car b)) nil)
-                  (t (string< (or (cadr a) "") (or (cadr b) ""))))))))
 
 (defun goblins--sidebar-raid-prompts (raid-id permissions)
   "Count pending PERMISSIONS prompts for the paused raid RAID-ID whose

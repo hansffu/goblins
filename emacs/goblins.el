@@ -28,6 +28,12 @@
 (defvar ghostel-identity)
 (defvar ghostel--process)
 (declare-function goblins-goblin-mode "goblins-terminal" (&optional arg))
+(declare-function goblins--update-header "goblins-dashboard" ())
+(declare-function goblins--render-overview "goblins-dashboard" ())
+(declare-function goblins--fetch-server-status "goblins-dashboard" ())
+(declare-function goblins--refresh-server-status "goblins-dashboard" (before after))
+(defvar goblins--server-status)
+(defvar goblins--server-status-pending)
 
 (defgroup goblins nil "Goblins agent status and approvals." :group 'tools)
 
@@ -996,7 +1002,11 @@ it and a free port to approve instead; else the empty string."
 (defun goblins--insert-agent-fields (agent)
   (goblins--field "Session:" (plist-get agent :id))
   (goblins--field "State:" (plist-get agent :state))
-  (goblins--field "Activity:" (or (plist-get agent :agent_state) "unknown"))
+  (goblins--field "Activity:"
+                  (concat (or (plist-get agent :agent_state) "unknown")
+                          (when-let* ((since (plist-get agent :agent_state_since))
+                                      ((numberp since)))
+                            (concat " for " (goblins--host-duration (/ since 1000.0))))))
   (goblins--field "Config:" (plist-get agent :name))
   (when-let* ((creator (goblins--created-by agent)))
     (goblins--field "Created by:" creator))
@@ -1006,26 +1016,6 @@ it and a free port to approve instead; else the empty string."
     (goblins--field "Auto:" (string-join auto ", ")))
   (when-let* ((detail (plist-get agent :detail)))
     (goblins--field "Detail:" detail)))
-
-(defun goblins--insert-agent (agent)
-  "Insert AGENT's line as a Magit section."
-  (magit-insert-section (goblins-agent-section (plist-get agent :id))
-    (magit-insert-heading
-      (format "  %-20s %-12s %-16s %s%s%s"
-              (goblins--safe (plist-get agent :agent_name))
-              (goblins--safe (plist-get agent :state))
-              (goblins--safe (or (plist-get agent :agent_state) "unknown"))
-              (goblins--safe (plist-get agent :name))
-              (if (goblins--terminal-buffer (plist-get agent :id))
-                  "  [t: terminal]" "")
-              (concat
-               (if-let* (((not (goblins--finished-p agent)))
-                         (badge (goblins--port-badge agent)))
-                   (concat "  " badge) "")
-               (mapconcat (lambda (r)
-                            (concat "  " (goblins--face (format "◆ wants %s" (plist-get r :package))
-                                                        'goblins-port-request)))
-                          (goblins--pending-port-requests (plist-get agent :id)) ""))))))
 
 (defun goblins--pending-port-requests (id)
   "The pending port requests of goblin ID in this status buffer's snapshot."
@@ -1148,74 +1138,10 @@ Messages stop then, while goblins keep running and raids keep their owners."
     (insert (propertize warning 'font-lock-face 'goblins-attention 'face 'goblins-attention)
             "\n")))
 
-(defun goblins--update-header ()
-  (setq-local header-line-format
-              (if goblins--details
-                  " b/q back to overview   t terminal   a/d decide   r refresh"
-                (if (bound-and-true-p evil-local-mode)
-                    " R run   RET details   t terminal   a/d decide   TAB fold   j/k navigate   gr refresh   q quit"
-                  " R run   RET details   t terminal   a/d decide   TAB fold   n/p navigate   g refresh   q quit"))))
-
 (defun goblins--render ()
   (goblins--update-header)
   (if goblins--details (goblins--render-details) (goblins--render-overview))
   (run-hooks 'goblins-snapshot-hook))
-
-(defun goblins--render-overview ()
-  "Render state, preserving section identity and folding across updates."
-  (let* ((section (magit-current-section))
-         (ident (and section (magit-section-ident section)))
-         (offset (and section (- (point) (oref section start))))
-         (inhibit-read-only t)
-         (sessions (append (plist-get goblins--snapshot :sessions) nil))
-         (active (cl-remove-if #'goblins--finished-p sessions))
-         (stopped (cl-remove-if-not #'goblins--finished-p sessions))
-         (requests (append (plist-get goblins--snapshot :permissions) nil))
-         (pending (cl-remove-if-not
-                   (lambda (r) (equal (plist-get r :state) "pending")) requests)))
-    (erase-buffer)
-    (magit-insert-section (goblins-section 'root)
-      (insert (propertize "Goblins\n" 'font-lock-face 'magit-section-heading)
-              (goblins--safe goblins--directory) "\n"
-              (goblins--safe goblins--notice) "\n")
-      (goblins--insert-messaging-warning goblins--snapshot)
-      (insert "\n")
-      (magit-insert-section (goblins-section 'agents)
-        (magit-insert-heading (format "Agents (%d)" (length active)))
-        (unless active (insert "  No active agents\n"))
-        (mapc #'goblins--insert-agent active)
-        (insert "\n"))
-      (magit-insert-section (goblins-section 'pending)
-        (magit-insert-heading (format "Pending requests (%d)" (length pending)))
-        (unless pending (insert "  No pending requests\n\n"))
-        (mapc #'goblins--insert-request pending))
-      (when-let* ((forwards (goblins--snapshot-forwards goblins--snapshot)))
-        (magit-insert-section (goblins-section 'forwards t)
-          (let ((exposed (cl-count-if-not
-                          (lambda (m) (goblins--port-loopback-p (plist-get m :host_address)))
-                          forwards)))
-            (magit-insert-heading
-              (concat (format "Forwards (%d)" (length forwards))
-                      (if (> exposed 0)
-                          (concat "  " (goblins--face (format "%d exposed" exposed)
-                                                      'goblins-port-exposed))
-                        ""))))
-          (goblins--insert-forwards forwards)
-          (insert "\n")))
-      (magit-insert-section (goblins-section 'recent t)
-        (magit-insert-heading "Recent requests")
-        (mapc #'goblins--insert-request (cl-set-difference requests pending)))
-      (magit-insert-section (goblins-section 'stopped t)
-        (magit-insert-heading (format "Stopped agents (%d)" (length stopped)))
-        (mapc #'goblins--insert-agent stopped)))
-    ;; Apply the saved hidden flags to display overlays after insertion.
-    (magit-section-show magit-root-section)
-    ;; Never fall back to the row now occupying a vanished request's position.
-    (goto-char (point-min))
-    (when-let* ((successor (and ident (magit-get-section ident))))
-      (goto-char (min (+ (oref successor start) offset)
-                      (1- (oref successor end))))))
-  (set-buffer-modified-p nil))
 
 (defun goblins--disconnect ()
   (let ((connection goblins--connection))
@@ -1442,11 +1368,12 @@ reports in the echo area, so it suits init files and hooks."
              (equal (goblins-api-state-snapshot-instance
                      (goblins-api-state-snapshot (goblins-api-state-change-snapshot params)))
                     goblins--instance))
-	(progn
+	(let ((before goblins--snapshot))
           (setq goblins--sequence (goblins-api-state-change-sequence params)
 		goblins--snapshot (goblins-api-state-change-snapshot params))
           (goblins--note-requests)
-          (goblins--render))
+          (goblins--render)
+          (goblins--refresh-server-status before goblins--snapshot))
       (goblins--fail "State stream changed or lost events"))))
 
 (defun goblins--request (method params success)
@@ -1516,6 +1443,8 @@ reports in the echo area, so it suits init files and hooks."
   ;; Clear stale display before changing daemon identities.
   (setq goblins--snapshot nil goblins--instance nil goblins--sequence nil
         goblins--decisions (make-hash-table :test #'equal)
+        goblins--server-status nil
+        goblins--server-status-pending nil
         goblins--notice "Connecting…")
   (goblins--render)
   (let ((buffer (current-buffer))
@@ -1571,7 +1500,8 @@ reports in the echo area, so it suits init files and hooks."
                             goblins--notice "Connected"
                             goblins--reconnect-attempt 0)
                       (goblins--note-requests)
-                      (goblins--render)))))))))
+                      (goblins--render)
+                      (goblins--fetch-server-status)))))))))
       (error
        ;; A client that already exited may refuse the first request; its
        ;; own message says more than Emacs's.
@@ -2626,7 +2556,7 @@ string, it is sent to the new goblin as a message.  DISPLAY is as for
 ;; Update existing keymaps too when this file is reloaded.
 (dolist (binding '(("RET" . goblins-details) ("TAB" . goblins-toggle-section)
                    ("<tab>" . goblins-toggle-section) ("b" . goblins-back)
-                   ("t" . goblins-visit)))
+                   ("t" . goblins-visit) ("o" . goblins-choose-owner)))
   (define-key goblins-status-mode-map (kbd (car binding)) (cdr binding)))
 
 ;; Also remove the previous bindings when reloading into an existing Emacs.
@@ -2656,6 +2586,7 @@ string, it is sent to the new goblin as a message.  DISPLAY is as for
     (kbd "S") nil
     (kbd "R") #'goblins-run
     (kbd "P") #'goblins-status-ports
+    (kbd "o") #'goblins-choose-owner
     (kbd "q") #'goblins-quit))
 
 (define-derived-mode goblins-status-mode magit-section-mode "Goblins"
@@ -2769,4 +2700,6 @@ With a prefix argument, choose the daemon: an endpoint or a state directory."
 (require 'goblins-completion)
 ;; Launch presets and `goblins-launch'.
 (require 'goblins-presets)
+;; The status buffer's overview.
+(require 'goblins-dashboard)
 ;;; goblins.el ends here
