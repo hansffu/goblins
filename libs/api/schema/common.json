@@ -6062,6 +6062,12 @@
         },
         "log": {
           "type": "string"
+        },
+        "created_at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "x-json-integer": true
         }
       },
       "required": [
@@ -6075,7 +6081,8 @@
         "state",
         "approved",
         "preview",
-        "message"
+        "message",
+        "created_at"
       ],
       "additionalProperties": true,
       "allOf": [
@@ -6198,7 +6205,7 @@
           }
         }
       ],
-      "description": "Public retained permission. State is a String because private grant replies are forwarded. Required nullable approved/preview/message keys are always emitted; name/started_at/log are omitted when absent. Host log paths are on the host. Private devshell preview JSON is forwarded unchanged until C17; see PermissionPreviewValue and DevShellPreview for the current known structure."
+      "description": "Public retained permission. State is a String because private grant replies are forwarded. Required nullable approved/preview/message keys and the created_at Unix second are always emitted; name/started_at/log are omitted when absent. Host log paths are on the host. Private devshell preview JSON is forwarded unchanged until C17; see PermissionPreviewValue and DevShellPreview for the current known structure."
     },
     "PermissionRecordReply": {
       "type": "object",
@@ -6277,6 +6284,12 @@
             "string",
             "null"
           ]
+        },
+        "created_at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "x-json-integer": true
         }
       },
       "required": [
@@ -6290,7 +6303,8 @@
         "state",
         "approved",
         "preview",
-        "message"
+        "message",
+        "created_at"
       ],
       "additionalProperties": true
     },

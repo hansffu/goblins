@@ -264,6 +264,7 @@ impl Controller {
             name: None,
             started_at: None,
             log: None,
+            created_at: crate::messaging::now() / 1000,
         });
         self.dirty = true;
     }

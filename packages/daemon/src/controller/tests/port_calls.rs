@@ -381,6 +381,7 @@ fn ask_port(d: &mut Controller, spec: &str) -> (String, Connection) {
     let (mut c, _peer) = connection(Role::Sandbox("a".into()));
     c.id = d.number();
     c.initialized = true;
+    let before = crate::messaging::now() / 1000;
     call(
         d,
         &mut c,
@@ -390,6 +391,8 @@ fn ask_port(d: &mut Controller, spec: &str) -> (String, Connection) {
     assert!(c.output.is_empty(), "the request waits for the human");
     let r = d.permissions.back().unwrap();
     assert_eq!((r.kind.as_str(), r.state.as_str()), ("port", "pending"));
+    // Stamped when the daemon records the request.
+    assert!((before..=crate::messaging::now() / 1000).contains(&r.created_at));
     assert_eq!(r.preview.as_ref().unwrap()["goblin_port"], 3000);
     (r.id.clone(), c)
 }

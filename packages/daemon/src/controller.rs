@@ -365,6 +365,8 @@ pub struct PermissionRecord {
     /// The host path of a host command's `output.log`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
+    /// When the request was made (Unix seconds).
+    pub created_at: u64,
 }
 impl From<&PermissionRecord> for contract::PermissionRecord {
     fn from(r: &PermissionRecord) -> Self {
@@ -383,6 +385,7 @@ impl From<&PermissionRecord> for contract::PermissionRecord {
             name: r.name.clone(),
             started_at: r.started_at,
             log: r.log.clone(),
+            created_at: r.created_at,
         }
     }
 }
@@ -403,6 +406,7 @@ impl From<contract::PermissionRecordReply> for PermissionRecord {
             name: r.name,
             started_at: r.started_at,
             log: r.log,
+            created_at: r.created_at,
         }
     }
 }
@@ -3698,6 +3702,7 @@ impl Controller {
             }),
             name: host_name,
             started_at: None,
+            created_at: crate::messaging::now() / 1000,
         });
         let r = self.permissions.back().unwrap();
         let change = crate::operation::Change::Requested {
@@ -4723,6 +4728,7 @@ mod tests {
             name: None,
             started_at: None,
             log: None,
+            created_at: 0,
         });
         id
     }
@@ -5074,6 +5080,7 @@ mod tests {
             name: None,
             started_at: None,
             log: None,
+            created_at: 0,
         });
         assert_eq!(decide(&mut d, &mut host, "a").unwrap_err().0, -32602);
         d.permissions.back_mut().unwrap().kind = "package".into();
@@ -10046,6 +10053,7 @@ mod tests {
                 name: None,
                 started_at: None,
                 log: None,
+                created_at: 0,
             });
         }
         d.stop("a", None).unwrap();

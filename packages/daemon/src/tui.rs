@@ -1351,7 +1351,7 @@ mod tests {
             serde_json::from_value(serde_json::json!({
                 "kind": kind, "id": "r", "session": "s", "agent_name": "a", "approval": "t",
                 "package": "refresh", "reason": "", "state": "pending", "approved": null,
-                "preview": preview, "message": null,
+                "preview": preview, "message": null, "created_at": 0,
             }))
             .unwrap()
         };
@@ -1456,6 +1456,7 @@ mod tests {
             name: None,
             started_at: None,
             log: None,
+            created_at: 0,
         };
         let snapshot = Snapshot {
             instance: "test".into(),
@@ -1514,7 +1515,7 @@ mod tests {
         let fixtures: serde_json::Value =
             serde_json::from_str(include_str!("../../../libs/api/tests/fixtures.json")).unwrap();
         for case in fixtures["raid_owner_requests"].as_array().unwrap() {
-            let prompt:PermissionRecord=serde_json::from_value(serde_json::json!({"kind":"raid-owner","id":"p","session":"owner","agent_name":"owner","approval":"token","package":"crew","reason":"","state":"pending","preview":case["preview"]})).unwrap();
+            let prompt:PermissionRecord=serde_json::from_value(serde_json::json!({"kind":"raid-owner","id":"p","session":"owner","agent_name":"owner","approval":"token","package":"crew","reason":"","state":"pending","preview":case["preview"],"created_at":0})).unwrap();
             let mut view = View::new();
             let key = KeyCode::Char(case["key"].as_str().unwrap().chars().next().unwrap());
             if key == KeyCode::Char('k') {
@@ -1724,7 +1725,7 @@ mod tests {
             "approval": format!("{id}-approval"), "package": package, "reason": "test",
             "state": "pending", "approved": null,
             "preview": {"in_store": false, "download": null, "build_required": true},
-            "message": null,
+            "message": null, "created_at": 0,
         }))
         .unwrap()
     }
