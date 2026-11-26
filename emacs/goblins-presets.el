@@ -24,8 +24,9 @@ Member keys: :configuration (required), :role (raid members only),
 :options (an alist of (OPTION . CHOICE)), :prompt (the first message once it
 runs), :scope, :name (an agent name), :dev-shell (t for the launch
 directory's flake.nix, nil for none, or PATH[#ATTR]), :detached and :focus.
-A raid preset may name its raid with :raid, which defaults to the preset's
-name.  Its :show chooses which members' terminals are displayed: `one' (the
+A raid preset may name its raid with :raid; without one, or with :raid nil,
+`goblins-launch' asks for the raid name once the preset and its members are
+checked.  Its :show chooses which members' terminals are displayed: `one' (the
 default) only the focus member's, the others attached hidden; `all' each as
 it opens; `workspace' the focus member's in the Goblins workspace, the others
 reached from its sidebar; `none' no terminal.  The focus member is the one
@@ -76,7 +77,8 @@ Return a list of (NAME SOURCE PLIST), SOURCE being `project' or `user'."
 
 (defun goblins--preset-plan (name plist)
   "Check preset NAME with PLIST and return (RAID MEMBERS SHOW FOCUS).
-RAID is the raid name, nil for a single goblin; MEMBERS are member plists;
+RAID is the raid name, nil for a single goblin and `ask' for a raid without
+a :raid, whose name is asked for; MEMBERS are member plists;
 SHOW is the raid's :show, nil for a single goblin; FOCUS is the index of the
 focus member, nil when every member is detached or for a single goblin."
   (let ((members (plist-get plist :members)))
@@ -93,11 +95,11 @@ focus member, nil when every member is detached or for a single goblin."
       (unless (and (consp members) (proper-list-p members))
         (user-error "Preset %s has no members" name))
       (mapc (lambda (member) (goblins--preset-check-member name member)) members)
-      (let ((raid (or (plist-get plist :raid) (symbol-name name)))
+      (let ((raid (plist-get plist :raid))
             (show (if (plist-member plist :show) (plist-get plist :show) 'one))
             (focused (cl-loop for member in members for index from 0
                               when (plist-get member :focus) collect index)))
-        (unless (and (stringp raid) (goblins--raid-name-p raid))
+        (unless (or (null raid) (and (stringp raid) (goblins--raid-name-p raid)))
           (user-error "Preset %s needs a :raid name matching [a-z][a-z0-9-]{0,31}" name))
         (unless (memq show goblins--preset-show-values)
           (user-error "Preset %s: :show is one, all, workspace or none, not %S" name show))
@@ -105,7 +107,7 @@ focus member, nil when every member is detached or for a single goblin."
           (user-error "Preset %s has more than one :focus member" name))
         (when (and focused (plist-get (nth (car focused) members) :detached))
           (user-error "Preset %s: a :detached member cannot have :focus" name))
-        (list raid members show
+        (list (or raid 'ask) members show
               (or (car focused)
                   (cl-position-if-not (lambda (member) (plist-get member :detached))
                                       members)))))))
@@ -121,6 +123,20 @@ focus member, nil when every member is detached or for a single goblin."
                                (let ((case-fold-search nil))
                                  (string-match-p goblins--agent-name-regexp agent)))))
       (user-error "Preset %s: agent name %s does not match [a-z][a-z0-9-]{0,31}" name agent))))
+
+(defun goblins--read-raid-name (preset)
+  "Ask for the raid name of PRESET, a raid preset without :raid.
+No default is shown and PRESET's name is offered only as future history;
+empty input and a name that is not a raid name ask again."
+  (let (raid)
+    (while (not raid)
+      (let ((typed (read-from-minibuffer "Raid name: " nil nil nil nil
+                                         (symbol-name preset))))
+        (cond ((goblins--raid-name-p typed) (setq raid typed))
+              (t (message (if (string-empty-p typed) "Name the raid"
+                            "A raid name matches [a-z][a-z0-9-]{0,31}"))
+                 (sit-for 1)))))
+    raid))
 
 (defun goblins--read-preset (candidates default)
   "Choose a preset from CANDIDATES, annotated with where each comes from.
@@ -472,8 +488,11 @@ or `all' displays."
                 :project-scope (funcall project 'goblins-project-scope)
                 :raid (car plan) :members (cadr plan) :index 0 :display display
                 :show (nth 2 plan) :focus (nth 3 plan))))
-      ;; Every member is checked before the first one starts.
+      ;; Every member is checked before the first one starts, and before the
+      ;; raid name is asked for.
       (dolist (member (cadr plan)) (goblins--preset-settings run member))
+      (when (eq (car plan) 'ask)
+        (setf (goblins--preset-run-raid run) (goblins--read-raid-name name)))
       (goblins--preset-begin run)
       run)))
 

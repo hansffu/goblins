@@ -8125,7 +8125,8 @@ targets whose listeners were read, newest first; a read answers at once."
   "Run BODY against a fake status buffer and daemon.
 `calls' records (METHOD . PARAMS) of each request, newest first; `reply' is
 a function of METHOD and PARAMS answering it (default: accept);
-`project-values' is an alist of dir-locals; `answers' feed text prompts and
+`project-values' is an alist of dir-locals; `answers' feed text prompts,
+`raid-names' the Raid name prompt (`raid-history' records its M-n value) and
 `joins' the y-or-n-p answers; `opened' records the sessions whose
 terminals open, `hidden' those attached hidden, and `said' the last message.
 A terminal is a buffer from (terminal-of SESSION); one not hidden is shown
@@ -8134,6 +8135,7 @@ with its display function and becomes the selected goblin, as
   (declare (indent 0))
   `(let* ((status (generate-new-buffer " *goblins-test-preset*"))
           (count 0) calls reply project-values answers joins opened hidden said terminals
+          raid-names raid-history
           (goblins--last-goblin goblins--last-goblin)
           (goblins--previous-goblin goblins--previous-goblin)
           (terminal-live t) (accepted (make-hash-table :test #'equal))
@@ -8188,6 +8190,11 @@ with its display function and becomes the selected goblin, as
                    ((symbol-function 'completing-read)
                     (lambda (&rest _) (pop answers)))
                    ((symbol-function 'read-string) (lambda (&rest _) (pop answers)))
+                   ((symbol-function 'read-from-minibuffer)
+                    (lambda (prompt _initial _keymap _read _hist default)
+                      (should (equal prompt "Raid name: "))
+                      (push default raid-history)
+                      (or (pop raid-names) (signal 'quit nil))))
                    ((symbol-function 'y-or-n-p) (lambda (&rest _) (pop joins)))
                    ((symbol-function 'sit-for) #'ignore)
                    ((symbol-function 'message)
@@ -8200,6 +8207,7 @@ with its display function and becomes the selected goblin, as
                       '((solo :configuration "claude" :options (("model" . "opus"))
                               :prompt "Hello.")
                         (dev-team
+                         :raid "dev-team"
                          :members ((:role "planner" :configuration "claude")
                                    (:role "reviewer" :configuration "shell" :name "reviewer"
                                     :detached t :prompt "Wait for review requests."))))))
@@ -8240,16 +8248,23 @@ with its display function and becomes the selected goblin, as
   (should (equal (cddr (goblins--preset-plan
                         'team '(:show all :members ((:configuration "a" :detached t)))))
                  '(all nil)))
-  (should (equal (car (goblins--preset-plan 'dev-team '(:members ((:configuration "a")))))
-                 "dev-team"))
+  ;; Without :raid, or with :raid nil, the name is asked for, whatever the
+  ;; preset's name.
+  (dolist (preset '((dev-team :members ((:configuration "a")))
+                    (Team :raid nil :members ((:configuration "a")))))
+    (should (eq (car (goblins--preset-plan (car preset) (cdr preset))) 'ask)))
   (should (equal (car (goblins--preset-plan 'Team '(:raid "crew" :members ((:configuration "a")))))
                  "crew"))
+  (should (equal (car (goblins--preset-plan 'team '(:raid "ask" :members ((:configuration "a")))))
+                 "ask"))
   (dolist (bad '((solo :configuration "claude" :role "planner")
                  (solo :options nil)
                  (team :configuration "claude" :members ((:configuration "a")))
                  (team :members ((:role "planner")))
                  (team :members nil)
-                 (Team :members ((:configuration "a")))
+                 (team :raid "Crew" :members ((:configuration "a")))
+                 (team :raid crew :members ((:configuration "a")))
+                 (team :raid ask :members ((:configuration "a")))
                  (team :members ((:configuration "a" :name "Bad")))
                  (solo :configuration "claude" :show one)
                  (team :show many :members ((:configuration "a")))
@@ -8436,7 +8451,7 @@ with its display function and becomes the selected goblin, as
     (goblins-test--presets
       (with-temp-buffer
         (setq goblins-launch-presets
-              `((team :members ((:configuration "claude" :detached ,detached)
+              `((team :raid "team" :members ((:configuration "claude" :detached ,detached)
                                 (:configuration "shell")))))
         (setq answers '("team"))
         (goblins-launch)
@@ -8449,7 +8464,7 @@ with its display function and becomes the selected goblin, as
     (goblins-test--presets
       (with-temp-buffer
         (setq goblins-launch-presets
-              '((team :members ((:configuration "claude" :role "planner" :prompt "Go.")
+              '((team :raid "team" :members ((:configuration "claude" :role "planner" :prompt "Go.")
                                 (:configuration "shell")))))
         (setq answers '("team"))
         (setq reply (lambda (method params)
@@ -8612,6 +8627,65 @@ with its display function and becomes the selected goblin, as
         (should-error (goblins-launch) :type 'user-error)
         (should (= 1 (length calls)))))))
 
+;;;; A raid preset's asked name
+
+(ert-deftest goblins-launch-asks-for-the-name-of-a-raid-without-one ()
+  (goblins-test--presets
+    (with-temp-buffer
+      (setq goblins-launch-presets
+            '((Team :members ((:role "planner" :configuration "claude")
+                              (:configuration "shell" :detached t))))
+            answers '("Team") raid-names '("" "Bad name" "crew"))
+      (goblins-launch)
+      ;; Empty and invalid input ask again; the preset's name, though no raid
+      ;; name, is offered as future history only.
+      (should-not raid-names)
+      (should (equal raid-history '("Team" "Team" "Team")))
+      (should (equal (plist-get (cdar calls) :raid) "crew"))
+      (goblins-test--preset-show
+       status '((:id "s1" :agent_name "auto1" :state "running"
+                     :raid (:id "r1" :name "crew" :owner "s1"))))
+      ;; Every member's start, and the role, use the entered name.
+      (should (equal (goblins-test--methods calls)
+                     '(sessions.start raids.set_role sessions.start)))
+      (should (equal (plist-get (cdar calls) :raid) "crew"))
+      (should (equal (plist-get (cdr (nth 1 calls)) :raid) "crew"))))
+  ;; :raid nil asks as an absent :raid; an explicit :raid does not ask.
+  (goblins-test--presets
+    (with-temp-buffer
+      (setq goblins-launch-presets '((team :raid nil :members ((:configuration "claude")))
+                                     (crew :raid "crew" :members ((:configuration "claude"))))
+            answers '("team" "crew") raid-names '("asked"))
+      (goblins-launch)
+      (should (equal (plist-get (cdar calls) :raid) "asked"))
+      (goblins-launch)
+      (should (equal (plist-get (cdar calls) :raid) "crew"))
+      (should (equal raid-history '("team")))))
+  ;; C-g at the prompt launches nothing; a member refused by the checks, or an
+  ;; invalid explicit :raid, is refused before the prompt.
+  (dolist (case '((quit (:members ((:configuration "claude"))))
+                  (user-error (:members ((:configuration "absent"))))
+                  (user-error (:members ((:configuration "claude" :scope "nowhere"))))
+                  (user-error (:members ((:configuration "claude" :name "Bad"))))
+                  (user-error (:raid "Bad" :members ((:configuration "claude"))))))
+    (goblins-test--presets
+      (with-temp-buffer
+        (setq goblins-launch-presets (list (cons 'team (cadr case))) answers '("team"))
+        (should (eq (car (condition-case err (progn (goblins-launch) '(nothing))
+                           ((quit user-error) err)))
+                    (car case)))
+        (should-not calls)
+        (should (equal raid-history (and (eq (car case) 'quit) '("team")))))))
+  ;; An entered name of an existing raid leads to the join-or-rename question.
+  (goblins-test--presets
+    (with-temp-buffer
+      (setq goblins-launch-presets '((team :members ((:configuration "claude"))))
+            answers '("team") raid-names '("crew") joins '(t))
+      (goblins-test--preset-show status nil '((:id "r0" :name "crew" :owner "s0")))
+      (goblins-launch)
+      (should-not joins)
+      (should (equal (plist-get (cdar calls) :raid) "crew")))))
+
 ;;;; Which members a preset shows
 
 (defun goblins-test--show-team (show &rest focus)
@@ -8715,7 +8789,7 @@ FOCUS, if given, is the index of the member with :focus t."
   (goblins-test--presets
     (with-temp-buffer
       (setq goblins-launch-presets
-            '((team :show workspace :members ((:configuration "shell" :detached t))))
+            '((team :raid "team" :show workspace :members ((:configuration "shell" :detached t))))
             answers '("team"))
       (cl-letf (((symbol-function 'goblins--preset-show-in-workspace)
                  (lambda (&rest _) (error "No workspace expected"))))

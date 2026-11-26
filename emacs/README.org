@@ -123,6 +123,7 @@ The value is read from the dir-locals of the launch directory, not from the buff
          :configuration "claude"
          :options (("model" . "opus") ("effort" . "high")))
         (dev-team
+         :raid "dev-team"
          :members ((:role "planner" :configuration "claude")
                    (:role "reviewer" :configuration "codex" :name "reviewer"
                     :detached t :prompt "Wait for review requests.")))))
@@ -140,7 +141,7 @@ The value is read from the dir-locals of the launch directory, not from the buff
 | =:detached= | start without opening a terminal |
 | =:focus= | =t= marks the member a raid's =:show= displays and selects; =t= or =nil= |
 
-A raid preset's raid is named =:raid=, by default the preset's name, which must then match =[a-z][a-z0-9-]{0,31}=. A preset with both =:members= and member keys of its own is refused, as is any preset whose members are invalid; every member is checked before the first starts.
+A raid preset's raid is named =:raid=, which must match =[a-z][a-z0-9-]{0,31}=. Without =:raid=, or with =:raid nil=, =goblins-launch= asks =Raid name: = once the preset and its members are checked, so a preset refused by those checks never asks; the preset's name is not used as the raid name, but =M-n= offers it. Empty input or a name that does not match asks again, and =C-g= launches nothing. A preset with both =:members= and member keys of its own is refused, as is any preset whose members are invalid; every member is checked before the first starts.
 
 A raid opens at most one window by default. Members with =:detached t= get no terminal; every other member attaches one, and the raid's =:show= decides which of those are displayed:
 
