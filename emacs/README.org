@@ -104,6 +104,47 @@ A project can name the scope its goblins join in its =.dir-locals.el=, so all go
 #+end_src
 
 The value is read from the dir-locals of the launch directory, not from the buffer you run the command in, so a launch from the sidebar uses the project at point. For a project on another machine, Emacs reads its =.dir-locals.el= only when you set =enable-remote-dir-locals=, as it does for files there; without it a remote launch uses no project values. A scope typed at the =C-u= prompt wins over it. The status buffer belongs to a server, not a project: =R= there reads no project values, while a sidebar launch for a directory does. =goblins-project-scope= is deliberately not marked safe, so a cloned repository cannot put goblins into a trusted scope: Emacs asks before using a value, and =!= remembers the answer.
+
+** Launch presets
+
+=M-x goblins-launch= starts a project's usual goblin or raid in one command. A preset is =(NAME . PLIST)=: without =:members= a single goblin, whose member keys go in its plist; with =:members= a raid of those members.
+
+#+begin_src elisp
+(setq goblins-launch-presets
+      '((opus-high
+         :configuration "claude"
+         :options (("model" . "opus") ("effort" . "high")))
+        (dev-team
+         :members ((:role "planner" :configuration "claude")
+                   (:role "reviewer" :configuration "codex" :name "reviewer"
+                    :detached t :prompt "Wait for review requests.")))))
+#+end_src
+
+| Member key | Meaning |
+|---|---|
+| =:configuration= | required; the configuration key |
+| =:role= | the member's raid role; refused in a single-goblin preset |
+| =:options= | launch options as an alist of =(NAME . CHOICE)= |
+| =:prompt= | sent to the goblin as its first message once it runs |
+| =:scope= | the scope to join, unless the project sets one |
+| =:name= | the agent name; when it is taken, the member gets an automatic name and Emacs says so |
+| =:dev-shell= | =t= for the launch directory's =flake.nix=, =nil= for none, or =PATH[#ATTR]= |
+| =:detached= | start without opening a terminal |
+
+A raid preset's raid is named =:raid=, by default the preset's name, which must then match =[a-z][a-z0-9-]{0,31}=. A preset with both =:members= and member keys of its own is refused, as is any preset whose members are invalid; every member is checked before the first starts.
+
+A project names its presets and the one to start in its =.dir-locals.el=:
+
+#+begin_src elisp
+((nil . ((goblins-project-scope . "work")
+         (goblins-project-launch-preset . dev-team)
+         (goblins-project-launch-presets
+          . ((dev-team :members ((:role "planner" :configuration "claude"))))))))
+#+end_src
+
+=goblins-launch= starts =goblins-project-launch-preset= when it is set. Without one, or with a prefix argument, it offers the project's presets followed by yours, each name once and annotated =project= or =user=: a project preset hides one of yours with the same name. Empty input picks the project preset; without one the selector asks again. Like =goblins-project-scope=, these values come from the launch directory's dir-locals, are not marked safe (a cloned repository could otherwise send a prompt to your goblins as a message from you), and are not read in the status buffer. The project scope wins over a member's =:scope=, and a scope the configuration may not join is refused before anything starts.
+
+Members start one at a time, each as a host launch with the raid's name, once the previous one runs (attached or detached). Each then gets its =:role= and its =:prompt=. When the raid already exists, Emacs asks whether to join it, keeping its owner, or to name a new one. Emacs checks every started member's raid in the state subscription: the first member of a fresh raid must be its owner, and every member must be in the raid Emacs recorded. Emacs checks the first record that shows the member's raid, even while it is still starting. A member in another raid, because one of the same name was created or replaced meanwhile, is stopped at once and never gets a role or prompt; Emacs reports whether the stop was accepted and, for the first member, asks again once it was. A preset whose members are all detached does not need Ghostel. A member that stops or fails while starting, whose terminal fails or ends before it runs, or whose role or prompt fails, stops the sequence: Emacs names the member and the step, the goblins already running keep running, and the rest are not launched. Every start, from a preset or =goblins-run=, has its own retry key. A start whose answer was lost, to a timeout or a dropped connection, is repeated with the same key and parameters once the same daemon instance is connected again, which replays an accepted start; when the instance changed, Emacs reports the outcome as unknown instead of starting again. A start refused because its agent name was taken meanwhile is repeated once without a name, and Emacs says so.
 Goblins terminals keep their local launch directory in Emacs; namespace-local
 shell directory reports are not interpreted as SSH hosts or host paths.
 

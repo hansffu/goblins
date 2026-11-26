@@ -8098,3 +8098,451 @@ targets whose listeners were read, newest first; a read answers at once."
         (search-forward "○ 5432")
         (should-error (call-interactively #'goblins-ports-forward) :type 'user-error))
       (should-not calls))))
+
+;;; Launch presets.
+
+(require 'goblins-presets)
+
+(defmacro goblins-test--presets (&rest body)
+  "Run BODY against a fake status buffer and daemon.
+`calls' records (METHOD . PARAMS) of each request, newest first; `reply' is
+a function of METHOD and PARAMS answering it (default: accept);
+`project-values' is an alist of dir-locals; `answers' feed text prompts and
+`joins' the y-or-n-p answers; `opened' records terminals and `said' the
+last message.  `status' is the status buffer."
+  (declare (indent 0))
+  `(let* ((status (generate-new-buffer " *goblins-test-preset*"))
+          (count 0) calls reply project-values answers joins opened said
+          (terminal-live t) (accepted (make-hash-table :test #'equal))
+          ;; The daemon keeps accepted starts by key and replays them.
+          (accept (lambda (method params)
+                    (pcase method
+                      ('sessions.start
+                       (or (gethash (plist-get params :key) accepted)
+                           (puthash (plist-get params :key)
+                                    (progn
+                                      (setq count (1+ count))
+                                      (list :session (format "s%d" count)
+                                            :agent_name (or (plist-get params :agent_name)
+                                                            (format "auto%d" count))
+                                            :state "starting"))
+                                    accepted)))
+                      (_ (list :accepted t))))))
+     (with-current-buffer status
+       (setq-local goblins--connection 'connection)
+       (setq-local goblins--instance "instance-1")
+       (setq-local goblins--subscription "subscription")
+       (setq-local goblins--snapshot '(:sessions [] :raids [])))
+     (unwind-protect
+         (cl-letf (((symbol-function 'goblins--require-ghostel) #'ignore)
+                   ((symbol-function 'goblins--resolve-directory) (lambda () "/tmp/goblins-test"))
+                   ((symbol-function 'goblins--check-launch-directory) #'ignore)
+                   ((symbol-function 'goblins--connect) (lambda (_) status))
+                   ((symbol-function 'goblins--configurations)
+                    (lambda (_) goblins-test--launch-configs))
+                   ((symbol-function 'goblins--launch-directory) (lambda () "/src/app/"))
+                   ((symbol-function 'goblins--project-value)
+                    (lambda (directory variable)
+                      (should (equal directory "/src/app/"))
+                      (alist-get variable project-values)))
+                   ((symbol-function 'jsonrpc-request)
+                    (lambda (_connection method params &rest _)
+                      (push (cons method params) calls)
+                      (funcall (or reply accept) method params)))
+                   ((symbol-function 'goblins--open-terminal)
+                    (lambda (session &rest _) (push session opened) 'terminal))
+                   ((symbol-function 'goblins--terminal-live-p) (lambda (_) terminal-live))
+                   ((symbol-function 'completing-read)
+                    (lambda (&rest _) (pop answers)))
+                   ((symbol-function 'read-string) (lambda (&rest _) (pop answers)))
+                   ((symbol-function 'y-or-n-p) (lambda (&rest _) (pop joins)))
+                   ((symbol-function 'sit-for) #'ignore)
+                   ((symbol-function 'message)
+                    (lambda (format &rest arguments)
+                      (setq said (and format (apply #'format-message format arguments))))))
+           (let ((goblins-launch-presets
+                  '((solo :configuration "claude" :options (("model" . "opus"))
+                          :prompt "Hello.")
+                    (dev-team
+                     :members ((:role "planner" :configuration "claude")
+                               (:role "reviewer" :configuration "shell" :name "reviewer"
+                                :detached t :prompt "Wait for review requests."))))))
+             ,@body))
+       (kill-buffer status))))
+
+(defun goblins-test--preset-show (status sessions &optional raids)
+  "Publish SESSIONS and RAIDS in STATUS's snapshot, as a subscription update."
+  (with-current-buffer status
+    (setq goblins--snapshot (list :sessions (vconcat sessions) :raids (vconcat raids)))
+    (goblins--run-launch-waiters)))
+
+(defun goblins-test--methods (calls)
+  "The methods of CALLS, oldest first."
+  (mapcar #'car (reverse calls)))
+
+(ert-deftest goblins-presets-are-checked-before-launching ()
+  (should (equal (goblins--preset-plan 'solo '(:configuration "claude"))
+                 '(nil ((:configuration "claude")))))
+  (should (equal (car (goblins--preset-plan 'dev-team '(:members ((:configuration "a")))))
+                 "dev-team"))
+  (should (equal (car (goblins--preset-plan 'Team '(:raid "crew" :members ((:configuration "a")))))
+                 "crew"))
+  (dolist (bad '((solo :configuration "claude" :role "planner")
+                 (solo :options nil)
+                 (team :configuration "claude" :members ((:configuration "a")))
+                 (team :members ((:role "planner")))
+                 (team :members nil)
+                 (Team :members ((:configuration "a")))
+                 (team :members ((:configuration "a" :name "Bad")))))
+    (should-error (goblins--preset-plan (car bad) (cdr bad)) :type 'user-error)))
+
+(ert-deftest goblins-launch-chooses-presets-project-first ()
+  (let ((candidates (goblins--preset-candidates
+                     '((dev-team :configuration "codex") (local :configuration "shell"))
+                     '((solo :configuration "claude") (dev-team :configuration "claude")))))
+    ;; The project's preset hides the user's of the same name.
+    (should (equal candidates
+                   '((dev-team project (:configuration "codex"))
+                     (local project (:configuration "shell"))
+                     (solo user (:configuration "claude")))))
+    (cl-letf (((symbol-function 'sit-for) #'ignore)
+              ((symbol-function 'message) #'ignore))
+      ;; Empty input picks the project preset, without one it asks again.
+      (let ((answers '("")))
+        (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (pop answers))))
+          (should (eq (goblins--read-preset candidates 'local) 'local))))
+      (let ((answers '("" "" "solo")) metadata)
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_prompt table &rest _)
+                     (setq metadata (funcall table "" nil 'metadata))
+                     (pop answers))))
+          (should (eq (goblins--read-preset candidates nil) 'solo))
+          (should-not answers)
+          (should (equal (funcall (alist-get 'annotation-function (cdr metadata)) "dev-team")
+                         "  project"))
+          ;; Shown in this order, not sorted.
+          (should (eq (alist-get 'display-sort-function (cdr metadata)) #'identity))
+          (let ((completions-sort 'alphabetical)
+                (sort (alist-get 'display-sort-function (cdr metadata))))
+            (should (equal (funcall sort (list "dev-team" "local" "solo"))
+                           '("dev-team" "local" "solo")))))))))
+
+(ert-deftest goblins-launch-starts-the-project-preset-or-asks ()
+  (goblins-test--presets
+    (with-temp-buffer
+      ;; The project's preset, without asking.
+      (setq project-values '((goblins-project-launch-preset . solo)))
+      (goblins-launch)
+      (should (equal (goblins-test--methods calls) '(sessions.start)))
+      (should (equal (plist-get (cdar calls) :name) "claude"))
+      (should (equal (gethash "model" (plist-get (cdar calls) :options)) "opus"))
+      ;; With a prefix argument it asks, offering the project's presets.
+      (setq calls nil answers '("dev-team")
+            project-values '((goblins-project-launch-preset . solo)
+                             (goblins-project-launch-presets
+                              . ((dev-team :configuration "shell")))))
+      (goblins-launch '(4))
+      (should (equal (plist-get (cdar calls) :name) "shell"))
+      (should-not (plist-get (cdar calls) :raid))
+      ;; A project preset that names no defined preset is an error.
+      (setq calls nil project-values '((goblins-project-launch-preset . absent)))
+      (should (equal (cadr (should-error (goblins-launch) :type 'user-error))
+                     "Launch preset absent is not defined"))
+      (let ((goblins-launch-presets nil))
+        (should (equal (cadr (should-error (goblins-launch '(4)) :type 'user-error))
+                       "Launch preset absent is not defined")))
+      (should-not calls)
+      ;; The project scope wins over the member's and is checked first.
+      (setq project-values '((goblins-project-launch-preset . solo)
+                             (goblins-project-scope . "other")))
+      (goblins-launch)
+      (should (equal (plist-get (cdar calls) :scope) "other"))
+      (setq calls nil project-values '((goblins-project-launch-preset . dev-team)
+                                       (goblins-project-scope . "work")))
+      (should-error (goblins-launch) :type 'user-error)
+      (should-not calls))
+    ;; The status buffer reads no project values: it asks.
+    (with-temp-buffer
+      (goblins-status-mode)
+      (setq calls nil answers '("solo")
+            project-values '((goblins-project-launch-preset . dev-team)))
+      (goblins-launch)
+      (should-not answers)
+      (should (equal (plist-get (cdar calls) :name) "claude")))))
+
+(ert-deftest goblins-launch-starts-raid-members-one-at-a-time ()
+  (goblins-test--presets
+    (with-temp-buffer
+      (setq project-values '((goblins-project-launch-preset . dev-team)))
+      (goblins-launch)
+      ;; Only the first member until it runs.
+      (should (equal (goblins-test--methods calls) '(sessions.start)))
+      (should (equal (plist-get (cdar calls) :raid) "dev-team"))
+      (goblins-test--preset-show status '((:id "s1" :state "starting")))
+      (should (equal (length calls) 1))
+      (goblins-test--preset-show
+       status '((:id "s1" :agent_name "auto1" :state "running"
+                     :raid (:id "r1" :name "dev-team" :owner "s1"))))
+      (should (equal (goblins-test--methods calls)
+                     '(sessions.start raids.set_role sessions.start)))
+      (should (equal (cdr (nth 1 calls)) '(:raid "dev-team" :session "s1" :role "planner")))
+      (let ((second (cdar calls)))
+        (should (equal (plist-get second :agent_name) "reviewer"))
+        (should (eq (plist-get second :detached) t)))
+      ;; The detached member opens no terminal but is still awaited.
+      (should (equal opened '("s1")))
+      (goblins-test--preset-show
+       status '((:id "s1" :agent_name "auto1" :state "running"
+                     :raid (:id "r1" :name "dev-team" :owner "s1"))
+                (:id "s2" :agent_name "reviewer" :state "running"
+                     :raid (:id "r1" :name "dev-team" :owner "s1"))))
+      (should (equal (goblins-test--methods calls)
+                     '(sessions.start raids.set_role sessions.start raids.set_role
+                                      messages.send)))
+      (should (equal (plist-get (cdar calls) :to) "s2"))
+      (should (equal (plist-get (cdar calls) :body) "Wait for review requests."))
+      (should (string-match-p "launched auto1, reviewer" said)))))
+
+(ert-deftest goblins-launch-joins-an-existing-raid-keeping-its-owner ()
+  (goblins-test--presets
+    (with-temp-buffer
+      (setq project-values '((goblins-project-launch-preset . dev-team)) joins '(t))
+      (goblins-test--preset-show status nil '((:id "r0" :name "dev-team" :owner "s0")))
+      (goblins-launch)
+      (should-not joins)
+      (goblins-test--preset-show
+       status '((:id "s1" :agent_name "auto1" :state "running"
+                     :raid (:id "r0" :name "dev-team" :owner "s0")))
+       '((:id "r0" :name "dev-team" :owner "s0")))
+      ;; Joined, not owner, and the sequence goes on.
+      (should (equal (goblins-test--methods calls)
+                     '(sessions.start raids.set_role sessions.start)))
+      ;; Naming a new raid instead.
+      (setq calls nil joins '(nil) answers '("dev-team-2"))
+      (goblins-launch)
+      (should (equal (plist-get (cdar calls) :raid) "dev-team-2")))))
+
+(ert-deftest goblins-launch-stops-a-member-that-landed-in-another-raid ()
+  (goblins-test--presets
+    (with-temp-buffer
+      (setq project-values '((goblins-project-launch-preset . dev-team)))
+      ;; A fresh raid's first member that joined one created meanwhile is
+      ;; stopped before its role, and Emacs asks again.
+      (goblins-launch)
+      (setq joins '(nil) answers '("crew"))
+      (goblins-test--preset-show
+       status '((:id "s1" :agent_name "auto1" :state "running"
+                     :raid (:id "rx" :name "dev-team" :owner "s9")))
+       '((:id "rx" :name "dev-team" :owner "s9")))
+      (should (equal (goblins-test--methods calls) '(sessions.start sessions.stop sessions.start)))
+      (should (equal (cdr (nth 1 calls)) '(:session "s1")))
+      (should (equal (plist-get (cdar calls) :raid) "crew"))
+      (should-not joins)
+      ;; A later member whose raid was replaced: stopped, and the sequence
+      ;; ends with the first one still running.
+      (goblins-test--preset-show
+       status '((:id "s2" :agent_name "auto2" :state "running"
+                     :raid (:id "r1" :name "crew" :owner "s2"))))
+      (goblins-test--preset-show
+       status '((:id "s2" :agent_name "auto2" :state "running"
+                     :raid (:id "r1" :name "crew" :owner "s2"))
+                (:id "s3" :agent_name "reviewer" :state "running"
+                     :raid (:id "r2" :name "crew" :owner "s7"))))
+      (should (equal (last (goblins-test--methods calls) 3)
+                     '(raids.set_role sessions.start sessions.stop)))
+      (should (equal (cdar calls) '(:session "s3")))
+      (should (string-match-p "raid changed.*auto2 keep running" said))))
+  (goblins-test--presets
+    (with-temp-buffer
+      ;; Joining an existing raid: the first member must show its ID.
+      (setq project-values '((goblins-project-launch-preset . dev-team)) joins '(t))
+      (goblins-test--preset-show status nil '((:id "r0" :name "dev-team" :owner "s0")))
+      (goblins-launch)
+      (setq joins '(t))
+      (goblins-test--preset-show
+       status '((:id "s1" :agent_name "auto1" :state "running"
+                     :raid (:id "r5" :name "dev-team" :owner "s0")))
+       '((:id "r5" :name "dev-team" :owner "s0")))
+      (should (equal (goblins-test--methods calls) '(sessions.start sessions.stop sessions.start)))
+      (should-not joins))))
+
+(ert-deftest goblins-launch-stops-at-a-failing-member ()
+  (dolist (detached '(nil t))
+    (goblins-test--presets
+      (with-temp-buffer
+        (setq goblins-launch-presets
+              `((team :members ((:configuration "claude" :detached ,detached)
+                                (:configuration "shell")))))
+        (setq answers '("team"))
+        (goblins-launch)
+        (goblins-test--preset-show
+         status '((:id "s1" :agent_name "auto1" :state "failed" :detail "no Nix daemon")))
+        (should (equal (goblins-test--methods calls) '(sessions.start)))
+        (should (string-match-p "member 1 (claude) failed at startup: it failed: no Nix daemon"
+                                said)))))
+  (dolist (failing '(terminal raids.set_role messages.send))
+    (goblins-test--presets
+      (with-temp-buffer
+        (setq goblins-launch-presets
+              '((team :members ((:configuration "claude" :role "planner" :prompt "Go.")
+                                (:configuration "shell")))))
+        (setq answers '("team"))
+        (setq reply (lambda (method params)
+                      (if (eq method failing)
+                          (signal 'jsonrpc-error
+                                  '("refused" (jsonrpc-error-code . -32009)
+                                    (jsonrpc-error-message . "refused")))
+                        (funcall accept method params))))
+        (if (eq failing 'terminal)
+            (cl-letf (((symbol-function 'goblins--open-terminal)
+                       (lambda (&rest _) (error "No Ghostel"))))
+              (goblins-launch)
+              (should (equal (goblins-test--methods calls) '(sessions.start sessions.stop)))
+              (should (string-match-p "failed at start: its terminal failed" said)))
+          (goblins-launch)
+          (goblins-test--preset-show
+           status '((:id "s1" :agent_name "auto1" :state "running"
+                         :raid (:id "r1" :name "team" :owner "s1"))))
+          ;; The second member is never started.
+          (should (equal (car (last (goblins-test--methods calls))) failing))
+          (should (= 1 (cl-count 'sessions.start (goblins-test--methods calls))))
+          (should (string-match-p (format "failed at %s: refused"
+                                          (if (eq failing 'raids.set_role) "role" "prompt"))
+                                  said)))))))
+
+(ert-deftest goblins-launch-retries-only-what-the-same-daemon-can-replay ()
+  ;; A start whose acceptance was lost with the connection: once the same
+  ;; daemon is back, identified and subscribed, the start is repeated with
+  ;; the same key and parameters and replays the session it accepted.
+  (dolist (launch (list #'goblins-launch
+                        (lambda () (goblins--launch "/tmp/goblins-test" "claude" "/m.json"
+                                                    "/src" nil nil))))
+    (goblins-test--presets
+      (with-temp-buffer
+        (setq answers '("solo"))
+        (let ((lost t) (phases 0))
+          (setq reply (lambda (method params)
+                        (let ((result (funcall accept method params)))
+                          (when (and lost (eq method 'sessions.start))
+                            (setq lost nil)
+                            (with-current-buffer status
+                              (setq goblins--connection nil goblins--instance nil
+                                    goblins--subscription nil))
+                            (signal 'jsonrpc-error '("Server died" (jsonrpc-error-code . -1)
+                                                     (jsonrpc-error-message . "Server died"))))
+                          result)))
+          (cl-letf (((symbol-function 'accept-process-output)
+                     (lambda (&rest _)
+                       (with-current-buffer status
+                         (pcase (cl-incf phases)
+                           (1 (setq goblins--connection 'connection-2))
+                           (2 (setq goblins--instance "instance-1"))
+                           (3 (setq goblins--subscription "subscription-2")))))))
+            (funcall launch))
+          (should (= phases 3))
+          (should (equal (goblins-test--methods calls) '(sessions.start sessions.start)))
+          (should (equal (cdar calls) (cdadr calls)))
+          (should (= count 1))
+          (should (equal opened '("s1")))))))
+  ;; Once the daemon instance changed, the outcome is unknown.
+  (dolist (launch (list #'goblins-launch
+                        (lambda () (goblins--launch "/tmp/goblins-test" "claude" "/m.json"
+                                                    "/src" nil nil))))
+    (goblins-test--presets
+      (with-temp-buffer
+        (setq answers '("solo"))
+        (setq reply (lambda (_method _params)
+                      (with-current-buffer status (setq goblins--instance "instance-2"))
+                      (signal 'jsonrpc-error '("Timed out"
+                                               (jsonrpc-error-message . "Timed out")))))
+        (condition-case err
+            (funcall launch)
+          (user-error (setq said (cadr err))))
+        (should (equal (goblins-test--methods calls) '(sessions.start)))
+        (should (string-match-p "outcome of its start is unknown" said))
+        (should-not opened))))
+  ;; A name taken by the time the start arrives: once more, without a name.
+  (dolist (launch (list (lambda ()
+                          (setq goblins-launch-presets
+                                '((named :configuration "claude" :name "snikk")))
+                          (goblins-launch))
+                        (lambda () (goblins--launch "/tmp/goblins-test" "claude" "/m.json"
+                                                    "/src" nil nil '(:agent-name "snikk")))))
+    (goblins-test--presets
+      (with-temp-buffer
+        (setq answers '("named"))
+        (setq reply (lambda (method params)
+                      (if (and (eq method 'sessions.start) (plist-get params :agent_name))
+                          (signal 'jsonrpc-error
+                                  '("taken" (jsonrpc-error-code . -32009)
+                                    (jsonrpc-error-message
+                                     . "agent name 'snikk' is already in use")))
+                        (funcall accept method params))))
+        (funcall launch)
+        (should (equal (goblins-test--methods calls) '(sessions.start sessions.start)))
+        (should-not (plist-member (cdar calls) :agent_name))
+        (should-not (equal (plist-get (cdar calls) :key) (plist-get (cdadr calls) :key)))
+        (should (string-match-p "name snikk is taken" said))
+        (should (equal opened '("s1"))))))
+  ;; Any other refusal stops it.
+  (goblins-test--presets
+    (with-temp-buffer
+      (setq goblins-launch-presets '((named :configuration "claude" :name "snikk"))
+            answers '("named")
+            reply (lambda (_method _params)
+                    (signal 'jsonrpc-error '("no" (jsonrpc-error-code . -32602)
+                                             (jsonrpc-error-message . "unknown goblin")))))
+      (goblins-launch)
+      (should (equal (goblins-test--methods calls) '(sessions.start)))
+      (should (string-match-p "failed at start: unknown goblin" said)))))
+
+(ert-deftest goblins-launch-stops-a-wrong-raid-member-while-it-starts ()
+  (goblins-test--presets
+    (with-temp-buffer
+      (setq project-values '((goblins-project-launch-preset . dev-team)) joins '(nil)
+            answers '("crew"))
+      (goblins-launch)
+      ;; Still starting, already shown in another raid: stopped at once.
+      (goblins-test--preset-show
+       status '((:id "s1" :state "starting" :raid (:id "rx" :name "dev-team" :owner "s9")))
+       '((:id "rx" :name "dev-team" :owner "s9")))
+      (should (equal (goblins-test--methods calls) '(sessions.start sessions.stop sessions.start)))
+      (should (string-match-p "its stop was requested" (or said "")))))
+  ;; A refused stop is reported, and Emacs does not try the first member again.
+  (goblins-test--presets
+    (with-temp-buffer
+      (setq project-values '((goblins-project-launch-preset . dev-team)))
+      (goblins-launch)
+      (setq reply (lambda (method params)
+                    (if (eq method 'sessions.stop)
+                        (signal 'jsonrpc-error '("gone" (jsonrpc-error-code . -32004)
+                                                 (jsonrpc-error-message . "no such goblin")))
+                      (funcall accept method params))))
+      (goblins-test--preset-show
+       status '((:id "s1" :state "starting" :raid (:id "rx" :name "dev-team" :owner "s9"))))
+      (should (equal (goblins-test--methods calls) '(sessions.start sessions.stop)))
+      (should (string-match-p "stopping it failed: no such goblin" said)))))
+
+(ert-deftest goblins-launch-notices-a-terminal-that-ended-and-needs-ghostel-only-for-one ()
+  (goblins-test--presets
+    (with-temp-buffer
+      (setq project-values '((goblins-project-launch-preset . dev-team)) terminal-live nil)
+      (goblins-launch)
+      (goblins-test--preset-show
+       status '((:id "s1" :agent_name "auto1" :state "running"
+                     :raid (:id "r1" :name "dev-team" :owner "s1"))))
+      ;; The attach client exited after the terminal opened: no role.
+      (should (equal (goblins-test--methods calls) '(sessions.start)))
+      (should (string-match-p "failed at terminal: its terminal ended" said))))
+  (goblins-test--presets
+    (with-temp-buffer
+      (setq goblins-launch-presets '((quiet :configuration "shell" :detached t)
+                                     (loud :configuration "shell"))
+            answers '("quiet"))
+      (cl-letf (((symbol-function 'goblins--require-ghostel)
+                 (lambda () (user-error "No Ghostel"))))
+        (goblins-launch)
+        (should (equal (goblins-test--methods calls) '(sessions.start)))
+        (setq answers '("loud"))
+        (should-error (goblins-launch) :type 'user-error)
+        (should (= 1 (length calls)))))))

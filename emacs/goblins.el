@@ -2316,36 +2316,112 @@ On failure the buffer is killed and the error re-signalled."
        (signal (car err) (cdr err))))))
 
 (defvar-local goblins--launch-waiters nil
-  "In a status buffer, (SESSION . FUNCTION) pairs waiting for a launched
-session to leave the starting state.")
+  "In a status buffer, (SESSION . FUNCTION) pairs watching launched sessions.")
+
+(defun goblins--try-waiter (waiter)
+  "Call WAITER's function with its session's record, if the snapshot has it.
+The waiter is done once its function returns non-nil or signals."
+  (when-let* (((memq waiter goblins--launch-waiters))
+              (record (goblins--snapshot-session goblins--snapshot (car waiter))))
+    (setq goblins--launch-waiters (delq waiter goblins--launch-waiters))
+    (unless (condition-case err
+                (funcall (cdr waiter) record)
+              (error (message "Goblins: %s" (error-message-string err)) t))
+      (push waiter goblins--launch-waiters))))
+
+(defun goblins--watch-session (session function)
+  "In a status buffer, call FUNCTION with SESSION's record from the state
+subscription, now and on each update, until FUNCTION returns non-nil."
+  (let ((waiter (cons session function)))
+    (push waiter goblins--launch-waiters)
+    (goblins--try-waiter waiter)))
 
 (defun goblins--when-started (session function)
   "In a status buffer, call FUNCTION with SESSION's record once the state
 subscription shows it running, stopped or failed rather than starting."
-  (push (cons session function) goblins--launch-waiters)
-  (goblins--run-launch-waiters))
+  (goblins--watch-session
+   session (lambda (record)
+             (unless (equal (plist-get record :state) "starting")
+               (funcall function record)
+               t))))
 
 (defun goblins--run-launch-waiters ()
-  "Call the waiters whose session is no longer starting, oldest first."
-  (when goblins--launch-waiters
-    (let (ready)
-      (setq goblins--launch-waiters
-            (cl-remove-if
-             (lambda (waiter)
-               (when-let* ((record (goblins--snapshot-session goblins--snapshot (car waiter)))
-                           ((not (equal (plist-get record :state) "starting"))))
-                 (push (cons (cdr waiter) record) ready)
-                 t))
-             goblins--launch-waiters))
-      (dolist (call (nreverse ready))
-        (condition-case err
-            (funcall (car call) (cdr call))
-          (error (message "Goblins: %s" (error-message-string err))))))))
+  "Give each watcher the current snapshot, oldest first."
+  (dolist (waiter (reverse goblins--launch-waiters))
+    (goblins--try-waiter waiter)))
+
+(defun goblins--terminal-live-p (buffer)
+  "Whether BUFFER is a terminal whose attach client still runs."
+  (and (bufferp buffer) (buffer-live-p buffer)
+       (with-current-buffer buffer
+         (process-live-p (bound-and-true-p ghostel--process)))))
 (add-hook 'goblins-snapshot-hook #'goblins--run-launch-waiters)
 
 (defun goblins--launch-key ()
   "A fresh idempotency key for `sessions.start'."
   (concat "emacs-" (md5 (format "%s%s%s" (float-time) (random) (emacs-pid)))))
+
+(defun goblins--uncertain-p (err)
+  "Whether ERR, a `jsonrpc-error', leaves a request's outcome unknown: a
+timeout or a lost connection rather than the daemon's answer."
+  (let ((code (alist-get 'jsonrpc-error-code (cdr err))))
+    (or (null code) (eql code -1))))
+
+(defun goblins--ready-p (status)
+  "Whether STATUS is connected, its daemon identified and subscribed."
+  (with-current-buffer status
+    (and goblins--connection goblins--instance goblins--subscription t)))
+
+(defun goblins--start-attempt (status params)
+  "Send `sessions.start' with PARAMS on STATUS's connection and return the
+acceptance.  An uncertain outcome is repeated with the same key and
+parameters, but only against the daemon instance of the first attempt, which
+replays a start it accepted; otherwise this signals a `user-error' saying the
+outcome is unknown.  A refusal signals the `jsonrpc-error'."
+  (let ((instance (buffer-local-value 'goblins--instance status))
+        (attempts 0))
+    (catch 'accepted
+      (while t
+        (condition-case err
+            (with-current-buffer status
+              (unless goblins--connection
+                (signal 'jsonrpc-error '("Disconnected" (jsonrpc-error-message . "Disconnected"))))
+              (throw 'accepted (jsonrpc-request goblins--connection 'sessions.start params
+                                                :timeout 5)))
+          (jsonrpc-error
+           (unless (goblins--uncertain-p err) (signal (car err) (cdr err)))
+           (cl-incf attempts)
+           ;; A lost connection comes back on its own: wait until the new one
+           ;; has identified its daemon and subscribed.
+           (with-timeout (10 nil)
+             (while (not (goblins--ready-p status))
+               (accept-process-output nil 0.1)))
+           (unless (and (< attempts 3) (goblins--ready-p status)
+                        (equal (buffer-local-value 'goblins--instance status) instance))
+             (user-error "The outcome of its start is unknown (%s)"
+                         (alist-get 'jsonrpc-error-message (cdr err))))))))))
+
+(defun goblins--start-session (status params)
+  "Start a goblin with PARAMS, its own new key added, on STATUS's daemon.
+Return the acceptance.  See `goblins--start-attempt' for uncertain outcomes.
+A refusal because the agent name is taken is retried once with a new key and
+no name, and Emacs says so; any other refusal signals a `user-error'."
+  (condition-case err
+      (goblins--start-attempt status (append (list :key (goblins--launch-key)) params))
+    (jsonrpc-error
+     (let ((reason (or (alist-get 'jsonrpc-error-message (cdr err)) "Request failed"))
+           (name (plist-get params :agent_name)))
+       (unless (and name (string-match-p "already in use" reason))
+         (user-error "%s" reason))
+       (message "The name %s is taken; starting the goblin with an automatic name" name)
+       (condition-case err
+           (goblins--start-attempt
+            status (append (list :key (goblins--launch-key))
+                           (cl-loop for (key value) on params by #'cddr
+                                    unless (eq key :agent_name) append (list key value))))
+         (jsonrpc-error
+          (user-error "%s" (or (alist-get 'jsonrpc-error-message (cdr err))
+                               "Request failed"))))))))
 
 (defun goblins--launch-parameters (name configuration cwd dev-shell &optional settings)
   "The `sessions.start' parameters of a launch, without its key.
@@ -2373,13 +2449,9 @@ as for `goblins--launch-parameters', and its :prompt, when set, is sent to
 the goblin as its first message once it runs; a goblin that stops or fails
 before running gets none, and Emacs says so."
   (with-current-buffer (goblins--connect daemon)
-    (let* ((connection goblins--connection)
-           (launch (jsonrpc-request
-                    connection 'sessions.start
-                    (append (list :key (goblins--launch-key))
-                            (goblins--launch-parameters name configuration cwd dev-shell
-                                                        settings))
-                    :timeout 3))
+    (let* ((launch (goblins--start-session
+                    (current-buffer)
+                    (goblins--launch-parameters name configuration cwd dev-shell settings)))
            (session (plist-get launch :session))
            (buffer
             (condition-case err
@@ -2388,14 +2460,14 @@ before running gets none, and Emacs says so."
                                         display)
               (error
                (ignore-errors
-                 (jsonrpc-request connection 'sessions.stop (list :session session) :timeout 3))
+                 (jsonrpc-request goblins--connection 'sessions.stop (list :session session) :timeout 3))
                (signal (car err) (cdr err))))))
       (when-let* ((prompt (plist-get settings :prompt)))
         (goblins--when-started
          session
          (lambda (record)
            (if (equal (plist-get record :state) "running")
-               (jsonrpc-request connection 'messages.send
+               (jsonrpc-request goblins--connection 'messages.send
                                 (list :key (goblins--launch-key) :to session :body prompt)
                                 :timeout 3)
              (message "Goblin %s %s before running; its first prompt was not sent"
@@ -2695,4 +2767,6 @@ With a prefix argument, choose the daemon: an endpoint or a state directory."
 ;; Commands on a chosen goblin, and what Consult, Embark and Marginalia make
 ;; of goblins once they load.
 (require 'goblins-completion)
+;; Launch presets and `goblins-launch'.
+(require 'goblins-presets)
 ;;; goblins.el ends here
