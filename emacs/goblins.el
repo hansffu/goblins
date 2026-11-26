@@ -2576,7 +2576,8 @@ string, it is sent to the new goblin as a message.  DISPLAY is as for
 (dolist (binding '(("RET" . goblins-details) ("TAB" . goblins-toggle-section)
                    ("<tab>" . goblins-toggle-section) ("b" . goblins-back)
                    ("t" . goblins-visit) ("o" . goblins-choose-owner)
-                   ("L" . goblins-launch) ("H" . goblins-history) ("S" . goblins-start-server)))
+                   ("L" . goblins-launch) ("H" . goblins-history) ("S" . goblins-start-server)
+                   ("?" . goblins-status-dispatch)))
   (define-key goblins-status-mode-map (kbd (car binding)) (cdr binding)))
 
 ;; Also remove the previous bindings when reloading into an existing Emacs.
@@ -2605,6 +2606,7 @@ string, it is sent to the new goblin as a message.  DISPLAY is as for
     (kbd "S") #'goblins-start-server
     (kbd "L") #'goblins-launch
     (kbd "H") #'goblins-history
+    (kbd "?") #'goblins-status-dispatch
     (kbd "R") #'goblins-run
     (kbd "P") #'goblins-status-ports
     (kbd "o") #'goblins-choose-owner

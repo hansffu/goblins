@@ -15,6 +15,7 @@
 (require 'jsonrpc)
 (require 'magit-section)
 (require 'subr-x)
+(require 'transient)
 (require 'goblins)
 (require 'goblins-views)
 
@@ -130,8 +131,8 @@ home directory when the server runs on this machine."
 (defun goblins--status-hints ()
   "The key hints at the end of the overview."
   (if (bound-and-true-p evil-local-mode)
-      "R run   RET details   t terminal   a/d decide   TAB fold   j/k navigate   gr refresh   q quit"
-    "R run   RET details   t terminal   a/d decide   TAB fold   n/p navigate   g refresh   q quit"))
+      "? all actions   L launch   R run   RET details   t terminal   a/d decide   TAB fold   gr refresh   q quit"
+    "? all actions   L launch   R run   RET details   t terminal   a/d decide   TAB fold   g refresh   q quit"))
 
 ;;;; Server
 
@@ -750,11 +751,11 @@ history store."
   "The key hints at the end of VIEW."
   (pcase view
     ('disconnected (if (bound-and-true-p evil-local-mode)
-                       "S start   gr reconnect   q quit"
-                     "S start   g reconnect   q quit"))
+                       "? all actions   S start   gr reconnect   q quit"
+                     "? all actions   S start   g reconnect   q quit"))
     ('empty (if (bound-and-true-p evil-local-mode)
-                "L launch   R run   H history   gr refresh   q quit"
-              "L launch   R run   H history   g refresh   q quit"))
+                "? all actions   L launch   R run   H history   gr refresh   q quit"
+              "? all actions   L launch   R run   H history   g refresh   q quit"))
     (_ (goblins--status-hints))))
 
 (defun goblins--render-overview ()
@@ -848,14 +849,218 @@ Entering another view puts point on its first action."
     (and magit-root-section (find magit-root-section))))
 
 (defun goblins-choose-owner ()
-  "Choose a new owner for the paused raid at point, in the Needs you list."
+  "Choose a new owner for the paused raid at point: its row in Needs you,
+its heading or one of its goblins."
   (interactive)
-  (let* ((section (magit-current-section))
-         (record (and section (object-of-class-p section 'goblins-request-section)
-                      (oref section record))))
+  (let* ((request (goblins--status-request-at-point))
+         (raid (and (not (equal (plist-get request :kind) "raid-owner"))
+                    (goblins--status-raid-at-point)))
+         (record (if raid
+                     (cl-find-if (lambda (r) (and (equal (plist-get r :kind) "raid-owner")
+                                                  (equal (plist-get r :state) "pending")
+                                                  (equal (plist-get (plist-get r :preview) :raid)
+                                                         (plist-get raid :id))))
+                                 (append (plist-get goblins--snapshot :permissions) nil))
+                   request)))
     (unless (equal (plist-get record :kind) "raid-owner")
       (user-error "Place point on a paused raid"))
     (goblins-raid-owner-pick (current-buffer) record)))
+
+;;;; The ? menu
+
+(declare-function goblins-eshell "goblins-tramp" (&optional session display source))
+(declare-function goblins-shell "goblins-tramp" (&optional session display source))
+(declare-function goblins-dired "goblins-tramp" (&optional session display source))
+(declare-function goblins-find-file "goblins-tramp" (&optional session source))
+(declare-function goblins--messages-open "goblins-messages" (source filters &optional keep))
+(declare-function goblins-messages "goblins-messages" (&optional directory))
+(declare-function goblins-workspace "goblins-workspace" (&optional directory))
+
+(defun goblins--status-request-at-point ()
+  "The request of the line at point, or nil."
+  (when-let* ((section (magit-current-section))
+              ((object-of-class-p section 'goblins-request-section)))
+    (oref section record)))
+
+(defun goblins--status-session-at-point ()
+  "The goblin of the line at point: its row's, or its request's, or nil.
+A paused raid's request is the raid's, not its former owner's."
+  (when-let* ((section (magit-current-section))
+              (id (cond ((object-of-class-p section 'goblins-agent-section) (oref section value))
+                        ((object-of-class-p section 'goblins-request-section)
+                         (let ((record (oref section record)))
+                           (unless (equal (plist-get record :kind) "raid-owner")
+                             (plist-get record :session)))))))
+    (goblins--snapshot-session goblins--snapshot id)))
+
+(defun goblins--status-raid-at-point ()
+  "The raid of the line at point, as a snapshot record, or nil: the raid
+heading's, or that of the goblin at point."
+  (let* ((section (magit-current-section))
+         (raids (append (plist-get goblins--snapshot :raids) nil))
+         (request (goblins--status-request-at-point))
+         (id (or (and (equal (plist-get request :kind) "raid-owner")
+                      (plist-get (plist-get request :preview) :raid))
+                 (cl-loop for s = section then (oref s parent)
+                          while s
+                          for value = (oref s value)
+                          when (and (consp value) (eq (car value) 'raid))
+                          return (if (consp (cdr value)) (cadr value) (cdr value)))
+                 (let ((raid (plist-get (goblins--status-session-at-point) :raid)))
+                   (and (listp raid) (plist-get raid :id))))))
+    (and id (cl-find id raids :key (lambda (r) (plist-get r :id)) :test #'equal))))
+
+(defun goblins--status-goblin ()
+  "The goblin at point, or an error saying to select one."
+  (or (goblins--status-session-at-point) (user-error "Place point on a goblin")))
+
+(defun goblins--status-raid ()
+  "The raid at point, or an error saying to select one."
+  (or (goblins--status-raid-at-point) (user-error "Place point on a raid or one of its goblins")))
+
+(defun goblins--menu-connected-p ()
+  "Whether the status buffer the ? menu is for has a server."
+  (buffer-local-value 'goblins--subscription
+                      (or (and (buffer-live-p transient--original-buffer)
+                               transient--original-buffer)
+                          (current-buffer))))
+
+(defun goblins--menu-heading ()
+  "What the ? menu acts on: the goblin and the raid at point."
+  (let ((session (goblins--status-session-at-point))
+        (raid (goblins--status-raid-at-point)))
+    (concat (propertize "Goblins" 'face 'goblins-heading) "  "
+            (cond ((not goblins--subscription) "server not running")
+                  ((or session raid)
+                   (string-join
+                    (delq nil (list (and session (concat (goblins--safe (plist-get session :agent_name))
+                                                         " at point"))
+                                    (and raid (concat "raid " (goblins--safe (plist-get raid :name))))))
+                    " · "))
+                  (t "nothing at point")))))
+
+(defun goblins-status-eshell ()
+  "Open Eshell inside the goblin at point."
+  (interactive)
+  (goblins-eshell (goblins--status-goblin) nil (current-buffer)))
+
+(defun goblins-status-dired ()
+  "Open Dired inside the goblin at point."
+  (interactive)
+  (goblins-dired (goblins--status-goblin) nil (current-buffer)))
+
+(defun goblins-status-find-file ()
+  "Visit a file inside the goblin at point."
+  (interactive)
+  (goblins-find-file (goblins--status-goblin) (current-buffer)))
+
+(defun goblins-status-shell ()
+  "Open a new shell terminal inside the goblin at point."
+  (interactive)
+  (goblins-shell (goblins--status-goblin) nil (current-buffer)))
+
+(defun goblins-status-permissions ()
+  "Show the requests of the goblin at point, the current one first."
+  (interactive)
+  (pop-to-buffer (goblins-permissions-buffer (current-buffer)
+                                             (plist-get (goblins--status-goblin) :id))))
+
+(defun goblins-status-messages ()
+  "Show the messages of the goblin at point."
+  (interactive)
+  (goblins--messages-open (current-buffer)
+                          (list :goblin (plist-get (goblins--status-goblin) :id))))
+
+(defun goblins-status-info ()
+  "Show what the daemon knows about the goblin at point."
+  (interactive)
+  (pop-to-buffer (goblins-info-buffer (current-buffer) (plist-get (goblins--status-goblin) :id))))
+
+(defun goblins-status-stop ()
+  "Stop the goblin at point, after confirming."
+  (interactive)
+  (goblins-stop-goblin (current-buffer) (plist-get (goblins--status-goblin) :id)))
+
+(defun goblins-status-kill-execs ()
+  "Kill every shell and command inside the goblin at point, after confirming."
+  (interactive)
+  (goblins-kill-goblin-execs (current-buffer) (plist-get (goblins--status-goblin) :id)))
+
+(defun goblins-status-invite ()
+  "Put the goblin at point in a raid: a new one you name, or one you choose.
+On a raid heading, invite a goblin you choose into that raid."
+  (interactive)
+  (let ((session (goblins--status-session-at-point)))
+    (if session
+        (goblins--raid-around (current-buffer) session)
+      (let ((raid (plist-get (goblins--status-raid) :name)))
+        (goblins--raid-invite
+         (current-buffer) raid
+         (plist-get (goblins--read-session (current-buffer)
+                                           (goblins--raid-candidates goblins--snapshot)
+                                           (format "Invite to %s: " raid))
+                    :id))))))
+
+(defun goblins-status-raid-page ()
+  "Show the page of the raid at point: its members, to kick, make owner or
+give a role."
+  (interactive)
+  (pop-to-buffer (goblins-raid-buffer (current-buffer) (plist-get (goblins--status-raid) :name))))
+
+(defun goblins-status-dissolve (&optional stop)
+  "Dissolve the raid at point after confirming; its goblins keep running.
+With a prefix argument STOP, they are stopped too."
+  (interactive "P")
+  (goblins-destroy-raid (current-buffer) (plist-get (goblins--status-raid) :name) stop))
+
+(transient-define-prefix goblins-status-dispatch ()
+  "Every action of the Goblins status buffer.
+Goblin actions act on the goblin at point; Raid actions on the raid at
+point or the raid of the goblin at point."
+  [:description goblins--menu-heading
+   ["Launch"
+    ("L" "launch preset" goblins-launch :if goblins--menu-connected-p)
+    ("R" "run a goblin" goblins-run :if goblins--menu-connected-p)
+    ("H" "resume a conversation" goblins-history :if goblins--menu-connected-p)
+    ("S" "start server" goblins-start-server)]
+   ["Goblin"
+    ("RET" "details" goblins-details)
+    ("t" "terminal" goblins-visit)
+    ("n" "new shell" goblins-status-shell)
+    ("p" "requests" goblins-status-permissions)
+    ("e" "eshell" goblins-status-eshell)
+    ("/" "dired" goblins-status-dired)
+    ("f" "find file" goblins-status-find-file)
+    ("m" "messages" goblins-status-messages)
+    ("I" "info" goblins-status-info)
+    ("s" "stop" goblins-status-stop)
+    ("x" "kill shells and commands" goblins-status-kill-execs)]
+   ["Raid"
+    ("i" "create, join or invite" goblins-status-invite)
+    ("v" "raid page" goblins-status-raid-page)
+    ("o" "choose owner (paused)" goblins-choose-owner)
+    ("D" "dissolve" goblins-status-dissolve)]
+   ["Requests"
+    ("a" "accept" goblins-accept)
+    ("d" "deny" goblins-deny)]
+   ["Views"
+    ("P" "ports" goblins-status-ports)
+    ("M" "all messages" goblins-status-all-messages)
+    ("w" "workspace" goblins-status-workspace)
+    ("TAB" "fold" goblins-toggle-section)
+    ("g" "refresh" goblins-refresh)
+    ("Q" "stop server" goblins-stop-server)
+    ("q" "quit" goblins-quit)]])
+
+(defun goblins-status-all-messages ()
+  "Show the messages goblins of this buffer's server sent each other."
+  (interactive)
+  (goblins-messages goblins--directory))
+
+(defun goblins-status-workspace ()
+  "Open the workspace of this buffer's server."
+  (interactive)
+  (goblins-workspace goblins--directory))
 
 (provide 'goblins-dashboard)
 ;;; goblins-dashboard.el ends here

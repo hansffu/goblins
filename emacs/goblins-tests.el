@@ -9001,7 +9001,7 @@ what `history.list' answers: a list of records, or an error plist."
                            "Recent conversations   connect to resume\n"
                            "  rukk  claude  /p/goblins  [0-9]+[mhd]\n\n"
                            "Server\n    state      /tmp/goblins-test\n    client     .*\n"
-                           "    manifest   /nix/store/m.json\n\nS start   g reconnect   q quit\n\\'")
+                           "    manifest   /nix/store/m.json\n\n\\? all actions   S start   g reconnect   q quit\n\\'")
                    text))
           (should-not (string-match-p "launch\\|worktrees\\|history " text)))
         (should (string-match-p "✖ server not running\\'" (goblins-test--header)))
@@ -9115,3 +9115,112 @@ what `history.list' answers: a list of records, or an error plist."
       (setq goblins--subscription nil goblins--connection nil)
       (run-hooks 'goblins-snapshot-hook))
     (should (string-match-p "^▾ ⇄ buildbox ✖ not running" (goblins-test--sidebar-plain)))))
+
+;;;; The ? menu
+
+(defun goblins-test--menu-command (key)
+  "The command KEY runs in the ? menu."
+  (let ((suffix (transient-get-suffix 'goblins-status-dispatch key)))
+    (plist-get (cdr suffix) :command)))
+
+(ert-deftest goblins-status-menu-keeps-every-binding ()
+  (goblins-test--buffer
+    (should (eq (key-binding (kbd "?")) #'goblins-status-dispatch))
+    ;; Every key of the status buffer runs the same command from the menu.
+    (dolist (key '("RET" "t" "a" "d" "TAB" "g" "R" "P" "q" "L" "H" "S" "o"))
+      (should (eq (goblins-test--menu-command key) (key-binding (kbd key)))))
+    ;; And it adds the goblin and raid actions the sidebar offers.
+    (dolist (binding '(("e" . goblins-status-eshell) ("/" . goblins-status-dired)
+                       ("f" . goblins-status-find-file) ("m" . goblins-status-messages)
+                       ("I" . goblins-status-info) ("s" . goblins-status-stop)
+                       ("x" . goblins-status-kill-execs) ("i" . goblins-status-invite)
+                       ("n" . goblins-status-shell) ("p" . goblins-status-permissions)
+                       ("v" . goblins-status-raid-page) ("D" . goblins-status-dissolve)
+                       ("M" . goblins-status-all-messages) ("w" . goblins-status-workspace)
+                       ("Q" . goblins-stop-server)))
+      (should (eq (goblins-test--menu-command (car binding)) (cdr binding))))
+    ;; No key Evil users move or fold with.
+    (dolist (key '("h" "j" "k" "l"))
+      (should-not (ignore-errors (transient-get-suffix 'goblins-status-dispatch key))))))
+
+(ert-deftest goblins-status-menu-names-what-is-at-point ()
+  (goblins-test--buffer
+    (setq goblins--notice "Connected"
+          goblins--snapshot
+          (list :sessions [(:id "o" :agent_name "rukk" :name "shell" :state "running" :cwd "/p"
+                            :raid (:id "r1" :name "crew" :role nil :owner "o" :paused :false))
+                           (:id "z" :agent_name "tusse" :name "shell" :state "running" :cwd "/q")]
+                :raids [(:id "r1" :name "crew" :owner "o" :paused :false :members [(:id "o")])]
+                :permissions []))
+    (goblins--render)
+    (goblins-test--goto-agent "o")
+    (should (equal (substring-no-properties (goblins--menu-heading))
+                   "Goblins  rukk at point · raid crew"))
+    (goblins-test--goto-agent "z")
+    (should (equal (substring-no-properties (goblins--menu-heading)) "Goblins  tusse at point"))
+    (goto-char (point-min))
+    (search-forward "Raid crew")
+    (should (equal (substring-no-properties (goblins--menu-heading)) "Goblins  raid crew"))
+    ;; The raid actions act on it; goblin actions need a goblin.
+    (let (dissolved)
+      (cl-letf (((symbol-function 'goblins-destroy-raid)
+                 (lambda (_source name stop) (setq dissolved (list name stop)))))
+        (goblins-status-dissolve)
+        (should (equal dissolved '("crew" nil)))))
+    (should-error (goblins-status-stop) :type 'user-error)
+    (goto-char (point-max))
+    (should (equal (substring-no-properties (goblins--menu-heading)) "Goblins  nothing at point"))
+    (should-error (goblins-status-dissolve) :type 'user-error)
+    ;; Goblin actions act on the goblin at point.
+    (goblins-test--goto-agent "z")
+    (let (stopped)
+      (cl-letf (((symbol-function 'goblins-stop-goblin)
+                 (lambda (_source id) (setq stopped id))))
+        (goblins-status-stop)
+        (should (equal stopped "z"))))))
+
+(ert-deftest goblins-status-menu-acts-on-a-paused-raid ()
+  (goblins-test--buffer
+    ;; Its former owner, skarn, has since joined another raid.
+    (setq goblins--notice "Connected"
+          goblins--snapshot
+          (list :sessions [(:id "m" :agent_name "gnask" :name "shell" :state "running" :cwd "/p"
+                            :raid (:id "r1" :name "crew" :role nil :owner nil :paused t))
+                           (:id "f" :agent_name "skarn" :name "shell" :state "running" :cwd "/q"
+                            :raid (:id "r2" :name "other" :role nil :owner "f" :paused :false))]
+                :raids [(:id "r1" :name "crew" :owner nil :paused t :members [(:id "m")])
+                        (:id "r2" :name "other" :owner "f" :paused :false :members [(:id "f")])]
+                :permissions [(:id "q" :session "f" :agent_name "skarn" :kind "raid-owner"
+                               :package "crew" :state "pending" :approval "t"
+                               :reason "the owner left the raid"
+                               :preview (:raid "r1" :name "crew"
+                                         :former_owner (:id "f" :agent_name "skarn")))]))
+    (goblins--render)
+    (goblins-test--goto "q")
+    (should (equal (substring-no-properties (goblins--menu-heading)) "Goblins  raid crew"))
+    (let (dissolved picked)
+      (cl-letf (((symbol-function 'goblins-destroy-raid)
+                 (lambda (_source name _stop) (setq dissolved name)))
+                ((symbol-function 'goblins-raid-owner-pick)
+                 (lambda (_source record) (push (plist-get record :id) picked))))
+        (goblins-status-dissolve)
+        (should (equal dissolved "crew"))
+        ;; o chooses its owner from its request, its heading or its goblins.
+        (goblins-choose-owner)
+        (goto-char (point-min))
+        (search-forward "Raid crew")
+        (goblins-choose-owner)
+        (goblins-test--goto-agent "m")
+        (goblins-choose-owner)
+        (should (equal picked '("q" "q" "q")))
+        ;; A raid that is not paused has none to choose.
+        (goblins-test--goto-agent "f")
+        (should-error (goblins-choose-owner) :type 'user-error)))))
+
+(ert-deftest goblins-status-menu-offers-no-launch-without-a-server ()
+  (goblins-test--buffer
+    (should (goblins--menu-connected-p))
+    (setq goblins--subscription nil)
+    (should-not (goblins--menu-connected-p))
+    (should (equal (substring-no-properties (goblins--menu-heading))
+                   "Goblins  server not running"))))
