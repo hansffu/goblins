@@ -44,6 +44,18 @@
 
 ;; Unit tests check failure notices; reconnection has tests of its own.
 (setq goblins-reconnect-delays nil)
+
+(defvar goblins-test--cli-answers nil
+  "Alist of client arguments to (OK . OUTPUT) for `goblins--dashboard-cli'
+in unit tests, which run no client; others fail.")
+
+(defun goblins-test--dashboard-cli (arguments callback)
+  (let ((answer (cdr (assoc arguments goblins-test--cli-answers))))
+    (funcall callback (car answer) (or (cdr answer) "no client in unit tests"))))
+
+;; Live tests name the client under test; unit tests run none.
+(unless (getenv "GOBLINS_APP")
+  (advice-add 'goblins--dashboard-cli :override #'goblins-test--dashboard-cli))
 (require 'project)
 (defvar ghostel-identity)
 (defvar ghostel-query-before-killing)
@@ -984,6 +996,7 @@ history, without a terminal; print the new goblin's ID."
              (goblins-status-mode)
              (setq goblins--directory "/tmp/goblins-test"
                    goblins--instance "daemon-a"
+                   goblins--subscription "subscription-a"
                    goblins--snapshot
                    (list :instance "daemon-a" :sessions (vconcat ,sessions)
                          :permissions (vector (goblins-test--request "a")))))
@@ -7030,7 +7043,7 @@ status buffer that could not connect; second and big have none.  `remote' and
                            "      ! hello (package)\n"
                            "\n▸ ⌂ second · not connected\n"
                            "▸ ⇄ big · not connected\n"
-                           "▾ ⇄ down\n"
+                           "▾ ⇄ down ✖ not running\n"
                            "  Cannot connect: ssh: no route; g to reconnect\n")))
     ;; The same directory in two daemons folds apart, and a daemon folds whole.
     (goto-char (point-min))
@@ -7051,19 +7064,20 @@ status buffer that could not connect; second and big have none.  `remote' and
                    (concat "▾ ⌂ home !1\n  ▸ /p/one/ !1\n"
                            "▾ ⇄ buildbox !1\n  ▸ ⚔ crew · /src/api/\n  ▸ /p/one/ !1\n"
                            "▸ ⌂ second · not connected\n▸ ⇄ big · not connected\n"
-                           "▾ ⇄ down\n  Cannot connect: ssh: no route; g to reconnect\n")))
+                           "▾ ⇄ down ✖ not running\n  Cannot connect: ssh: no route; g to reconnect\n")))
     ;; A daemon that connects moves up, and one that drops moves down.
     (with-current-buffer down
-      (setq goblins--snapshot (list :instance "daemon-d" :sessions [] :permissions []))
+      (setq goblins--subscription "sub-d"
+            goblins--snapshot (list :instance "daemon-d" :sessions [] :permissions []))
       (run-hooks 'goblins-snapshot-hook))
     (with-current-buffer remote
-      (setq goblins--snapshot nil goblins--notice "Disconnected; r to reconnect")
+      (setq goblins--snapshot nil goblins--subscription nil goblins--notice "Disconnected; r to reconnect")
       (run-hooks 'goblins-snapshot-hook))
     (should (equal (goblins-test--sidebar-plain)
                    (concat "▾ ⌂ home !1\n  ▸ /p/one/ !1\n"
                            "▾ ⇄ down\n  No running goblins\n"
                            "\n▸ ⌂ second · not connected\n"
-                           "▾ ⇄ buildbox\n  Disconnected; g to reconnect\n"
+                           "▾ ⇄ buildbox ✖ not running\n  Disconnected; g to reconnect\n"
                            "\n▸ ⇄ big · not connected\n")))
     ;; An endpoint for your own daemon alone still gives it its heading.
     (let ((goblins-endpoints '(("mine" :state-dir "/tmp/goblins-test"))))
@@ -7101,7 +7115,7 @@ status buffer that could not connect; second and big have none.  `remote' and
         (should (equal refreshed '("/tmp/goblins-second")))
         (should-not shown)
         (should (get-buffer "*Goblins: /tmp/goblins-second*"))
-        (should (string-match-p "^▾ ⌂ second$" (goblins-test--sidebar-plain)))
+        (should (string-match-p "^▾ ⌂ second ✖ not running$" (goblins-test--sidebar-plain)))
         (setq refreshed nil)
         (should (equal (buffer-name (goblins-remote-connect "big"))
                        "*Goblins: /ssh:hans@big.example:/var/lib/goblins*"))
@@ -8779,7 +8793,9 @@ last message.  `status' is the status buffer."
           (goblins-test--goto "r1")
           (should-error (goblins-choose-owner) :type 'user-error)))
       ;; Hidden when nothing is pending.
-      (setq goblins--snapshot (list :sessions [] :permissions (vector (goblins-test--request "r4" "approved"))))
+      (setq goblins--snapshot (list :sessions [(:id "session-a" :agent_name "snikk" :name "shell"
+                                                :state "running")]
+                                    :permissions (vector (goblins-test--request "r4" "approved"))))
       (goblins--render)
       (should-not (string-match-p "Needs you" (buffer-string)))
       (should (string-match-p "Recent requests (1)" (buffer-string))))))
@@ -8865,3 +8881,237 @@ last message.  `status' is the status buffer."
                  '(:manifest "/nix/store/new-manifest.json" :worktrees_directory nil :history nil))
         (should (string-match-p "manifest +/nix/store/new-manifest.json" (buffer-string)))
         (should-not (string-match-p "failed" (buffer-string)))))))
+
+;;;; The empty and disconnected views
+
+(defconst goblins-test--configurations-json
+  "{\"configuration\":\"/nix/store/m.json\",\"names\":[\"claude\",\"shell\"],\"descriptions\":{\"claude\":\"Claude Code in a sandbox\",\"shell\":null}}")
+
+(defconst goblins-test--history-record
+  '(:id "k1" :agent_name "rukk" :configuration "claude" :cwd "/p/goblins"
+    :updated 1795650000000 :running nil :worktree (:name "fix" :path "/wt/fix")))
+
+(defmacro goblins-test--empty-view (history &rest body)
+  "Run BODY in a status buffer whose goblins have all stopped.  HISTORY is
+what `history.list' answers: a list of records, or an error plist."
+  (declare (indent 1))
+  `(let ((goblins-test--cli-answers
+          (list (cons '("configurations") (cons t goblins-test--configurations-json))))
+         (answer ,history))
+     (cl-letf (((symbol-function 'jsonrpc-async-request)
+                (lambda (_connection method _params &rest handlers)
+                  (pcase method
+                    ('history.list
+                     (if (plist-get answer :code)
+                         (funcall (plist-get handlers :error-fn) answer)
+                       (funcall (plist-get handlers :success-fn)
+                                (list :directory "/h" :records (vconcat answer)
+                                      :truncated :json-false))))))))
+       (goblins-test--buffer
+         (setq goblins--notice "Connected"
+               goblins--snapshot
+               '(:sessions [(:id "x" :agent_name "old" :name "shell" :state "stopped")]
+                 :permissions []))
+         (goblins--render)
+         ,@body))))
+
+(defun goblins-test--line ()
+  (buffer-substring-no-properties (line-beginning-position) (line-end-position)))
+
+(ert-deftest goblins-status-empty-view-offers-ways-to-start ()
+  (goblins-test--empty-view (list goblins-test--history-record)
+    (let ((text (buffer-substring-no-properties (point-min) (point-max))))
+      (should (string-match-p
+               (concat "\\`\nNo goblins running\n\nLaunch\n    L      launch preset\n"
+                       "    R      run a goblin\n\n"
+                       "Configurations (2)   RET run\n  › claude  Claude Code in a sandbox\n  › shell\n\n"
+                       "Recent conversations   RET resume   H all history\n"
+                       "  rukk  claude  /p/goblins ⎇ fix  [0-9]+[mhd]\n\n"
+                       "Server   manifest, worktrees, history\n")
+               text))
+      ;; Right after the last live goblin exits: Server open, Stopped folded.
+      (should-not (oref (magit-get-section '((goblins-section . server-empty) (goblins-section . root)))
+                        hidden))
+      (should (oref (magit-get-section '((goblins-section . stopped) (goblins-section . root)))
+                    hidden))
+      (should (string-match-p "no goblins running\\'" (goblins-test--header))))
+    ;; Point starts on L launch preset, and RET there launches.
+    (should (equal (goblins-test--line) "    L      launch preset"))
+    (should (eq (key-binding (kbd "L")) #'goblins-launch))
+    (let (called)
+      (cl-letf (((symbol-function 'goblins-launch) (lambda (&rest _) (interactive) (setq called 'launch)))
+                ((symbol-function 'goblins-run)
+                 (lambda (&rest _) (interactive) (setq called (list 'run goblins--run-configuration))))
+                ((symbol-function 'goblins-resume)
+                 (lambda (source record) (setq called (list 'resume source (plist-get record :id))))))
+        (goblins-details)
+        (should (eq called 'launch))
+        ;; RET on a configuration runs it as R does, with it chosen.
+        (re-search-forward "› claude")
+        (goblins-details)
+        (should (equal called '(run "claude")))
+        (should-not goblins--details)
+        ;; RET on a conversation resumes it from this server.
+        (re-search-forward "rukk")
+        (goblins-details)
+        (should (equal called (list 'resume (current-buffer) "k1")))))
+    ;; Point stays where it is while the view stays.
+    (goto-char (point-min))
+    (re-search-forward "› shell")
+    (goblins--render)
+    (should (string-match-p "› shell" (goblins-test--line)))))
+
+(ert-deftest goblins-status-empty-view-reports-a-failing-history ()
+  (goblins-test--empty-view '(:code -32009 :message "this server has no session history")
+    (let ((text (buffer-substring-no-properties (point-min) (point-max))))
+      (should (string-match-p
+               "Recent conversations.*\n  No history: this server has no session history (-32009)\n"
+               text))
+      ;; The rest of the view works as usual.
+      (should (string-match-p "Configurations (2)" text))
+      (should (string-match-p "L      launch preset" text)))))
+
+(ert-deftest goblins-status-a-goblin-starting-ends-the-empty-view ()
+  (goblins-test--empty-view nil
+    (setq goblins--snapshot '(:sessions [(:id "x" :agent_name "old" :name "shell" :state "stopped")
+                                         (:id "n" :agent_name "new" :name "shell" :state "running")]
+                              :permissions []))
+    (goblins--render)
+    (should (string-match-p "Goblins (1)" (buffer-string)))
+    (should-not (string-match-p "launch preset" (buffer-string)))))
+
+(ert-deftest goblins-status-disconnected-view-offers-to-start-the-server ()
+  (dolist (notice '("Cannot connect: no server is running; r to reconnect"
+                    "Disconnected; reconnecting in 1s (r now)"))
+    (let ((goblins-test--cli-answers
+           (list (cons '("configurations") (cons t goblins-test--configurations-json))
+                 (cons '("history" "--json")
+                       (cons t (json-encode (vector '((id . "k1") (agent_name . "rukk")
+                                                      (configuration . "claude") (cwd . "/p/goblins")
+                                                      (updated . 1795650000000) (running)))))))))
+      (goblins-test--buffer
+        ;; A stopped server and a connection being retried look the same.
+        (setq goblins--subscription nil goblins--snapshot nil goblins--notice notice)
+        (goblins--render)
+        (let ((text (buffer-substring-no-properties (point-min) (point-max))))
+          (should (string-match-p
+                   (concat "\\`Server not running\nNo server answers at /tmp/goblins-test/host.sock\n"
+                           (regexp-quote notice) "\n\n"
+                           "    S      start server\n    g      reconnect\n\n"
+                           "Recent conversations   connect to resume\n"
+                           "  rukk  claude  /p/goblins  [0-9]+[mhd]\n\n"
+                           "Server\n    state      /tmp/goblins-test\n    client     .*\n"
+                           "    manifest   /nix/store/m.json\n\nS start   g reconnect   q quit\n\\'")
+                   text))
+          (should-not (string-match-p "launch\\|worktrees\\|history " text)))
+        (should (string-match-p "✖ server not running\\'" (goblins-test--header)))
+        (should (equal (goblins-test--line) "    S      start server"))
+        (should (eq (key-binding (kbd "S")) #'goblins-start-server))
+        ;; History read offline is for information: RET resumes nothing.
+        (let (resumed)
+          (cl-letf (((symbol-function 'goblins-resume) (lambda (&rest _) (setq resumed t))))
+            (re-search-forward "rukk")
+            (goblins-details)
+            (should-not resumed)
+            (should-not goblins--details)))
+        ;; Once a start connects, the view becomes the connected one.
+        (setq goblins--subscription "s" goblins--notice "Connected"
+              goblins--snapshot '(:sessions [(:id "n" :agent_name "new" :name "shell" :state "running")]
+                                  :permissions []))
+        (goblins--render)
+        (should (string-match-p "Goblins (1)" (buffer-string)))
+        (should-not (string-match-p "Server not running" (buffer-string)))))))
+
+(ert-deftest goblins-status-disconnected-view-reports-a-failed-start ()
+  (goblins-test--buffer
+    (setq goblins--subscription nil goblins--snapshot nil)
+    (goblins--fail "Cannot start server: goblins: no runtime manifest")
+    (should (string-match-p "Server not running\n.*\nCannot start server: goblins: no runtime manifest"
+                            (buffer-string)))))
+
+(ert-deftest goblins-status-disconnected-view-waits-for-a-connection-attempt ()
+  (let (asked)
+    (cl-letf (((symbol-function 'goblins--dashboard-cli)
+               (lambda (arguments _callback) (push arguments asked))))
+      (goblins-test--buffer
+        (setq goblins--subscription nil goblins--snapshot nil goblins--connection 'connecting)
+        (goblins--render)
+        (should-not asked)
+        (setq goblins--connection nil)
+        (goblins--render)
+        (should (equal (sort (mapcar #'car asked) #'string<) '("configurations" "history")))
+        ;; Retries keep the view: nothing is read again.
+        (goblins--render)
+        (should (= 2 (length asked)))))))
+
+(ert-deftest goblins-status-a-lost-connection-shows-the-disconnected-view ()
+  (goblins-test--buffer
+    (plist-put goblins--snapshot :messaging '(:audit_failed t :raid_audit_failed :false))
+    (goblins--render)
+    (should (string-match-p "Messaging stopped" (buffer-string)))
+    ;; Even from the details of a goblin of the last snapshot.
+    (goblins-test--goto-agent "session-a")
+    (goblins-details)
+    (should goblins--details)
+    (setq goblins--connection 'test)
+    (cl-letf (((symbol-function 'goblins--disconnect)
+               (lambda () (setq goblins--connection nil goblins--subscription nil))))
+      (goblins--fail "Disconnected"))
+    (should-not goblins--details)
+    (should (string-prefix-p "Server not running" (buffer-string)))
+    ;; Nothing of the last snapshot shows, its warnings included.
+    (should-not (string-match-p "Messaging stopped\\|snikk" (buffer-string)))
+    ;; L and R wait for a server; S and g are what it offers.
+    (should-error (goblins-launch) :type 'user-error)
+    (should-error (goblins-run) :type 'user-error)))
+
+(ert-deftest goblins-status-disconnected-view-names-the-evil-reconnect-key ()
+  (goblins-test--buffer
+    (setq goblins--subscription nil goblins--snapshot nil)
+    (let ((evil-local-mode t))
+      (goblins--render))
+    (should (string-match-p "    gr     reconnect\n" (buffer-string)))
+    (should (string-match-p "S start   gr reconnect   q quit" (buffer-string)))))
+
+(ert-deftest goblins-status-a-late-reply-never-fills-a-newer-view ()
+  (let (replies)
+    (cl-letf (((symbol-function 'jsonrpc-async-request)
+               (lambda (_connection method _params &rest handlers)
+                 (when (eq method 'history.list) (push handlers replies)))))
+      (goblins-test--buffer
+        (setq goblins--notice "Connected" goblins--connection 'test
+              goblins--snapshot '(:sessions [] :permissions []))
+        (goblins--render)
+        ;; Empty, then a goblin runs and exits before the first reply.
+        (setq goblins--snapshot '(:sessions [(:id "n" :agent_name "new" :name "shell"
+                                              :state "running")]
+                                  :permissions []))
+        (goblins--render)
+        (setq goblins--snapshot '(:sessions [] :permissions []))
+        (goblins--render)
+        (should (= 2 (length replies)))
+        (funcall (plist-get (car replies) :success-fn)
+                 (list :directory "/h" :records (vector goblins-test--history-record)
+                       :truncated :json-false))
+        (funcall (plist-get (cadr replies) :success-fn)
+                 '(:directory "/h" :records [] :truncated :json-false))
+        (should (string-match-p "  rukk  claude" (buffer-string)))))))
+
+(ert-deftest goblins-status-server-opens-in-each-view ()
+  (goblins-test--buffer
+    (setq goblins--subscription nil goblins--snapshot nil)
+    (goblins--render)
+    (magit-section-hide (magit-get-section '((goblins-section . server-disconnected)
+                                             (goblins-section . root))))
+    (setq goblins--subscription "s" goblins--notice "Connected"
+          goblins--snapshot '(:sessions [] :permissions []))
+    (goblins--render)
+    (should-not (oref (magit-get-section '((goblins-section . server-empty) (goblins-section . root)))
+                      hidden))))
+
+(ert-deftest goblins-sidebar-says-a-daemon-without-a-connection-is-not-running ()
+  (goblins-test--daemons
+    (with-current-buffer remote
+      (setq goblins--subscription nil goblins--connection nil)
+      (run-hooks 'goblins-snapshot-hook))
+    (should (string-match-p "^▾ ⇄ buildbox ✖ not running" (goblins-test--sidebar-plain)))))

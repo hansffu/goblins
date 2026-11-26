@@ -42,12 +42,18 @@ Stopped and failed goblins move to “Stopped”. That section, Forwards, recent
 
 A paused raid (its owner left while members remain) shows up in Needs you with why it paused; =o= there chooses its new owner. Its popup lists the raid's members: =o= picks a new owner, which resumes the raid, =x= dissolves it, and =k= dissolves it and stops its members. Accepting or denying it like a package request is refused.
 
+With no goblins running, the buffer offers ways to start instead: =L= launch preset, =R= run a goblin, each configuration (=RET= runs it), and the recent conversations (=RET= resumes one, =H= chooses among all of them). Without a server it says so and offers =S= to start one and =g= to reconnect; the recent conversations are then read from the history store and shown for information, and resume once connected.
+
 | Key | Action |
 |-----+--------|
 | =R= | Choose and launch a goblin in Ghostel |
+| =L= | Launch a preset (see =goblins-launch=) |
+| =H= | Choose a recorded conversation to resume |
+| =S= | Start the server |
+| =o= | Choose a new owner for the paused raid at point |
 | =n= / =p= | Next / previous section |
 | =TAB= | Expand / collapse the section |
-| =RET= | Open sandbox or request details |
+| =RET= | Open sandbox or request details, or run the action on the line |
 | =t= | Open the selected sandbox's Ghostel terminal |
 | =b= | Return from details to the overview |
 | =a= | Accept the pending request at point |
@@ -61,6 +67,7 @@ When Evil is enabled, the buffer starts in normal state with dedicated bindings:
 | Evil key | Action |
 |----------+--------|
 | =R= | Choose and launch a goblin in Ghostel |
+| =L= / =H= / =S= | Launch a preset / resume a conversation / start the server |
 | =j= / =k= | Next / previous section |
 | =h= / =l= | Collapse / expand section |
 | =TAB= or =za= | Expand / collapse the section |

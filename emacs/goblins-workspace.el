@@ -857,7 +857,12 @@ sidebar's own daemon."
          (label (concat (propertize (concat (if (file-remote-p key) "⇄" "⌂") " "
                                             (goblins--safe (goblins--daemon-name key)))
                                     'face 'goblins-sidebar-daemon)
-                        (if source "" (propertize " · not connected" 'face 'goblins-dim)))))
+                        (cond ((not source) (propertize " · not connected" 'face 'goblins-dim))
+                              ;; No connection, and none being made.
+                              ((not (or (buffer-local-value 'goblins--subscription source)
+                                        (buffer-local-value 'goblins--connection source)))
+                               (propertize " ✖ not running" 'face 'goblins-status-failed))
+                              (t "")))))
     (let ((group (list 'daemon (and (not (equal key own)) key))))
       (goblins--sidebar-insert-group
        group 0

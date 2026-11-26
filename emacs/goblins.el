@@ -1054,8 +1054,12 @@ summary or diff section, which also fold in the details view."
       (magit-section-toggle section))))
 
 (defun goblins-details ()
-  "Show the selected sandbox or request in the details view."
+  "Show the selected sandbox or request in the details view, or run the
+action on the line at point, such as a configuration to run."
   (interactive)
+  (if-let* (((not goblins--details))
+            (action (get-text-property (line-beginning-position) 'goblins-action)))
+      (call-interactively action)
   (unless goblins--details
     (let* ((section (magit-current-section))
            (kind (cond ((object-of-class-p section 'goblins-agent-section) 'agent)
@@ -1072,7 +1076,7 @@ summary or diff section, which also fold in the details view."
           (remember magit-root-section))
         (setq goblins--details (list kind (oref section value) goblins--instance))
         (goto-char (point-min))
-        (goblins--render)))))
+        (goblins--render))))))
 
 (defun goblins-back ()
   "Return from details to the overview, preserving selection and folds."
@@ -1139,6 +1143,9 @@ Messages stop then, while goblins keep running and raids keep their owners."
             "\n")))
 
 (defun goblins--render ()
+  ;; Details show a live record: without a connection, the overview says so.
+  (when (and goblins--details (not goblins--subscription))
+    (setq goblins--details nil goblins--overview-position nil goblins--overview-folds nil))
   (goblins--update-header)
   (if goblins--details (goblins--render-details) (goblins--render-overview))
   (run-hooks 'goblins-snapshot-hook))
@@ -2405,6 +2412,15 @@ before running gets none, and Emacs says so."
                       (goblins--safe (plist-get record :state)))))))
       buffer)))
 
+(defun goblins--status-needs-server ()
+  "In a status buffer showing no server, refuse to launch: start it first."
+  (when (and (derived-mode-p 'goblins-status-mode)
+             (eq (bound-and-true-p goblins--dashboard-view) 'disconnected))
+    (user-error "Server not running; S starts it")))
+
+(defvar goblins--run-configuration nil
+  "When non-nil, the configuration `goblins-run' runs without asking.")
+
 (defun goblins-run (&optional directory display ask)
   "Choose a configured goblin and launch it in a new Ghostel buffer.
 Launch from the current project's root, or the current directory outside a
@@ -2422,6 +2438,7 @@ and DISPLAY, default `goblins--display-new-agent', shows the new terminal.
 The status buffer is never displayed.
 Only launches made here are linked by the terminal command."
   (interactive (list nil nil current-prefix-arg))
+  (goblins--status-needs-server)
   (let ((projectless (and (not directory) (derived-mode-p 'goblins-status-mode)))
         (default-directory (file-name-as-directory
                             (expand-file-name (or directory default-directory)))))
@@ -2437,7 +2454,9 @@ Only launches made here are linked by the terminal command."
                                                       'goblins-project-scope)))
              (asked (if ask
                         (goblins--read-launch configs project-scope)
-                      (let ((name (goblins--read-configuration (plist-get configs :names))))
+                      (let ((name (or (car (member goblins--run-configuration
+                                                   (plist-get configs :names)))
+                                      (goblins--read-configuration (plist-get configs :names)))))
                         (list name (goblins--check-scope configs name project-scope)))))
              (name (car asked))
              (settings (cl-mapcan (lambda (key value) (and value (list key value)))
@@ -2556,12 +2575,12 @@ string, it is sent to the new goblin as a message.  DISPLAY is as for
 ;; Update existing keymaps too when this file is reloaded.
 (dolist (binding '(("RET" . goblins-details) ("TAB" . goblins-toggle-section)
                    ("<tab>" . goblins-toggle-section) ("b" . goblins-back)
-                   ("t" . goblins-visit) ("o" . goblins-choose-owner)))
+                   ("t" . goblins-visit) ("o" . goblins-choose-owner)
+                   ("L" . goblins-launch) ("H" . goblins-history) ("S" . goblins-start-server)))
   (define-key goblins-status-mode-map (kbd (car binding)) (cdr binding)))
 
 ;; Also remove the previous bindings when reloading into an existing Emacs.
 (define-key goblins-status-mode-map (kbd "s") nil)
-(define-key goblins-status-mode-map (kbd "S") nil)
 
 ;; Keep Evil optional and support either package load order.  These bindings
 ;; belong only to this mode; in particular, preserve Evil's gg/g prefixes.
@@ -2583,7 +2602,9 @@ string, it is sent to the new goblin as a message.  DISPLAY is as for
     (kbd "r") #'goblins-refresh
     (kbd "gr") #'goblins-refresh
     (kbd "s") nil
-    (kbd "S") nil
+    (kbd "S") #'goblins-start-server
+    (kbd "L") #'goblins-launch
+    (kbd "H") #'goblins-history
     (kbd "R") #'goblins-run
     (kbd "P") #'goblins-status-ports
     (kbd "o") #'goblins-choose-owner

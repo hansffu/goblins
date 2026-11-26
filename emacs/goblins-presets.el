@@ -334,6 +334,7 @@ start one at a time, each once the previous one runs; a member that fails
 stops the rest, and the goblins already running keep running.  DISPLAY is
 as for `goblins-run'."
   (interactive (list current-prefix-arg))
+  (goblins--status-needs-server)
   (when (string-prefix-p "/goblins:" default-directory)
     (user-error "This buffer is inside a goblin; launch from a directory outside it"))
   (let* ((projectless (derived-mode-p 'goblins-status-mode))

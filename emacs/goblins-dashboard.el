@@ -439,10 +439,331 @@ the daemon words as \"the owner stopped\", with the owner's name."
                  (goblins--port-request-note r))))
       (insert "\n"))))
 
+(defvar-local goblins--dashboard-view nil
+  "Which view the overview shows: `connected', `empty' or `disconnected'.")
+(defvar-local goblins--dashboard-configs nil
+  "This server's configurations as `goblins configurations' lists them, or
+\(:error MESSAGE), or nil until they are read.")
+(defvar-local goblins--dashboard-history nil
+  "Recent conversations as (:records RECORDS) or (:error MESSAGE), or nil
+until they are read.")
+(defvar-local goblins--dashboard-fetched nil
+  "(VIEW) for the latest reading of the configurations and history VIEW
+shows, a new cons each time: a reply stores only while it is the latest.")
+
+(defconst goblins--dashboard-history-rows 5
+  "How many recent conversations the empty and disconnected views show.")
+
+(defun goblins--dashboard-cli (arguments callback)
+  "Run the client for this buffer's server with ARGUMENTS, without a server
+connection; call CALLBACK in this buffer with whether it succeeded and its
+standard output, or its standard error when it failed."
+  (let ((buffer (current-buffer))
+        (output (generate-new-buffer " *goblins dashboard*"))
+        (errors (generate-new-buffer " *goblins dashboard stderr*"))
+        (default-directory (expand-file-name "~/")))
+    (condition-case err
+        (make-process
+         :name "goblins-dashboard" :buffer output :stderr errors :noquery t
+         :connection-type 'pipe
+         :command (cons goblins-executable
+                        (append (goblins--daemon-arguments goblins--directory) arguments))
+         :sentinel
+         (lambda (process _change)
+           (unless (process-live-p process)
+             ;; Standard error has its own pipe, which may lag the exit.
+             (when-let* ((pipe (get-buffer-process errors)))
+               (accept-process-output pipe 0.1))
+             (let ((ok (eq (process-exit-status process) 0))
+                   (out (with-current-buffer output (buffer-string)))
+                   (err (string-trim (with-current-buffer errors (buffer-string)))))
+               (kill-buffer output)
+               (kill-buffer errors)
+               (when (buffer-live-p buffer)
+                 (with-current-buffer buffer
+                   (funcall callback ok (if ok out (replace-regexp-in-string
+                                                    "\\`goblins: " "" err)))))))))
+      (error (kill-buffer output)
+             (kill-buffer errors)
+             (funcall callback nil (error-message-string err))))))
+
+(defun goblins--dashboard-history-of (records)
+  "RECORDS, history records newest first, as the views keep them."
+  (list :records (seq-take (append records nil) goblins--dashboard-history-rows)))
+
+(defun goblins--dashboard-fetch (view)
+  "Read what VIEW shows beyond the snapshot: the configurations, and the
+recent conversations from the server when connected or else from its
+history store."
+  (let* ((fetch (list view))
+         (connection goblins--connection)
+         (store (lambda (variable value)
+                  ;; A reply to an earlier reading, or over an earlier
+                  ;; connection, is out of date.
+                  (when (and (eq goblins--dashboard-fetched fetch)
+                             (eq goblins--connection connection))
+                    (set variable value)
+                    (goblins--render))))
+         (parse (lambda (ok text what &rest options)
+                 (or (and ok (ignore-errors (apply #'json-parse-string text options)))
+                     (list :error (if ok (concat "invalid " what) text))))))
+    (setq goblins--dashboard-fetched fetch
+          goblins--dashboard-configs nil
+          goblins--dashboard-history nil)
+    ;; The configurations need no server: the disconnected view takes its
+    ;; manifest from them.
+    (goblins--dashboard-cli
+     '("configurations")
+     (lambda (ok text)
+       (funcall store 'goblins--dashboard-configs
+                (funcall parse ok text "configuration list"
+                         :object-type 'plist :array-type 'list :null-object :null))))
+    (if (eq view 'empty)
+        (progn
+          (condition-case err
+              (jsonrpc-async-request
+               connection 'history.list (make-hash-table)
+               :success-fn (lambda (result)
+                             (funcall store 'goblins--dashboard-history
+                                      (goblins--dashboard-history-of
+                                       (goblins-api-history-list-records
+                                        (goblins-api-history-list result)))))
+               :error-fn (lambda (error)
+                           (funcall store 'goblins--dashboard-history
+                                    (list :error (format "%s (%s)"
+                                                         (or (plist-get error :message) "failed")
+                                                         (plist-get error :code)))))
+               :timeout-fn (lambda () (funcall store 'goblins--dashboard-history
+                                               '(:error "timed out"))))
+            (error (setq goblins--dashboard-history
+                         (list :error (error-message-string err))))))
+      ;; Without a server the client reads the history store itself.
+      (goblins--dashboard-cli
+       '("history" "--json")
+       (lambda (ok text)
+         (let ((records (funcall parse ok text "history"
+                                 :object-type 'plist :null-object nil :false-object :json-false)))
+           (funcall store 'goblins--dashboard-history
+                    (if (vectorp records) (goblins--dashboard-history-of records)
+                      (or (and (plist-get records :error) records)
+                          '(:error "invalid history"))))))))))
+
+(defun goblins--dashboard-view-of ()
+  "The view this buffer's state calls for."
+  (cond ((not goblins--subscription) 'disconnected)
+        ((cl-every #'goblins--finished-p (append (plist-get goblins--snapshot :sessions) nil))
+         'empty)
+        (t 'connected)))
+
+(defun goblins--insert-action (key label command)
+  "Insert a line offering COMMAND under KEY, which RET at it runs too."
+  (magit-insert-section (goblins-section (cons 'action command))
+    (insert (propertize (concat "    " (goblins--face key 'goblins-key)
+                                (make-string (max 1 (- 7 (string-width key))) ?\s)
+                                label "\n")
+                        'goblins-action command))))
+
+(defun goblins--insert-heading-with-hint (heading hint)
+  (magit-insert-heading
+    (concat (goblins--face heading 'goblins-status-group)
+            (if hint (concat "   " (goblins--face hint 'goblins-dim)) ""))))
+
+(defun goblins--insert-configurations (configs)
+  "Insert CONFIGS, the configurations, each to run with RET."
+  (magit-insert-section (goblins-section 'configurations)
+    (let ((names (and (listp configs) (plist-get configs :names))))
+      (goblins--insert-heading-with-hint
+       (if names (format "Configurations (%d)" (length names)) "Configurations")
+       (and names "RET run"))
+      (cond
+       ((null configs) (insert "  " (goblins--face "reading…" 'goblins-dim) "\n"))
+       ((plist-get configs :error)
+        (insert "  " (goblins--face (goblins--safe (plist-get configs :error)) 'goblins-dim) "\n"))
+       (t
+        (let ((width (apply #'max 0 (mapcar #'string-width names))))
+          (dolist (name names)
+            (let ((description (goblins--configuration-field configs :descriptions name)))
+              (magit-insert-section (goblins-section (cons 'configuration name))
+                (insert (propertize
+                         (concat "  " (goblins--agent-icon
+                                       (list :configuration (plist-get configs :configuration)
+                                             :name name))
+                                 " " (if (stringp description)
+                                         (concat (goblins--pad (goblins--safe name) width)
+                                                 "  " (goblins--face description 'goblins-dim))
+                                       (goblins--safe name))
+                                 "\n")
+                         'goblins-action (lambda () (interactive) (goblins-run-configuration name)))))))))))
+    (insert "\n")))
+
+(defun goblins--insert-history (history resume)
+  "Insert HISTORY, the recent conversations; RESUME says whether RET resumes."
+  (magit-insert-section (goblins-section 'history)
+    (goblins--insert-heading-with-hint
+     "Recent conversations" (if resume "RET resume   H all history" "connect to resume"))
+    (cond
+     ((null history) (insert "  " (goblins--face "reading…" 'goblins-dim) "\n"))
+     ((plist-get history :error)
+      (insert "  " (goblins--face (concat "No history: " (goblins--safe (plist-get history :error)))
+                                  'goblins-dim)
+              "\n"))
+     ((null (plist-get history :records))
+      (insert "  " (goblins--face "None recorded" 'goblins-dim) "\n"))
+     (t
+      (let* ((records (plist-get history :records))
+             (rows (mapcar
+                    (lambda (record)
+                      (let* ((view (goblins-api-history-record record))
+                             (cwd (goblins-api-history-record-cwd view))
+                             (worktree (plist-get record :worktree)))
+                        (list (goblins--safe (goblins-api-history-record-agent-name view))
+                              (goblins--safe (goblins-api-history-record-configuration view))
+                              (concat (goblins--face (if (stringp cwd) (goblins--status-path cwd) "—")
+                                                     'goblins-dim)
+                                      (if (and (listp worktree) (stringp (plist-get worktree :name)))
+                                          (concat " " (goblins--face
+                                                       (concat "⎇ " (plist-get worktree :name))
+                                                       'goblins-status-branch))
+                                        ""))
+                              (concat (goblins--face (or (goblins--sidebar-duration
+                                                          (goblins-api-history-record-updated view))
+                                                         "—")
+                                                     'goblins-dim)
+                                      ;; Unknown (null) offline is not running.
+                                      (if (eq (goblins-api-history-record-running view) t)
+                                          (concat "  " (goblins--face "running" 'goblins-status-working))
+                                        "")))))
+                    records))
+             (widths (goblins--status-widths rows)))
+        (cl-loop for record in records
+                 for row in rows
+                 do (magit-insert-section (goblins-section
+                                           (cons 'record (goblins-api-history-record-id
+                                                          (goblins-api-history-record record))))
+                      (insert (propertize
+                               (concat "  " (mapconcat #'identity
+                                                       (cl-mapcar (lambda (cell width)
+                                                                    (if (eq cell (car (last row)))
+                                                                        cell
+                                                                      (goblins--pad cell width)))
+                                                                  row widths)
+                                                       "  ")
+                                       "\n")
+                               'goblins-action
+                               (if resume
+                                   (lambda () (interactive) (goblins-resume (current-buffer) record))
+                                 #'ignore))))))))
+    (insert "\n")))
+
+(defun goblins--insert-stopped (stopped cells widths)
+  (when stopped
+    (magit-insert-section (goblins-section 'stopped t)
+      (magit-insert-heading
+        (goblins--face (format "Stopped (%d)" (length stopped)) 'goblins-status-group))
+      (dolist (s stopped)
+        (goblins--insert-goblin s (gethash (plist-get s :id) cells) widths))
+      (insert "\n"))))
+
+(defun goblins--insert-disconnected ()
+  "Insert the view without a server."
+  (insert (goblins--face "Server not running" 'goblins-status-failed) "\n"
+          (goblins--face (format "No server answers at %s"
+                                 (goblins--status-path
+                                  (expand-file-name "host.sock"
+                                                    (if (file-remote-p goblins--directory)
+                                                        (file-local-name goblins--directory)
+                                                      goblins--directory))))
+                         'goblins-dim)
+          "\n")
+  (unless (member goblins--notice '("Disconnected" "Disconnected; r to reconnect"))
+    (insert (goblins--face (goblins--safe goblins--notice) 'goblins-dim) "\n"))
+  (insert "\n")
+  (goblins--insert-action "S" "start server" #'goblins-start-server)
+  (goblins--insert-action (if (bound-and-true-p evil-local-mode) "gr" "g") "reconnect"
+                          #'goblins-refresh)
+  (insert "\n")
+  (goblins--insert-history goblins--dashboard-history nil)
+  (magit-insert-section (goblins-section 'server-disconnected)
+    (goblins--insert-heading-with-hint "Server" nil)
+    (goblins--status-server-line "state" (goblins--status-path
+                                          (if (file-remote-p goblins--directory)
+                                              (file-local-name goblins--directory)
+                                            goblins--directory)))
+    (goblins--status-server-line "client" (or (executable-find goblins-executable)
+                                              goblins-executable))
+    (let ((configs goblins--dashboard-configs))
+      (goblins--status-server-line "manifest"
+                                   (cond ((null configs) "reading…")
+                                         ((plist-get configs :error)
+                                          (concat "unknown: " (plist-get configs :error)))
+                                         (t (plist-get configs :configuration)))))
+    (insert "\n")))
+
+(defun goblins--insert-empty (stopped cells widths)
+  "Insert the connected view without live goblins: ways to start one."
+  (insert (goblins--face "No goblins running" 'goblins-heading) "\n\n")
+  (magit-insert-section (goblins-section 'launch)
+    (goblins--insert-heading-with-hint "Launch" nil)
+    (goblins--insert-action "L" "launch preset" #'goblins-launch)
+    (goblins--insert-action "R" "run a goblin" #'goblins-run)
+    (insert "\n"))
+  (goblins--insert-configurations goblins--dashboard-configs)
+  (goblins--insert-history goblins--dashboard-history t)
+  (magit-insert-section (goblins-section 'server-empty)
+    (goblins--insert-heading-with-hint "Server" "manifest, worktrees, history")
+    (goblins--insert-server goblins--server-status)
+    (insert "\n"))
+  (goblins--insert-stopped stopped cells widths))
+
+(defun goblins--insert-connected (active stopped requests pending cells widths)
+  "Insert the connected view with live goblins."
+  (when pending (goblins--insert-needs-you pending))
+  (magit-insert-section (goblins-section 'agents)
+    (magit-insert-heading
+      (goblins--face (format "Goblins (%d)" (length active)) 'goblins-status-group))
+    (goblins--insert-goblins active widths cells))
+  (when-let* ((forwards (goblins--snapshot-forwards goblins--snapshot)))
+    (magit-insert-section (goblins-section 'forwards t)
+      (let ((exposed (cl-count-if-not
+                      (lambda (m) (goblins--port-loopback-p (plist-get m :host_address)))
+                      forwards)))
+        (magit-insert-heading
+          (concat (goblins--face (format "Forwards (%d)" (length forwards)) 'goblins-status-group)
+                  (if (> exposed 0)
+                      (concat "  " (goblins--face (format "⚠ %d exposed" exposed)
+                                                  'goblins-port-exposed))
+                    ""))))
+      (goblins--insert-forwards forwards)
+      (insert "\n")))
+  (when-let* ((recent (cl-set-difference requests pending)))
+    (magit-insert-section (goblins-section 'recent t)
+      (magit-insert-heading
+        (goblins--face (format "Recent requests (%d)" (length recent)) 'goblins-status-group))
+      (mapc #'goblins--insert-request recent)
+      (insert "\n")))
+  (goblins--insert-stopped stopped cells widths)
+  (magit-insert-section (goblins-section 'server t)
+    (goblins--insert-heading-with-hint "Server" "manifest, worktrees, history")
+    (goblins--insert-server goblins--server-status)))
+
+(defun goblins--status-hints-for (view)
+  "The key hints at the end of VIEW."
+  (pcase view
+    ('disconnected (if (bound-and-true-p evil-local-mode)
+                       "S start   gr reconnect   q quit"
+                     "S start   g reconnect   q quit"))
+    ('empty (if (bound-and-true-p evil-local-mode)
+                "L launch   R run   H history   gr refresh   q quit"
+              "L launch   R run   H history   g refresh   q quit"))
+    (_ (goblins--status-hints))))
+
 (defun goblins--render-overview ()
-  "Render state, preserving section identity and folding across updates."
-  (let* ((section (magit-current-section))
-         (ident (and section (magit-section-ident section)))
+  "Render state, preserving section identity and folding across updates.
+Entering another view puts point on its first action."
+  (let* ((view (goblins--dashboard-view-of))
+         (changed (not (eq view goblins--dashboard-view)))
+         (section (magit-current-section))
+         (ident (and section (not changed) (magit-section-ident section)))
          (offset (and section (- (point) (oref section start))))
          (inhibit-read-only t)
          (sessions (append (plist-get goblins--snapshot :sessions) nil))
@@ -458,71 +779,64 @@ the daemon words as \"the owner stopped\", with the owner's name."
                    (and sessions
                         (goblins--status-widths
                          (mapcar (lambda (s) (gethash (plist-get s :id) cells)) sessions))))))
+    (setq goblins--dashboard-view view)
+    ;; A disconnected view waits for a connection attempt to end first.
+    (when (and (not (eq (car goblins--dashboard-fetched) view))
+               (memq view '(empty disconnected))
+               (not (and (eq view 'disconnected) goblins--connection)))
+      (goblins--dashboard-fetch view))
+    (when (eq view 'connected) (setq goblins--dashboard-fetched nil))
     (erase-buffer)
     (magit-insert-section (goblins-section 'root)
-      (goblins--insert-messaging-warning goblins--snapshot)
-      (unless (equal goblins--notice "Connected")
+      ;; Without a connection the last snapshot is out of date.
+      (unless (eq view 'disconnected)
+        (goblins--insert-messaging-warning goblins--snapshot))
+      (unless (or (eq view 'disconnected) (equal goblins--notice "Connected"))
         (insert (goblins--safe goblins--notice) "\n"))
-      (insert "\n")
-      (when pending (goblins--insert-needs-you pending))
-      (magit-insert-section (goblins-section 'agents)
-        (magit-insert-heading
-          (goblins--face (format "Goblins (%d)" (length active)) 'goblins-status-group))
-        (if active
-            (goblins--insert-goblins active widths cells)
-          (insert "  " (goblins--face "No goblins running" 'goblins-dim) "\n\n")))
-      (when-let* ((forwards (goblins--snapshot-forwards goblins--snapshot)))
-        (magit-insert-section (goblins-section 'forwards t)
-          (let ((exposed (cl-count-if-not
-                          (lambda (m) (goblins--port-loopback-p (plist-get m :host_address)))
-                          forwards)))
-            (magit-insert-heading
-              (concat (goblins--face (format "Forwards (%d)" (length forwards)) 'goblins-status-group)
-                      (if (> exposed 0)
-                          (concat "  " (goblins--face (format "⚠ %d exposed" exposed)
-                                                      'goblins-port-exposed))
-                        ""))))
-          (goblins--insert-forwards forwards)
-          (insert "\n")))
-      (when-let* ((recent (cl-set-difference requests pending)))
-        (magit-insert-section (goblins-section 'recent t)
-          (magit-insert-heading
-            (goblins--face (format "Recent requests (%d)" (length recent)) 'goblins-status-group))
-          (mapc #'goblins--insert-request recent)
-          (insert "\n")))
-      (when stopped
-        (magit-insert-section (goblins-section 'stopped t)
-          (magit-insert-heading
-            (goblins--face (format "Stopped (%d)" (length stopped)) 'goblins-status-group))
-          (dolist (s stopped)
-            (goblins--insert-goblin s (gethash (plist-get s :id) cells) widths))
-          (insert "\n")))
-      (magit-insert-section (goblins-section 'server t)
-        (magit-insert-heading
-          (concat (goblins--face "Server" 'goblins-status-group)
-                  "  " (goblins--face "manifest, worktrees, history" 'goblins-dim)))
-        (goblins--insert-server goblins--server-status))
-      (insert "\n" (goblins--face (goblins--status-hints) 'goblins-dim) "\n"))
+      (unless (eq view 'disconnected) (insert "\n"))
+      (pcase view
+        ('disconnected (goblins--insert-disconnected))
+        ('empty (when pending (goblins--insert-needs-you pending))
+                (goblins--insert-empty stopped cells widths))
+        (_ (goblins--insert-connected active stopped requests pending cells widths)))
+      ;; The other views end their last section with a blank line.
+      (when (eq view 'connected) (insert "\n"))
+      (insert (goblins--face (goblins--status-hints-for view) 'goblins-dim) "\n"))
     ;; Apply the saved hidden flags to display overlays after insertion.
     (magit-section-show magit-root-section)
     ;; Never fall back to the row now occupying a vanished request's position.
     (goto-char (point-min))
-    (when-let* ((successor (and ident
-                                (or (magit-get-section ident)
-                                    ;; A goblin that moved to another raid or
-                                    ;; directory keeps point, unless it went
-                                    ;; into a folded section such as Stopped.
-                                    (when-let* (((object-of-class-p section 'goblins-agent-section))
-                                                (moved (goblins--agent-section (oref section value))))
-                                      (and (cl-loop for s = (oref moved parent) then (oref s parent)
-                                                    while s never (oref s hidden))
-                                           moved))))))
-      (goto-char (min (+ (oref successor start) offset)
-                      (1- (oref successor end)))))
+    (if changed
+        (when-let* ((first (text-property-not-all (point-min) (point-max) 'goblins-action nil)))
+          (goto-char first)
+          (skip-chars-forward " "))
+      (when-let* ((successor (and ident
+                                  (or (magit-get-section ident)
+                                      ;; A goblin that moved to another raid or
+                                      ;; directory keeps point, unless it went
+                                      ;; into a folded section such as Stopped.
+                                      (when-let* (((object-of-class-p section 'goblins-agent-section))
+                                                  (moved (goblins--agent-section (oref section value))))
+                                        (and (cl-loop for s = (oref moved parent) then (oref s parent)
+                                                      while s never (oref s hidden))
+                                             moved))))))
+        (goto-char (min (+ (oref successor start) offset)
+                        (1- (oref successor end))))))
     (goblins--status-highlight-name))
   (set-buffer-modified-p nil))
 
 ;;;; Commands
+
+(defun goblins-run-configuration (name)
+  "Run configuration NAME as `goblins-run' from the status buffer does."
+  (let ((goblins--run-configuration name))
+    (goblins-run)))
+
+(defun goblins-history ()
+  "Choose a recorded conversation of this buffer's server to resume."
+  (interactive)
+  (goblins-resume (current-buffer)
+                  (goblins--read-record "Resume conversation: " (current-buffer))))
 
 (defun goblins--agent-section (id)
   "The section of goblin ID's row in this buffer, or nil."
