@@ -646,26 +646,11 @@ fn edited(result: &contract::EditorOpenReply) -> Output {
         ..Output::default()
     }
 }
-/// `goblin run -o NAME=CHOICE`, each option at most once. The daemon checks
-/// them against the configuration.
+/// `goblin run -o NAME=CHOICE`, each option at most once.
 fn launch_options(
     options: &[String],
 ) -> Result<std::collections::BTreeMap<String, String>, String> {
-    let mut chosen = std::collections::BTreeMap::new();
-    for option in options {
-        let Some((name, choice)) = option
-            .split_once('=')
-            .filter(|(n, c)| !n.is_empty() && !c.is_empty())
-        else {
-            return Err(format!(
-                "-o {option}: expected NAME=CHOICE (see goblin targets)"
-            ));
-        };
-        if chosen.insert(name.into(), choice.into()).is_some() {
-            return Err(format!("-o {name} is given more than once"));
-        }
-    }
-    Ok(chosen)
+    goblins_protocol::parse_launch_options(options, "goblin targets")
 }
 /// The request of `goblin run`, under the operation key `key`.
 fn launch_params(

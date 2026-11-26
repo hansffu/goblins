@@ -881,7 +881,8 @@ struct Start {
     /// The worktree a goblin a raid owner runs starts in; never from a host.
     #[serde(skip)]
     worktree: Option<String>,
-    /// Launch options a raid owner chose; a host launch takes none.
+    /// Launch options, checked against the current manifest for a member
+    /// and against the named configuration for a host launch.
     #[serde(default)]
     options: BTreeMap<String, String>,
 }
@@ -978,6 +979,36 @@ fn random_name<'a>(
         "cannot select random agent name after 8 attempts".into(),
     ))
 }
+/// Launch options as `targets.list` and `goblins configurations` show them:
+/// names and descriptions, without the arguments.
+pub fn target_options(
+    options: &BTreeMap<String, goblins_runtime::config::LaunchOption>,
+) -> BTreeMap<String, contract::TargetOption> {
+    options
+        .iter()
+        .map(|(name, declared)| {
+            let choices = declared
+                .choices
+                .iter()
+                .map(|(name, c)| {
+                    (
+                        name.clone(),
+                        contract::TargetChoice {
+                            description: c.description.clone(),
+                        },
+                    )
+                })
+                .collect();
+            (
+                name.clone(),
+                contract::TargetOption {
+                    description: declared.description.clone(),
+                    choices,
+                },
+            )
+        })
+        .collect()
+}
 #[derive(Clone, Copy)]
 enum RuntimeBackend {
     Supervised,
@@ -1060,6 +1091,9 @@ pub struct Controller {
     /// The current manifest's launch options and run-target details, read
     /// with it off the event pump.
     catalogue: std::sync::Arc<goblins_runtime::config::Catalogue>,
+    /// The arguments and manifest digest each host launch fixed, by session.
+    #[cfg(test)]
+    host_fixed: BTreeMap<String, (Option<Vec<String>>, Option<String>)>,
     /// The order of the last accepted host launch, and of the published
     /// manifest: a slower, older launch never replaces a newer manifest.
     manifest_sequence: u64,
@@ -1148,6 +1182,8 @@ impl Controller {
             history_token: std::sync::Arc::new(()),
             current_manifest: None,
             catalogue: Default::default(),
+            #[cfg(test)]
+            host_fixed: BTreeMap::new(),
             manifest_sequence: 0,
             manifest_published: 0,
         })
@@ -1323,6 +1359,10 @@ impl Controller {
                 -32602,
                 "resume takes the configuration, agent name, scope, dev shell and working directory from its record".into(),
             ));
+        }
+        // A resumed goblin runs its resumeCommand, which takes no options.
+        if !p.options.is_empty() {
+            return Err((-32602, "resume takes no launch options".into()));
         }
         if self.workspace.is_some() {
             return Err((
@@ -1947,31 +1987,7 @@ impl Controller {
                 .iter()
                 .filter_map(|name| {
                     let entry = self.catalogue.goblins.get(name)?;
-                    let options = entry
-                        .launch_options
-                        .iter()
-                        .map(|(name, declared)| {
-                            let choices = declared
-                                .choices
-                                .iter()
-                                .map(|(name, c)| {
-                                    (
-                                        name.clone(),
-                                        contract::TargetChoice {
-                                            description: c.description.clone(),
-                                        },
-                                    )
-                                })
-                                .collect();
-                            (
-                                name.clone(),
-                                contract::TargetOption {
-                                    description: declared.description.clone(),
-                                    choices,
-                                },
-                            )
-                        })
-                        .collect();
+                    let options = target_options(&entry.launch_options);
                     Some(contract::RunTarget {
                         name: name.clone(),
                         description: entry.description.clone(),
@@ -2258,17 +2274,31 @@ impl Controller {
             ),
             None => None,
         };
-        // The member's complete arguments, fixed now from the manifest the
-        // launch uses, so a later edit of that file cannot change them.
+        // The complete arguments, fixed now from the manifest the launch
+        // uses, so a later edit of that file cannot change them. A host
+        // launch names its own manifest, which may not be the current one:
+        // it is read here, and the supervisor launches only the contents
+        // with this digest.
+        let mut manifest_digest = None;
         let arguments = match &owner {
             Some(owner) => self
                 .catalogue
                 .arguments(&p.name, owner.scope_name.as_deref(), &p.options)
                 .map_err(|e| (-32602, e))?,
-            None if !p.options.is_empty() => {
-                return Err((-32602, "launch options are only for raid members".into()));
+            None if p.options.is_empty() => None,
+            None => {
+                let (requested, digest) =
+                    goblins_runtime::config::validate_with_digest(Path::new(&p.configuration))
+                        .map_err(|e| (-32602, e.to_string()))?;
+                manifest_digest = Some(digest);
+                goblins_runtime::config::host_arguments(
+                    &requested,
+                    &p.name,
+                    p.scope.as_deref(),
+                    &p.options,
+                )
+                .map_err(|e| (-32602, e))?
             }
-            None => None,
         };
         let join = self.launch_raid(&p, owner.as_ref().map(|o| o.id.as_str()))?;
         let agent_name = self.allocate_name(p.agent_name.as_deref())?;
@@ -2378,6 +2408,8 @@ impl Controller {
                     worktree: r.worktree.clone(),
                 }),
                 sequence,
+                arguments,
+                manifest_digest,
             },
         };
         if owner.is_none() {
@@ -2409,7 +2441,18 @@ impl Controller {
                 .map_err(|e| (-32010, e.to_string()))?,
             ),
             #[cfg(test)]
-            RuntimeBackend::Fake => Box::new(goblins_runtime::Fake::idle().holding(source)),
+            RuntimeBackend::Fake => {
+                if let Source::Host {
+                    arguments,
+                    manifest_digest,
+                    ..
+                } = &source
+                {
+                    self.host_fixed
+                        .insert(id.clone(), (arguments.clone(), manifest_digest.clone()));
+                }
+                Box::new(goblins_runtime::Fake::idle().holding(source))
+            }
         };
         let record = SessionRecord {
             agent_state: Default::default(),
@@ -5358,14 +5401,6 @@ mod tests {
         use goblins_runtime::config::{LaunchChoice, LaunchOption};
         let mut d = daemon();
         let path = d.state.clone();
-        let (mut host, _peer) = host_connection();
-        // A host launch takes no options.
-        let mut host_start = launch("host", None);
-        host_start["options"] = json!({"mode":"fast"});
-        assert_eq!(
-            d.host(&mut host, "sessions.start", host_start).unwrap_err(),
-            (-32602, "launch options are only for raid members".into())
-        );
         let owner = session_with_results_id(&mut d, "owner", vec![]);
         let a = d.sessions.get_mut(&owner).unwrap();
         a.record.name = "coordinator".into();
@@ -5478,6 +5513,135 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&d.sessions[&id].record).unwrap()["options"],
             json!({"mode":"fast"})
+        );
+        drop(d);
+        fs::remove_dir_all(path).unwrap();
+    }
+    #[test]
+    fn host_launches_fix_options_from_the_manifest_they_name() {
+        let mut d = daemon();
+        let path = d.state.clone();
+        let (mut host, _peer) = host_connection();
+        let record = |extra: Value| {
+            let mut value = json!({
+                "allow_nix": false, "entry": "/unused/bin/bash", "posix_shell": "/unused/bin/bash",
+                "initial_packages": [], "initial_roots": "/unused",
+                "binds": {"rw_dirs": [], "rw_files": [], "ro_dirs": [], "ro_files": []},
+                "bwrap": "/unused", "pasta": "/unused", "args": [], "env": {},
+                "client_package": "/unused", "helper": "/unused", "flake": "unused",
+            });
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            value
+        };
+        let requested = json!({
+            "api": 4, "helper_api": 6,
+            "scopes": {"work": {"persistent": false, "pid": true},
+                       "other": {"persistent": false, "pid": true}},
+            "goblins": {"shell": record(json!({
+                "args": ["--base"], "scope": "work", "allowed_scopes": ["other"],
+                "launch_options": {"mode": {"choices": {
+                    "fast": {"args": ["--fast"]}, "slow": {"args": ["--slow"]}}}},
+                "scopes": {"work": record(json!({"args": ["--work"]})),
+                           "other": record(json!({"args": ["--other"]}))},
+            }))},
+        })
+        .to_string();
+        let manifest = path.join("requested.json");
+        fs::write(&manifest, &requested).unwrap();
+        // The current manifest declares other options: a host launch never
+        // consults it.
+        let mut current = catalogue("shell");
+        current.goblins.get_mut("shell").unwrap().launch_options.insert(
+            "speed".into(),
+            goblins_runtime::config::LaunchOption {
+                description: None,
+                choices: BTreeMap::from([(
+                    "high".into(),
+                    goblins_runtime::config::LaunchChoice {
+                        description: None,
+                        args: vec!["--high".into()],
+                    },
+                )]),
+            },
+        );
+        d.catalogue = std::sync::Arc::new(current);
+        let start = |key: &str, scope: Option<&str>, options: Value| {
+            let mut p = launch(key, None);
+            p["configuration"] = json!(manifest.display().to_string());
+            p["scope"] = json!(scope);
+            p["options"] = options;
+            p
+        };
+        for (scope, options, error) in [
+            (
+                None,
+                json!({"speed":"high"}),
+                "unknown launch option 'speed'; options: mode",
+            ),
+            (
+                None,
+                json!({"mode":"quick"}),
+                "option 'mode' has no choice 'quick'; choices: fast, slow",
+            ),
+            (
+                Some("elsewhere"),
+                json!({"mode":"fast"}),
+                "scope 'elsewhere' is not allowed for 'shell'; allowed: work, other",
+            ),
+        ] {
+            assert_eq!(
+                d.host(&mut host, "sessions.start", start("bad", scope, options))
+                    .unwrap_err(),
+                (-32602, error.into())
+            );
+        }
+        let digest = goblins_runtime::config::digest(requested.as_bytes());
+        // The configuration's default scope's variant without a scope, the
+        // requested scope's variant with one; the choices follow verbatim.
+        for (key, scope, expected) in [
+            ("default", None, ["--work", "--fast"]),
+            ("scoped", Some("other"), ["--other", "--fast"]),
+        ] {
+            let accepted = d
+                .host(&mut host, "sessions.start", start(key, scope, json!({"mode":"fast"})))
+                .unwrap();
+            let id = accepted["session"].as_str().unwrap();
+            assert_eq!(
+                d.host_fixed[id],
+                (
+                    Some(expected.map(String::from).to_vec()),
+                    Some(digest.clone())
+                )
+            );
+            assert_eq!(d.sessions[id].record.options["mode"], "fast");
+        }
+        // A retry with other options conflicts; an identical one replays.
+        assert_eq!(
+            d.host(&mut host, "sessions.start", start("default", None, json!({"mode":"slow"})))
+                .unwrap_err(),
+            conflict()
+        );
+        assert!(
+            d.host(&mut host, "sessions.start", start("default", None, json!({"mode":"fast"})))
+                .is_ok()
+        );
+        // Without options nothing is read or fixed.
+        let accepted = d
+            .host(&mut host, "sessions.start", launch("plain", None))
+            .unwrap();
+        assert_eq!(
+            d.host_fixed[accepted["session"].as_str().unwrap()],
+            (None, None)
+        );
+        // An unreadable configuration refuses a launch with options.
+        let mut missing = launch("missing", None);
+        missing["options"] = json!({"mode":"fast"});
+        assert_eq!(
+            d.host(&mut host, "sessions.start", missing).unwrap_err().0,
+            -32602
         );
         drop(d);
         fs::remove_dir_all(path).unwrap();
@@ -10427,6 +10591,13 @@ mod tests {
             -32009
         );
         d.sessions.get_mut(&live).unwrap().runtime = None;
+        // A resumed goblin runs its resumeCommand, without launch options.
+        let mut optioned = make_start();
+        optioned.options = BTreeMap::from([("mode".into(), "fast".into())]);
+        assert_eq!(
+            d.prepare_recreate(&mut optioned, "record").unwrap_err(),
+            (-32602, "resume takes no launch options".into())
+        );
         assert!(d.prepare_recreate(&mut make_start(), "record").is_ok());
         assert_eq!(d.history.as_ref().unwrap().records["record"], record);
         drop(d);

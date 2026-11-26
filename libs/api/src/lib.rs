@@ -107,6 +107,27 @@ pub fn launch_choice(name: &str) -> bool {
             .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
         && bytes.all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
+/// `-o NAME=CHOICE` arguments of `goblin run` and `goblins run`, each option
+/// at most once; `hint` names where the choices are listed. The daemon checks
+/// them against the configuration.
+pub fn parse_launch_options(
+    options: &[String],
+    hint: &str,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let mut chosen = std::collections::BTreeMap::new();
+    for option in options {
+        let Some((name, choice)) = option
+            .split_once('=')
+            .filter(|(n, c)| !n.is_empty() && !c.is_empty())
+        else {
+            return Err(format!("-o {option}: expected NAME=CHOICE (see {hint})"));
+        };
+        if chosen.insert(name.into(), choice.into()).is_some() {
+            return Err(format!("-o {name} is given more than once"));
+        }
+    }
+    Ok(chosen)
+}
 pub fn identifier(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name

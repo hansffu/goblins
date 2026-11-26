@@ -820,6 +820,27 @@
     {
       "endpoint": "host",
       "method": "sessions.start",
+      "params": {"key": "launch-key", "configuration": "/host/manifest", "name": "claude", "rows": 24, "cols": 80, "options": {"model": "opus", "effort": "high"}},
+      "valid": true,
+      "decoded": true
+    },
+    {
+      "endpoint": "host",
+      "method": "sessions.start",
+      "params": ["launch-key", "/host/manifest", "claude", null, null, null, null, 24, 80, false, null, null, {"model": "gpt-5.5"}],
+      "valid": true,
+      "decoded": true
+    },
+    {
+      "endpoint": "host",
+      "method": "sessions.start",
+      "params": {"key": "launch-key", "configuration": "/host/manifest", "name": "claude", "rows": 24, "cols": 80, "options": {"mo=de": "x"}},
+      "valid": false,
+      "decoded": true
+    },
+    {
+      "endpoint": "host",
+      "method": "sessions.start",
       "params": {"key": "resume-key", "configuration": "/host/manifest", "rows": 24, "cols": 80, "recreate": "record-id"},
       "valid": true,
       "decoded": true
@@ -4834,6 +4855,26 @@
     {
       "value": {"kind": "Host", "configuration": "/config", "name": "shell", "state": "/state", "sequence": 18446744073709551615},
       "valid": true
+    },
+    {
+      "value": {
+        "kind": "Host",
+        "configuration": "/config",
+        "name": "shell",
+        "state": "/state",
+        "sequence": 0,
+        "arguments": ["--model", "x={a}"],
+        "manifest_digest": "abababababababababababababababababababababababababababababababab"
+      },
+      "valid": true
+    },
+    {
+      "value": {"kind": "Host", "configuration": "/config", "name": "shell", "state": "/state", "sequence": 0, "arguments": null, "manifest_digest": null},
+      "valid": true
+    },
+    {
+      "value": {"kind": "Host", "configuration": "/config", "name": "shell", "state": "/state", "sequence": 0, "manifest_digest": 1},
+      "valid": false
     },
     {
       "value": {

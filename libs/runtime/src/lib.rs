@@ -77,6 +77,12 @@ pub enum Source {
         recreate: Option<Recreate>,
         /// Order of this acceptance, for the daemon's current manifest.
         sequence: u64,
+        /// The complete arguments when launch options were chosen, fixed
+        /// from `configuration` at acceptance, instead of its `args`.
+        arguments: Option<Vec<String>>,
+        /// The digest of the manifest contents `arguments` were fixed from
+        /// (`config::digest`). The launch fails when the contents changed.
+        manifest_digest: Option<String>,
     },
     /// A goblin a raid owner runs, from the daemon's current manifest. It
     /// starts once the owner's handoff arrives.
