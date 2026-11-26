@@ -296,12 +296,6 @@ The process keeps its own sentinel; the redraw runs after it."
 
 ;;;; Data
 
-(defun goblins--sidebar-directory (session)
-  "The directory SESSION is grouped under: its worktree when it works in
-one, else its working directory, without a trailing slash; \"\" if unknown."
-  (let ((directory (goblins--session-directory session)))
-    (if directory (directory-file-name directory) "")))
-
 (defun goblins--sidebar-group-worktree (dir sessions)
   "The worktree (REPOSITORY . NAME) that SESSIONS share as directory DIR, or nil.
 REPOSITORY is the name of the folder that holds it, the main checkout's
@@ -314,33 +308,6 @@ basename."
     (cons (file-name-nondirectory
            (directory-file-name (file-name-directory (directory-file-name dir))))
           (plist-get worktree :name))))
-
-(defun goblins--sidebar-groups (sessions &optional externals)
-  "Return SESSIONS as ((RAID-KEY RAID-NAME (DIR . SESSIONS)...)...).
-Raids come first by name, then goblins outside any raid (RAID-KEY nil).
-Directories and sessions keep snapshot order inside each group.  The
-EXTERNALS, external agents' buffers, join the goblins outside any raid,
-after those in their directory."
-  (let (raids)
-    (dolist (session (append sessions externals))
-      (let* ((raid (and (not (bufferp session)) (plist-get session :raid)))
-             (rkey (plist-get raid :id))
-             (dir (if (bufferp session)
-                      (goblins--external-agent-directory session)
-                    (goblins--sidebar-directory session)))
-             (entry (or (assoc rkey raids)
-                        (car (push (list rkey (plist-get raid :name)) raids))))
-             (dirs (cddr entry))
-             (group (or (assoc dir dirs)
-                        (let ((new (list dir)))
-                          (setcdr (cdr entry) (append dirs (list new)))
-                          new))))
-        (setcdr group (append (cdr group) (list session)))))
-    (sort raids
-          (lambda (a b)
-            (cond ((and (car a) (null (car b))) t)
-                  ((and (null (car a)) (car b)) nil)
-                  (t (string< (or (cadr a) "") (or (cadr b) ""))))))))
 
 (defun goblins--sidebar-raid-prompts (raid-id permissions)
   "Count pending PERMISSIONS prompts for the paused raid RAID-ID whose
@@ -890,7 +857,12 @@ sidebar's own daemon."
          (label (concat (propertize (concat (if (file-remote-p key) "⇄" "⌂") " "
                                             (goblins--safe (goblins--daemon-name key)))
                                     'face 'goblins-sidebar-daemon)
-                        (if source "" (propertize " · not connected" 'face 'goblins-dim)))))
+                        (cond ((not source) (propertize " · not connected" 'face 'goblins-dim))
+                              ;; No connection, and none being made.
+                              ((not (or (buffer-local-value 'goblins--subscription source)
+                                        (buffer-local-value 'goblins--connection source)))
+                               (propertize " ✖ not running" 'face 'goblins-status-failed))
+                              (t "")))))
     (let ((group (list 'daemon (and (not (equal key own)) key))))
       (goblins--sidebar-insert-group
        group 0
@@ -1583,26 +1555,30 @@ On a raid heading, invite a goblin you choose into that raid."
         cwd
       (user-error "Select a goblin or a directory with a known project"))))
 
-(defun goblins--sidebar-run-in (directory)
+(defun goblins--sidebar-run-in (directory &optional ask)
   (with-current-buffer (goblins--sidebar-ensure-source)
-    (goblins-run directory)))
+    (goblins-run directory nil ask)))
 
-(defun goblins-sidebar-run ()
+(defun goblins-sidebar-run (&optional ask)
   "Run a new goblin in the project of the goblin or directory at point.
-On a daemon's heading, in a directory you choose on its machine."
-  (interactive)
+On a daemon's heading, in a directory you choose on its machine.  With a
+prefix argument ASK, ask for everything a launch can set, as `goblins-run'
+does."
+  (interactive "P")
   (goblins--sidebar-run-in
    (if-let* ((key (get-text-property (line-beginning-position) 'goblins-daemon-heading)))
        ;; A daemon's heading has no directory: ask for one on its machine.
        (read-directory-name "Run a goblin in: " (goblins--host-file key "~/"))
      ;; The sidebar holds paths on the daemon's machine.
      (goblins--host-file (goblins--sidebar-daemon-at-point)
-                         (goblins--sidebar-directory-at-point)))))
+                         (goblins--sidebar-directory-at-point)))
+   ask))
 
-(defun goblins-sidebar-run-in-project ()
-  "Choose a project, then run a new goblin there."
-  (interactive)
-  (goblins--sidebar-run-in (project-prompt-project-dir)))
+(defun goblins-sidebar-run-in-project (&optional ask)
+  "Choose a project, then run a new goblin there.
+With a prefix argument ASK, ask for everything a launch can set."
+  (interactive "P")
+  (goblins--sidebar-run-in (project-prompt-project-dir) ask))
 
 (defun goblins--sidebar-next-waiting (source key &optional backward)
   "Return the ID of the next goblin of SOURCE with a pending request after the

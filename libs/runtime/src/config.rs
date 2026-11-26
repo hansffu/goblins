@@ -1,7 +1,8 @@
 mod manifest;
 use crate::Result;
 pub use manifest::{
-    editor, read, run_targets, select, select_inherited, validate, worktrees_directory,
+    digest, editor, read, run_targets, select, select_inherited, validate,
+    validate_matching, validate_with_digest, worktrees_directory,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
@@ -187,6 +188,48 @@ impl Catalogue {
         }
         Ok(Some(arguments))
     }
+}
+/// The complete arguments of a host launch of `name` with these choices,
+/// checked against `manifest`, the one the launch names: the effective
+/// scope is `scope`, or the configuration's default without one, and must be
+/// one the configuration may join. None without choices.
+pub fn host_arguments(
+    manifest: &Manifest,
+    name: &str,
+    scope: Option<&str>,
+    options: &BTreeMap<String, String>,
+) -> std::result::Result<Option<Vec<String>>, String> {
+    if options.is_empty() {
+        return Ok(None);
+    }
+    let config = manifest
+        .goblins
+        .get(name)
+        .ok_or_else(|| format!("unknown goblin '{name}'"))?;
+    let effective = scope.or(config.scope.as_deref());
+    if let Some(selected) = effective {
+        let permitted: Vec<&str> = config
+            .scope
+            .iter()
+            .chain(&config.allowed_scopes)
+            .map(String::as_str)
+            .collect();
+        if !permitted.contains(&selected) {
+            return Err(format!(
+                "scope '{selected}' is not allowed for '{name}'; allowed: {}",
+                match permitted.is_empty() {
+                    true => "none".to_string(),
+                    false => permitted.join(", "),
+                }
+            ));
+        }
+        // As the launch's selection refuses it, so the arguments always come
+        // from the variant that runs.
+        if !config.scopes.contains_key(selected) || !manifest.scopes.contains_key(selected) {
+            return Err("configuration references an undeclared scope".into());
+        }
+    }
+    Catalogue::new(manifest).arguments(name, effective, options)
 }
 /// mkGoblin's `ports` (ADR 0023).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

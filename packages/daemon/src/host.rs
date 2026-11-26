@@ -833,6 +833,7 @@ mod tests {
             name: None,
             started_at: None,
             log: None,
+            created_at: 0,
         };
         let (stream, mut peer) = UnixStream::pair().unwrap();
         stream.set_read_timeout(Some(rpc::TIMEOUT)).unwrap();

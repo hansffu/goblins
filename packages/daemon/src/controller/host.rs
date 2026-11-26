@@ -715,6 +715,7 @@ mod tests {
             name: None,
             started_at: None,
             log: None,
+            created_at: 0,
         }
     }
     fn cached_outcome(id: &str) -> contract::PermissionHostOutcome {

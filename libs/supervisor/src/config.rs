@@ -6,14 +6,20 @@ use goblins_runtime::config::{
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 /// Validate and root a manifest. The construction guard precedes Nix, and
-/// outlives command cancellation/process-group cleanup on every error.
+/// outlives command cancellation/process-group cleanup on every error. With
+/// `digest`, only contents with that digest are leased.
 pub fn lease_manifest(
     path: &Path,
     directory: &Path,
     sequence: u64,
     cancel: &crate::process::Cancellation,
+    digest: Option<&str>,
 ) -> Result<(ManifestLease, Catalogue)> {
-    let catalogue = Catalogue::new(&validate(path)?);
+    let manifest = match digest {
+        Some(digest) => goblins_runtime::config::validate_matching(path, digest)?,
+        None => validate(path)?,
+    };
+    let catalogue = Catalogue::new(&manifest);
     let Some(output) = crate::session::containing_store_output(path) else {
         return Ok((ManifestLease::adopt(path.to_path_buf(), None), catalogue));
     };
@@ -45,7 +51,7 @@ fn construct_root(
     lease.finish_root()?;
     Ok(lease)
 }
-pub use goblins_runtime::config::{editor, read, run_targets, validate};
+pub use goblins_runtime::config::{editor, read, run_targets, validate, validate_matching};
 /// mkGoblins' `worktrees.directory`, expanded from the daemon's environment.
 pub fn worktrees_directory(manifest: &Manifest) -> Result<Option<PathBuf>> {
     goblins_runtime::config::worktrees_directory(manifest, |name| std::env::var(name).ok())
@@ -249,7 +255,7 @@ mod tests {
         let roots = directory.join("manifests");
         let cancel = crate::process::Cancellation::default();
         let lease = std::sync::Arc::new(
-            crate::config::lease_manifest(&stored, &roots, 7, &cancel).unwrap(),
+            crate::config::lease_manifest(&stored, &roots, 7, &cancel, None).unwrap(),
         );
         let link = roots.join(format!(
             "7-{}",
@@ -264,7 +270,7 @@ mod tests {
         assert!(!link.is_symlink());
         // An invalid manifest is never leased.
         std::fs::write(&file, "invalid").unwrap();
-        assert!(crate::config::lease_manifest(&file, &roots, 8, &cancel).is_err());
+        assert!(crate::config::lease_manifest(&file, &roots, 8, &cancel, None).is_err());
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

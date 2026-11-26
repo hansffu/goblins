@@ -18,6 +18,34 @@ fn parse(path: &Path, bytes: &[u8]) -> Result<Manifest> {
 pub fn read(path: &Path) -> Result<Manifest> {
     parse(path, &bytes(path)?)
 }
+/// The SHA-256 of manifest contents, as lowercase hex: what a host launch
+/// with options records of the manifest it was validated against.
+pub fn digest(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+/// Validate a manifest as `validate` does, and return the digest of the
+/// contents that were validated.
+pub fn validate_with_digest(path: &Path) -> Result<(Manifest, String)> {
+    let bytes = bytes(path)?;
+    Ok((validated_bytes(path, &bytes)?, digest(&bytes)))
+}
+/// Validate a manifest whose contents must still have this digest, so what
+/// is launched is what a host launch with options was validated against.
+pub fn validate_matching(path: &Path, expected: &str) -> Result<Manifest> {
+    let bytes = bytes(path)?;
+    if digest(&bytes) != expected {
+        return Err(format!(
+            "configuration {} changed after the launch was accepted",
+            path.display()
+        )
+        .into());
+    }
+    validated_bytes(path, &bytes)
+}
 /// The configured host editor, if any.
 pub fn editor(manifest: &Manifest) -> Result<Option<Editor>> {
     match &manifest.editor {
@@ -55,7 +83,9 @@ pub fn select(
 /// on the goblin selected: versions, scope catalog, run-target bounds and
 /// editor. A manifest that passes may become the daemon's current one.
 pub fn validate(path: &Path) -> Result<Manifest> {
-    let bytes = bytes(path)?;
+    validated_bytes(path, &bytes(path)?)
+}
+fn validated_bytes(path: &Path, bytes: &[u8]) -> Result<Manifest> {
     // The record fields differ between manifest versions, so the strict
     // parse would report an older manifest as invalid: check the versions
     // first, from the same bytes, when they can be read.
@@ -64,10 +94,10 @@ pub fn validate(path: &Path) -> Result<Manifest> {
         api: u32,
         helper_api: u32,
     }
-    if let Ok(v) = serde_json::from_slice::<Versions>(&bytes) {
+    if let Ok(v) = serde_json::from_slice::<Versions>(bytes) {
         versions(v.api, v.helper_api)?;
     }
-    let manifest = parse(path, &bytes)?;
+    let manifest = parse(path, bytes)?;
     check(&manifest)?;
     editor(&manifest)?;
     Ok(manifest)
@@ -664,6 +694,79 @@ mod tests {
             catalogue.arguments("absent", None, &chosen(&[("mode", "fast")])),
             Err("unknown goblin 'absent'".into())
         );
+    }
+
+    #[test]
+    fn host_arguments_use_the_effective_scope_of_the_named_manifest() {
+        let options = json!({"mode": {"choices": {"fast": {"args": ["--fast"]}}}});
+        let value = manifest(json!({"shell": goblin(json!({
+            "args": ["--base"], "launch_options": options,
+            "scope": "work", "allowed_scopes": ["other"],
+            "scopes": {
+                "work": goblin(json!({"args": ["--work"]})),
+                "other": goblin(json!({"args": ["--other"]})),
+            },
+        })), "plain": goblin(json!({"args": ["--plain"], "launch_options": options}))}));
+        let manifest = validated(&value).unwrap();
+        let fast = std::collections::BTreeMap::from([("mode".to_string(), "fast".to_string())]);
+        let arguments = |name, scope| crate::config::host_arguments(&manifest, name, scope, &fast);
+        // The configuration's default scope without one, else the requested.
+        assert_eq!(
+            arguments("shell", None).unwrap().unwrap(),
+            ["--work", "--fast"]
+        );
+        assert_eq!(
+            arguments("shell", Some("other")).unwrap().unwrap(),
+            ["--other", "--fast"]
+        );
+        assert_eq!(
+            arguments("plain", None).unwrap().unwrap(),
+            ["--plain", "--fast"]
+        );
+        assert_eq!(
+            arguments("shell", Some("elsewhere")),
+            Err("scope 'elsewhere' is not allowed for 'shell'; allowed: work, other".into())
+        );
+        assert_eq!(
+            arguments("plain", Some("work")),
+            Err("scope 'work' is not allowed for 'plain'; allowed: none".into())
+        );
+        assert_eq!(
+            crate::config::host_arguments(&manifest, "shell", Some("elsewhere"), &Default::default()),
+            Ok(None)
+        );
+        // A permitted scope without its variant is refused, as its launch is,
+        // rather than falling back to the top-level arguments.
+        let mut missing = value.clone();
+        missing["goblins"]["shell"]["scopes"]
+            .as_object_mut()
+            .unwrap()
+            .remove("other");
+        let missing: Manifest = serde_json::from_value(missing).unwrap();
+        assert_eq!(
+            crate::config::host_arguments(&missing, "shell", Some("other"), &fast),
+            Err("configuration references an undeclared scope".into())
+        );
+    }
+    #[test]
+    fn a_manifest_is_read_only_with_the_digest_it_was_validated_with() {
+        let directory = goblins_unix::temp_directory().unwrap();
+        let path = directory.join("manifest.json");
+        let first = manifest(json!({"shell": goblin(json!({"args": ["--one"]}))}));
+        std::fs::write(&path, first.to_string()).unwrap();
+        let (_, digest) = crate::config::validate_with_digest(&path).unwrap();
+        assert_eq!(digest, crate::config::digest(first.to_string().as_bytes()));
+        assert_eq!(digest.len(), 64);
+        let read = crate::config::validate_matching(&path, &digest).unwrap();
+        assert_eq!(read.goblins["shell"].args, ["--one"]);
+        let second = manifest(json!({"shell": goblin(json!({"args": ["--two"]}))}));
+        std::fs::write(&path, second.to_string()).unwrap();
+        let error = crate::config::validate_matching(&path, &digest)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("changed after the launch was accepted"), "{error}");
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

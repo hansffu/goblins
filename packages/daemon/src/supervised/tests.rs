@@ -54,6 +54,8 @@ fn source(root: &Path) -> Source {
         history: None,
         recreate: None,
         sequence: 1,
+        arguments: None,
+        manifest_digest: None,
     }
 }
 pub(crate) fn launch(root: &Path, mode: &str) -> Supervised {

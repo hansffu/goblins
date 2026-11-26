@@ -1,0 +1,147 @@
+#+title: Launch presets and project defaults in Emacs
+
+Status: proposed, 2026-11-25.
+
+* Goal
+
+Launching goblins from Emacs takes one command for the usual case: a project names the goblin or raid it normally runs, and =M-x goblins-launch= starts it. Presets describe a single goblin or a raid of several, with each member's configuration, role, launch options, scope and first prompt. A project can also force the scope its goblins join, so all goblins of a work project share the work scope's caches and Docker engine. =goblins-run= stays the ad hoc launcher and, with a prefix argument, asks for everything a host launch can set.
+
+Host launches with launch options, which [[file:LAUNCH-OPTIONS.org][LAUNCH-OPTIONS.org]] left out of scope, become possible, so presets and =goblins-run= can choose a model and effort.
+
+Out of scope: worktrees in presets and a command launching a preset into a new worktree (=goblins-launch-with-worktree=, left for later; create the worktree with =goblins-run-with-worktree= or Git and launch from it), editing a preset's settings at launch time, the CLI features Emacs lacks (=scope clear=, =gc=, =history prune=, =kill=) and the status buffer's design.
+
+* Variables
+
+| Variable | Kind | Set in | Purpose |
+|---|---|---|---|
+| =goblins-launch-presets= | =defcustom= | init file | the user's presets |
+| =goblins-project-launch-presets= | =defvar= | =.dir-locals.el= | a project's presets, listed before the user's; a project preset hides a user preset of the same name |
+| =goblins-project-launch-preset= | =defvar= | =.dir-locals.el= | the preset =goblins-launch= starts |
+| =goblins-project-scope= | =defvar= | =.dir-locals.el= | the scope the project's goblins join |
+
+The project variables are =defvar=s whose names and docstrings say they belong in =.dir-locals.el=; they do not appear in Customize. A project's presets have their own variable so that they add to the user's presets instead of hiding them.
+
+Every value is read from the dir-locals of the launch directory, not from the buffer the command runs in: launches often start from the sidebar, which is not in the project. The status buffer is the exception: it belongs to a server, not a project, so =L=, =R= and configuration rows there read no project variables, show no project preset and launch as described in [[file:EMACS-DASHBOARD.org][EMACS-DASHBOARD.org]].
+
+None of the variables are marked safe. A cloned repository's =.dir-locals.el= could otherwise put a goblin into a trusted scope, or send a prompt to the user's goblins as a message from the host. Emacs asks once per value, and =!= remembers the answer.
+
+#+begin_src elisp
+;; .dir-locals.el of a work project
+((nil . ((goblins-project-scope . "work")
+         (goblins-project-launch-preset . dev-team))))
+#+end_src
+
+* Presets
+
+A preset is =(NAME . PLIST)=. Without =:members= it is a single goblin, and the member keys below go directly in its plist. With =:members= it is a raid of those members.
+
+#+begin_src elisp
+(setq goblins-launch-presets
+      '((opus-high
+         :configuration "claude"
+         :options (("model" . "opus") ("effort" . "high")))
+        (dev-team
+         :members ((:role "planner" :configuration "claude")
+                   (:role "reviewer" :configuration "codex" :name "reviewer"
+                    :detached t :prompt "Wait for review requests.")))))
+#+end_src
+
+Member keys:
+
+| Key | Meaning |
+|---|---|
+| =:configuration= | required; the configuration key |
+| =:role= | the member's raid role; refused in a single-goblin preset |
+| =:options= | launch options as an alist of =(NAME . CHOICE)= |
+| =:prompt= | text sent to the goblin as its first message after launch |
+| =:scope= | the scope to join; see Scope |
+| =:name= | the agent name; when it is taken, the member gets an automatic name and Emacs says so (see Start results) |
+| =:dev-shell= | =t= for the launch directory's =flake.nix=, =nil= for none, or =PATH[#ATTR]= |
+| =:detached= | start without opening a terminal |
+
+Raid keys:
+
+- =:members=: the members, launched in order. Every member is a host =sessions.start= with the same =raid=.
+- =:raid=: the raid name, defaulting to the preset's name. A preset name that is not a valid raid name (=[a-z][a-z0-9-]{0,31}=) needs an explicit =:raid=.
+
+A raid with one member is valid and creates a raid other goblins can be invited into. A preset with both =:members= and member keys in its own plist is refused.
+
+The first member becomes the owner only of a fresh raid: a start with =raid= creates an absent raid with that goblin as owner, and joining an existing raid keeps its owner. Before launching, Emacs checks whether the raid exists and, if it does, asks whether to join it, keeping its owner, or name a new one. Members are host launches rather than members run by the owner, because those inherit the owner's scope and dev shell and could not take a member's own =:scope= or =:dev-shell=.
+
+Every start resolves the raid by name, so a raid created, or destroyed and recreated under the same name, between Emacs's check and a start could take a member into a different raid. Emacs detects this from the started member's own record instead of asking the daemon to guard the start. Once a member's session appears in the state subscription, Emacs reads its =raid= field: for the first member of a fresh raid it must be the owner, and its =raid.id= becomes the raid's recorded ID; when joining an existing raid, the recorded ID is the one from Emacs's check, and the first member must show it too; every later member must show the recorded ID. A member in the wrong raid never gets the preset's role or prompt: Emacs requests =sessions.stop= for its accepted session ID at once, and the sequence stops with a report that the raid changed, keeping previously started goblins running. For the first member, Emacs then asks again whether to join or name a new raid. The goblin's process may already be running when Emacs sees it, and stopping is a request the daemon carries out afterwards, so the guarantee is only that the preset gives it no role and no prompt.
+
+Members start one at a time. =sessions.start= returns =starting= before setup can fail, so Emacs launches the next member only after the previous one is =running=, followed through the state subscription, whether it is attached or =:detached=. A member that ends instead (=stopped= or failed), or whose terminal, role assignment or prompt fails, stops the sequence: the members already running keep running, Emacs reports which member failed and at which step, and the remaining members are not launched. Waiting for the owner to run before starting the next member means a failed owner never leaves a paused raid behind.
+
+** Start results
+
+Every start, a preset member or =goblins-run=, has its own retry key. A start whose result is uncertain (a timeout, or a connection lost before the reply) is repeated with the same key and identical parameters, but only against the same daemon instance (the =instance= of its snapshot): that daemon keeps accepted starts in memory and replays the original acceptance with its session, so Emacs does not start the goblin twice. A refusal is not kept; the repeated start is evaluated again and may be refused anew, which is a definite answer like any other. When the daemon instance has changed, the outcome cannot be known, so Emacs stops the sequence and reports that the start's outcome is unknown rather than starting again. Only a definite refusal changes the start: a refusal because the agent name is taken is retried once with a new key and no name, and Emacs says so; any other refusal stops the sequence. A name Emacs found free before starting can still be taken by the time the start arrives, so the check before starting is advice, and the daemon's refusal decides.
+
+Each member with a =:role= gets it through =raids.set_role= once it runs, then its =:prompt= through =messages.send=.
+
+* Scope
+
+A launch's scope is the first of:
+
+1. the scope typed at a =C-u goblins-run= prompt;
+2. =goblins-project-scope=;
+3. the member's =:scope=;
+4. the configuration's own scope, by sending none.
+
+The project scope overrides presets so that generic presets in the init file land in the project's scope. When the chosen scope is not the configuration's scope or in its =allowedScopes=, Emacs refuses that member's launch before sending it.
+
+* Commands
+
+** =goblins-launch=
+
+Launches =goblins-project-launch-preset= when it is set. Without it, or with a prefix argument, it shows a selector of the project's presets followed by the user's. The selector lists each name once: a project preset hides a user preset of the same name, and each candidate is annotated with where it comes from (=project= or =user=). The selector shows no default; empty input picks the project preset when one is set, and without one empty input is refused and the selector stays open. A project preset that names no defined preset is an error naming it.
+
+** =goblins-run=
+
+Without a prefix argument it asks, as now, for the configuration and, for a project with =flake.nix= and a configuration without =allowNix=, whether to use the dev shell.
+
+With a prefix argument it asks, in order:
+
+1. configuration;
+2. scope, completing the configuration's own and allowed scopes;
+3. agent name, checked against =[a-z][a-z0-9-]{0,31}=;
+4. launch options, each completing its choices;
+5. first prompt;
+6. dev shell, as without a prefix argument.
+
+No text prompt shows a default, and empty input takes it:
+
+| Prompt | Empty input |
+|---|---|
+| configuration | the first configuration; its key is always sent |
+| scope | the scope from the Scope order, so =goblins-project-scope= is still sent when set; otherwise no scope is sent |
+| agent name | no name is sent, so the daemon picks one |
+| launch options | no options are sent |
+| first prompt | no message is sent |
+
+The dev shell question is the same =y-or-n-p= in both paths, asked under the same conditions, and needs an answer; it has no empty input. =C-u M-x goblins-run= followed by RET at every text prompt, and the same dev shell answer, launches exactly what =M-x goblins-run= does.
+
+=goblins-run-with-worktree= and the sidebar run commands take the same prefix argument where it does not already mean something else.
+
+* Backend changes
+
+- The host endpoint's =sessions.start= accepts non-empty =options=. They are checked against the manifest named by the launch's =configuration= path, not the daemon's current manifest, which serves sandbox-originated runs and can belong to a different build. The daemon reads that manifest once at acceptance, resolves the launch's effective scope from it (the requested scope, or the configuration's default when none is given), checks the choices against that configuration and scope, and fixes the resulting arguments into the launch. Those arguments cross to the supervisor verbatim, as for raid members. The supervisor rereads the manifest path to select and build the launch, so the daemon also records the digest of the manifest contents it validated, and the supervisor fails an option-bearing launch whose manifest contents no longer match that digest. Fixed arguments are therefore never paired with a different executable, default scope or policy from a manifest replaced between acceptance and startup. =sessions.start= with options from the host no longer returns =launch options are only for raid members=.
+- Recreate still refuses options. =prepare_recreate= rejects non-empty =options= itself, since the general host refusal that protects it today goes away; a resumed goblin runs its =resumeCommand= without options.
+- =goblins run= gains =-o NAME=CHOICE=, repeatable.
+- =goblins configurations= adds, per configuration, its default =scope=, its =allowedScopes= and its launch options with their choices, next to the existing =descriptions=.
+
+Documentation and contracts that change with it: =docs/API.org= (host =sessions.start= with its options, and the private supervisor channel's =Source::Host= launch contract with the manifest digest), the host OpenRPC method description and schema exceptions in =libs/api/schema/=, which describe the blanket refusal today, =docs/USAGE.org=, =emacs/README.org= and [[file:LAUNCH-OPTIONS.org][LAUNCH-OPTIONS.org]].
+
+* Delivery
+
+Three changes, each reviewed and committed on its own:
+
+1. Backend: host launch options with the manifest digest check, =goblins run -o= and the =goblins configurations= fields, with daemon, supervisor and CLI tests.
+2. Emacs =goblins-run=: the prefix-argument prompts and =goblins-project-scope=.
+3. Emacs presets: =goblins-launch= and the preset variables.
+
+* Tests
+
+- Daemon: a host launch with options fixes the chosen arguments; the choices and arguments come from the requested manifest when the current manifest declares different ones; the configuration's default scope is used when none is given; unknown options and choices are refused; a scope's variant arguments are used; retries with different options conflict; recreate with options is refused.
+- Supervisor: an option-bearing launch whose requested manifest is replaced between acceptance and startup fails, separately from the case where the current manifest differs.
+- CLI: =goblins run -o= and the new =goblins configurations= fields.
+- Emacs: prompt order; empty input at every text prompt sends the same =sessions.start= parameters as plain =goblins-run=; scope and name checks; precedence of the project scope; preset parsing and refusals; joining an existing raid keeps its owner; a raid name reused between member starts: the member that landed in the replacement raid is stopped before its role and prompt, and the sequence stops, including a replacement right after the first start; a first member that joined an existing raid as a non-owner is stopped and Emacs asks again; members start only after the previous one runs; a member accepted and then failing during startup stops the sequence, attached and detached; terminal, role and prompt failures; an uncertain start retried against the same daemon instance replays its acceptance, and one whose daemon instance changed stops the sequence as unknown; a wrong-raid first member joining an existing raid is caught by its recorded ID; a first start whose acceptance is lost is replayed with its key and recovers the session; a name taken after the check is retried once without a name; duplicate preset names resolve to the project's; empty input without a project preset is refused; selector behaviour with and without a project preset and with a prefix argument; dir-locals read from the launch directory.

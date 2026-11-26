@@ -1077,7 +1077,15 @@ claude  Claude Code running in a Goblins sandbox
 $ goblin run claude --name reviewer -o model=opus -o effort=high
 #+end_src
 
-Sandbox completion of =-o= offers each =NAME=CHOICE= of the configuration. The daemon checks the choices against the configuration in its current manifest and refuses an unknown one, naming the valid options or choices. It fixes the member's arguments when it accepts the launch, so a rebuild after that does not change them. =goblin status= shows a goblin's own options and =goblin raid members= each member's. Only members a raid owner runs take options: a host launch has none, and a resumed goblin runs its =resumeCommand= without them.
+Sandbox completion of =-o= offers each =NAME=CHOICE= of the configuration. The daemon checks the choices against the configuration in its current manifest and refuses an unknown one, naming the valid options or choices. It fixes the member's arguments when it accepts the launch, so a rebuild after that does not change them. =goblin status= shows a goblin's own options and =goblin raid members= each member's.
+
+On the host, =goblins run CONFIG -o NAME=CHOICE= picks options the same way, and =goblins configurations= lists each configuration's options and choices:
+
+#+begin_src sh
+$ goblins run claude -o model=opus -o effort=high
+#+end_src
+
+A host launch's choices are checked against the manifest of the =goblins= you run, not the daemon's current one, in the scope the goblin joins (=--scope=, or the configuration's default). The daemon fixes the arguments when it accepts the launch, and the launch fails if that manifest file is replaced before the goblin starts, so the fixed arguments never run with another build's agent or policy. A resumed goblin runs its =resumeCommand= without options; =goblins resume= takes none.
 
 * Git worktrees
 
@@ -1428,7 +1436,7 @@ helper stops answering, which kills the affected session. Stopping owned Nix cli
 shared host Nix daemon work. Unresponsive filesystem/kernel calls may delay
 cleanup. Emacs status, approvals and Ghostel launches are described in
 [[file:../emacs/README.org][the Emacs guide]]. The =configurations= command prints the current manifest
-path, configured names and their descriptions as JSON without contacting a server. Editor launches
+path, configured names, their descriptions, default scope (=scopes=), allowed scopes (=allowed_scopes=), launch options with their choices (=launch_options=, without arguments) and the configurations with =allowNix= (=nix=) as JSON without contacting a server. Editor launches
 use =attach SESSION --instance INSTANCE= to consume a newly created session's
 terminal stream; supplying =--instance= still requires exact IDs. Without that
 option, =attach= accepts a live agent name or immutable session ID.

@@ -35,20 +35,26 @@ Requires your installed Ghostel package with =ghostel-exec= and its native modul
 never downloads the module. Rebuild the Goblins CLI from this checkout first,
 since this uses the new =configurations= and =attach= commands.
 
-The buffer updates automatically
-and includes agents, pending requests, and collapsible recent request history.
-Agents are listed flat, by their agent names, which are unique among running goblins. The overview contains headings only, with no detail rows. =RET= opens a separate details view for the selected sandbox or request. Sandbox details show session IDs, who ran the goblin if a raid owner did, and startup, granted and auto-approved packages; request details show the reason and preview. Details update live and stay tied to the selected identity. Use =b= or =q= to return to the overview with its selection preserved.
+The buffer updates automatically. Its header line names the server and its state directory, with live counts of goblins working and needing input, pending requests and exposed ports; the key hints are on its last line.
+*Needs you* lists pending requests and paused raids, with how long each has waited. Below it, running goblins are grouped by raid, then by directory, as the sidebar does; each row shows the goblin's activity, agent, name, role, configuration, launch options, scope, location with its worktree branch, and badges for queued messages (=✉=), forwards (=⇄=) and its pending requests (=◆=). *Configurations* follows, each run with =RET=. The colours are One Dark's on a dark background and One Light's on a light one; the faces are named =goblins-status-*=, such as =goblins-status-working=, for themes to change. The overview contains headings only, with no detail rows. =RET= opens a separate details view for the selected sandbox or request. Sandbox details show session IDs, who ran the goblin if a raid owner did, and startup, granted and auto-approved packages; request details show the reason and preview. Details update live and stay tied to the selected identity. Use =b= or =q= to return to the overview with its selection preserved.
 
-Stopped and failed goblins move to “Stopped agents”. That section and recent request history start collapsed. Live updates preserve section identity, selection and your folding choices.
+Stopped and failed goblins move to “Stopped”. That section, Forwards, recent request history and Server (the manifest, worktrees and history the server reports) start collapsed. Live updates preserve section identity, selection and your folding choices.
 
-A paused raid (its owner left while members remain) shows up as a pending request. Its popup lists the raid's members: =o= picks a new owner, which resumes the raid, =x= dissolves it, and =k= dissolves it and stops its members. Accepting or denying it like a package request is refused.
+A paused raid (its owner left while members remain) shows up in Needs you with why it paused; =o= there chooses its new owner. Its popup lists the raid's members: =o= picks a new owner, which resumes the raid, =x= dissolves it, and =k= dissolves it and stops its members. Accepting or denying it like a package request is refused.
+
+With no goblins running, the buffer offers ways to start instead: =L= launch preset, =R= run a goblin, each configuration (=RET= runs it), and the recent conversations (=RET= resumes one, =H= chooses among all of them). Without a server it says so and offers =S= to start one and =g= to reconnect; the recent conversations are then read from the history store and shown for information, and resume once connected.
 
 | Key | Action |
 |-----+--------|
+| =?= | Every action, grouped: Launch, Goblin and Raid (at point), Requests, Views |
 | =R= | Choose and launch a goblin in Ghostel |
+| =L= | Launch a preset (see =goblins-launch=) |
+| =H= | Choose a recorded conversation to resume |
+| =S= | Start the server |
+| =o= | Choose a new owner for the paused raid at point |
 | =n= / =p= | Next / previous section |
 | =TAB= | Expand / collapse the section |
-| =RET= | Open sandbox or request details |
+| =RET= | Open sandbox or request details, or run the action on the line |
 | =t= | Open the selected sandbox's Ghostel terminal |
 | =b= | Return from details to the overview |
 | =a= | Accept the pending request at point |
@@ -61,7 +67,9 @@ When Evil is enabled, the buffer starts in normal state with dedicated bindings:
 
 | Evil key | Action |
 |----------+--------|
+| =?= | Every action, grouped |
 | =R= | Choose and launch a goblin in Ghostel |
+| =L= / =H= / =S= | Launch a preset / resume a conversation / start the server |
 | =j= / =k= | Next / previous section |
 | =h= / =l= | Collapse / expand section |
 | =TAB= or =za= | Expand / collapse the section |
@@ -88,12 +96,63 @@ Launches start in the root of the calling buffer's project.el project, or in
 its =default-directory= outside a project. When the project root has a
 =flake.nix=, =goblins-run= asks whether to use it as the sandbox's dev shell
 (like =--dev-shell .=), except for a configuration with =allowNix=, whose agent runs =nix develop= itself. Each launch gets a new agent name from the daemon and a separate Ghostel buffer, even for the same
-configuration. Status marks linked agents with =[t: terminal]=. Links use
+configuration. =t= on a goblin in status shows its linked terminal. Links use
 the daemon instance and immutable session ID and live only in this Emacs
 process. Closing/reopening status preserves them; killing the terminal buffer
 removes the link. Terminal buffers stay available after process exit until you
 close them. Agents started outside =goblins-run= have no terminal link, and
 there is no adoption or terminal replay after a buffer is killed.
+
+With a prefix argument, =C-u M-x goblins-run= asks for everything a launch can set, in this order: the configuration, its scope (completing the configuration's own and allowed scopes), the agent name (=[a-z][a-z0-9-]{0,31}=), each launch option (completing its choices; see =goblins configurations=), a first prompt sent to the goblin as a message once the state subscription shows it running (a goblin that stops or fails first gets none, and Emacs says so), and then the dev shell question as without a prefix. No prompt shows a default, and empty input takes it: the first configuration, the project's scope or else the configuration's own, a name the daemon picks, no option and no prompt. Empty input at every prompt, with the same dev shell answer, launches exactly what =M-x goblins-run= does. =goblins-run-with-worktree= and the sidebar run commands take the same prefix argument. A scope the configuration may not join is refused before anything is sent.
+
+A project can name the scope its goblins join in its =.dir-locals.el=, so all goblins of a work project share the work scope's caches and Docker engine:
+
+#+begin_src elisp
+((nil . ((goblins-project-scope . "work"))))
+#+end_src
+
+The value is read from the dir-locals of the launch directory, not from the buffer you run the command in, so a launch from the sidebar uses the project at point. For a project on another machine, Emacs reads its =.dir-locals.el= only when you set =enable-remote-dir-locals=, as it does for files there; without it a remote launch uses no project values. A scope typed at the =C-u= prompt wins over it. The status buffer belongs to a server, not a project: =R= there reads no project values, while a sidebar launch for a directory does. =goblins-project-scope= is deliberately not marked safe, so a cloned repository cannot put goblins into a trusted scope: Emacs asks before using a value, and =!= remembers the answer.
+
+** Launch presets
+
+=M-x goblins-launch= starts a project's usual goblin or raid in one command. A preset is =(NAME . PLIST)=: without =:members= a single goblin, whose member keys go in its plist; with =:members= a raid of those members.
+
+#+begin_src elisp
+(setq goblins-launch-presets
+      '((opus-high
+         :configuration "claude"
+         :options (("model" . "opus") ("effort" . "high")))
+        (dev-team
+         :members ((:role "planner" :configuration "claude")
+                   (:role "reviewer" :configuration "codex" :name "reviewer"
+                    :detached t :prompt "Wait for review requests.")))))
+#+end_src
+
+| Member key | Meaning |
+|---|---|
+| =:configuration= | required; the configuration key |
+| =:role= | the member's raid role; refused in a single-goblin preset |
+| =:options= | launch options as an alist of =(NAME . CHOICE)= |
+| =:prompt= | sent to the goblin as its first message once it runs |
+| =:scope= | the scope to join, unless the project sets one |
+| =:name= | the agent name; when it is taken, the member gets an automatic name and Emacs says so |
+| =:dev-shell= | =t= for the launch directory's =flake.nix=, =nil= for none, or =PATH[#ATTR]= |
+| =:detached= | start without opening a terminal |
+
+A raid preset's raid is named =:raid=, by default the preset's name, which must then match =[a-z][a-z0-9-]{0,31}=. A preset with both =:members= and member keys of its own is refused, as is any preset whose members are invalid; every member is checked before the first starts.
+
+A project names its presets and the one to start in its =.dir-locals.el=:
+
+#+begin_src elisp
+((nil . ((goblins-project-scope . "work")
+         (goblins-project-launch-preset . dev-team)
+         (goblins-project-launch-presets
+          . ((dev-team :members ((:role "planner" :configuration "claude"))))))))
+#+end_src
+
+=goblins-launch= starts =goblins-project-launch-preset= when it is set. Without one, or with a prefix argument, it offers the project's presets followed by yours, each name once and annotated =project= or =user=: a project preset hides one of yours with the same name. Empty input picks the project preset; without one the selector asks again. Like =goblins-project-scope=, these values come from the launch directory's dir-locals, are not marked safe (a cloned repository could otherwise send a prompt to your goblins as a message from you), and are not read in the status buffer. The project scope wins over a member's =:scope=, and a scope the configuration may not join is refused before anything starts.
+
+Members start one at a time, each as a host launch with the raid's name, once the previous one runs (attached or detached). Each then gets its =:role= and its =:prompt=. When the raid already exists, Emacs asks whether to join it, keeping its owner, or to name a new one. Emacs checks every started member's raid in the state subscription: the first member of a fresh raid must be its owner, and every member must be in the raid Emacs recorded. Emacs checks the first record that shows the member's raid, even while it is still starting. A member in another raid, because one of the same name was created or replaced meanwhile, is stopped at once and never gets a role or prompt; Emacs reports whether the stop was accepted and, for the first member, asks again once it was. A preset whose members are all detached does not need Ghostel. A member that stops or fails while starting, whose terminal fails or ends before it runs, or whose role or prompt fails, stops the sequence: Emacs names the member and the step, the goblins already running keep running, and the rest are not launched. Every start, from a preset or =goblins-run=, has its own retry key. A start whose answer was lost, to a timeout or a dropped connection, is repeated with the same key and parameters once the same daemon instance is connected again, which replays an accepted start; when the instance changed, Emacs reports the outcome as unknown instead of starting again. A start refused because its agent name was taken meanwhile is repeated once without a name, and Emacs says so.
 Goblins terminals keep their local launch directory in Emacs; namespace-local
 shell directory reports are not interpreted as SSH hosts or host paths.
 

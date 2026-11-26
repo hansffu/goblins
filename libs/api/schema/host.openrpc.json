@@ -121,7 +121,7 @@
     },
     {
       "name": "sessions.start",
-      "description": "Accept a host launch or recreate; retry keys return the original acceptance, not current readiness. Typed clients omit an empty host options map; nonempty maps remain present and are refused by host policy.",
+      "description": "Accept a host launch or recreate; retry keys return the original acceptance, not current readiness. Typed clients omit an empty host options map; a nonempty map is checked against the manifest named by configuration, and the fixed arguments launch only from the manifest contents they were checked against.",
       "paramStructure": "either",
       "params": [
         {

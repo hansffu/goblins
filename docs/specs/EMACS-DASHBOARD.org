@@ -1,0 +1,120 @@
+#+title: Emacs status buffer redesign
+
+Status: proposed, 2026-11-25.
+
+* Goal
+
+The =goblins-status= buffer is the dashboard: =goblins-workspace= opens it beside the sidebar, and it is the first thing seen when no goblin is selected. Today it opens with the state directory, a connection notice and flat sections whose agent lines repeat the lifecycle state and activity in fixed-width columns. The redesign makes it answer three questions at a glance: what needs me, what is each goblin doing, and how do I start something. It keeps the state directory visible, because which server a buffer talks to matters during development.
+
+Mockups in One Dark, with today's buffer for comparison: https://claude.ai/artifact/Q5eon6MzAbwZJMwAJprwsv (private to its owner until shared).
+
+Out of scope: the workspace sidebar's layout, the per-goblin info and permissions buffers, and the CLI features Emacs lacks.
+
+* Header line
+
+=header-line-format= shows, left to right: =Goblins=, the daemon's name (=local= or the remote endpoint's name), =state= and the state directory, abbreviated with =~= where it lies under the home directory; then, on the right, live counts: goblins working, goblins needing input, pending requests and exposed ports. A count of zero is left out. When nothing is running it reads =no goblins running=, and without a connection =✖ server not running=.
+
+The key hints that fill the header line today move to one dimmed line at the end of the buffer and to the =?= menu.
+
+* Connected, with goblins
+
+Sections, top to bottom:
+
+0. *Messaging warnings*, as today (=goblins--insert-messaging-warning=): when =messaging.audit_failed= is true, a warning that the daemon refuses all mailbox operations; when =raid_audit_failed= is true, one that raid messages are refused. Goblins keep running in both cases, so the warning sits above everything else and is hidden when neither is set.
+1. *Needs you*: pending requests and paused raids in one list, heading hinting =a accept  d deny  RET review=. Each row: a glyph, the goblin (or raid), the kind (=packages=, =port=, =host=, =docker=, =devshell=, =raid=), the subject and its age. A paused raid's row says why and offers =o choose owner=; it is the =raid-owner= request today. Hidden when empty.
+2. *Goblins*, grouped, with no heading of their own: one group per raid, headed =Raid NAME= with its owner, member count and =⏸ paused= when paused; then goblins in no raid, one group per directory. Grouping reuses the sidebar's rules so both views agree: a goblin's directory is =goblins--session-directory= (its =worktree= path, else its =checkout=, else its =cwd=), a raid whose members work in several directories gets one subgroup per directory, and a raid in a single directory shows it on the raid heading instead.
+3. *Configurations*, as in the empty view: =RET= runs one.
+4. *Forwards*, folded, with =⚠ N exposed= on the heading when any forward listens beyond loopback.
+5. *Recent requests*, folded.
+6. *Stopped*, folded.
+7. *Server*, folded: the state directory, the manifest, the worktrees directory and the history directory with whether it is recording, from =server.status=.
+
+Each goblin row has aligned columns:
+
+| Column | Source | Notes |
+|---|---|---|
+| activity glyph | =state=, =agent_state= | see Activity |
+| agent icon | =goblins-agent-icons= | ✻ Claude, ◎ Codex, › other, as today |
+| name | =agent_name= | bold on the row at point |
+| role | =raid.role= | =—= outside a raid |
+| configuration | =name= | |
+| launch options | =options= | choices only, joined with =·=, such as =opus · high= |
+| activity | =state=, =agent_state= | one word; see Activity |
+| scope | =scope= | =—= when unscoped |
+| location | =worktree=, =checkout=, =cwd= | the same directory the grouping uses, abbreviated, then =⎇ BRANCH= while =worktree= is set; a goblin that left its worktree shows its checkout, never the stale =cwd= |
+| badges | =inbox=, ports, requests | =✉ N= queued messages, =⇄ PORT= forwards, =◆ KIND= the goblin's pending request |
+
+The time a goblin has been in its activity, from =agent_state_since=, is shown in its details (=RET=), not on the row.
+
+** Activity
+
+Lifecycle state and agent activity become one word with one glyph, each with its own colour:
+
+| Shown | When | Glyph | One Dark colour |
+|---|---|---|---|
+| working | running, =working= | ● | blue =#61afef= |
+| needs input | running, =waiting-input= | ◐ | yellow =#e5c07b= |
+| needs approval | running, =waiting-approval= | ◆ | orange =#d19a66= |
+| idle | running, =idle= | ○ | grey |
+| running | running, =unknown= | · | grey |
+| starting / stopping | that lifecycle state | ◌ | cyan =#56b6c2= |
+| failed | =failed= | ✖ | red =#e06c75= |
+| stopped | =stopped= | ■ | grey |
+
+Every state has its own glyph, so colour is never the only signal. The faces (=goblins-status-*=) carry the mockups' One Dark colours on a dark background and One Light's on a light one, so the buffer looks as designed whatever the theme's syntax colours are; elsewhere, such as on a terminal with few colours, they inherit standard faces (=font-lock-*=, =success=, =warning=, =error=). A theme changes them by setting the faces. Section headings are blue and bold, keys and the =Goblins= title purple and bold, roles purple, scopes cyan, branches green and the =?= menu's group headings yellow. Dim text uses =#959dab=, which stays readable where One Dark's comment grey =#5c6370= is too faint. A window narrower than 120 columns sizes the row columns to their values instead of the mockups' widths, leaving more room for the location and badges; long values can still push them past the window's edge.
+
+* Connected, with no goblins
+
+The buffer offers ways to start instead of empty sections:
+
+1. =No goblins running=.
+2. *Launch*: =L launch preset=, which shows the preset selector, where point starts, and =R run a goblin=. The dashboard belongs to a server, not a project, so it offers no project preset and reads no project variables; a project's preset is launched from a buffer in that project (see [[file:EMACS-LAUNCH-PRESETS.org][EMACS-LAUNCH-PRESETS.org]]).
+3. *Configurations*: each configuration with its icon and description; =RET= runs it as =goblins-run= from the status buffer does today, with that configuration chosen.
+4. *Recent conversations*: the newest history records with goblin, configuration, location and age; =RET= resumes one, =H= opens all history. When =history.list= fails, for example with =-32009= on a =--workspace= server or one without its history store, the section shows the daemon's reason in place of records and the rest of the view works as usual.
+5. *Server*, shown open, as in the connected view.
+6. *Stopped*, folded; it is shown whenever there are stopped goblins, which is common right after the last live goblin exits.
+
+* Server not running
+
+Shown when there is no connection, whether the server is not running or a lost connection is being retried; both look the same.
+
+No launch actions are offered: once =S= has started the server and the subscription succeeds, the buffer turns into the connected view, where launching works as usual.
+
+1. =Server not running=, then =No server answers at STATE/host.sock=.
+2. =S start server= (point starts here) and =g reconnect=.
+3. *Recent conversations*, read without a server and for information only: =RET= on a row does nothing here and the heading says =connect to resume=. Resuming works from the connected view once =S= or =g= has connected; see Data.
+4. *Server*, shown open: the state directory, the client executable (=goblins-executable=) and the manifest from =goblins configurations=, which needs no server. Nothing else is shown: no record of earlier server runs exists.
+
+The sidebar shows the daemon with =✖ not running=.
+
+* The =?= menu
+
+A transient like =magit-dispatch= lists every action, grouped *Launch*, *Goblin* (acts on the goblin at point), *Raid* (acts on the raid at point), *Requests* and *Views*. Its first line names what is at point. It keeps every existing =goblins-status-mode= binding (=RET= details, =t= terminal, =a=/=d= decide, =TAB= fold, =g=/=r= refresh, =R= run, =P= ports, =q= quit) and adds =L= launch, =H= history, =S= start server and the raid and goblin actions the sidebar already offers. Keys shown in the mockups beyond the existing ones are provisional and are fixed when it is built, without taking a key Evil users rely on: in Evil normal and motion state =h=, =j=, =k= and =l= keep moving between and folding sections, which is why history is =H=.
+
+* Data
+
+Already in the snapshot or =server.status=: =agent_state=, =agent_state_since=, =inbox=, =options=, =worktree=, =raid= with its role, owner and paused flag, =scope=, =cwd=, port mappings, pending requests, and the server's manifest, worktrees directory and history.
+
+Needed:
+
+- *Request age.* =Permission= records have no creation time; only host commands carry =started_at=, set when one starts. The age column needs a =created_at= field (Unix seconds) on every =Permission= record, documented in =docs/API.org= with its schema. Until then the column is left out rather than estimated.
+- *History without a server.* The disconnected view lists recent conversations from =goblins history --json=. That command asks a server first and reads the store offline when none answers or when the server reports that it has no session history, so a record's =running= may be true, false or null (unknown, offline). Emacs marks a record running only when it is true. In the disconnected view the list is informational; resuming happens only from the connected view, through =sessions.start= with =recreate=, which rechecks the record and refuses one that is running.
+
+* Delivery
+
+1. Backend: =created_at= on =Permission=, with =docs/API.org=, schema and tests.
+2. Emacs: header line, sections and goblin rows of the connected view.
+3. Emacs: the empty and disconnected views. =L launch preset= depends on the launch presets work; until that lands the empty view shows only =R run a goblin= and the configurations.
+4. Emacs: the =?= menu.
+
+* Tests
+
+- Header line: counts, zero counts omitted, state directory abbreviation, the empty and disconnected forms.
+- Messaging warnings for =audit_failed= and =raid_audit_failed=, each alone and both.
+- Rows: each Activity row's word, glyph and face, stopped included; options, worktree branch and badges; a goblin that left its worktree shows its checkout; grouping by raid and directory matching the sidebar, including a raid spread over several directories.
+- Needs you: requests and paused raids together, hidden when empty; age shown only when =created_at= is present.
+- Empty view: point starts on =L launch preset=; =RET= on a configuration runs it; history rows resume; a failing =history.list= shows its reason while the rest works.
+- Empty view after the last live goblin exits: Server open and Stopped folded are shown.
+- Disconnected view: shown for both a stopped server and a retried connection; history read offline is informational and =RET= on it resumes nothing; the Server section lists only what is known without a server; after a delayed start succeeds the view becomes the connected one; a failed start reports why.
+- Folding and point survive snapshot updates, as today.
+- The =?= menu keeps every existing binding.

@@ -72,6 +72,8 @@ pub(super) fn encode_source_wire(source: &Source, b: &mut Builder) -> io::Result
             history,
             recreate,
             sequence,
+            arguments,
+            manifest_digest,
         } => WireSource::Host {
             configuration: configuration.clone(),
             name: name.clone(),
@@ -83,6 +85,8 @@ pub(super) fn encode_source_wire(source: &Source, b: &mut Builder) -> io::Result
             history: history.clone(),
             recreate: recreate.as_ref().map(recreate_to_wire),
             sequence: *sequence,
+            arguments: arguments.clone(),
+            manifest_digest: manifest_digest.clone(),
         },
         Source::Member {
             scope,
@@ -130,6 +134,8 @@ fn decode_source(value: Value, d: &mut Descriptors) -> io::Result<Source> {
             history,
             recreate,
             sequence,
+            arguments,
+            manifest_digest,
         } => Source::Host {
             configuration,
             name,
@@ -141,6 +147,8 @@ fn decode_source(value: Value, d: &mut Descriptors) -> io::Result<Source> {
             history,
             recreate: recreate.map(recreate_from_wire),
             sequence,
+            arguments,
+            manifest_digest,
         },
         WireSource::Member {
             scope,

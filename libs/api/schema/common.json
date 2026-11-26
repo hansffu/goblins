@@ -2433,12 +2433,8 @@
       }
     },
     "HostLaunchOptions": {
-      "type": "object",
-      "maxProperties": 0,
-      "additionalProperties": {
-        "type": "string"
-      },
-      "description": "Host launches take no nonempty options map; the existing controller diagnoses this after ordinary launch/recreate validation."
+      "$ref": "#/definitions/LaunchOptions",
+      "description": "The same launch option selection as a member launch, checked against the manifest named by configuration. A recreate refuses a nonempty map."
     },
     "HostLaunchParams": {
       "type": "object",
@@ -6066,6 +6062,12 @@
         },
         "log": {
           "type": "string"
+        },
+        "created_at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "x-json-integer": true
         }
       },
       "required": [
@@ -6079,7 +6081,8 @@
         "state",
         "approved",
         "preview",
-        "message"
+        "message",
+        "created_at"
       ],
       "additionalProperties": true,
       "allOf": [
@@ -6202,7 +6205,7 @@
           }
         }
       ],
-      "description": "Public retained permission. State is a String because private grant replies are forwarded. Required nullable approved/preview/message keys are always emitted; name/started_at/log are omitted when absent. Host log paths are on the host. Private devshell preview JSON is forwarded unchanged until C17; see PermissionPreviewValue and DevShellPreview for the current known structure."
+      "description": "Public retained permission. State is a String because private grant replies are forwarded. Required nullable approved/preview/message keys and the created_at Unix second are always emitted; name/started_at/log are omitted when absent. Host log paths are on the host. Private devshell preview JSON is forwarded unchanged until C17; see PermissionPreviewValue and DevShellPreview for the current known structure."
     },
     "PermissionRecordReply": {
       "type": "object",
@@ -6281,6 +6284,12 @@
             "string",
             "null"
           ]
+        },
+        "created_at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "x-json-integer": true
         }
       },
       "required": [
@@ -6294,7 +6303,8 @@
         "state",
         "approved",
         "preview",
-        "message"
+        "message",
+        "created_at"
       ],
       "additionalProperties": true
     },
@@ -10660,6 +10670,29 @@
             "sequence": {
               "$ref": "#/definitions/SupervisorSequence",
               "x-rust-type": "u64"
+            },
+            "arguments": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "x-rust-type": "Option<Vec<String>>",
+              "x-rust-default": true
+            },
+            "manifest_digest": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "x-rust-type": "Option<String>",
+              "x-rust-default": true
             }
           },
           "required": [
@@ -10680,7 +10713,9 @@
             "state",
             "history",
             "recreate",
-            "sequence"
+            "sequence",
+            "arguments",
+            "manifest_digest"
           ]
         },
         {

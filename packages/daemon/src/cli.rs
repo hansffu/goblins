@@ -110,6 +110,9 @@ pub enum Command {
         /// Join this raid, creating it with the new goblin as owner if absent
         #[arg(long, value_name = "RAID")]
         raid: Option<String>,
+        /// A launch option of the configuration, NAME=CHOICE (see goblins configurations)
+        #[arg(short = 'o', long = "option", value_name = "NAME=CHOICE")]
+        options: Vec<String>,
     },
     /// Resume a recorded conversation in a new goblin with the same environment
     Resume {
@@ -1066,6 +1069,13 @@ mod tests {
         assert_eq!(cli.state_dir, Some("/tmp/test".into()));
         assert!(
             matches!(cli.command, Some(Command::Run { config, name: Some(name), .. }) if config == "shell" && name == "snikk")
+        );
+        let cli = Cli::try_parse_from([
+            "goblins", "run", "claude", "-o", "model=opus", "--option", "effort=high",
+        ])
+        .unwrap();
+        assert!(
+            matches!(cli.command, Some(Command::Run { options, .. }) if options == ["model=opus", "effort=high"])
         );
     }
 }

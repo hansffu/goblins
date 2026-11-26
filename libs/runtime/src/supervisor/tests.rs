@@ -24,6 +24,8 @@ fn host() -> Source {
             worktree: None,
         }),
         sequence: 23,
+        arguments: Some(vec!["--model".into(), "x={a}".into()]),
+        manifest_digest: Some("ab".repeat(32)),
     }
 }
 fn startup(source: Source, handoff: Option<Handoff>) -> Message {
@@ -1568,7 +1570,8 @@ fn c16a_bootstrap_and_maintenance_pin_exact_frames_and_fd_indexes() {
         "source":{"kind":"Host","configuration":"/config.json","name":"shell","scope":"shared",
             "dev_shell":"/flake#dev","workspace":"/workspace","cwd":"/workspace/sub","state":"/state",
             "history":"/history","sequence":23,"recreate":{"packages":["hello"],"auto_approve":["jq"],
-            "docker":true,"variables":{"session":"abc"},"worktree":null}}
+            "docker":true,"variables":{"session":"abc"},"worktree":null},
+            "arguments":["--model","x={a}"],"manifest_digest":"ab".repeat(32)}
     }});
     assert_eq!(prepared.frames[0].value, expected);
     assert!(prepared.frames[0].fds.is_empty());
