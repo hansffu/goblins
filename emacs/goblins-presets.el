@@ -14,6 +14,7 @@
 (require 'jsonrpc)
 (require 'goblins)
 (require 'goblins-raids)
+(require 'goblins-views)
 
 (defcustom goblins-launch-presets nil
   "Launch presets for `goblins-launch', as (NAME . PLIST) entries.
@@ -22,9 +23,16 @@ plist; with :members it is a raid of those members, launched in order.
 Member keys: :configuration (required), :role (raid members only),
 :options (an alist of (OPTION . CHOICE)), :prompt (the first message once it
 runs), :scope, :name (an agent name), :dev-shell (t for the launch
-directory's flake.nix, nil for none, or PATH[#ATTR]) and :detached.  A raid
-preset may name its raid with :raid, which defaults to the preset's name.
-Projects add presets of their own with `goblins-project-launch-presets'."
+directory's flake.nix, nil for none, or PATH[#ATTR]), :detached and :focus.
+A raid preset may name its raid with :raid, which defaults to the preset's
+name.  Its :show chooses which members' terminals are displayed: `one' (the
+default) only the focus member's, the others attached hidden; `all' each as
+it opens; `workspace' the focus member's in the Goblins workspace, the others
+reached from its sidebar; `none' no terminal.  The focus member is the one
+with :focus t, else the first member without :detached t; it is displayed
+and selected once every member runs.  Members with :detached t get no
+terminal.  Projects add presets of their own with
+`goblins-project-launch-presets'."
   :type '(alist :key-type symbol :value-type plist)
   :group 'goblins)
 
@@ -47,8 +55,11 @@ safe, so Emacs asks before using a value.")
     (string-match-p goblins--raid-name-regexp name)))
 
 (defconst goblins--preset-member-keys
-  '(:configuration :role :options :prompt :scope :name :dev-shell :detached)
+  '(:configuration :role :options :prompt :scope :name :dev-shell :detached :focus)
   "The keys of a preset member.")
+
+(defconst goblins--preset-show-values '(one all workspace none)
+  "What a raid preset's :show may be.")
 
 ;;;; Presets
 
@@ -64,29 +75,47 @@ Return a list of (NAME SOURCE PLIST), SOURCE being `project' or `user'."
     (nreverse candidates)))
 
 (defun goblins--preset-plan (name plist)
-  "Check preset NAME with PLIST and return (RAID MEMBERS).
-RAID is the raid name, nil for a single goblin; MEMBERS are member plists."
+  "Check preset NAME with PLIST and return (RAID MEMBERS SHOW FOCUS).
+RAID is the raid name, nil for a single goblin; MEMBERS are member plists;
+SHOW is the raid's :show, nil for a single goblin; FOCUS is the index of the
+focus member, nil when every member is detached or for a single goblin."
   (let ((members (plist-get plist :members)))
     (if (not (plist-member plist :members))
         (progn
           (when (plist-member plist :role)
             (user-error "Preset %s is a single goblin, which has no :role" name))
+          (when (plist-member plist :show)
+            (user-error "Preset %s is a single goblin, which has no :show" name))
           (goblins--preset-check-member name plist)
-          (list nil (list plist)))
+          (list nil (list plist) nil nil))
       (when (cl-some (lambda (key) (plist-member plist key)) goblins--preset-member-keys)
         (user-error "Preset %s has :members and member keys of its own" name))
       (unless (and (consp members) (proper-list-p members))
         (user-error "Preset %s has no members" name))
       (mapc (lambda (member) (goblins--preset-check-member name member)) members)
-      (let ((raid (or (plist-get plist :raid) (symbol-name name))))
+      (let ((raid (or (plist-get plist :raid) (symbol-name name)))
+            (show (if (plist-member plist :show) (plist-get plist :show) 'one))
+            (focused (cl-loop for member in members for index from 0
+                              when (plist-get member :focus) collect index)))
         (unless (and (stringp raid) (goblins--raid-name-p raid))
           (user-error "Preset %s needs a :raid name matching [a-z][a-z0-9-]{0,31}" name))
-        (list raid members)))))
+        (unless (memq show goblins--preset-show-values)
+          (user-error "Preset %s: :show is one, all, workspace or none, not %S" name show))
+        (when (cdr focused)
+          (user-error "Preset %s has more than one :focus member" name))
+        (when (and focused (plist-get (nth (car focused) members) :detached))
+          (user-error "Preset %s: a :detached member cannot have :focus" name))
+        (list raid members show
+              (or (car focused)
+                  (cl-position-if-not (lambda (member) (plist-get member :detached))
+                                      members)))))))
 
 (defun goblins--preset-check-member (name member)
   "Refuse MEMBER of preset NAME unless it names a configuration."
   (unless (stringp (plist-get member :configuration))
     (user-error "A member of preset %s has no :configuration" name))
+  (unless (memq (plist-get member :focus) '(nil t))
+    (user-error "Preset %s: :focus is t or nil" name))
   (let ((agent (plist-get member :name)))
     (when (and agent (not (and (stringp agent)
                                (let ((case-fold-search nil))
@@ -122,7 +151,7 @@ selector asks again."
 (cl-defstruct (goblins--preset-run (:constructor goblins--preset-run-create))
   "One preset's launch, member by member."
   name status configs directory project-scope raid raid-id joining members
-  index display started)
+  index display started show focus hidden focus-terminal focus-display focus-session)
 
 (defun goblins--preset-say (run format &rest arguments)
   (message "Preset %s: %s" (goblins--preset-run-name run)
@@ -176,16 +205,93 @@ signal `jsonrpc-error'."
   "Launch RUN's next member, or report that every member runs."
   (let ((member (nth (goblins--preset-run-index run) (goblins--preset-run-members run))))
     (if (not member)
-        (goblins--preset-say run "launched %s"
-                             (string-join (reverse (goblins--preset-run-started run)) ", "))
+        (progn
+          (goblins--preset-say run "launched %s%s"
+                               (string-join (reverse (goblins--preset-run-started run)) ", ")
+                               (if-let* ((hidden (goblins--preset-run-hidden run)))
+                                   (format "; terminals of %s are hidden"
+                                           (string-join (reverse hidden) ", "))
+                                 ""))
+          (goblins--preset-show-focus run))
       (condition-case err
           (goblins--preset-launch-member run member)
         (user-error (goblins--preset-stop-sequence run member "start"
                                                    (error-message-string err)))))))
 
+(defun goblins--preset-display-mode (run member)
+  "How RUN shows MEMBER's terminal: nil for none, `hidden', `display' with
+the launch's display function, or `workspace'."
+  (let ((focus (eql (goblins--preset-run-index run) (goblins--preset-run-focus run))))
+    (cond ((plist-get member :detached) nil)
+          ((memq (goblins--preset-run-show run) '(nil all)) 'display)
+          ((not focus) 'hidden)
+          (t (pcase (goblins--preset-run-show run)
+               ('one 'display)
+               ('workspace 'workspace)
+               (_ 'hidden))))))
+
+(declare-function goblins--sidebar-show "goblins-workspace" (source))
+
+(defun goblins--preset-show-in-workspace (status session)
+  "Show SESSION of STATUS's daemon in the Goblins workspace, opening it if
+needed.  An open workspace's sidebar is sourced from STATUS's daemon, and
+shown if hidden, so the raid's hidden members are reachable from it."
+  (require 'goblins-workspace)
+  (when (goblins--in-workspace-p) (goblins--sidebar-show status))
+  (goblins-show-in-workspace status session))
+
+(defun goblins--preset-open-terminal (run session agent-name mode)
+  "Attach a terminal to SESSION, started by RUN, as MODE says, and return it.
+For the focus member, remember the terminal and how it was displayed."
+  (let* ((status (goblins--preset-run-status run))
+         (display (pcase mode
+                    ('display (or (goblins--preset-run-display run)
+                                  #'goblins--display-new-agent))
+                    ('workspace (lambda (_buffer)
+                                  (goblins--preset-show-in-workspace status session)))))
+         (terminal (with-current-buffer status
+                     (goblins--open-terminal session agent-name
+                                             (file-name-as-directory
+                                              (goblins--preset-run-directory run))
+                                             (and (eq mode 'display) display)
+                                             (not (eq mode 'display))))))
+    ;; Shown once registered, so the workspace finds it.
+    (when (eq mode 'workspace)
+      (condition-case err
+          (funcall display terminal)
+        (error (kill-buffer terminal)
+               (signal (car err) (cdr err)))))
+    (when (eql (goblins--preset-run-index run) (goblins--preset-run-focus run))
+      (setf (goblins--preset-run-focus-terminal run) terminal
+            (goblins--preset-run-focus-display run) display
+            (goblins--preset-run-focus-session run) (cons session agent-name)))
+    terminal))
+
+(defun goblins--preset-show-focus (run)
+  "Once every member of RUN runs, select the focus member's terminal and make
+it the selected goblin.  A terminal no longer shown is first shown again
+with the function that displayed it; one still shown keeps its windows, so
+the workspace layout opened beside it stays.  A terminal that ended is left
+alone."
+  (let ((terminal (goblins--preset-run-focus-terminal run))
+        (display (goblins--preset-run-focus-display run)))
+    (when (and terminal display (goblins--terminal-live-p terminal))
+      (condition-case err
+          (progn
+            (unless (get-buffer-window terminal t) (funcall display terminal))
+            (when-let* ((window (get-buffer-window terminal t)))
+              (select-window window)
+              (goblins--note-selected
+               (cons (buffer-local-value 'goblins--directory (goblins--preset-run-status run))
+                     (car (goblins--preset-run-focus-session run))))))
+        (error (goblins--preset-say run "showing %s failed: %s"
+                                    (goblins--safe (cdr (goblins--preset-run-focus-session run)))
+                                    (error-message-string err)))))))
+
 (defun goblins--preset-launch-member (run member)
   "Start MEMBER of RUN and follow it in the state subscription."
   (let* ((settings (goblins--preset-settings run member))
+         (mode (goblins--preset-display-mode run member))
          (configs (goblins--preset-run-configs run))
          (directory (goblins--preset-run-directory run))
          (raid (goblins--preset-run-raid run))
@@ -199,12 +305,9 @@ signal `jsonrpc-error'."
                           (and (plist-get settings :detached) (list :detached t)))))
          (session (plist-get launch :session))
          (terminal
-          (unless (plist-get settings :detached)
+          (when mode
             (condition-case err
-                (with-current-buffer status
-                  (goblins--open-terminal session (plist-get launch :agent_name)
-                                          (file-name-as-directory directory)
-                                          (goblins--preset-run-display run)))
+                (goblins--preset-open-terminal run session (plist-get launch :agent_name) mode)
               (error
                (ignore-errors (goblins--preset-request status 'sessions.stop
                                                        (list :session session)))
@@ -226,7 +329,9 @@ signal `jsonrpc-error'."
                (throw 'done t)))
            (pcase (plist-get record :state)
              ("starting" nil)
-             (_ (goblins--preset-running run member record terminal) t))))))))
+             (_ (goblins--preset-running run member record terminal
+                                         (eq mode 'hidden))
+                t))))))))
 
 (defun goblins--preset-raid-error (run record)
   "Why RECORD, a started member of RUN, is not in the preset's raid, or nil."
@@ -265,9 +370,9 @@ accepted."
       (setf (goblins--preset-run-raid-id run) (plist-get (plist-get record :raid) :id)))
     t))
 
-(defun goblins--preset-running (run member record terminal)
+(defun goblins--preset-running (run member record terminal hidden)
   "Continue RUN once MEMBER's RECORD is no longer starting; TERMINAL is its
-terminal buffer, nil when detached."
+terminal buffer, nil when detached, and HIDDEN whether it was attached hidden."
   (let ((session (plist-get record :id))
         (status (goblins--preset-run-status run)))
     (catch 'stopped
@@ -297,6 +402,8 @@ terminal buffer, nil when detached."
               (or (alist-get 'jsonrpc-error-message (cdr err)) "no answer"))
              (throw 'stopped nil)))))
       (push (goblins--safe (plist-get record :agent_name)) (goblins--preset-run-started run))
+      (when hidden
+        (push (goblins--safe (plist-get record :agent_name)) (goblins--preset-run-hidden run)))
       (cl-incf (goblins--preset-run-index run))
       (goblins--preset-next run))))
 
@@ -332,7 +439,8 @@ presets (`goblins-project-launch-presets') and yours
 the launch directory; the status buffer reads none.  A raid preset's members
 start one at a time, each once the previous one runs; a member that fails
 stops the rest, and the goblins already running keep running.  DISPLAY is
-as for `goblins-run'."
+as for `goblins-run'; a raid displays with it the terminals its :show `one'
+or `all' displays."
   (interactive (list current-prefix-arg))
   (goblins--status-needs-server)
   (when (string-prefix-p "/goblins:" default-directory)
@@ -362,7 +470,8 @@ as for `goblins-run'."
                 :configs (goblins--configurations daemon)
                 :directory directory
                 :project-scope (funcall project 'goblins-project-scope)
-                :raid (car plan) :members (cadr plan) :index 0 :display display)))
+                :raid (car plan) :members (cadr plan) :index 0 :display display
+                :show (nth 2 plan) :focus (nth 3 plan))))
       ;; Every member is checked before the first one starts.
       (dolist (member (cadr plan)) (goblins--preset-settings run member))
       (goblins--preset-begin run)

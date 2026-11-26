@@ -138,8 +138,20 @@ The value is read from the dir-locals of the launch directory, not from the buff
 | =:name= | the agent name; when it is taken, the member gets an automatic name and Emacs says so |
 | =:dev-shell= | =t= for the launch directory's =flake.nix=, =nil= for none, or =PATH[#ATTR]= |
 | =:detached= | start without opening a terminal |
+| =:focus= | =t= marks the member a raid's =:show= displays and selects; =t= or =nil= |
 
 A raid preset's raid is named =:raid=, by default the preset's name, which must then match =[a-z][a-z0-9-]{0,31}=. A preset with both =:members= and member keys of its own is refused, as is any preset whose members are invalid; every member is checked before the first starts.
+
+A raid opens at most one window by default. Members with =:detached t= get no terminal; every other member attaches one, and the raid's =:show= decides which of those are displayed:
+
+| =:show= | Displayed | Selected at the end |
+|---|---|---|
+| =one= (default) | the focus member; the others attach hidden | the focus member |
+| =all= | every attached member as its terminal opens | the focus member |
+| =workspace= | the focus member, in the Goblins workspace with the launch daemon's sidebar; the others attach hidden and are reached from the sidebar | the focus member's agent window |
+| =none= | nothing; every terminal attaches hidden | nothing changes |
+
+The focus member is the member with =:focus t=, or else the first member without =:detached t=. A hidden terminal is attached like any other and the sidebar shows it as attached but not shown; it does not change the selected goblin or its saved windows. The focus member is displayed as soon as its terminal opens, so with =one= and =workspace= members before it attach hidden; with =workspace= the workspace opens only then, and inside an open workspace its sidebar switches to the launch daemon and shows if it was hidden. Once every member runs, the focus member's window is selected; a focus terminal no longer shown, as with =all= when a later member replaced it, is displayed again first, while one still shown keeps the windows opened beside it; Emacs reports which members' terminals are hidden. =:show= is refused in a single-goblin preset, as are two =:focus= members and =:focus= on a detached member; with =:show none= =:focus= has no effect. A raid whose members are all detached displays nothing.
 
 A project names its presets and the one to start in its =.dir-locals.el=:
 

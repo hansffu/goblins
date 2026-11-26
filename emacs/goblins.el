@@ -2213,11 +2213,13 @@ paints those with the underlined `nobreak-space' face."
                (fboundp 'ghostel-exec))
     (user-error "Goblins terminals require installed Ghostel with its native module")))
 
-(defun goblins--open-terminal (session agent-name cwd &optional display)
+(defun goblins--open-terminal (session agent-name cwd &optional display hidden)
   "Attach a new Ghostel buffer to SESSION and return it.
 Call in a connected status buffer.  AGENT-NAME names the buffer and CWD is its
 `default-directory'.  DISPLAY, default `goblins--display-new-agent', shows
-the new buffer.
+the new buffer, which becomes the selected goblin.  With HIDDEN the buffer
+is attached and registered but neither shown nor selected, so the selected
+and previous goblin stay as they were.
 On failure the buffer is killed and the error re-signalled."
   (goblins--require-ghostel)
   (let* ((instance goblins--instance)
@@ -2229,7 +2231,7 @@ On failure the buffer is killed and the error re-signalled."
           ;; Spawn from a local directory: Ghostel would otherwise run the
           ;; client itself through TRAMP.
           (with-current-buffer buffer (setq default-directory (expand-file-name "~/")))
-          (funcall (or display #'goblins--display-new-agent) buffer)
+          (unless hidden (funcall (or display #'goblins--display-new-agent) buffer))
           (let ((ghostel-kill-buffer-on-exit nil))
             (ghostel-exec buffer executable
                           (append (goblins--daemon-arguments (car key))
@@ -2245,7 +2247,7 @@ On failure the buffer is killed and the error re-signalled."
             (goblins-goblin-mode 1)
             (add-hook 'kill-buffer-hook #'goblins--forget-terminal nil t))
           (puthash key buffer goblins--terminal-buffers)
-          (goblins--note-selected (cons (car key) session))
+          (unless hidden (goblins--note-selected (cons (car key) session)))
           (goblins--render-status-buffers)
           buffer)
       (error

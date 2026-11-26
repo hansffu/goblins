@@ -8126,11 +8126,16 @@ targets whose listeners were read, newest first; a read answers at once."
 `calls' records (METHOD . PARAMS) of each request, newest first; `reply' is
 a function of METHOD and PARAMS answering it (default: accept);
 `project-values' is an alist of dir-locals; `answers' feed text prompts and
-`joins' the y-or-n-p answers; `opened' records terminals and `said' the
-last message.  `status' is the status buffer."
+`joins' the y-or-n-p answers; `opened' records the sessions whose
+terminals open, `hidden' those attached hidden, and `said' the last message.
+A terminal is a buffer from (terminal-of SESSION); one not hidden is shown
+with its display function and becomes the selected goblin, as
+`goblins--open-terminal' does.  `status' is the status buffer."
   (declare (indent 0))
   `(let* ((status (generate-new-buffer " *goblins-test-preset*"))
-          (count 0) calls reply project-values answers joins opened said
+          (count 0) calls reply project-values answers joins opened hidden said terminals
+          (goblins--last-goblin goblins--last-goblin)
+          (goblins--previous-goblin goblins--previous-goblin)
           (terminal-live t) (accepted (make-hash-table :test #'equal))
           ;; The daemon keeps accepted starts by key and replays them.
           (accept (lambda (method params)
@@ -8147,6 +8152,7 @@ last message.  `status' is the status buffer."
                                     accepted)))
                       (_ (list :accepted t))))))
      (with-current-buffer status
+       (setq-local goblins--directory "/tmp/goblins-test")
        (setq-local goblins--connection 'connection)
        (setq-local goblins--instance "instance-1")
        (setq-local goblins--subscription "subscription")
@@ -8168,7 +8174,16 @@ last message.  `status' is the status buffer."
                       (push (cons method params) calls)
                       (funcall (or reply accept) method params)))
                    ((symbol-function 'goblins--open-terminal)
-                    (lambda (session &rest _) (push session opened) 'terminal))
+                    (lambda (session _agent-name _cwd &optional display hide)
+                      (push session opened)
+                      (let ((buffer (generate-new-buffer
+                                     (format " *goblins-test-terminal %s*" session))))
+                        (push (cons session buffer) terminals)
+                        (if hide
+                            (push session hidden)
+                          (funcall (or display #'goblins--display-new-agent) buffer)
+                          (goblins--note-selected (cons "/tmp/goblins-test" session)))
+                        buffer)))
                    ((symbol-function 'goblins--terminal-live-p) (lambda (_) terminal-live))
                    ((symbol-function 'completing-read)
                     (lambda (&rest _) (pop answers)))
@@ -8178,14 +8193,18 @@ last message.  `status' is the status buffer."
                    ((symbol-function 'message)
                     (lambda (format &rest arguments)
                       (setq said (and format (apply #'format-message format arguments))))))
-           (let ((goblins-launch-presets
-                  '((solo :configuration "claude" :options (("model" . "opus"))
-                          :prompt "Hello.")
-                    (dev-team
-                     :members ((:role "planner" :configuration "claude")
-                               (:role "reviewer" :configuration "shell" :name "reviewer"
-                                :detached t :prompt "Wait for review requests."))))))
-             ,@body))
+           (cl-flet ((terminal-of (session) (alist-get session terminals nil nil #'equal)))
+             (ignore #'terminal-of)
+             (save-window-excursion
+               (let ((goblins-launch-presets
+                      '((solo :configuration "claude" :options (("model" . "opus"))
+                              :prompt "Hello.")
+                        (dev-team
+                         :members ((:role "planner" :configuration "claude")
+                                   (:role "reviewer" :configuration "shell" :name "reviewer"
+                                    :detached t :prompt "Wait for review requests."))))))
+                 ,@body))))
+       (mapc (lambda (entry) (kill-buffer (cdr entry))) terminals)
        (kill-buffer status))))
 
 (defun goblins-test--preset-show (status sessions &optional raids)
@@ -8200,7 +8219,27 @@ last message.  `status' is the status buffer."
 
 (ert-deftest goblins-presets-are-checked-before-launching ()
   (should (equal (goblins--preset-plan 'solo '(:configuration "claude"))
-                 '(nil ((:configuration "claude")))))
+                 '(nil ((:configuration "claude")) nil nil)))
+  ;; :focus changes nothing in a single goblin.
+  (should (equal (goblins--preset-plan 'solo '(:configuration "claude" :focus t))
+                 '(nil ((:configuration "claude" :focus t)) nil nil)))
+  ;; A raid shows one by default; its focus member is the one with :focus t,
+  ;; else the first attached one, and none when every member is detached.
+  (should (equal (cddr (goblins--preset-plan
+                        'team '(:members ((:configuration "a" :detached t)
+                                          (:configuration "b" :focus nil)
+                                          (:configuration "c")))))
+                 '(one 1)))
+  (should (equal (cddr (goblins--preset-plan
+                        'team '(:show workspace :members ((:configuration "a")
+                                                          (:configuration "b" :focus t)))))
+                 '(workspace 1)))
+  (should (equal (cddr (goblins--preset-plan
+                        'team '(:show none :members ((:configuration "a" :focus t)))))
+                 '(none 0)))
+  (should (equal (cddr (goblins--preset-plan
+                        'team '(:show all :members ((:configuration "a" :detached t)))))
+                 '(all nil)))
   (should (equal (car (goblins--preset-plan 'dev-team '(:members ((:configuration "a")))))
                  "dev-team"))
   (should (equal (car (goblins--preset-plan 'Team '(:raid "crew" :members ((:configuration "a")))))
@@ -8211,7 +8250,15 @@ last message.  `status' is the status buffer."
                  (team :members ((:role "planner")))
                  (team :members nil)
                  (Team :members ((:configuration "a")))
-                 (team :members ((:configuration "a" :name "Bad")))))
+                 (team :members ((:configuration "a" :name "Bad")))
+                 (solo :configuration "claude" :show one)
+                 (team :show many :members ((:configuration "a")))
+                 (team :show nil :members ((:configuration "a")))
+                 (team :show "one" :members ((:configuration "a")))
+                 (team :members ((:configuration "a" :focus t) (:configuration "b" :focus t)))
+                 (team :members ((:configuration "a") (:configuration "b" :focus t
+                                                                      :detached t)))
+                 (team :members ((:configuration "a" :focus "yes")))))
     (should-error (goblins--preset-plan (car bad) (cdr bad)) :type 'user-error)))
 
 (ert-deftest goblins-launch-chooses-presets-project-first ()
@@ -8564,6 +8611,287 @@ last message.  `status' is the status buffer."
         (setq answers '("loud"))
         (should-error (goblins-launch) :type 'user-error)
         (should (= 1 (length calls)))))))
+
+;;;; Which members a preset shows
+
+(defun goblins-test--show-team (show &rest focus)
+  "A raid preset with :show SHOW: planner, reviewer and a detached tester.
+FOCUS, if given, is the index of the member with :focus t."
+  (let ((members (list (list :role "planner" :configuration "claude")
+                       (list :role "reviewer" :configuration "shell")
+                       (list :role "tester" :configuration "shell" :detached t))))
+    (when focus
+      (setf (nth (car focus) members) (append (nth (car focus) members) '(:focus t))))
+    `((team :raid "team" ,@(and show (list :show show)) :members ,members))))
+
+(defun goblins-test--show-running (status count)
+  "Publish the first COUNT members of a raid team as running."
+  (goblins-test--preset-show
+   status
+   (cl-loop for i from 1 to count
+            collect (list :id (format "s%d" i) :agent_name (format "auto%d" i)
+                          :state "running" :raid '(:id "r1" :name "team" :owner "s1")))))
+
+(ert-deftest goblins-launch-shows-the-members-show-asks-for ()
+  ;; DISPLAY records the sessions it shows and puts each in the selected window.
+  ;; A focus terminal still shown is only selected, not displayed again.
+  (dolist (case '((one (s1) (s2) (s1))
+                  (nil (s1) (s2) (s1))
+                  (all (s1 s2) () (s1 s2 s1))
+                  (none () (s1 s2) ())))
+    (goblins-test--presets
+      (with-temp-buffer
+        (let* ((displayed nil)
+               (display (lambda (buffer)
+                          (push (car (rassq buffer terminals)) displayed)
+                          (set-window-buffer (selected-window) buffer))))
+          (setq goblins-launch-presets (goblins-test--show-team (car case))
+                answers '("team")
+                goblins--last-goblin '("/tmp/goblins-test" . "s0")
+                goblins--previous-goblin nil)
+          (goblins-launch nil display)
+          (goblins-test--show-running status 1)
+          (goblins-test--show-running status 2)
+          ;; Displayed as they open; the detached tester gets no terminal.
+          (should (equal (reverse opened) '("s1" "s2")))
+          (should (equal (mapcar #'intern (reverse displayed)) (nth 1 case)))
+          (should (equal (mapcar #'intern (reverse hidden)) (nth 2 case)))
+          (goblins-test--show-running status 3)
+          ;; The summary names the members whose terminals are hidden.
+          (should (equal said
+                         (concat "Preset team: launched auto1, auto2, auto3"
+                                 (if hidden
+                                     (format "; terminals of %s are hidden"
+                                             (mapconcat (lambda (s) (concat "auto" (substring s 1)))
+                                                        (reverse hidden) ", "))
+                                   ""))))
+          ;; Once every member runs, the focus member is shown again and selected.
+          (should (equal (mapcar #'intern (reverse displayed)) (nth 3 case)))
+          (pcase (car case)
+            ('none
+             ;; Nothing changes, not even the selected goblin.
+             (should (equal goblins--last-goblin '("/tmp/goblins-test" . "s0")))
+             (should-not goblins--previous-goblin))
+            ('all
+             (should (eq (window-buffer) (terminal-of "s1")))
+             (should (equal goblins--last-goblin '("/tmp/goblins-test" . "s1")))
+             (should (equal goblins--previous-goblin '("/tmp/goblins-test" . "s2"))))
+            (_
+             ;; The hidden reviewer never became the selected or previous goblin.
+             (should (eq (window-buffer) (terminal-of "s1")))
+             (should (equal goblins--last-goblin '("/tmp/goblins-test" . "s1")))
+             (should (equal goblins--previous-goblin '("/tmp/goblins-test" . "s0"))))))))))
+
+(ert-deftest goblins-launch-shows-a-later-focus-member-when-it-opens ()
+  (goblins-test--presets
+    (with-temp-buffer
+      (setq goblins-launch-presets (goblins-test--show-team 'one 1)
+            answers '("team")
+            goblins--last-goblin '("/tmp/goblins-test" . "s0"))
+      (goblins-launch)
+      ;; The planner attaches hidden and selects nothing.
+      (should (equal hidden '("s1")))
+      (should (equal goblins--last-goblin '("/tmp/goblins-test" . "s0")))
+      (goblins-test--show-running status 1)
+      ;; The reviewer is shown as soon as its terminal opens.
+      (should (eq (window-buffer) (terminal-of "s2")))
+      (should (equal goblins--last-goblin '("/tmp/goblins-test" . "s2")))
+      (goblins-test--show-running status 3)
+      (should (string-match-p "terminals of auto1 are hidden" said))
+      (should (eq (window-buffer) (terminal-of "s2")))))
+  ;; A sequence that stops before the focus member shows and selects nothing.
+  (goblins-test--presets
+    (with-temp-buffer
+      (setq goblins-launch-presets (goblins-test--show-team 'one 1)
+            answers '("team")
+            goblins--last-goblin '("/tmp/goblins-test" . "s0"))
+      (let ((before (window-buffer)))
+        (goblins-launch)
+        (goblins-test--preset-show status '((:id "s1" :agent_name "auto1" :state "failed")))
+        (should (equal (goblins-test--methods calls) '(sessions.start)))
+        (should (eq (window-buffer) before))
+        (should (equal goblins--last-goblin '("/tmp/goblins-test" . "s0"))))))
+  ;; Every member detached: nothing is displayed and no workspace opens.
+  (goblins-test--presets
+    (with-temp-buffer
+      (setq goblins-launch-presets
+            '((team :show workspace :members ((:configuration "shell" :detached t))))
+            answers '("team"))
+      (cl-letf (((symbol-function 'goblins--preset-show-in-workspace)
+                 (lambda (&rest _) (error "No workspace expected"))))
+        (goblins-launch)
+        (goblins-test--preset-show
+         status '((:id "s1" :agent_name "auto1" :state "running"
+                       :raid (:id "r1" :name "team" :owner "s1"))))
+        (should (string-match-p "launched auto1\\'" said))
+        (should-not opened)))))
+
+(ert-deftest goblins-launch-reports-a-final-display-that-fails-or-shows-nothing ()
+  (dolist (failing '(nothing error))
+    (goblins-test--presets
+      (with-temp-buffer
+        (let* ((count-displays 0)
+               ;; Shows no window; the error comes from the final display.
+               (display (lambda (_buffer)
+                          (when (and (= (cl-incf count-displays) 3) (eq failing 'error))
+                            (error "No room")))))
+          (setq goblins-launch-presets (goblins-test--show-team 'all)
+                answers '("team"))
+          (goblins-launch nil display)
+          (goblins-test--show-running status 1)
+          (goblins-test--show-running status 2)
+          (should (equal goblins--last-goblin '("/tmp/goblins-test" . "s2")))
+          (let ((window (selected-window)))
+            (goblins-test--show-running status 3)
+            (should (= count-displays 3))
+            ;; The selection is unchanged, and an error follows the summary.
+            (should (eq (selected-window) window))
+            (should (equal goblins--last-goblin '("/tmp/goblins-test" . "s2")))
+            (should (equal goblins--previous-goblin '("/tmp/goblins-test" . "s1")))
+            (should (equal said (if (eq failing 'error)
+                                    "Preset team: showing auto1 failed: No room"
+                                  "Preset team: launched auto1, auto2, auto3")))))))))
+
+(ert-deftest goblins-launch-shows-the-focus-member-in-the-workspace ()
+  (goblins-test--presets
+    (with-temp-buffer
+      (let (shown)
+        (cl-letf (((symbol-function 'goblins--preset-show-in-workspace)
+                   (lambda (source session)
+                     (should (eq source status))
+                     ;; Registered before it is shown.
+                     (should (member session opened))
+                     (push session shown)
+                     (set-window-buffer (selected-window) (terminal-of session))
+                     (goblins--note-selected (cons "/tmp/goblins-test" session)))))
+          (setq goblins-launch-presets (goblins-test--show-team 'workspace)
+                answers '("team"))
+          (goblins-launch)
+          ;; Attached hidden, then shown in the workspace.
+          (should (equal hidden '("s1")))
+          (should (equal shown '("s1")))
+          (goblins-test--show-running status 2)
+          (should (equal hidden '("s2" "s1")))
+          (should (equal shown '("s1")))
+          (goblins-test--show-running status 3)
+          (should (equal shown '("s1")))
+          (should (string-match-p "terminals of auto2 are hidden" said))
+          (should (eq (window-buffer) (terminal-of "s1")))
+          (should (equal goblins--last-goblin '("/tmp/goblins-test" . "s1")))
+          ;; A wrong-raid first attempt is followed by a new one, shown alike.
+          (setq shown nil hidden nil opened nil calls nil
+                goblins-launch-presets (goblins-test--show-team 'workspace)
+                answers '("team"))
+          (goblins-test--preset-show status nil)
+          (goblins-launch)
+          (setq joins '(nil) answers '("crew"))
+          (goblins-test--preset-show
+           status '((:id "s4" :agent_name "auto4" :state "running"
+                         :raid (:id "rx" :name "team" :owner "s9")))
+           '((:id "rx" :name "team" :owner "s9")))
+          (should (equal (goblins-test--methods calls)
+                         '(sessions.start sessions.stop sessions.start)))
+          (should (equal shown '("s5" "s4"))))
+        ;; A failing workspace counts as a failing terminal: stopped, nothing more.
+        (setq shown nil calls nil answers '("team"))
+        (goblins-test--preset-show status nil)
+        (cl-letf (((symbol-function 'goblins--preset-show-in-workspace)
+                   (lambda (&rest _) (error "No frame"))))
+          (goblins-launch))
+        (should (equal (goblins-test--methods calls) '(sessions.start sessions.stop)))
+        (should (string-match-p "failed at start: its terminal failed: No frame" said))
+        (should-not (buffer-live-p (terminal-of "s6")))))))
+
+(ert-deftest goblins-launch-all-in-the-workspace-reselects-the-focus-member ()
+  (goblins-test--workspace (list (goblins-test--session "s0" :cwd "/p"))
+    (goblins-test--presets
+      (with-temp-buffer
+        (setq goblins-launch-presets (goblins-test--show-team 'all)
+              answers '("team"))
+        (goblins--display-new-agent (terminal "s0"))
+        (setq goblins--last-goblin '("/tmp/goblins-test" . "s0"))
+        (goblins-launch)
+        (goblins-test--show-running status 1)
+        (goblins-test--show-running status 2)
+        ;; The reviewer replaced the planner beside the sidebar.
+        (should (equal (goblins-test--layout) (list (terminal-of "s2"))))
+        (goblins-test--show-running status 3)
+        (should (equal (goblins-test--layout) (list (terminal-of "s1"))))
+        (should (eq (window-buffer) (terminal-of "s1")))
+        (should (equal goblins--last-goblin '("/tmp/goblins-test" . "s1")))
+        (should (equal goblins--previous-goblin '("/tmp/goblins-test" . "s2")))))))
+
+(ert-deftest goblins-launch-keeps-windows-opened-beside-a-shown-focus-member ()
+  (goblins-test--workspace (list (goblins-test--session "s0" :cwd "/p"))
+    (goblins-test--presets
+      (with-temp-buffer
+        (let ((notes (generate-new-buffer " *notes*"))
+              (split-width-threshold 20))
+          (unwind-protect
+              (progn
+                (setq goblins-launch-presets (goblins-test--show-team 'one)
+                      answers '("team"))
+                (goblins-launch)
+                (should (equal (goblins-test--layout) (list (terminal-of "s1"))))
+                ;; A window opened beside the focus member while others start.
+                (goblins--display-right notes)
+                (goblins-test--show-running status 1)
+                (goblins-test--show-running status 3)
+                (should (equal (goblins-test--layout) (list (terminal-of "s1") notes)))
+                (should (eq (window-buffer) (terminal-of "s1")))
+                (should (equal goblins--last-goblin '("/tmp/goblins-test" . "s1"))))
+            (kill-buffer notes)))))))
+
+(ert-deftest goblins-preset-workspace-sources-and-shows-the-launch-daemons-sidebar ()
+  (goblins-test--workspace (list (goblins-test--session "session-a" :cwd "/p")
+                                 (goblins-test--session "session-b" :cwd "/p"))
+    (let ((other (generate-new-buffer " *goblins test other daemon*"))
+          (sidebar-window (lambda () (get-buffer-window goblins--sidebar-buffer-name))))
+      (unwind-protect
+          (progn
+            (terminal "session-b")
+            (goblins--display-new-agent (terminal "session-a"))
+            (setq goblins--last-goblin '("/tmp/goblins-test" . "session-a"))
+            (with-current-buffer other
+              (goblins-status-mode)
+              (setq goblins--directory "/tmp/goblins-other"))
+            ;; Hidden, and sourced from another daemon.
+            (with-current-buffer sidebar (setq goblins--sidebar-source other))
+            (delete-window (funcall sidebar-window))
+            (should (goblins--in-workspace-p))
+            (goblins--preset-show-in-workspace source "session-b")
+            (should (funcall sidebar-window))
+            (should (eq (buffer-local-value 'goblins--sidebar-source sidebar) source))
+            (should (equal (goblins-test--layout) (list (terminal "session-b"))))
+            (should (eq (window-buffer) (terminal "session-b")))
+            (should (equal goblins--last-goblin '("/tmp/goblins-test" . "session-b")))
+            ;; Shown, but sourced elsewhere: sourced from the launch daemon.
+            (with-current-buffer sidebar (setq goblins--sidebar-source other))
+            (goblins--preset-show-in-workspace source "session-a")
+            (should (eq (buffer-local-value 'goblins--sidebar-source sidebar) source))
+            (should (eq (window-buffer) (terminal "session-a"))))
+        (kill-buffer other)))))
+
+(ert-deftest goblins-open-terminal-can-attach-hidden ()
+  (goblins-test--buffer
+    (let ((goblins--terminal-buffers (make-hash-table :test #'equal))
+          (goblins--last-goblin '("/tmp/goblins-test" . "s0"))
+          (goblins--previous-goblin '("/tmp/goblins-test" . "s9"))
+          (displayed nil) buffer)
+      (cl-letf (((symbol-function 'goblins--require-ghostel) #'ignore)
+                ((symbol-function 'ghostel-exec) #'ignore))
+        (unwind-protect
+            (progn
+              (setq buffer (goblins--open-terminal "s1" "snikk" "/p/"
+                                                   (lambda (b) (push b displayed)) t))
+              ;; Registered but neither shown nor selected.
+              (should (eq (gethash '("/tmp/goblins-test" "daemon-a" "s1")
+                                   goblins--terminal-buffers)
+                          buffer))
+              (should-not displayed)
+              (should (equal goblins--last-goblin '("/tmp/goblins-test" . "s0")))
+              (should (equal goblins--previous-goblin '("/tmp/goblins-test" . "s9"))))
+          (when (buffer-live-p buffer) (kill-buffer buffer)))))))
 
 ;;;; The status buffer's overview (docs/specs/EMACS-DASHBOARD.org)
 
