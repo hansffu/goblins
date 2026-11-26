@@ -41,9 +41,10 @@ A preset is =(NAME . PLIST)=. Without =:members= it is a single goblin, and the 
          :configuration "claude"
          :options (("model" . "opus") ("effort" . "high")))
         (dev-team
+         :raid "dev-team"
          :members ((:role "planner" :configuration "claude")
                    (:role "reviewer" :configuration "codex" :name "reviewer"
-                    :detached t :prompt "Wait for review requests.")))))
+                    :prompt "Wait for review requests.")))))
 #+end_src
 
 Member keys:
@@ -58,11 +59,13 @@ Member keys:
 | =:name= | the agent name; when it is taken, the member gets an automatic name and Emacs says so (see Start results) |
 | =:dev-shell= | =t= for the launch directory's =flake.nix=, =nil= for none, or =PATH[#ATTR]= |
 | =:detached= | start without opening a terminal |
+| =:focus= | =t= marks the member a raid's =:show= displays and selects; see Showing members |
 
 Raid keys:
 
 - =:members=: the members, launched in order. Every member is a host =sessions.start= with the same =raid=.
-- =:raid=: the raid name, defaulting to the preset's name. A preset name that is not a valid raid name (=[a-z][a-z0-9-]{0,31}=) needs an explicit =:raid=.
+- =:raid=: the raid name. Without it, or with =:raid nil=, =goblins-launch= asks for one with =Raid name: = after the local checks of the preset and its members (keys, names, configurations and scopes), so a preset refused by those never asks; the daemon can still refuse a start after the name was entered, for example over a launch option's choice. The preset's name is not used. Aborting the prompt with =C-g= launches nothing. The prompt shows no default, offers the preset's name only as future history (=M-n=), and asks again on empty input or a name that does not match =[a-z][a-z0-9-]{0,31}=. An explicit =:raid= that does not match is refused when the preset is checked. A name that turns out to belong to an existing raid leads to the join-or-rename question below, as an explicit =:raid= does.
+- =:show=: how the raid's terminals are displayed, =one= (the default), =all=, =workspace= or =none=; see Showing members. Refused in a single-goblin preset, and any other value is refused.
 
 A raid with one member is valid and creates a raid other goblins can be invited into. A preset with both =:members= and member keys in its own plist is refused.
 
@@ -71,6 +74,31 @@ The first member becomes the owner only of a fresh raid: a start with =raid= cre
 Every start resolves the raid by name, so a raid created, or destroyed and recreated under the same name, between Emacs's check and a start could take a member into a different raid. Emacs detects this from the started member's own record instead of asking the daemon to guard the start. Once a member's session appears in the state subscription, Emacs reads its =raid= field: for the first member of a fresh raid it must be the owner, and its =raid.id= becomes the raid's recorded ID; when joining an existing raid, the recorded ID is the one from Emacs's check, and the first member must show it too; every later member must show the recorded ID. A member in the wrong raid never gets the preset's role or prompt: Emacs requests =sessions.stop= for its accepted session ID at once, and the sequence stops with a report that the raid changed, keeping previously started goblins running. For the first member, Emacs then asks again whether to join or name a new raid. The goblin's process may already be running when Emacs sees it, and stopping is a request the daemon carries out afterwards, so the guarantee is only that the preset gives it no role and no prompt.
 
 Members start one at a time. =sessions.start= returns =starting= before setup can fail, so Emacs launches the next member only after the previous one is =running=, followed through the state subscription, whether it is attached or =:detached=. A member that ends instead (=stopped= or failed), or whose terminal, role assignment or prompt fails, stops the sequence: the members already running keep running, Emacs reports which member failed and at which step, and the remaining members are not launched. Waiting for the owner to run before starting the next member means a failed owner never leaves a paused raid behind.
+
+** Showing members
+
+A raid preset opens at most one window by default. Members with =:detached t= never get a terminal; every other member attaches its terminal, and =:show= decides which of those terminals are displayed:
+
+| =:show= | Displayed | Selected at the end |
+|---|---|---|
+| =one= | the focus member only; the others attach hidden | the focus member |
+| =all= | every attached member as its terminal opens, with the launch's display function, as before =:show= existed | the focus member |
+| =workspace= | the focus member's terminal, shown in the Goblins workspace with the launch daemon's sidebar (see below); the others attach hidden and are reached from the sidebar | the focus member's agent window |
+| =none= | nothing; every terminal attaches hidden | nothing changes |
+
+A hidden terminal is attached and registered like any other, so the sidebar shows it with the attached-but-hidden bar and the sequence still checks that it is live, but it is not displayed and does not change the selected goblin: =goblins--open-terminal= gains a way to skip both the display function and =goblins--note-selected=, so the previous goblin, the selected goblin and the layout saved for it stay as they were. Ghostel starts an undisplayed terminal at 80x24 and resizes it once it is displayed. The launch's display function (the DISPLAY argument of =goblins-launch=, by default =goblins--display-new-agent=) is used by =one= and =all=; =workspace= and =none= do not use it. Inside the workspace the default display function replaces the agent window, so =one= and =workspace= look alike there.
+
+The focus member is the member with =:focus t=, or the first member without =:detached t= when none has it. =:focus nil= is the same as leaving =:focus= out. A preset with two =:focus t= members, or with =:focus t= on a =:detached t= member, is refused. =:focus= is accepted with =:show none=, where it has no effect, so =:show= can be changed without editing members. A raid whose members are all =:detached t= has no focus member: nothing is displayed or selected, and =workspace= opens no workspace. In a single-goblin preset =:focus= is accepted and changes nothing; its goblin is displayed as before.
+
+Members start one at a time, so the focus member need not be the first. Members before it attach hidden under =one= and =workspace=. The focus member's terminal is displayed as soon as =goblins--open-terminal= has registered it, before its startup result or raid is known, so a failed startup shows in its terminal as it does today; for =workspace=, the workspace is shown at that point, so it opens only then and never shows an empty agent window while earlier members start. Outside a workspace this opens the launch daemon's workspace, whose sidebar comes from that daemon. Inside an open workspace the sidebar is sourced from the launch daemon, as =goblins--sidebar-buffer= does when given its status buffer, and shown if it was hidden, so the hidden members are reachable from it; the focus session then opens in the agent window through =goblins-open-session=. =goblins-show-in-workspace= does neither of these inside an open workspace, so the preset uses its own path or that command is extended to do both. When the sequence stops before or at the focus member, whatever was displayed stays as it is and nothing is reselected. When a first member is stopped because it landed in the wrong raid and Emacs asks again, the next attempt is a new member and is displayed by the same rules. When every member runs, the focus member's terminal, if still live, is displayed again with the same function that displayed it and its window selected, so with =all= a later member that replaced or covered it gives way, and the focus member becomes the selected goblin through =goblins--note-selected= (the member selected before it becomes the previous one), so the next layout save is keyed to it; display functions do not record the selection themselves. A focus terminal that has ended is left alone. A display function that shows no window for it leaves the selection unchanged, and one that signals an error is reported after the launch summary as =showing MEMBER failed: REASON=; every member already runs then, so neither is reported as a failed member. The final report names the members whose terminals are hidden.
+
+#+begin_src elisp
+(goblins-team
+ :show one
+ :members ((:role "planner" :configuration "claude" :focus t)
+           (:role "reviewer" :configuration "codex")
+           (:role "tester" :configuration "claude" :detached t)))
+#+end_src
 
 ** Start results
 
@@ -133,11 +161,13 @@ Documentation and contracts that change with it: =docs/API.org= (host =sessions.
 
 * Delivery
 
-Three changes, each reviewed and committed on its own:
+Five changes, each reviewed and committed on its own:
 
 1. Backend: host launch options with the manifest digest check, =goblins run -o= and the =goblins configurations= fields, with daemon, supervisor and CLI tests.
 2. Emacs =goblins-run=: the prefix-argument prompts and =goblins-project-scope=.
 3. Emacs presets: =goblins-launch= and the preset variables.
+4. Emacs presets: =:show= and =:focus=, replacing the previous behaviour of displaying every attached member, with =emacs/README.org= and the =goblins-launch-presets= docstring.
+5. Emacs presets: asking for the raid name when a preset has no =:raid=, replacing the default to the preset's name, with =emacs/README.org= and the =goblins-launch-presets= docstring, which both say the preset's name is the raid name.
 
 * Tests
 
@@ -145,3 +175,5 @@ Three changes, each reviewed and committed on its own:
 - Supervisor: an option-bearing launch whose requested manifest is replaced between acceptance and startup fails, separately from the case where the current manifest differs.
 - CLI: =goblins run -o= and the new =goblins configurations= fields.
 - Emacs: prompt order; empty input at every text prompt sends the same =sessions.start= parameters as plain =goblins-run=; scope and name checks; precedence of the project scope; preset parsing and refusals; joining an existing raid keeps its owner; a raid name reused between member starts: the member that landed in the replacement raid is stopped before its role and prompt, and the sequence stops, including a replacement right after the first start; a first member that joined an existing raid as a non-owner is stopped and Emacs asks again; members start only after the previous one runs; a member accepted and then failing during startup stops the sequence, attached and detached; terminal, role and prompt failures; an uncertain start retried against the same daemon instance replays its acceptance, and one whose daemon instance changed stops the sequence as unknown; a wrong-raid first member joining an existing raid is caught by its recorded ID; a first start whose acceptance is lost is replayed with its key and recovers the session; a name taken after the check is retried once without a name; duplicate preset names resolve to the project's; empty input without a project preset is refused; selector behaviour with and without a project preset and with a prefix argument; dir-locals read from the launch directory.
+- Emacs, =:show= and =:focus=: for each =:show= value, which member terminals are displayed, which are attached but hidden and which window is selected at the end; hidden members leave the selected and previous goblin and the saved layout unchanged, under =none= with a goblin already selected and under =one= with a hidden member after the focus member; =all= inside the workspace, where later members replace the focus member's window, and with a custom display function, ends with the focus member displayed and selected and recorded as the selected goblin, the previously selected one as previous; a custom display function that shows no window, and one that signals an error, during the final redisplay; =workspace= with a workspace already open, its sidebar hidden or sourced from another daemon, shows and sources the sidebar from the launch daemon; =workspace= shows the focus member's own terminal in the launch daemon's workspace; a sequence that stops before the focus member, a focus member whose attach fails, and a wrong-raid first attempt under =workspace= followed by a successful one; a raid whose members are all detached displays nothing and opens no workspace; =:focus nil= counts as absent; the default focus is the first attached member; a later =:focus= member is displayed when its terminal opens, with earlier members hidden; =workspace= opens the workspace only with the focus member's terminal; =all= reselects the focus member after the last member runs; refusals of two =:focus= members, =:focus= with =:detached t=, =:show= in a single-goblin preset and an unknown =:show= value; Ghostel is still required only when some member attaches.
+- Emacs, raid name: a raid preset without =:raid= asks for the name after every member is checked and sends the entered name in every member's =sessions.start=; empty and invalid input ask again; a preset with =:raid= does not ask; =:raid nil= asks like an absent =:raid=; =M-n= offers the preset's name; =C-g= at the prompt launches nothing; a member refused by the checks is refused before the prompt; an invalid explicit =:raid= is refused; a preset name that is not a valid raid name is no longer refused when the name is asked for; an entered name of an existing raid leads to the join-or-rename question.
