@@ -2313,7 +2313,7 @@ bound to a buffer in `goblins-external-agent-mode'."
                                (goblins-test--session "session-b"))
     (let (call)
       (cl-letf (((symbol-function 'goblins-run)
-                 (lambda (&optional directory display) (setq call (list directory display))))
+                 (lambda (&optional directory display _ask) (setq call (list directory display))))
                 ((symbol-function 'project-prompt-project-dir) (lambda () "/chosen/")))
         (goto-char (point-min))
         ;; The directory group heading, then the goblin under it.
@@ -4337,7 +4337,7 @@ sees the new baseline: neither the same nor a newer snapshot repeats one."
                      (push (cons method params) calls)
                      (when (eq method 'server.status) (list :worktrees_directory directory))))
                   ((symbol-function 'goblins-run)
-                   (lambda (directory &optional _) (push directory launched) terminal))
+                   (lambda (directory &optional _display _ask) (push directory launched) terminal))
                   ((symbol-function 'process-file)
                    (lambda (_program _in _out _display &rest arguments)
                      (push arguments git)
@@ -4388,7 +4388,7 @@ sees the new baseline: neither the same nor a newer snapshot repeats one."
                   ((symbol-function 'goblins--host-call)
                    (lambda (&rest _) (list :worktrees_directory "/w")))
                   ((symbol-function 'goblins-run)
-                   (lambda (directory &optional _) (push directory launched) nil))
+                   (lambda (directory &optional _display _ask) (push directory launched) nil))
                   ((symbol-function 'file-directory-p) (lambda (_) nil))
                   ((symbol-function 'make-directory) (lambda (dir &rest _) (push dir made)))
                   ((symbol-function 'process-file)
@@ -6696,6 +6696,203 @@ recorded: `launched' is its arguments, `where' the directory asked about, and
       (should-error (goblins-run "/ssh:elsewhere:/src/app") :type 'user-error)
       (should-error (goblins-run "/goblins:gribble:/workspace/") :type 'user-error)
       (should-not launched))))
+
+;;; Prefix-argument prompts and the project scope.
+
+(defconst goblins-test--launch-configs
+  '(:configuration "/here.json" :names ("claude" "shell") :nix nil
+    :scopes (:claude "work" :shell :null)
+    :allowed_scopes (:claude ("other") :shell nil)
+    :launch_options (:claude (:model (:description "Model"
+                                      :choices (:opus (:description :null)
+                                                :sonnet (:description :null)))
+                              :effort (:description :null
+                                       :choices (:high (:description :null))))
+                     :shell nil))
+  "What `goblins configurations' lists, as `goblins--configurations' reads it.")
+
+(defmacro goblins-test--asking (answers &rest body)
+  "Run BODY with `goblins-run' answering text prompts from ANSWERS in order.
+`prompts' records each prompt and the dev shell question (as `dev-shell'),
+`launched' the arguments of `goblins--launch' and `project' is the value
+`goblins--project-value' gives."
+  (declare (indent 1))
+  `(let ((goblins-state-directory "/tmp/goblins-test")
+         (queue ,answers) prompts launched project)
+     (cl-letf (((symbol-function 'goblins--require-ghostel) #'ignore)
+               ((symbol-function 'goblins--configurations)
+                (lambda (_) goblins-test--launch-configs))
+               ((symbol-function 'goblins--project-value)
+                (lambda (_directory variable)
+                  (should (eq variable 'goblins-project-scope))
+                  project))
+               ((symbol-function 'completing-read)
+                (lambda (prompt &rest _) (push prompt prompts) (pop queue)))
+               ((symbol-function 'read-string)
+                (lambda (prompt &rest _) (push prompt prompts) (pop queue)))
+               ((symbol-function 'goblins--launch-location)
+                (lambda (&optional _) (push 'dev-shell prompts) (cons default-directory nil)))
+               ((symbol-function 'goblins--launch)
+                (lambda (&rest arguments) (setq launched arguments) 'terminal)))
+       ,@body)))
+
+(ert-deftest goblins-run-with-a-prefix-asks-for-everything-in-order ()
+  (with-temp-buffer
+    (goblins-test--asking '("claude" "other" "snikk" "opus" "" "Plan the work.")
+      (should (eq (goblins-run "/src/app" nil '(4)) 'terminal))
+      (should (equal (reverse prompts)
+                     '("Run goblin: " "Scope: " "Agent name: " "model (Model): " "effort: "
+                       "First prompt: " dev-shell)))
+      (should (equal launched
+                     '("/tmp/goblins-test" "claude" "/here.json" "/src/app/" nil nil
+                       (:scope "other" :agent-name "snikk" :options (("model" . "opus"))
+                        :prompt "Plan the work.")))))))
+
+(ert-deftest goblins-run-with-a-prefix-and-empty-input-launches-as-without-one ()
+  (with-temp-buffer
+    (dolist (project-scope '(nil "work"))
+      (let (plain asked)
+        (goblins-test--asking '("")
+          (setq project project-scope)
+          (goblins-run "/src/app")
+          (should (equal (reverse prompts) '("Run goblin (default claude): " dev-shell)))
+          (setq plain launched))
+        (goblins-test--asking '("" "" "" "" "" "")
+          (setq project project-scope)
+          (goblins-run "/src/app" nil '(4))
+          (setq asked launched))
+        (should (equal asked plain))
+        ;; The project scope is still sent; without one, no scope.
+        (should (equal (nth 6 plain) (and project-scope (list :scope project-scope))))))))
+
+(ert-deftest goblins-run-checks-scope-and-name-before-launching ()
+  (with-temp-buffer
+    (goblins-test--asking '("claude" "elsewhere" "" "" "" "")
+      (should (equal (cadr (should-error (goblins-run "/src/app" nil '(4)) :type 'user-error))
+                     "Scope elsewhere is not allowed for claude; allowed: work, other"))
+      (should-not launched))
+    (dolist (name '("Snikk" "1snikk" "snikk_2" "a-very-long-name-of-thirty-three3"))
+      (goblins-test--asking (list "claude" "" name)
+        (should-error (goblins-run "/src/app" nil '(4)) :type 'user-error)
+        (should-not launched)))
+    ;; A project scope the configuration may not join is refused too.
+    (goblins-test--asking '("shell")
+      (setq project "work")
+      (should (equal (cadr (should-error (goblins-run "/src/app") :type 'user-error))
+                     "Scope work is not allowed for shell; allowed: none"))
+      (should-not launched))))
+
+(ert-deftest goblins-run-the-project-scope-comes-after-a-typed-one ()
+  (with-temp-buffer
+    (goblins-test--asking '("claude" "other" "" "" "" "")
+      (setq project "work")
+      (goblins-run "/src/app" nil '(4))
+      (should (equal (plist-get (nth 6 launched) :scope) "other")))
+    (goblins-test--asking '("claude")
+      (setq project "work")
+      (goblins-run "/src/app")
+      (should (equal (plist-get (nth 6 launched) :scope) "work")))
+    ;; The status buffer belongs to a server: its own launches read no
+    ;; project values, while a launch it makes for a directory does.
+    (goblins-status-mode)
+    (goblins-test--asking '("claude")
+      (setq project "work")
+      (let ((default-directory "/src/app/")
+            (goblins--directory "/tmp/goblins-test"))
+        (goblins-run))
+      (should-not (nth 6 launched))
+      (setq queue '("claude"))
+      (let ((goblins--directory "/tmp/goblins-test"))
+        (goblins-run "/src/app"))
+      (should (equal (plist-get (nth 6 launched) :scope) "work")))))
+
+(ert-deftest goblins-project-values-come-from-the-launch-directory ()
+  (let* ((root (file-name-as-directory (make-temp-file "goblins-project" t)))
+         (enable-local-variables :all))
+    (unwind-protect
+        (progn
+          (with-temp-file (expand-file-name ".dir-locals.el" root)
+            (insert "((nil . ((goblins-project-scope . \"work\"))))"))
+          ;; From a buffer elsewhere, such as the sidebar.
+          (with-temp-buffer
+            (setq default-directory temporary-file-directory)
+            (should (equal (goblins--project-value root 'goblins-project-scope) "work"))
+            (should-not (local-variable-p 'goblins-project-scope))
+            (should-not (goblins--project-value temporary-file-directory
+                                                'goblins-project-scope))
+            ;; A remote directory's are read only with Emacs's own opt-in,
+            ;; as for its files: nothing is fetched without it.
+            (cl-letf (((symbol-function 'dir-locals-find-file)
+                       (lambda (&rest _) (error "Fetched remote dir-locals"))))
+              (let ((enable-remote-dir-locals nil))
+                (should-not (goblins--project-value "/ssh:buildbox:/src/app/"
+                                                    'goblins-project-scope))))))
+      (delete-directory root t))))
+
+(ert-deftest goblins-launch-sends-the-chosen-settings-and-the-first-prompt ()
+  (should (equal (goblins--launch-parameters "shell" "/m.json" "/src" nil)
+                 '(:name "shell" :configuration "/m.json" :cwd "/src" :rows 24 :cols 80)))
+  (let ((parameters (goblins--launch-parameters
+                     "claude" "/m.json" "/src" "/src"
+                     '(:scope "work" :agent-name "snikk"
+                       :options (("model" . "opus") ("effort" . "high"))))))
+    (should (equal (cl-subseq parameters 0 12)
+                   '(:name "claude" :configuration "/m.json" :cwd "/src" :rows 24 :cols 80
+                     :dev_shell "/src")))
+    (should (equal (plist-get parameters :scope) "work"))
+    (should (equal (plist-get parameters :agent_name) "snikk"))
+    (let ((options (plist-get parameters :options)))
+      (should (equal (gethash "model" options) "opus"))
+      (should (equal (gethash "effort" options) "high"))))
+  (let (calls)
+    (cl-letf (((symbol-function 'goblins--connect)
+               (lambda (_) (with-current-buffer (get-buffer-create " *goblins-test-launch*")
+                             (setq-local goblins--connection 'connection)
+                             (current-buffer))))
+              ((symbol-function 'jsonrpc-request)
+               (lambda (_connection method params &rest _)
+                 (push (cons method params) calls)
+                 (and (eq method 'sessions.start)
+                      (list :session "s1" :agent_name "snikk"))))
+              ((symbol-function 'goblins--open-terminal)
+               (lambda (&rest _) 'terminal)))
+      (unwind-protect
+          (progn
+            (should (eq (goblins--launch "/tmp/goblins-test" "claude" "/m.json" "/src" nil nil
+                                         '(:prompt "Plan the work."))
+                        'terminal))
+            (with-current-buffer " *goblins-test-launch*"
+              ;; Nothing is sent while it starts, only once it runs.
+              (setq goblins--snapshot '(:sessions [(:id "s1" :state "starting")]))
+              (goblins--run-launch-waiters)
+              (should (equal (mapcar #'car calls) '(sessions.start)))
+              (setq goblins--snapshot '(:sessions [(:id "s1" :state "running")]))
+              (goblins--run-launch-waiters)
+              (should (equal (mapcar #'car (reverse calls)) '(sessions.start messages.send)))
+              (should (equal (plist-get (cdar calls) :to) "s1"))
+              (should (equal (plist-get (cdar calls) :body) "Plan the work."))
+              (should-not goblins--launch-waiters)
+              ;; One that fails while starting gets no prompt.
+              (setq calls nil goblins--snapshot nil)
+              (goblins--launch "/tmp/goblins-test" "claude" "/m.json" "/src" nil nil
+                               '(:prompt "Plan the work."))
+              (setq goblins--snapshot
+                    '(:sessions [(:id "s1" :agent_name "snikk" :state "failed")]))
+              (let (said)
+                (cl-letf (((symbol-function 'message)
+                           (lambda (format &rest arguments)
+                             (setq said (apply #'format-message format arguments)))))
+                  (goblins--run-launch-waiters))
+                (should (string-match-p "snikk failed before running" said)))
+              (should (equal (mapcar #'car calls) '(sessions.start)))
+              (should-not goblins--launch-waiters))
+            ;; Without a prompt nothing is sent or awaited.
+            (setq calls nil)
+            (goblins--launch "/tmp/goblins-test" "claude" "/m.json" "/src" nil nil)
+            (should (equal (mapcar #'car calls) '(sessions.start)))
+            (should-not (buffer-local-value 'goblins--launch-waiters
+                                            (get-buffer " *goblins-test-launch*"))))
+        (kill-buffer " *goblins-test-launch*")))))
 
 (ert-deftest goblins-a-remote-sidebar-runs-on-its-machine ()
   (goblins-test--sidebar (list (goblins-test--session "session-a" :cwd "/p/one"))

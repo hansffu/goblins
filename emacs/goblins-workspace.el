@@ -1583,26 +1583,30 @@ On a raid heading, invite a goblin you choose into that raid."
         cwd
       (user-error "Select a goblin or a directory with a known project"))))
 
-(defun goblins--sidebar-run-in (directory)
+(defun goblins--sidebar-run-in (directory &optional ask)
   (with-current-buffer (goblins--sidebar-ensure-source)
-    (goblins-run directory)))
+    (goblins-run directory nil ask)))
 
-(defun goblins-sidebar-run ()
+(defun goblins-sidebar-run (&optional ask)
   "Run a new goblin in the project of the goblin or directory at point.
-On a daemon's heading, in a directory you choose on its machine."
-  (interactive)
+On a daemon's heading, in a directory you choose on its machine.  With a
+prefix argument ASK, ask for everything a launch can set, as `goblins-run'
+does."
+  (interactive "P")
   (goblins--sidebar-run-in
    (if-let* ((key (get-text-property (line-beginning-position) 'goblins-daemon-heading)))
        ;; A daemon's heading has no directory: ask for one on its machine.
        (read-directory-name "Run a goblin in: " (goblins--host-file key "~/"))
      ;; The sidebar holds paths on the daemon's machine.
      (goblins--host-file (goblins--sidebar-daemon-at-point)
-                         (goblins--sidebar-directory-at-point)))))
+                         (goblins--sidebar-directory-at-point)))
+   ask))
 
-(defun goblins-sidebar-run-in-project ()
-  "Choose a project, then run a new goblin there."
-  (interactive)
-  (goblins--sidebar-run-in (project-prompt-project-dir)))
+(defun goblins-sidebar-run-in-project (&optional ask)
+  "Choose a project, then run a new goblin there.
+With a prefix argument ASK, ask for everything a launch can set."
+  (interactive "P")
+  (goblins--sidebar-run-in (project-prompt-project-dir) ask))
 
 (defun goblins--sidebar-next-waiting (source key &optional backward)
   "Return the ID of the next goblin of SOURCE with a pending request after the

@@ -94,6 +94,16 @@ process. Closing/reopening status preserves them; killing the terminal buffer
 removes the link. Terminal buffers stay available after process exit until you
 close them. Agents started outside =goblins-run= have no terminal link, and
 there is no adoption or terminal replay after a buffer is killed.
+
+With a prefix argument, =C-u M-x goblins-run= asks for everything a launch can set, in this order: the configuration, its scope (completing the configuration's own and allowed scopes), the agent name (=[a-z][a-z0-9-]{0,31}=), each launch option (completing its choices; see =goblins configurations=), a first prompt sent to the goblin as a message once the state subscription shows it running (a goblin that stops or fails first gets none, and Emacs says so), and then the dev shell question as without a prefix. No prompt shows a default, and empty input takes it: the first configuration, the project's scope or else the configuration's own, a name the daemon picks, no option and no prompt. Empty input at every prompt, with the same dev shell answer, launches exactly what =M-x goblins-run= does. =goblins-run-with-worktree= and the sidebar run commands take the same prefix argument. A scope the configuration may not join is refused before anything is sent.
+
+A project can name the scope its goblins join in its =.dir-locals.el=, so all goblins of a work project share the work scope's caches and Docker engine:
+
+#+begin_src elisp
+((nil . ((goblins-project-scope . "work"))))
+#+end_src
+
+The value is read from the dir-locals of the launch directory, not from the buffer you run the command in, so a launch from the sidebar uses the project at point. For a project on another machine, Emacs reads its =.dir-locals.el= only when you set =enable-remote-dir-locals=, as it does for files there; without it a remote launch uses no project values. A scope typed at the =C-u= prompt wins over it. The status buffer belongs to a server, not a project: =R= there reads no project values, while a sidebar launch for a directory does. =goblins-project-scope= is deliberately not marked safe, so a cloned repository cannot put goblins into a trusted scope: Emacs asks before using a value, and =!= remembers the answer.
 Goblins terminals keep their local launch directory in Emacs; namespace-local
 shell directory reports are not interpreted as SSH hosts or host paths.
 
