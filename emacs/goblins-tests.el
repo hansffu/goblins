@@ -316,10 +316,11 @@ in unit tests, which run no client; others fail.")
                              (goblins-test--request "a")
                              (goblins-test--request "old" "denied")))
     (goblins--render)
-    (let* ((groups (oref magit-root-section children))
-           (agents (nth 0 groups))
-           (pending (nth 1 groups))
-           (history (nth 2 groups)))
+    (let* ((group (lambda (value)
+                    (magit-get-section `((goblins-section . ,value) (goblins-section . root)))))
+           (agents (funcall group '(directory . "")))
+           (pending (funcall group 'pending))
+           (history (funcall group 'recent)))
       (should-not (oref agents hidden))
       (should-not (oref pending hidden))
       (should (oref history hidden))
@@ -332,7 +333,7 @@ in unit tests, which run no client; others fail.")
     (goblins--render)
     (goblins-test--goto "b")
     (should-not (string-match-p "Reason:" (buffer-string)))
-    (should (oref (nth 2 (oref magit-root-section children)) hidden))))
+    (should (oref (magit-get-section '((goblins-section . recent) (goblins-section . root))) hidden))))
 
 (ert-deftest goblins-evil-bindings ()
   (skip-unless (require 'evil nil t))
@@ -373,9 +374,9 @@ in unit tests, which run no client; others fail.")
                                               :name "shell" :state state))
                                       '("starting" "running" "stopping" "stopped" "failed")))))
     (goblins--render)
-    (let* ((agents (magit-get-section '((goblins-section . agents) (goblins-section . root))))
+    (let* ((agents (magit-get-section '((goblins-section . (directory . "")) (goblins-section . root))))
            (stopped (magit-get-section '((goblins-section . stopped) (goblins-section . root)))))
-      (should (equal (mapcar (lambda (s) (oref s value)) (oref (car (oref agents children)) children))
+      (should (equal (mapcar (lambda (s) (oref s value)) (oref agents children))
                      '("starting" "running" "stopping")))
       (should (equal (mapcar (lambda (s) (oref s value)) (oref stopped children))
                      '("stopped" "failed")))
@@ -487,7 +488,7 @@ in unit tests, which run no client; others fail.")
                             (buffer-string)))
     (should-not (string-match-p "host\\|├\\|└" (buffer-string)))
     (goblins-test--goto-agent "kid")
-    (should (equal (oref (oref (oref (magit-current-section) parent) parent) value) 'agents))
+    (should (equal (oref (oref (magit-current-section) parent) value) '(directory . "")))
     ;; A goblin inserted ahead of the selected one cannot move selection.
     (plist-put goblins--snapshot :sessions
                (vconcat [(:id "new" :agent_name "new" :name "shell" :state "running")]
@@ -502,7 +503,7 @@ in unit tests, which run no client; others fail.")
     (should (equal (oref (oref (magit-current-section) parent) value) 'stopped))
     (should (invisible-p (point)))
     (goblins-test--goto-agent "kid")
-    (should (equal (oref (oref (oref (magit-current-section) parent) parent) value) 'agents))
+    (should (equal (oref (oref (magit-current-section) parent) value) '(directory . "")))
     ;; Details name the goblin's creator and its auto-approved packages.
     (plist-put (aref (plist-get goblins--snapshot :sessions) 3) :auto_approve ["jq" "ripgrep"])
     (goblins--render)
@@ -8715,6 +8716,29 @@ last message.  `status' is the status buffer."
     (goblins--status-highlight-name)
     (should-not (overlay-buffer goblins--name-overlay))))
 
+(ert-deftest goblins-status-rows-line-up-when-a-cell-is-empty ()
+  (goblins-test--buffer
+    (setq goblins--snapshot
+          (list :sessions [(:id "a" :agent_name "rukk" :name "claude" :state "running"
+                            :agent_state "working" :cwd "/p" :options (:model "opus"))
+                           (:id "b" :agent_name "klug" :name "codex" :state "running"
+                            :agent_state "idle" :cwd "/p")]
+                :permissions []))
+    (goblins--render)
+    ;; An empty options cell keeps its width, so the activity columns align.
+    (let ((column (lambda (word)
+                    (goto-char (point-min))
+                    (re-search-forward word)
+                    (- (match-beginning 0) (line-beginning-position)))))
+      (should (= (funcall column "working") (funcall column "idle")))
+      ;; A narrow window sizes columns to their values, so the location
+      ;; stays in view; a wide one lines rows up in the mockup's columns.
+      (should (< (funcall column "/p$") 60))
+      (cl-letf (((symbol-function 'goblins--status-wide-p) #'always))
+        (goblins--render)
+        (should (= (funcall column "working") (funcall column "idle")))
+        (should (= (funcall column "/p$") 82))))))
+
 (ert-deftest goblins-status-groups-goblins-as-the-sidebar-does ()
   (goblins-test--buffer
     (setq goblins--notice "Connected"
@@ -8742,8 +8766,7 @@ last message.  `status' is the status buffer."
       ;; in one directory names it on its heading; one spread over several
       ;; has a subgroup per directory.
       (should (string-match-p
-               (concat "Goblins (6)\n"
-                       "Raid api-fix  ⏸ paused  2 members\n"
+               (concat "\\`Raid api-fix  ⏸ paused  2 members\n"
                        "  /p/api\n  .*gnask.*\n"
                        "  /p/web\n  .*brakk.*\n\n"
                        "Raid polish  owner rukk · 2 members · /p/goblins\n"
@@ -8819,7 +8842,23 @@ last message.  `status' is the status buffer."
             :history (:directory "/h" :owner :false :reason "another server records")))
     (goblins--render)
     (should (string-match-p "worktrees +off" (buffer-string)))
-    (should (string-match-p "history +/h  another server records" (buffer-string)))))
+    (should (string-match-p "history +/h  not recording\n +another server records\n" (buffer-string)))
+    ;; A long reason wraps, as the buffer truncates lines.
+    (setq goblins--server-status
+          (list :history (list :directory "/h" :owner :false
+                               :reason (concat "goblins server (pid 6404, --state-dir /"
+                                               (make-string 150 ?x) ") owns /h"))))
+    (goblins--render)
+    ;; Without a window it fits 100 columns; an unbroken path is split.
+    (should (string-match-p (concat "not recording\n +goblins server (pid 6404, --state-dir\n"
+                                    " +/x\\{83\\}\n +x\\{67\\}) owns /h\n")
+                            (buffer-string)))
+    (goto-char (point-min))
+    (re-search-forward "not recording")
+    (forward-line 1)
+    (while (looking-at " ")
+      (should (<= (- (line-end-position) (line-beginning-position)) 100))
+      (forward-line 1))))
 
 (ert-deftest goblins-status-a-regrouped-goblin-keeps-point ()
   (goblins-test--buffer
@@ -8922,11 +8961,12 @@ what `history.list' answers: a list of records, or an error plist."
   (goblins-test--empty-view (list goblins-test--history-record)
     (let ((text (buffer-substring-no-properties (point-min) (point-max))))
       (should (string-match-p
-               (concat "\\`\nNo goblins running\n\nLaunch\n    L      launch preset\n"
+               (concat "\\`No goblins running\n\nLaunch\n    L      launch preset\n"
                        "    R      run a goblin\n\n"
-                       "Configurations (2)   RET run\n  › claude  Claude Code in a sandbox\n  › shell\n\n"
+                       "Configurations (2)   RET run\n"
+                       "    › claude           Claude Code in a sandbox\n    › shell\n\n"
                        "Recent conversations   RET resume   H all history\n"
-                       "  rukk  claude  /p/goblins ⎇ fix  [0-9]+[mhd]\n\n"
+                       "    › rukk     claude          /p/goblins ⎇ fix  [0-9]+[mhd]\n\n"
                        "Server   manifest, worktrees, history\n")
                text))
       ;; Right after the last live goblin exits: Server open, Stopped folded.
@@ -8977,7 +9017,7 @@ what `history.list' answers: a list of records, or an error plist."
                                          (:id "n" :agent_name "new" :name "shell" :state "running")]
                               :permissions []))
     (goblins--render)
-    (should (string-match-p "Goblins (1)" (buffer-string)))
+    (should (string-match-p "\\`no directory  no raid\n.*new" (buffer-string)))
     (should-not (string-match-p "launch preset" (buffer-string)))))
 
 (ert-deftest goblins-status-disconnected-view-offers-to-start-the-server ()
@@ -8999,7 +9039,7 @@ what `history.list' answers: a list of records, or an error plist."
                            (regexp-quote notice) "\n\n"
                            "    S      start server\n    g      reconnect\n\n"
                            "Recent conversations   connect to resume\n"
-                           "  rukk  claude  /p/goblins  [0-9]+[mhd]\n\n"
+                           "    › rukk     claude          /p/goblins  [0-9]+[mhd]\n\n"
                            "Server\n    state      /tmp/goblins-test\n    client     .*\n"
                            "    manifest   /nix/store/m.json\n\n\\? all actions   S start   g reconnect   q quit\n\\'")
                    text))
@@ -9019,7 +9059,7 @@ what `history.list' answers: a list of records, or an error plist."
               goblins--snapshot '(:sessions [(:id "n" :agent_name "new" :name "shell" :state "running")]
                                   :permissions []))
         (goblins--render)
-        (should (string-match-p "Goblins (1)" (buffer-string)))
+        (should (string-match-p "\\`no directory  no raid\n.*new" (buffer-string)))
         (should-not (string-match-p "Server not running" (buffer-string)))))))
 
 (ert-deftest goblins-status-disconnected-view-reports-a-failed-start ()
@@ -9034,7 +9074,10 @@ what `history.list' answers: a list of records, or an error plist."
     (cl-letf (((symbol-function 'goblins--dashboard-cli)
                (lambda (arguments _callback) (push arguments asked))))
       (goblins-test--buffer
-        (setq goblins--subscription nil goblins--snapshot nil goblins--connection 'connecting)
+        ;; The connected view reads the configurations.
+        (should (equal asked '(("configurations"))))
+        (setq asked nil goblins--subscription nil goblins--snapshot nil
+              goblins--connection 'connecting)
         (goblins--render)
         (should-not asked)
         (setq goblins--connection nil)
@@ -9095,7 +9138,7 @@ what `history.list' answers: a list of records, or an error plist."
                        :truncated :json-false))
         (funcall (plist-get (cadr replies) :success-fn)
                  '(:directory "/h" :records [] :truncated :json-false))
-        (should (string-match-p "  rukk  claude" (buffer-string)))))))
+        (should (string-match-p "› rukk +claude" (buffer-string)))))))
 
 (ert-deftest goblins-status-server-opens-in-each-view ()
   (goblins-test--buffer

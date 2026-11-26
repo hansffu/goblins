@@ -22,11 +22,12 @@ Sections, top to bottom:
 
 0. *Messaging warnings*, as today (=goblins--insert-messaging-warning=): when =messaging.audit_failed= is true, a warning that the daemon refuses all mailbox operations; when =raid_audit_failed= is true, one that raid messages are refused. Goblins keep running in both cases, so the warning sits above everything else and is hidden when neither is set.
 1. *Needs you*: pending requests and paused raids in one list, heading hinting =a accept  d deny  RET review=. Each row: a glyph, the goblin (or raid), the kind (=packages=, =port=, =host=, =docker=, =devshell=, =raid=), the subject and its age. A paused raid's row says why and offers =o choose owner=; it is the =raid-owner= request today. Hidden when empty.
-2. *Goblins*, grouped: one group per raid, headed =Raid NAME= with its owner, member count and =⏸ paused= when paused; then goblins in no raid, one group per directory. Grouping reuses the sidebar's rules so both views agree: a goblin's directory is =goblins--session-directory= (its =worktree= path, else its =checkout=, else its =cwd=), a raid whose members work in several directories gets one subgroup per directory, and a raid in a single directory shows it on the raid heading instead.
-3. *Forwards*, folded, with =⚠ N exposed= on the heading when any forward listens beyond loopback.
-4. *Recent requests*, folded.
-5. *Stopped*, folded.
-6. *Server*, folded: the state directory, the manifest, the worktrees directory and the history directory with whether it is recording, from =server.status=.
+2. *Goblins*, grouped, with no heading of their own: one group per raid, headed =Raid NAME= with its owner, member count and =⏸ paused= when paused; then goblins in no raid, one group per directory. Grouping reuses the sidebar's rules so both views agree: a goblin's directory is =goblins--session-directory= (its =worktree= path, else its =checkout=, else its =cwd=), a raid whose members work in several directories gets one subgroup per directory, and a raid in a single directory shows it on the raid heading instead.
+3. *Configurations*, as in the empty view: =RET= runs one.
+4. *Forwards*, folded, with =⚠ N exposed= on the heading when any forward listens beyond loopback.
+5. *Recent requests*, folded.
+6. *Stopped*, folded.
+7. *Server*, folded: the state directory, the manifest, the worktrees directory and the history directory with whether it is recording, from =server.status=.
 
 Each goblin row has aligned columns:
 
@@ -60,7 +61,7 @@ Lifecycle state and agent activity become one word with one glyph, each with its
 | failed | =failed= | ✖ | red =#e06c75= |
 | stopped | =stopped= | ■ | grey |
 
-Every state has its own glyph, so colour is never the only signal. Colours are faces inheriting from standard faces (=font-lock-*=, =success=, =warning=, =error=), so any theme colours them; the mockups use One Dark. Dim text uses a face that stays readable: One Dark's comment grey =#5c6370= is too faint on its background, so the mockups use =#959dab=.
+Every state has its own glyph, so colour is never the only signal. The faces (=goblins-status-*=) carry the mockups' One Dark colours on a dark background and One Light's on a light one, so the buffer looks as designed whatever the theme's syntax colours are; elsewhere, such as on a terminal with few colours, they inherit standard faces (=font-lock-*=, =success=, =warning=, =error=). A theme changes them by setting the faces. Section headings are blue and bold, keys and the =Goblins= title purple and bold, roles purple, scopes cyan, branches green and the =?= menu's group headings yellow. Dim text uses =#959dab=, which stays readable where One Dark's comment grey =#5c6370= is too faint. A window narrower than 120 columns sizes the row columns to their values instead of the mockups' widths, leaving more room for the location and badges; long values can still push them past the window's edge.
 
 * Connected, with no goblins
 
