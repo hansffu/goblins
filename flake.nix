@@ -121,7 +121,7 @@
       lib.${system} = goblinsLib;
       packages.${system} = {
         inherit (demo) helper;
-        # The demo goblins, for trying and testing a checkout (`just emacs`).
+        # The demo goblins, for trying and testing a checkout (`just emacs-daemon`).
         # Not in the dev shell: inside a goblin, `nix develop` would put this
         # host CLI ahead of the sandbox's own `goblin`.
         dev-goblins = devGoblins;
