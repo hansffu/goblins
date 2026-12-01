@@ -590,6 +590,63 @@ in unit tests, which run no client; others fail.")
       (delete-directory root t)
       (delete-directory outside t))))
 
+;; The project's goblins-project-dev-shell decides goblins-run's dev shell
+;; without a question, except for ask, which asks as unset does.
+(ert-deftest goblins-run-dev-shell-follows-the-project ()
+  (let* ((root (file-name-as-directory (file-truename (make-temp-file "goblins-project" t))))
+         (project-find-functions (list (lambda (_) (cons 'transient root))))
+         (flake (directory-file-name root))
+         prompts said)
+    (unwind-protect
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (prompt) (push prompt prompts) t))
+                  ((symbol-function 'message)
+                   (lambda (format &rest arguments)
+                     (setq said (apply #'format-message format arguments)))))
+          (let ((default-directory root))
+            ;; No flake.nix: t launches without a dev shell and says so.
+            (should (equal (goblins--launch-location nil t) (cons root nil)))
+            (should (equal said (format "No flake.nix in %s; launching without a dev shell"
+                                        (abbreviate-file-name flake))))
+            (write-region "{}" nil (expand-file-name "flake.nix" root))
+            (should (equal (goblins--launch-location nil t) (cons root flake)))
+            (should (equal (goblins--launch-location nil 'none) (cons root nil)))
+            (should-not prompts)
+            (should (equal (goblins--launch-location nil 'ask) (cons root flake)))
+            (should (equal (length prompts) 1))
+            ;; allowNix wins over the project.
+            (setq prompts nil)
+            (should (equal (goblins--launch-location t t) (cons root nil)))
+            (should (equal (goblins--launch-location t 'ask) (cons root nil)))
+            (should-not prompts)))
+      (delete-directory root t))))
+
+(ert-deftest goblins-run-reads-the-project-dev-shell ()
+  (with-temp-buffer
+    (dolist (value '(nil t none ask))
+      (goblins-test--asking '("claude")
+        (setq project-dev-shell value)
+        (goblins-run "/src/app")
+        (should (eq dev-shell-asked value))
+        ;; Scope and dev shell come from one read, so Emacs asks once.
+        (should (= project-reads 1))))
+    ;; Values only a preset member may have are refused before anything is
+    ;; asked or launched.
+    (dolist (value '(always never "." yes))
+      (goblins-test--asking '("claude")
+        (setq project-dev-shell value)
+        (should (equal (cadr (should-error (goblins-run "/src/app") :type 'user-error))
+                       (format "goblins-project-dev-shell is t, none or ask, not %S" value)))
+        (should-not prompts)
+        (should-not launched)))
+    ;; The status buffer reads no project values.
+    (goblins-status-mode)
+    (goblins-test--asking '("claude")
+      (setq project-dev-shell 'none)
+      (let ((default-directory "/src/app/")
+            (goblins--directory "/tmp/goblins-test"))
+        (goblins-run))
+      (should-not dev-shell-asked))))
+
 (ert-deftest goblins-completion-enter-selects-displayed-default ()
   (let ((completing-read-function #'completing-read-default))
     ;; Exercise Emacs' completion/default handling, not a mocked choice.
@@ -6677,7 +6734,7 @@ recorded: `launched' is its arguments, `where' the directory asked about, and
                         :names '("plain"))))
                ((symbol-function 'goblins--read-configuration) #'car)
                ((symbol-function 'goblins--launch-location)
-                (lambda (&optional _)
+                (lambda (&rest _)
                   (setq where default-directory)
                   (cons default-directory
                         (and flake (directory-file-name default-directory)))))
@@ -6731,24 +6788,34 @@ recorded: `launched' is its arguments, `where' the directory asked about, and
 (defmacro goblins-test--asking (answers &rest body)
   "Run BODY with `goblins-run' answering text prompts from ANSWERS in order.
 `prompts' records each prompt and the dev shell question (as `dev-shell'),
-`launched' the arguments of `goblins--launch' and `project' is the value
-`goblins--project-value' gives."
+`launched' the arguments of `goblins--launch', `project' is the
+`goblins-project-scope' `goblins--project-value' gives and `project-dev-shell'
+its `goblins-project-dev-shell', which `dev-shell-asked' records as
+`goblins--launch-location' got it; `project-reads' counts the reads."
   (declare (indent 1))
   `(let ((goblins-state-directory "/tmp/goblins-test")
-         (queue ,answers) prompts launched project)
+         (queue ,answers) (project-reads 0)
+         prompts launched project project-dev-shell dev-shell-asked)
      (cl-letf (((symbol-function 'goblins--require-ghostel) #'ignore)
                ((symbol-function 'goblins--configurations)
                 (lambda (_) goblins-test--launch-configs))
-               ((symbol-function 'goblins--project-value)
-                (lambda (_directory variable)
-                  (should (eq variable 'goblins-project-scope))
-                  project))
+               ((symbol-function 'goblins--project-values)
+                (lambda (_directory variables)
+                  (setq project-reads (1+ project-reads))
+                  (mapcar (lambda (variable)
+                            (cons variable (pcase-exhaustive variable
+                                             ('goblins-project-scope project)
+                                             ('goblins-project-dev-shell project-dev-shell))))
+                          variables)))
                ((symbol-function 'completing-read)
                 (lambda (prompt &rest _) (push prompt prompts) (pop queue)))
                ((symbol-function 'read-string)
                 (lambda (prompt &rest _) (push prompt prompts) (pop queue)))
                ((symbol-function 'goblins--launch-location)
-                (lambda (&optional _) (push 'dev-shell prompts) (cons default-directory nil)))
+                (lambda (&optional _nix dev-shell)
+                  (push 'dev-shell prompts)
+                  (setq dev-shell-asked dev-shell)
+                  (cons default-directory nil)))
                ((symbol-function 'goblins--launch)
                 (lambda (&rest arguments) (setq launched arguments) 'terminal)))
        ,@body)))
@@ -8125,7 +8192,8 @@ targets whose listeners were read, newest first; a read answers at once."
   "Run BODY against a fake status buffer and daemon.
 `calls' records (METHOD . PARAMS) of each request, newest first; `reply' is
 a function of METHOD and PARAMS answering it (default: accept);
-`project-values' is an alist of dir-locals; `answers' feed text prompts,
+`project-values' is an alist of dir-locals, read `project-reads' times;
+`answers' feed text prompts,
 `raid-names' the Raid name prompt (`raid-history' records its M-n value) and
 `joins' the y-or-n-p answers; `opened' records the sessions whose
 terminals open, `hidden' those attached hidden, and `said' the last message.
@@ -8134,7 +8202,8 @@ with its display function and becomes the selected goblin, as
 `goblins--open-terminal' does.  `status' is the status buffer."
   (declare (indent 0))
   `(let* ((status (generate-new-buffer " *goblins-test-preset*"))
-          (count 0) calls reply project-values answers joins opened hidden said terminals
+          (count 0) (project-reads 0)
+          calls reply project-values answers joins opened hidden said terminals
           raid-names raid-history
           (goblins--last-goblin goblins--last-goblin)
           (goblins--previous-goblin goblins--previous-goblin)
@@ -8167,10 +8236,13 @@ with its display function and becomes the selected goblin, as
                    ((symbol-function 'goblins--configurations)
                     (lambda (_) goblins-test--launch-configs))
                    ((symbol-function 'goblins--launch-directory) (lambda () "/src/app/"))
-                   ((symbol-function 'goblins--project-value)
-                    (lambda (directory variable)
+                   ((symbol-function 'goblins--project-values)
+                    (lambda (directory variables)
                       (should (equal directory "/src/app/"))
-                      (alist-get variable project-values)))
+                      (setq project-reads (1+ project-reads))
+                      (mapcar (lambda (variable)
+                                (cons variable (alist-get variable project-values)))
+                              variables)))
                    ((symbol-function 'jsonrpc-request)
                     (lambda (_connection method params &rest _)
                       (push (cons method params) calls)
@@ -8705,6 +8777,172 @@ FOCUS, if given, is the index of the member with :focus t."
    (cl-loop for i from 1 to count
             collect (list :id (format "s%d" i) :agent_name (format "auto%d" i)
                           :state "running" :raid '(:id "r1" :name "team" :owner "s1")))))
+
+;;; Dev shells of preset members.
+
+(ert-deftest goblins-dev-shell-resolution-order ()
+  ;; always, never and a flake are fixed; then the project; then the member;
+  ;; then ask.
+  (dolist (case '((always none always) (never t never) ("../x#dev" ask "../x#dev")
+                  (t none none) (none t t) (ask t t) (nil none none)
+                  (t nil t) (none nil none) (ask nil ask) (nil nil ask)
+                  (nil ask ask) (none ask ask)))
+    (should (equal (goblins--resolve-dev-shell (nth 0 case) (nth 1 case)) (nth 2 case))))
+  (dolist (value '(nil t none ask))
+    (should (eq (goblins--project-dev-shell value) value)))
+  (dolist (value '(always never "." yes))
+    (should-error (goblins--project-dev-shell value) :type 'user-error))
+  (dolist (value '(nil t none ask always never "flake#dev" "." "/src/app#a_b-c+d'e" ""))
+    (should (goblins--preset-plan 'solo (list :configuration "claude" :dev-shell value))))
+  ;; References the daemon would refuse are refused before anything starts.
+  (dolist (value '(yes 1 (t) "./sub#" "./sub#two words" "a#b#c" "a?b" "a#b.c"))
+    (should-error (goblins--preset-plan 'solo (list :configuration "claude" :dev-shell value))
+                  :type 'user-error)))
+
+(ert-deftest goblins-dev-shell-flakes-are-on-the-launch-machine ()
+  (let (probed)
+    (cl-letf (((symbol-function 'file-regular-p) (lambda (file) (push file probed) t)))
+      ;; An absolute path is on the daemon's machine: checked there and sent
+      ;; as a path there.
+      (should (equal (goblins--dev-shell-parameter "/ssh:buildbox:/work/" "/src/flake#dev")
+                     "/src/flake#dev"))
+      (should (equal probed '("/ssh:buildbox:/src/flake/flake.nix")))
+      (setq probed nil)
+      (should (equal (goblins--dev-shell-parameter "/ssh:buildbox:/work/" "sub") "/work/sub"))
+      (should (equal probed '("/ssh:buildbox:/work/sub/flake.nix")))
+      (setq probed nil)
+      (should (equal (goblins--dev-shell-parameter "/work/" "/src/flake") "/src/flake"))
+      (should (equal probed '("/src/flake/flake.nix")))
+      ;; A remote path on the same machine, whatever the method, is that path.
+      (should (equal (goblins--dev-shell-parameter "/ssh:buildbox:/work/" "/scp:buildbox:/src/flake")
+                     "/src/flake"))
+      ;; One on another machine is refused, before anything is asked.
+      (setq probed nil)
+      (dolist (directory '("/ssh:buildbox:/work/" "/work/"))
+        (should-error (goblins--dev-shell-parameter directory "/ssh:other:/src/flake")
+                      :type 'user-error)
+        (should-error (goblins--preset-dev-shells
+                       directory '((:configuration "claude")
+                                   (:configuration "claude" :dev-shell "/ssh:other:/src/flake#dev"))
+                       '(:nix nil) nil)
+                      :type 'user-error))
+      (should-not probed))))
+
+(defconst goblins-test--dev-shell-members
+  '((:configuration "claude" :detached t)
+    (:configuration "claude" :detached t :dev-shell none)
+    (:configuration "claude" :detached t :dev-shell always)
+    (:configuration "claude" :detached t :dev-shell "sub#dev")
+    (:configuration "claude" :detached t :dev-shell "missing")
+    (:configuration "shell" :detached t :dev-shell always)
+    (:configuration "claude" :detached t :dev-shell ask)
+    (:configuration "claude" :detached t :dev-shell never)
+    (:configuration "claude" :detached t :dev-shell t))
+  "Members with every kind of dev shell; shell has allowNix in these tests.")
+
+(ert-deftest goblins-launch-resolves-each-members-dev-shell ()
+  (goblins-test--presets
+    (let* ((root (file-name-as-directory (file-truename (make-temp-file "goblins-project" t))))
+           (flake (directory-file-name root))
+           (sub (concat (expand-file-name "sub" root) "#dev"))
+           (goblins-launch-presets `((crew :raid "crew" :members ,goblins-test--dev-shell-members)))
+           questions messages)
+      (cl-letf (((symbol-function 'goblins--launch-directory) (lambda () root))
+                ((symbol-function 'goblins--project-values)
+                 (lambda (directory variables)
+                   (should (equal directory root))
+                   (setq project-reads (1+ project-reads))
+                   (mapcar (lambda (variable)
+                             (cons variable (alist-get variable project-values)))
+                           variables)))
+                ((symbol-function 'goblins--configurations)
+                 (lambda (_) (plist-put (copy-sequence goblins-test--launch-configs)
+                                        :nix '("shell"))))
+                ((symbol-function 'y-or-n-p)
+                 (lambda (prompt) (push prompt questions) (pop joins)))
+                ((symbol-function 'message)
+                 (lambda (format &rest arguments)
+                   (push (apply #'format-message format arguments) messages))))
+        (cl-flet ((launch (project answer)
+                    ;; Launch every member and return their dev_shell
+                    ;; parameters, in order.
+                    (setq calls nil questions nil messages nil joins (list answer)
+                          project-values `((goblins-project-launch-preset . crew)
+                                           (goblins-project-dev-shell . ,project)))
+                    (let ((base count))
+                      (with-temp-buffer (goblins-launch))
+                      ;; Each member runs once started, so the next one starts.
+                      (dotimes (_ (length goblins-test--dev-shell-members))
+                        (goblins-test--preset-show
+                         status
+                         (cl-loop for n from (1+ base) to count
+                                  collect (list :id (format "s%d" n) :state "running"
+                                                :agent_name (format "auto%d" n)
+                                                :raid (list :id (format "r%d" base) :name "crew"
+                                                            :owner (format "s%d" (1+ base))))))))
+                    (mapcar (lambda (call) (plist-get (cdr call) :dev_shell))
+                            (reverse (cl-remove-if-not
+                                      (lambda (call) (eq (car call) 'sessions.start))
+                                      calls)))))
+          (unwind-protect
+              (progn
+                (make-directory (expand-file-name "sub" root))
+                (write-region "{}" nil (expand-file-name "flake.nix" root))
+                (write-region "{}" nil (expand-file-name "sub/flake.nix" root))
+                ;; Unset: one question for every member on ask, yes.
+                (setq project-reads 0)
+                (should (equal (launch nil t)
+                               (list flake nil flake sub nil nil flake nil flake)))
+                ;; Every project value comes from one read.
+                (should (= project-reads 1))
+                (should (equal questions
+                               (list (format "Use %s as the dev shell? "
+                                             (abbreviate-file-name
+                                              (expand-file-name "flake.nix" root))))))
+                ;; A missing flake launches that member without a dev shell.
+                (should (member (format "Preset crew: member 5 (claude): no flake.nix in %s; launching without a dev shell"
+                                        (abbreviate-file-name (expand-file-name "missing" root)))
+                                messages))
+                ;; The answer no applies to every member on ask.
+                (should (equal (launch nil nil)
+                               (list nil nil flake sub nil nil nil nil flake)))
+                (should (equal (length questions) 1))
+                ;; The project's value replaces t, none and ask only.
+                (should (equal (launch 'none t)
+                               (list nil nil flake sub nil nil nil nil nil)))
+                (should-not questions)
+                (should (equal (launch t nil)
+                               (list flake flake flake sub nil nil flake nil flake)))
+                (should-not questions)
+                (should (equal (launch 'ask nil)
+                               (list nil nil flake sub nil nil nil nil nil)))
+                (should (equal (length questions) 1))
+                ;; Without a flake.nix nothing is asked: members on ask get no
+                ;; dev shell, and t and always members say they have none.
+                (delete-file (expand-file-name "flake.nix" root))
+                (should (equal (launch nil t)
+                               (list nil nil nil sub nil nil nil nil nil)))
+                (should-not questions)
+                ;; A directory named flake.nix is no flake.
+                (make-directory (expand-file-name "flake.nix" root))
+                (should (equal (launch nil t)
+                               (list nil nil nil sub nil nil nil nil nil)))
+                (should-not questions)
+                (dolist (index '(3 9))
+                  (should (member (format "Preset crew: member %d (claude): no flake.nix in %s; launching without a dev shell"
+                                          index (abbreviate-file-name flake))
+                                  messages))))
+            (delete-directory root t)))))))
+
+(ert-deftest goblins-launch-refuses-an-invalid-project-dev-shell ()
+  (goblins-test--presets
+    (with-temp-buffer
+      (dolist (value '(always never "." yes))
+        (setq project-values `((goblins-project-launch-preset . solo)
+                               (goblins-project-dev-shell . ,value)))
+        (should (equal (cadr (should-error (goblins-launch) :type 'user-error))
+                       (format "goblins-project-dev-shell is t, none or ask, not %S" value)))
+        (should-not calls)))))
 
 (ert-deftest goblins-launch-shows-the-members-show-asks-for ()
   ;; DISPLAY records the sessions it shows and puts each in the selected window.

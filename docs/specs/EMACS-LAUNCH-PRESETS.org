@@ -18,12 +18,13 @@ Out of scope: worktrees in presets and a command launching a preset into a new w
 | =goblins-project-launch-presets= | =defvar= | =.dir-locals.el= | a project's presets, listed before the user's; a project preset hides a user preset of the same name |
 | =goblins-project-launch-preset= | =defvar= | =.dir-locals.el= | the preset =goblins-launch= starts |
 | =goblins-project-scope= | =defvar= | =.dir-locals.el= | the scope the project's goblins join |
+| =goblins-project-dev-shell= | =defvar= | =.dir-locals.el= | whether the project's goblins use a dev shell: =t=, =none= or =ask=; see Dev shell |
 
 The project variables are =defvar=s whose names and docstrings say they belong in =.dir-locals.el=; they do not appear in Customize. A project's presets have their own variable so that they add to the user's presets instead of hiding them.
 
-Every value is read from the dir-locals of the launch directory, not from the buffer the command runs in: launches often start from the sidebar, which is not in the project. The status buffer is the exception: it belongs to a server, not a project, so =L=, =R= and configuration rows there read no project variables, show no project preset and launch as described in [[file:EMACS-DASHBOARD.org][EMACS-DASHBOARD.org]].
+Every value is read from the dir-locals of the launch directory, not from the buffer the command runs in: launches often start from the sidebar, which is not in the project. A launch reads all the values it uses in one pass, so Emacs asks about unsafe values at most once per launch. The status buffer is the exception: it belongs to a server, not a project, so =L=, =R= and configuration rows there read no project variables, show no project preset and launch as described in [[file:EMACS-DASHBOARD.org][EMACS-DASHBOARD.org]].
 
-None of the variables are marked safe. A cloned repository's =.dir-locals.el= could otherwise put a goblin into a trusted scope, or send a prompt to the user's goblins as a message from the host. Emacs asks once per value, and =!= remembers the answer.
+None of the variables are marked safe. A cloned repository's =.dir-locals.el= could otherwise put a goblin into a trusted scope, give it a dev shell, or send a prompt to the user's goblins as a message from the host. Emacs asks once per value, and =!= remembers the answer.
 
 #+begin_src elisp
 ;; .dir-locals.el of a work project
@@ -57,7 +58,7 @@ Member keys:
 | =:prompt= | text sent to the goblin as its first message after launch |
 | =:scope= | the scope to join; see Scope |
 | =:name= | the agent name; when it is taken, the member gets an automatic name and Emacs says so (see Start results) |
-| =:dev-shell= | =t= for the launch directory's =flake.nix=, =nil= for none, or =PATH[#ATTR]= |
+| =:dev-shell= | =t= for the launch directory's =flake.nix=, =none= for no dev shell, =ask= to ask, =always= and =never= as =t= and =none= but fixed, or a fixed =PATH[#ATTR]= flake; unset (=nil=) means =ask=; see Dev shell |
 | =:detached= | start without opening a terminal |
 | =:focus= | =t= marks the member a raid's =:show= displays and selects; =t= or =nil=, any other value is refused; see Showing members |
 
@@ -117,6 +118,39 @@ A launch's scope is the first of:
 
 The project scope overrides presets so that generic presets in the init file land in the project's scope. When the chosen scope is not the configuration's scope or in its =allowedScopes=, Emacs refuses that member's launch before sending it.
 
+* Dev shell
+
+A member's =:dev-shell= is one of:
+
+| Value | Dev shell | Project can override |
+|---|---|---|
+| =nil= (unset) | as =ask=, unless the project sets a value | yes |
+| =t= | the launch directory's =flake.nix= | yes |
+| =none= | none | yes |
+| =ask= | asked once per launch, see below | yes |
+| =always= | the launch directory's =flake.nix= | no |
+| =never= | none | no |
+| ="PATH[#ATTR]"= | the flake in =PATH= with its attribute; a relative =PATH= is relative to the launch directory, an absolute one is on the launch directory's machine (the daemon's), and a TRAMP path on another machine is refused before anything is asked or started | no |
+
+A =PATH[#ATTR]= the daemon would refuse (a =PATH= with =?= or =#= after the attribute's =#=, or an =ATTR= that is empty, longer than 256 characters or has characters other than letters, digits, =_=, =-=, =+= and ='=) and any value not in the table are refused when the preset is checked, before anything starts.
+
+=t=, =none= and =ask= are defaults a project's dir-locals can override; =always= and =never= are not, and neither is a =PATH[#ATTR]= string. A project sets =goblins-project-dev-shell= to =t=, =none= or =ask=; =nil= leaves it unset, and =always=, =never=, strings and any other value are refused when the launch reads it, before anything is asked or started.
+
+Each member's dev shell is the first of:
+
+1. the member's =always=, =never= or =PATH[#ATTR]=;
+2. =goblins-project-dev-shell=;
+3. the member's =t=, =none= or =ask=;
+4. =ask=.
+
+A configuration with =allowNix= runs =nix develop= itself: its members get no dev shell and are never asked about, whatever is set.
+
+Once every member is resolved and checked, and before the raid name is asked for and the first member starts, Emacs asks at most one =y-or-n-p=, =Use FLAKE as the dev shell?=, and only when some member resolved to =ask= and the launch directory has a =flake.nix= (a regular file, as below). The answer applies to every member on =ask=; the others are unaffected. Without a =flake.nix= there is no question and the members on =ask= launch without a dev shell, silently.
+
+A missing flake never fails a launch. Before each member's =sessions.start=, Emacs checks that the flake's directory (the launch directory for =t= and =always=, =PATH= for a string) has a =flake.nix= that is a regular file or a symbolic link to one; when it has none, the member launches without a dev shell and Emacs says so, for example =Preset crew: member 1 (claude): no flake.nix in ~/foo; launching without a dev shell=. Without this check the goblin would fail during setup, when its dev shell cannot be prepared.
+
+=goblins-run= follows the same order without the member level: =goblins-project-dev-shell= =t= uses the launch directory's =flake.nix= without asking, or launches without a dev shell and says so when there is none; =none= uses none; unset or =ask= asks as described under =goblins-run=. A configuration with =allowNix= is unaffected there too. The status buffer reads no project values, so its launches ignore the variable.
+
 * Commands
 
 ** =goblins-launch=
@@ -125,7 +159,7 @@ Launches =goblins-project-launch-preset= when it is set. Without it, or with a p
 
 ** =goblins-run=
 
-Without a prefix argument it asks, as now, for the configuration and, for a project with =flake.nix= and a configuration without =allowNix=, whether to use the dev shell.
+Without a prefix argument it asks, as now, for the configuration and, for a project with =flake.nix= and a configuration without =allowNix=, whether to use the dev shell, unless =goblins-project-dev-shell= is =t= or =none=, which decides without a question (see Dev shell).
 
 With a prefix argument it asks, in order:
 
@@ -146,7 +180,7 @@ No text prompt shows a default, and empty input takes it:
 | launch options | no options are sent |
 | first prompt | no message is sent |
 
-The dev shell question is the same =y-or-n-p= in both paths, asked under the same conditions, and needs an answer; it has no empty input. =C-u M-x goblins-run= followed by RET at every text prompt, and the same dev shell answer, launches exactly what =M-x goblins-run= does.
+The dev shell question is the same =y-or-n-p= in both paths, asked under the same conditions, including =goblins-project-dev-shell=, and needs an answer; it has no empty input. =C-u M-x goblins-run= followed by RET at every text prompt, and the same dev shell answer, launches exactly what =M-x goblins-run= does.
 
 =goblins-run-with-worktree= and the sidebar run commands take the same prefix argument where it does not already mean something else.
 
@@ -161,13 +195,14 @@ Documentation and contracts that change with it: =docs/API.org= (host =sessions.
 
 * Delivery
 
-Five changes, each reviewed and committed on its own:
+Six changes, each reviewed and committed on its own:
 
 1. Backend: host launch options with the manifest digest check, =goblins run -o= and the =goblins configurations= fields, with daemon, supervisor and CLI tests.
 2. Emacs =goblins-run=: the prefix-argument prompts and =goblins-project-scope=.
 3. Emacs presets: =goblins-launch= and the preset variables.
 4. Emacs presets: =:show= and =:focus=, replacing the previous behaviour of displaying every attached member, with =emacs/README.org= and the =goblins-launch-presets= docstring.
 5. Emacs presets: asking for the raid name when a preset has no =:raid=, replacing the default to the preset's name, with =emacs/README.org= and the =goblins-launch-presets= docstring, which both say the preset's name is the raid name.
+6. Emacs dev shells: the =:dev-shell= values =none=, =ask=, =always= and =never=, =ask= as the default, =goblins-project-dev-shell=, the single question and launching without a dev shell when the flake is missing, replacing =nil= as no dev shell and the setup failure of a member whose flake is missing, with =emacs/README.org= and the =goblins-launch-presets= docstring.
 
 * Tests
 
@@ -177,3 +212,4 @@ Five changes, each reviewed and committed on its own:
 - Emacs: prompt order; empty input at every text prompt sends the same =sessions.start= parameters as plain =goblins-run=; scope and name checks; precedence of the project scope; preset parsing and refusals; joining an existing raid keeps its owner; a raid name reused between member starts: the member that landed in the replacement raid is stopped before its role and prompt, and the sequence stops, including a replacement right after the first start; a first member that joined an existing raid as a non-owner is stopped and Emacs asks again; members start only after the previous one runs; a member accepted and then failing during startup stops the sequence, attached and detached; terminal, role and prompt failures; an uncertain start retried against the same daemon instance replays its acceptance, and one whose daemon instance changed stops the sequence as unknown; a wrong-raid first member joining an existing raid is caught by its recorded ID; a first start whose acceptance is lost is replayed with its key and recovers the session; a name taken after the check is retried once without a name; duplicate preset names resolve to the project's; empty input without a project preset is refused; selector behaviour with and without a project preset and with a prefix argument; dir-locals read from the launch directory.
 - Emacs, =:show= and =:focus=: for each =:show= value, which member terminals are displayed, which are attached but hidden and which window is selected at the end; hidden members leave the selected and previous goblin and the saved layout unchanged, under =none= with a goblin already selected and under =one= with a hidden member after the focus member; =all= inside the workspace, where later members replace the focus member's window, and with a custom display function, ends with the focus member displayed and selected and recorded as the selected goblin, the previously selected one as previous; a custom display function that shows no window, and one that signals an error, during the final redisplay; =workspace= with a workspace already open, its sidebar hidden or sourced from another daemon, shows and sources the sidebar from the launch daemon; =workspace= shows the focus member's own terminal in the launch daemon's workspace; a sequence that stops before the focus member, a focus member whose attach fails, and a wrong-raid first attempt under =workspace= followed by a successful one; a raid whose members are all detached displays nothing and opens no workspace; =:focus nil= counts as absent; the default focus is the first attached member; a later =:focus= member is displayed when its terminal opens, with earlier members hidden; =workspace= opens the workspace only with the focus member's terminal; =all= reselects the focus member after the last member runs; refusals of two =:focus= members, =:focus= with =:detached t=, =:show= in a single-goblin preset and an unknown =:show= value; Ghostel is still required only when some member attaches.
 - Emacs, raid name: a raid preset without =:raid= asks for the name after every member is checked and sends the entered name in every member's =sessions.start=; empty and invalid input ask again; a preset with =:raid= does not ask; =:raid nil= asks like an absent =:raid=; =M-n= offers the preset's name; =C-g= at the prompt launches nothing; a member refused by the checks is refused before the prompt; an invalid explicit =:raid= is refused; a preset name that is not a valid raid name is no longer refused when the name is asked for; an entered name of an existing raid leads to the join-or-rename question.
+- Emacs, dev shell: the resolution order, where =always=, =never= and strings beat the project's value and the project's value beats a member's =t=, =none= and =ask=, with unset meaning =ask=; one question shared by every member on =ask=, its answer applied to them only, and no question when no member is on =ask=; no question and no dev shell for members on =ask= without a =flake.nix=; a missing =flake.nix= for =t=, =always= and a string launches that member without a dev shell and names the preset, member and directory; invalid =:dev-shell= values and invalid =goblins-project-dev-shell= values (=always=, =never=, strings) are refused before anything starts, for =goblins-launch= and =goblins-run=; =allowNix= members get no dev shell and no question whatever is set; =goblins-run= uses the project's =t= and =none= without asking, says so when =t= finds no flake, asks for =ask= and unset, and reads no project value from the status buffer.

@@ -92,6 +92,17 @@ wins over it.  It is read from the dir-locals of the launch directory, not
 from the current buffer, and is not marked safe: Emacs asks before using a
 value, so a cloned repository cannot put goblins into a trusted scope.")
 
+(defvar goblins-project-dev-shell nil
+  "Whether this project's goblins use a dev shell; set it in `.dir-locals.el'.
+t uses the launch directory's flake.nix, none no dev shell, and ask asks
+whether to use the flake.nix when there is one; nil leaves it unset.
+t, none and ask are defaults a project's dir-locals can override; always and
+never are not, nor is a PATH[#ATTR] string.  So this replaces a preset
+member's :dev-shell t, none or ask, but not its always, never or PATH[#ATTR],
+and those three are refused here.  For `goblins-run', t and none decide
+without asking.  It is read from the dir-locals of the launch directory and
+is not marked safe.  A configuration with allowNix never gets a dev shell.")
+
 (defcustom goblins-reconnect-delays '(1 2 5 10 30)
   "Seconds to wait before each attempt to reconnect a lost server connection.
 The last delay repeats until a connection succeeds.  nil disables reconnecting."
@@ -2097,15 +2108,23 @@ The manifest is a path on that machine."
           (user-error "Invalid Goblins configuration list"))
         value))))
 
-(defun goblins--project-value (directory variable)
-  "The value of VARIABLE in the dir-locals of DIRECTORY, or nil.
-Emacs asks before applying a value that is not marked safe, as for a file
-there.  A remote DIRECTORY's dir-locals are read only with
-`enable-remote-dir-locals', as for its files."
+(defun goblins--project-values (directory variables)
+  "The values of VARIABLES in the dir-locals of DIRECTORY, as an alist of
+\(VARIABLE . VALUE), nil for one that is not set.  The dir-locals are applied
+once, so Emacs asks at most once before applying values that are not marked
+safe, as for a file there.  A remote DIRECTORY's dir-locals are read only
+with `enable-remote-dir-locals', as for its files."
   (with-temp-buffer
     (setq default-directory (file-name-as-directory directory))
     (hack-dir-local-variables-non-file-buffer)
-    (and (local-variable-p variable) (symbol-value variable))))
+    (mapcar (lambda (variable)
+              (cons variable (and (local-variable-p variable) (symbol-value variable))))
+            variables)))
+
+(defun goblins--project-value (directory variable)
+  "The value of VARIABLE in the dir-locals of DIRECTORY, or nil.
+See `goblins--project-values'."
+  (alist-get variable (goblins--project-values directory (list variable))))
 
 (defun goblins--configuration-field (configs field name)
   "The FIELD map entry of configuration NAME in CONFIGS, nil for JSON null."
@@ -2182,21 +2201,71 @@ project.el project, or `default-directory' outside one."
   (let ((project (and (require 'project nil t) (project-current))))
     (expand-file-name (if project (project-root project) default-directory))))
 
-(defun goblins--launch-location (&optional nix)
+(defun goblins--project-dev-shell (value)
+  "Return VALUE of `goblins-project-dev-shell', refusing what it may not be."
+  (unless (memq value '(nil t none ask))
+    (user-error "goblins-project-dev-shell is t, none or ask, not %S" value))
+  value)
+
+(defun goblins--dev-shell-flake (directory path)
+  "The flake directory PATH names for a launch from DIRECTORY, as a file name
+on DIRECTORY's machine, which is the daemon's.  A relative PATH is relative
+to DIRECTORY and an absolute one is on its machine; a remote PATH on another
+machine is refused."
+  (cond ((file-remote-p path)
+         (unless (goblins--same-machine-p path directory)
+           (user-error "Dev shell %s is not on the machine of %s"
+                       path (abbreviate-file-name directory)))
+         path)
+        ((file-name-absolute-p path)
+         (expand-file-name (concat (or (file-remote-p directory) "") path)))
+        (t (expand-file-name path directory))))
+
+(defun goblins--dev-shell-parameter (directory value &optional missing)
+  "The `dev_shell' parameter of a launch from DIRECTORY with dev shell VALUE.
+VALUE is nil for none, t for DIRECTORY's flake.nix, or a PATH[#ATTR] string
+whose PATH is as for `goblins--dev-shell-flake'.  The result is a path on the daemon's
+machine, or nil for none.  When the flake's directory has no flake.nix the
+launch gets no dev shell: return nil and call MISSING, when given, with that
+directory, abbreviated."
+  (when value
+    (let* ((parts (and (stringp value) (split-string value "#")))
+           (flake (if parts (goblins--dev-shell-flake directory (car parts)) directory)))
+      (cond ((not (file-regular-p (expand-file-name "flake.nix" flake)))
+             (when missing
+               (funcall missing (abbreviate-file-name (directory-file-name flake))))
+             nil)
+            (parts (concat (directory-file-name (file-local-name flake))
+                           (if (cdr parts) (concat "#" (string-join (cdr parts) "#")) "")))
+            (t (directory-file-name (file-local-name (file-truename directory))))))))
+
+(defun goblins--ask-dev-shell (directory)
+  "Ask whether to use DIRECTORY's flake.nix as the dev shell; nil without one."
+  (let ((flake (expand-file-name "flake.nix" directory)))
+    (and (file-regular-p flake)
+         (y-or-n-p (format "Use %s as the dev shell? " (abbreviate-file-name flake))))))
+
+(defun goblins--launch-location (&optional nix project)
   "Return (CWD . DEV-SHELL) for a launch from the current buffer.
-Inside a project.el project, launch from its root and, when the root has a
-flake.nix, ask whether to use it as the dev shell.  Otherwise use
-`default-directory' and no dev shell.  NIX non-nil means the configuration
-has allowNix: its agent runs nix develop itself, so there is no question."
-  (let* ((project (and (require 'project nil t) (project-current)))
+CWD is the root of its project.el project, or `default-directory' outside
+one, and DEV-SHELL the `dev_shell' parameter or nil.  PROJECT is the
+project's `goblins-project-dev-shell': t uses CWD's flake.nix, or launches
+without a dev shell and says so when there is none; none uses no dev shell.
+Otherwise, inside a project whose root has a flake.nix, ask whether to use
+it.  NIX non-nil means the configuration has allowNix: its agent runs nix
+develop itself, so it gets no dev shell and there is no question."
+  (let* ((in-project (and (require 'project nil t) (project-current)))
          (cwd (goblins--launch-directory)))
     (cons cwd
-          (and project
-               (not nix)
-               (file-exists-p (expand-file-name "flake.nix" cwd))
-               (y-or-n-p (format "Use %s as the dev shell? "
-                                 (abbreviate-file-name (expand-file-name "flake.nix" cwd))))
-               (directory-file-name (file-truename cwd))))))
+          (and (not nix)
+               (pcase project
+                 ('none nil)
+                 ('t (goblins--dev-shell-parameter
+                      cwd t (lambda (flake)
+                              (message "No flake.nix in %s; launching without a dev shell"
+                                       flake))))
+                 (_ (and in-project (goblins--ask-dev-shell cwd)
+                         (goblins--dev-shell-parameter cwd t))))))))
 
 (defcustom goblins-remove-nobreak-underline t
   "Whether agent terminals draw no-break spaces without an underline.
@@ -2429,9 +2498,10 @@ Launch from the current project's root, or the current directory outside a
 project; see `goblins--launch-location' for the dev shell choice.  Use this
 status buffer's server, or outside one the server on the directory's machine:
 the first of `goblins-endpoints' there for a remote directory, else the
-default server.  The goblin joins `goblins-project-scope' when the launch
-directory's dir-locals set it, except for a launch from the status buffer
-without DIRECTORY, which belongs to a server rather than a project.
+default server.  The goblin joins `goblins-project-scope', and uses
+`goblins-project-dev-shell', when the launch directory's dir-locals set
+them, except for a launch from the status buffer without DIRECTORY, which
+belongs to a server rather than a project.
 With a prefix argument ASK, also ask for its scope, agent name, launch
 options and first prompt; see `goblins--read-launch'.  Empty input at every
 prompt launches what a launch without ASK does.
@@ -2451,9 +2521,13 @@ Only launches made here are linked by the terminal command."
       (goblins--check-launch-directory daemon default-directory)
       (let* ((configs (goblins--configurations daemon))
              ;; The status buffer belongs to a server, not a project.
-             (project-scope (unless projectless
-                              (goblins--project-value (goblins--launch-directory)
-                                                      'goblins-project-scope)))
+             (project (unless projectless
+                        (goblins--project-values (goblins--launch-directory)
+                                                 '(goblins-project-scope
+                                                   goblins-project-dev-shell))))
+             (project-scope (alist-get 'goblins-project-scope project))
+             (project-dev-shell (goblins--project-dev-shell
+                                 (alist-get 'goblins-project-dev-shell project)))
              (asked (if ask
                         (goblins--read-launch configs project-scope)
                       (let ((name (or (car (member goblins--run-configuration
@@ -2465,7 +2539,7 @@ Only launches made here are linked by the terminal command."
                                   '(:scope :agent-name :options :prompt)
                                   (cdr asked)))
              (location (goblins--launch-location
-                        (member name (plist-get configs :nix)))))
+                        (member name (plist-get configs :nix)) project-dev-shell)))
         (apply #'goblins--launch daemon name (plist-get configs :configuration)
                (file-local-name (car location))
                (and (cdr location) (file-local-name (cdr location)))

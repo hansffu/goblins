@@ -22,8 +22,17 @@ Without :members a preset is a single goblin and the member keys go in its
 plist; with :members it is a raid of those members, launched in order.
 Member keys: :configuration (required), :role (raid members only),
 :options (an alist of (OPTION . CHOICE)), :prompt (the first message once it
-runs), :scope, :name (an agent name), :dev-shell (t for the launch
-directory's flake.nix, nil for none, or PATH[#ATTR]), :detached and :focus.
+runs), :scope, :name (an agent name), :dev-shell, :detached and :focus.
+:dev-shell is t for the launch directory's flake.nix, none for no dev shell,
+ask to ask, always and never as t and none, or a PATH[#ATTR] flake; unset
+means ask unless the project says otherwise.  t, none and ask are defaults
+a project's dir-locals can override; always and never are not, nor is a
+PATH[#ATTR] string.  A project overrides them with
+`goblins-project-dev-shell'.  Emacs asks at most once per launch, for every
+member on ask, and only when the launch directory has a flake.nix; without
+one those members get no dev shell.  A member whose flake.nix is missing
+launches without a dev shell, and Emacs says so.  A configuration with
+allowNix never gets a dev shell.
 A raid preset may name its raid with :raid; without one, or with :raid nil,
 `goblins-launch' asks for the raid name once the preset and its members are
 checked.  Its :show chooses which members' terminals are displayed: `one' (the
@@ -61,6 +70,13 @@ safe, so Emacs asks before using a value.")
 
 (defconst goblins--preset-show-values '(one all workspace none)
   "What a raid preset's :show may be.")
+
+(defconst goblins--preset-dev-shell-values '(nil t none ask always never)
+  "What a member's :dev-shell may be, besides a PATH[#ATTR] string.")
+
+(defconst goblins--dev-shell-reference-regexp
+  "\\`[^#?]*\\(?:#[A-Za-z0-9_+'-]\\{1,256\\}\\)?\\'"
+  "What a PATH[#ATTR] dev shell looks like, as the daemon accepts it.")
 
 ;;;; Presets
 
@@ -118,6 +134,12 @@ focus member, nil when every member is detached or for a single goblin."
     (user-error "A member of preset %s has no :configuration" name))
   (unless (memq (plist-get member :focus) '(nil t))
     (user-error "Preset %s: :focus is t or nil" name))
+  (let ((dev-shell (plist-get member :dev-shell)))
+    (unless (or (memq dev-shell goblins--preset-dev-shell-values)
+                (and (stringp dev-shell)
+                     (string-match-p goblins--dev-shell-reference-regexp dev-shell)))
+      (user-error "Preset %s: :dev-shell is t, none, ask, always, never or a valid PATH[#ATTR], not %S"
+                  name dev-shell)))
   (let ((agent (plist-get member :name)))
     (when (and agent (not (and (stringp agent)
                                (let ((case-fold-search nil))
@@ -166,7 +188,7 @@ selector asks again."
 
 (cl-defstruct (goblins--preset-run (:constructor goblins--preset-run-create))
   "One preset's launch, member by member."
-  name status configs directory project-scope raid raid-id joining members
+  name status configs directory project-scope raid raid-id joining members dev-shells
   index display started show focus hidden focus-terminal focus-display focus-session)
 
 (defun goblins--preset-say (run format &rest arguments)
@@ -179,26 +201,52 @@ selector asks again."
 
 (defun goblins--preset-settings (run member)
   "The checked launch settings of MEMBER in RUN, as `goblins--launch-parameters'
-takes them, plus :dev-shell and :detached."
+takes them, plus :detached."
   (let* ((configs (goblins--preset-run-configs run))
          (name (plist-get member :configuration))
-         (scope (or (goblins--preset-run-project-scope run) (plist-get member :scope)))
-         (directory (goblins--preset-run-directory run))
-         (dev-shell (plist-get member :dev-shell)))
+         (scope (or (goblins--preset-run-project-scope run) (plist-get member :scope))))
     (unless (member name (plist-get configs :names))
       (user-error "Preset %s: no configuration %s" (goblins--preset-run-name run) name))
     (goblins--check-scope configs name scope)
     (list :scope scope
           :agent-name (plist-get member :name)
           :options (plist-get member :options)
-          :dev-shell (cond ((eq dev-shell t)
-                            (directory-file-name (file-local-name (file-truename directory))))
-                           ((stringp dev-shell)
-                            (let ((parts (split-string dev-shell "#")))
-                              (concat (directory-file-name
-                                       (file-local-name (expand-file-name (car parts) directory)))
-                                      (if (cdr parts) (concat "#" (string-join (cdr parts) "#")) "")))))
           :detached (plist-get member :detached))))
+
+(defun goblins--resolve-dev-shell (value project)
+  "A member's dev shell from its :dev-shell VALUE and the PROJECT's
+`goblins-project-dev-shell': always, never or a PATH[#ATTR] VALUE, else
+PROJECT, else VALUE, else ask."
+  (cond ((or (memq value '(always never)) (stringp value)) value)
+        (project)
+        (value)
+        (t 'ask)))
+
+(defun goblins--preset-dev-shells (directory members configs project)
+  "The dev shell of each of MEMBERS launched from DIRECTORY, in order: nil
+for none, t for DIRECTORY's flake.nix or a PATH[#ATTR] string.  PROJECT is
+the project's `goblins-project-dev-shell', and CONFIGS lists the
+configurations with allowNix, which get none.  Ask once, for every member on
+ask, when DIRECTORY has a flake.nix; without one they get none.  A
+PATH[#ATTR] on another machine than DIRECTORY is refused before anything is
+asked."
+  (let* ((resolved (mapcar (lambda (member)
+                             (unless (member (plist-get member :configuration)
+                                             (plist-get configs :nix))
+                               (goblins--resolve-dev-shell (plist-get member :dev-shell)
+                                                           project)))
+                           members))
+         (answer (progn
+                   (dolist (value resolved)
+                     (when (stringp value)
+                       (goblins--dev-shell-flake directory (car (split-string value "#")))))
+                   (and (memq 'ask resolved) (goblins--ask-dev-shell directory)))))
+    (mapcar (lambda (value)
+              (pcase value
+                ((or 't 'always) t)
+                ('ask (and answer t))
+                ((pred stringp) value)))
+            resolved)))
 
 (defun goblins--preset-request (status method params)
   "Send METHOD with PARAMS on STATUS's connection; refusals and lost answers
@@ -310,13 +358,19 @@ alone."
          (mode (goblins--preset-display-mode run member))
          (configs (goblins--preset-run-configs run))
          (directory (goblins--preset-run-directory run))
+         (dev-shell (goblins--dev-shell-parameter
+                     directory
+                     (nth (goblins--preset-run-index run) (goblins--preset-run-dev-shells run))
+                     (lambda (flake)
+                       (goblins--preset-say run "%s: no flake.nix in %s; launching without a dev shell"
+                                            (goblins--preset-member-label run member) flake))))
          (raid (goblins--preset-run-raid run))
          (status (goblins--preset-run-status run))
          (launch (goblins--start-session
                   status
                   (append (goblins--launch-parameters
                            (plist-get member :configuration) (plist-get configs :configuration)
-                           (file-local-name directory) (plist-get settings :dev-shell) settings)
+                           (file-local-name directory) dev-shell settings)
                           (and raid (list :raid raid))
                           (and (plist-get settings :detached) (list :detached t)))))
          (session (plist-get launch :session))
@@ -464,9 +518,17 @@ or `all' displays."
   (let* ((projectless (derived-mode-p 'goblins-status-mode))
          (daemon (goblins--resolve-directory))
          (directory (goblins--launch-directory))
-         (project (lambda (variable)
-                    (unless projectless (goblins--project-value directory variable))))
+         ;; Read at once, so Emacs asks at most once about unsafe values.
+         (values (unless projectless
+                   (goblins--project-values directory
+                                            '(goblins-project-launch-preset
+                                              goblins-project-launch-presets
+                                              goblins-project-scope
+                                              goblins-project-dev-shell))))
+         (project (lambda (variable) (alist-get variable values)))
          (preset (funcall project 'goblins-project-launch-preset))
+         (project-dev-shell (goblins--project-dev-shell
+                             (funcall project 'goblins-project-dev-shell)))
          (candidates (goblins--preset-candidates
                       (funcall project 'goblins-project-launch-presets)
                       goblins-launch-presets))
@@ -491,6 +553,9 @@ or `all' displays."
       ;; Every member is checked before the first one starts, and before the
       ;; raid name is asked for.
       (dolist (member (cadr plan)) (goblins--preset-settings run member))
+      (setf (goblins--preset-run-dev-shells run)
+            (goblins--preset-dev-shells directory (cadr plan)
+                                        (goblins--preset-run-configs run) project-dev-shell))
       (when (eq (car plan) 'ask)
         (setf (goblins--preset-run-raid run) (goblins--read-raid-name name)))
       (goblins--preset-begin run)
