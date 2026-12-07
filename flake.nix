@@ -8,7 +8,7 @@
     nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixos-unstable";
     # Agent packages for the demo goblins, updated daily. Not following
     # nixpkgs: this is the combination numtide builds and caches.
-    llm-agents.url = "github:numtide/llm-agents.nix/69d1f4621804d13b9658ff9ac9b2a151815132cb";
+    llm-agents.url = "github:numtide/llm-agents.nix/461dff56ddbc1b0bce660a80638014beabf05722";
   };
 
   outputs =

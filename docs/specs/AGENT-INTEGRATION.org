@@ -52,7 +52,7 @@ including failed/interrupted turns. =thread/queue/start= handles an idle queued
 reminder when automatic scheduling has not started it. The agent uses the same
 Goblins messaging skill and CLI to fetch, reply and complete work.
 
-Claude's integration is =goblins-claude=, in the Claude goblin's packages ([[file:../adr/0017-claude-integration-in-goblin.md][ADR 0017]], [[file:CLAUDE-INTEGRATION-IN-GOBLIN.org][CLAUDE-INTEGRATION-IN-GOBLIN.org]]). The launcher runs =goblins-claude start= before Claude, which starts a fresh ledger in =/tmp/goblins-claude=; every managed hook runs =goblins-claude hook=, and the plugin monitor runs =goblins-claude watch=, which turns each wakeup into a notification line and so a turn, without editing the composer. Each line appends a wake marker naming the inbox head (or claim) to the fixed prompt, =[goblins-inbox-wake ID]=, so the Goblins mod can label the row ([[file:../adr/0015-claude-code-mod.md][ADR 0015]]); it never carries a body. While the monitor process runs, a Stop never continues and the ledger settles =ready=, so the monitor delivers and retries what is pending; without the monitor, Stop continues into the inbox. The wakeup rules are those the daemon's Claude driver had, without terminal input: at most three attempts per inbox head, 30 seconds apart, no wakeup while the turn works, while paused or while the audit log has failed.
+Claude's integration is =goblins-claude=, in the Claude goblin's packages ([[file:../adr/0017-claude-integration-in-goblin.md][ADR 0017]], [[file:CLAUDE-INTEGRATION-IN-GOBLIN.org][CLAUDE-INTEGRATION-IN-GOBLIN.org]]). The launcher runs =goblins-claude start= before Claude, which starts a fresh ledger in =/tmp/goblins-claude=; the managed hooks run =goblins-claude hook=, the Goblins mod hands over activity and turn boundaries with =goblins-claude mod=, and the plugin monitor runs =goblins-claude watch=, which turns each wakeup into a notification line and so a turn, without editing the composer. Each line appends a wake marker naming the inbox head (or claim) to the fixed prompt, =[goblins-inbox-wake ID]=, so the Goblins mod can label the row ([[file:../adr/0015-claude-code-mod.md][ADR 0015]]); it never carries a body. While the monitor process runs, a Stop never continues and the ledger settles =ready=, so the monitor delivers and retries what is pending; without the monitor, Stop continues into the inbox. The wakeup rules are those the daemon's Claude driver had, without terminal input: at most three attempts per inbox head, 30 seconds apart, no wakeup while the turn works, while paused or while the audit log has failed.
 Neither Codex nor Claude uses a daemon integration method; the daemon has none since ADR 0017.
 The trusted =integration= configuration marker (=codex= or =claude=) remains only for
 operation-notice eligibility and for allowing =bypassPermissions=.
@@ -166,7 +166,7 @@ The adapter ending stops the goblin; while paused, manual inbox commands remain 
 
 * Provider-neutral activity
 
-Sandbox-only =goblins set-state STATE= calls =sessions.set-state {state}=.
+Sandbox-only =goblins set-state STATE= calls =sessions.set-state {state}=; an integration may add a =problem= saying why the state is =unknown= (=mod-not-loaded=, =reporter-silent=), published as the session's =activity_problem= (see =docs/API.org=, "Activity").
 States are =unknown=, =idle=, =working=, =waiting-input= and =waiting-approval=.
 The endpoint selects the reporting sandbox. Target identifiers, unknown fields,
 invalid states, host reports and reports after running ends are rejected.
@@ -175,15 +175,18 @@ existing lifecycle =state=. No last-turn outcome field is added.
 
 Snapshots also carry =agent_state_since=, the Unix time in milliseconds when =agent_state= last changed (absent until it first does), and =inbox=, the number of messages queued for the goblin. The messaging worker reports the queued counts to the controller whenever they change, so a send, claim or failed delivery republishes the snapshot. The workspace sidebar shows both.
 
-Accepted reports refresh a daemon-owned monotonic timer. After 30 seconds
-without a report activity becomes unknown; stopping clears it. State subscribers
+Accepted reports refresh a daemon-owned monotonic timer, which starts when the
+goblin is first seen running. After 30 seconds without a report activity becomes
+unknown, with =reporter-silent= for an agent goblin; stopping clears it. While an
+approved operation or a =--notify= terminal of the goblin still runs, a reported
+idle publishes as working (ADR 0024). State subscribers
 receive updates only when visible activity changes, not on equal heartbeats.
 The adapter reports transitions immediately and refreshes every ten seconds,
 independently of provider RPC delays. App Server idle maps to idle; active work
 to working; native waiting flags map to waiting states, with user input taking
 precedence over approval. Unbound/unavailable/error states map to unknown.
 
-Claude has no App Server to observe, so =goblins-claude= derives its activity from Claude's hooks, kept beside (never inside) the wakeup lifecycle. SessionStart reports idle and UserPromptSubmit working; Stop reports working when it continues into the inbox and idle otherwise; StopFailure (an API error) reports idle. PreToolUse for AskUserQuestion or ExitPlanMode, Elicitation, and elicitation notifications report waiting-input; PermissionRequest and the permission_prompt notification report waiting-approval. PostToolUse, PostToolUseFailure and ElicitationResult return to working only from a waiting state, so a late tool end never revives a settled turn. Claude fires no hook when a person interrupts a turn; the Goblins mod reports the interrupted turn's end as an idle_prompt notification at once, and without the mod Claude's own idle_prompt, about 60 seconds later, settles it to idle. Activity-only hooks change no wakeup state. Hooks only record the activity in the ledger; the monitor's =goblins-claude watch= is the only reporter and sends it with =sessions.set-state= when it differs from the last accepted report and every ten seconds, so activity expires once the monitor exits.
+Claude's activity comes from the Goblins mod ([[file:../adr/0024-goblin-activity-from-agent-events.md][ADR 0024]]); no hook reports it. The mod follows Claude Code's =session.state=: =busy= is working; =waiting= is waiting-approval for a permission prompt or sandbox request and waiting-input otherwise; =idle= is working while a background command or Monitor the main loop started is still open, and idle otherwise. A background command opens with a Bash result's =backgroundTaskId=, a Monitor with its result's =taskId=; either closes with a task notification for that task that carries a status (a Monitor's intermediate events carry none), or with a successful =TaskStop= naming it, which sends no notification. The goblins monitor never starts through a tool call, so it never counts. The mod hands =goblins-claude mod= that activity whenever it changes and every three seconds, together with main-loop =turn.start= and =turn.complete= (aborted turns included, subagent turns not), which move the wakeup lifecycle to working and ready: activity alone never does, since a goblin can be working from Background work alone and a background subagent's end can blip the state idle. =goblins-claude watch= is the only reporter: it sends the mod's activity with =sessions.set-state= when it differs from the last accepted report and every ten seconds, so activity expires once the monitor exits. When the mod's entry is more than ten seconds old it reports =unknown= with =reporter-silent=; when no entry appeared within ten seconds of the session starting, =unknown= with =mod-not-loaded=.
 
 =goblins status= and Emacs overview, sidebar and details show this activity.
 Older snapshots display unknown. Goblins permission badges remain separate from
@@ -278,10 +281,9 @@ Initialize advertises =agent-inbox-v1=, =agent-activity-v1= and host-only
 | =sessions.set-state= | sandbox-only ={state}= -> accepted; endpoint identity, running sessions only |
 | =communications.list= | host-only ={after?,limit?,session?}= -> events, cursor, latest, resolved session |
 
-Claude's turn-boundary hook events are SessionStart, UserPromptSubmit and Stop;
-StopFailure, PreToolUse (AskUserQuestion/ExitPlanMode), PostToolUse,
-PostToolUseFailure, Elicitation, ElicitationResult, PermissionRequest and
-Notification only report activity. Codex installs no hooks; its adapter binds
+Claude's managed hooks are turn boundaries only: SessionStart, UserPromptSubmit
+and Stop, and StopFailure and Interrupt, which end a turn that has no Stop (an
+API error, Esc, a rejected permission prompt). No hook reports activity. Codex installs no hooks; its adapter binds
 from the App Server's own events. Both adapters run inside the goblin and use
 only the calls above; the daemon reads no agent's screen and injects no
 terminal input.

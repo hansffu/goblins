@@ -31,6 +31,8 @@ declare module 'claude-code' {
       wakes: Shaped<Record<string, { id: string | null; at: number }>>
       /** The message the pane shows. */
       selected: string | null
+      /** Background commands and Monitors the main loop started and that have not ended, by task ID. */
+      background: Shaped<Record<string, { tool: string; at: number }>>
     }
   }
 }

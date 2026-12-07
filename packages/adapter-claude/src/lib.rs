@@ -1,6 +1,8 @@
-//! Claude's inbox wakeup lifecycle, shared by the goblin's hooks and its
-//! plugin monitor. Independent of message contents: no inbox bodies.
+//! Claude's inbox wakeup lifecycle, shared by the goblin's hooks, the
+//! Goblins mod and its plugin monitor, and the activity the mod hands over
+//! (ADR 0024). Independent of message contents: no inbox bodies.
 use goblins_protocol::AgentState;
+use goblins_protocol::contract::{ActivityProblem, ActivityProblemCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -13,9 +15,64 @@ pub struct Hook {
     pub hook_event_name: String,
     #[serde(default)]
     pub stop_hook_active: bool,
-    pub tool_name: Option<String>,
-    pub notification_type: Option<String>,
 }
+
+/// What the Goblins mod hands over: the activity it derives from Claude
+/// Code's `session.state` and the background commands and Monitors it saw
+/// start, and a main-loop turn boundary when there is one.
+#[derive(Deserialize)]
+pub struct ModInput {
+    pub activity: AgentState,
+    #[serde(default)]
+    pub turn: Option<ModTurn>,
+}
+#[derive(Deserialize)]
+pub struct ModTurn {
+    pub event: TurnEvent,
+    pub id: String,
+}
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum TurnEvent {
+    Start,
+    Complete,
+}
+
+/// The mod's last hand-over, stamped when goblins-claude wrote it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModEntry {
+    pub activity: AgentState,
+    pub at_ms: u64,
+}
+
+/// The activity `watch` reports: a state, and why it is unknown.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Report {
+    pub state: AgentState,
+    pub problem: Option<ActivityProblemCode>,
+}
+impl Report {
+    pub fn problem(&self) -> Option<ActivityProblem> {
+        let code = self.problem?;
+        let message = match code {
+            ActivityProblemCode::ModNotLoaded => format!(
+                "the Goblins mod did not report within {} s of the session starting",
+                MOD_GRACE_MS / 1000
+            ),
+            ActivityProblemCode::ReporterSilent => format!(
+                "the Goblins mod has not refreshed its activity for {} s",
+                MOD_FRESH_MS / 1000
+            ),
+        };
+        Some(ActivityProblem { code, message })
+    }
+}
+
+/// The mod refreshes its hand-over every few seconds; one older than this
+/// means it stopped.
+pub const MOD_FRESH_MS: u64 = 10_000;
+/// How long after a session starts the mod has to hand over its first entry.
+pub const MOD_GRACE_MS: u64 = 10_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Ledger {
@@ -31,43 +88,22 @@ pub struct Ledger {
     pub revision: u64,
     /// The claim at the last Stop.
     pub claim: Value,
-    /// Claude's informational activity, separate from the wakeup `state`.
-    pub activity: AgentState,
+    /// When this launch or its latest session started: the mod's grace
+    /// period counts from here.
+    #[serde(default)]
+    pub session_ms: u64,
+    /// The mod's last hand-over; none until the mod has loaded.
+    #[serde(default)]
+    pub mod_entry: Option<ModEntry>,
+    /// The main-loop turn the mod saw start and not yet complete.
+    #[serde(default)]
+    pub turn: Option<String>,
     /// The activity the daemon last accepted.
-    pub reported: Option<AgentState>,
+    #[serde(default)]
+    pub reported: Option<Report>,
     /// The monitor's last poll.
     pub last_seen_ms: u64,
     pub diagnostic: Option<String>,
-}
-
-/// Activity after a hook that only reports activity; `None` rejects the event.
-/// Ending a wait never revives activity that a turn end already settled.
-pub fn hook_activity(
-    event: &str,
-    tool: Option<&str>,
-    notification: Option<&str>,
-    current: AgentState,
-) -> Option<AgentState> {
-    use AgentState::*;
-    let waiting = matches!(current, WaitingInput | WaitingApproval);
-    Some(match (event, tool, notification) {
-        ("StopFailure", ..) => Idle,
-        ("PreToolUse", Some("AskUserQuestion" | "ExitPlanMode"), _) | ("Elicitation", ..) => {
-            WaitingInput
-        }
-        ("PermissionRequest", ..) => WaitingApproval,
-        ("PostToolUse" | "PostToolUseFailure" | "ElicitationResult", ..) if waiting => Working,
-        // Claude reports an interrupted turn only through its idle reminder.
-        ("Notification", _, Some("idle_prompt")) => Idle,
-        ("Notification", _, Some("permission_prompt")) => WaitingApproval,
-        ("Notification", _, Some("elicitation_dialog" | "elicitation_url_dialog")) => WaitingInput,
-        (
-            "PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "ElicitationResult"
-            | "Notification",
-            ..,
-        ) => current,
-        _ => return None,
-    })
 }
 
 fn pending(inbox: &Value) -> bool {
@@ -108,7 +144,9 @@ impl Ledger {
             head: Value::Null,
             revision: 0,
             claim: Value::Null,
-            activity: AgentState::Unknown,
+            session_ms: now_ms,
+            mod_entry: None,
+            turn: None,
             reported: None,
             last_seen_ms: now_ms,
             diagnostic: None,
@@ -132,29 +170,70 @@ impl Ledger {
             self.last_attempt_ms = None;
         }
     }
-    /// Every hook but Stop. Activity-only hooks leave the wakeup lifecycle alone.
-    pub fn event(
-        &mut self,
-        event: &str,
-        tool: Option<&str>,
-        notification: Option<&str>,
-    ) -> Result<(), String> {
+    /// Every hook but Stop: turn boundaries for the wakeup lifecycle. No
+    /// hook reports activity; the mod does.
+    pub fn event(&mut self, event: &str, now_ms: u64) -> Result<(), String> {
         match event {
             "SessionStart" => {
                 self.state = "starting".into();
-                self.activity = AgentState::Idle;
+                self.session_ms = now_ms;
+                self.turn = None;
             }
             "UserPromptSubmit" => {
                 self.state = "working".into();
-                self.activity = AgentState::Working;
                 self.paused = false;
             }
-            other => {
-                self.activity = hook_activity(other, tool, notification, self.activity)
-                    .ok_or("unsupported hook event")?;
-            }
+            // A turn that ends without Stop: an API error, Esc or a
+            // rejected permission prompt.
+            "StopFailure" | "Interrupt" => self.state = "ready".into(),
+            _ => return Err("unsupported hook event".into()),
         }
         Ok(())
+    }
+    /// The mod's hand-over. A main-loop turn's start and completion move the
+    /// wakeup lifecycle, aborted turns included, so an interrupted turn ends
+    /// for delivery too; activity alone never does (a goblin is working
+    /// while Background work runs, and a background subagent's end can blip
+    /// it idle).
+    pub fn hand_over(&mut self, input: ModInput, now_ms: u64) {
+        self.mod_entry = Some(ModEntry {
+            activity: input.activity,
+            at_ms: now_ms,
+        });
+        match input.turn {
+            Some(ModTurn {
+                event: TurnEvent::Start,
+                id,
+            }) => {
+                self.turn = Some(id);
+                self.state = "working".into();
+            }
+            // A completion of another turn than the open one is stale.
+            Some(ModTurn {
+                event: TurnEvent::Complete,
+                id,
+            }) if self.turn.as_ref().is_none_or(|open| *open == id) => {
+                self.turn = None;
+                self.state = "ready".into();
+            }
+            _ => (),
+        }
+    }
+    /// The activity to report: the mod's while it refreshes; unknown with
+    /// reporter-silent once it stops, or with mod-not-loaded when it never
+    /// handed anything over within its grace period.
+    pub fn activity(&self, now_ms: u64) -> Report {
+        let (state, problem) = match &self.mod_entry {
+            Some(entry) if now_ms.saturating_sub(entry.at_ms) <= MOD_FRESH_MS => {
+                (entry.activity, None)
+            }
+            Some(_) => (AgentState::Unknown, Some(ActivityProblemCode::ReporterSilent)),
+            None if now_ms.saturating_sub(self.session_ms) >= MOD_GRACE_MS => {
+                (AgentState::Unknown, Some(ActivityProblemCode::ModNotLoaded))
+            }
+            None => (AgentState::Unknown, None),
+        };
+        Report { state, problem }
     }
     /// Whether the turn continues into the inbox. `active` when the hook is
     /// already continuing or the monitor delivers instead.
@@ -166,11 +245,6 @@ impl Ledger {
         let remind = inbox["claim"].is_null() || inbox["claim"] != self.claim;
         let continuation = pending(inbox) && !active && !self.paused && remind;
         self.state = if continuation { "working" } else { "ready" }.into();
-        self.activity = if continuation {
-            AgentState::Working
-        } else {
-            AgentState::Idle
-        };
         if current {
             self.claim = inbox["claim"].clone();
         }
@@ -221,7 +295,7 @@ impl Ledger {
         } else {
             "healthy"
         };
-        json!({"state":self.state,"activity":self.activity,"health":health,"attempts":self.attempts,"paused":self.paused,"diagnostic":self.diagnostic})
+        json!({"state":self.state,"activity":self.activity(now_ms).state,"health":health,"attempts":self.attempts,"paused":self.paused,"diagnostic":self.diagnostic})
     }
 }
 
@@ -277,7 +351,15 @@ mod tests {
         }
         fn hook(&mut self, event: &str) {
             self.now += 1;
-            self.ledger.event(event, None, None).unwrap();
+            self.ledger.event(event, self.now).unwrap();
+        }
+        fn mod_says(&mut self, activity: AgentState, turn: Option<(TurnEvent, &str)>) {
+            self.now += 1;
+            let turn = turn.map(|(event, id)| ModTurn {
+                event,
+                id: id.into(),
+            });
+            self.ledger.hand_over(ModInput { activity, turn }, self.now);
         }
         fn stop(&mut self, active: bool) -> bool {
             self.now += 1;
@@ -287,15 +369,6 @@ mod tests {
         fn tick(&mut self) -> bool {
             let inbox = self.inbox();
             self.ledger.tick(&inbox, self.now)
-        }
-        fn report(
-            &mut self,
-            event: &str,
-            tool: Option<&str>,
-            notification: Option<&str>,
-        ) -> AgentState {
-            self.ledger.event(event, tool, notification).unwrap();
-            self.ledger.activity
         }
     }
     #[test]
@@ -430,78 +503,87 @@ mod tests {
         assert_eq!(f.ledger.status(f.now)["health"], "healthy");
     }
     #[test]
-    fn claude_hooks_report_activity_without_touching_the_wakeup_lifecycle() {
+    fn activity_is_the_mods_and_hooks_report_none() {
         use AgentState::*;
         let mut f = Fixture::new();
         f.hook("SessionStart");
-        assert_eq!(f.ledger.activity, Idle);
+        // Before the mod's first hand-over, within its grace period.
+        assert_eq!(f.ledger.activity(f.now), Report { state: Unknown, problem: None });
         f.hook("UserPromptSubmit");
-        assert_eq!(f.ledger.activity, Working);
-        let before = (f.ledger.state.clone(), f.ledger.paused, f.ledger.attempts);
-        // Ordinary tool calls and their ends keep working.
-        assert_eq!(f.report("PreToolUse", Some("Bash"), None), Working);
-        assert_eq!(f.report("PostToolUse", Some("Bash"), None), Working);
+        assert!(f.ledger.event("PermissionRequest", f.now).is_err());
+        assert_eq!(f.ledger.activity(f.now).state, Unknown);
+        f.mod_says(WaitingApproval, None);
         assert_eq!(
-            f.report("PreToolUse", Some("AskUserQuestion"), None),
-            WaitingInput
+            f.ledger.activity(f.now),
+            Report { state: WaitingApproval, problem: None }
         );
-        assert_eq!(
-            f.report("PostToolUse", Some("AskUserQuestion"), None),
-            Working
-        );
-        assert_eq!(
-            f.report("PreToolUse", Some("ExitPlanMode"), None),
-            WaitingInput
-        );
-        assert_eq!(
-            f.report("PostToolUseFailure", Some("ExitPlanMode"), None),
-            Working
-        );
-        assert_eq!(f.report("Elicitation", None, None), WaitingInput);
-        assert_eq!(f.report("ElicitationResult", None, None), Working);
-        assert_eq!(
-            f.report("PermissionRequest", Some("Bash"), None),
-            WaitingApproval
-        );
-        assert_eq!(f.report("PostToolUse", Some("Bash"), None), Working);
-        assert_eq!(
-            f.report("Notification", None, Some("permission_prompt")),
-            WaitingApproval
-        );
-        assert_eq!(
-            f.report("Notification", None, Some("elicitation_url_dialog")),
-            WaitingInput
-        );
-        assert_eq!(
-            f.report("Notification", None, Some("auth_success")),
-            WaitingInput
-        );
-        assert_eq!(f.report("StopFailure", None, None), Idle);
-        assert_eq!(
-            (f.ledger.state.clone(), f.ledger.paused, f.ledger.attempts),
-            before
-        );
-        assert!(f.ledger.event("Bogus", None, None).is_err());
+        // Activity alone never moves the wakeup lifecycle: an idle blip
+        // while a background subagent ends, or Background work after Stop.
+        f.mod_says(Idle, None);
+        assert_eq!(f.ledger.state, "working");
+        assert_eq!(f.ledger.status(f.now)["activity"], "idle");
+        assert!(!f.stop(true));
+        f.mod_says(Working, None);
+        assert_eq!(f.ledger.state, "ready");
+        assert_eq!(f.ledger.activity(f.now).state, Working);
     }
     #[test]
-    fn claude_activity_settles_at_turn_ends() {
+    fn a_missing_or_silent_mod_is_unknown_with_its_reason() {
+        let mut f = Fixture::new();
+        f.hook("SessionStart");
+        f.now += MOD_GRACE_MS;
+        let missing = f.ledger.activity(f.now);
+        assert_eq!(
+            missing,
+            Report { state: AgentState::Unknown, problem: Some(ActivityProblemCode::ModNotLoaded) }
+        );
+        assert_eq!(missing.problem().unwrap().code, ActivityProblemCode::ModNotLoaded);
+        f.mod_says(AgentState::Idle, None);
+        f.now += MOD_FRESH_MS;
+        assert_eq!(f.ledger.activity(f.now).state, AgentState::Idle);
+        f.now += 1;
+        assert_eq!(
+            f.ledger.activity(f.now),
+            Report { state: AgentState::Unknown, problem: Some(ActivityProblemCode::ReporterSilent) }
+        );
+        f.mod_says(AgentState::Working, None);
+        assert_eq!(f.ledger.activity(f.now).problem, None);
+    }
+    #[test]
+    fn main_turn_boundaries_from_the_mod_drive_the_wakeup_lifecycle() {
         use AgentState::*;
         let mut f = Fixture::new();
-        f.hook("UserPromptSubmit");
-        // A late end of a tool never revives a settled turn.
-        assert_eq!(f.report("StopFailure", None, None), Idle);
-        assert_eq!(f.report("PostToolUse", Some("Bash"), None), Idle);
-        f.hook("UserPromptSubmit");
-        // Interrupted turns have no Stop; the idle reminder settles them.
-        assert_eq!(f.report("Notification", None, Some("idle_prompt")), Idle);
+        f.hook("SessionStart");
+        f.mod_says(Idle, None);
+        // A task-notification turn has no UserPromptSubmit of its own in
+        // every case; the mod's turn.start marks it.
+        f.mod_says(Working, Some((TurnEvent::Start, "t1")));
         assert_eq!(f.ledger.state, "working");
         f.send();
-        f.hook("UserPromptSubmit");
-        f.stop(false);
-        assert_eq!(f.ledger.activity, Working);
-        f.stop(true);
-        assert_eq!(f.ledger.activity, Idle);
-        assert_eq!(f.ledger.status(f.now)["activity"], "idle");
+        assert!(!f.tick());
+        // Esc: an aborted turn.complete and no Stop; the turn ends for
+        // delivery at once.
+        f.mod_says(Idle, Some((TurnEvent::Complete, "t1")));
+        assert_eq!(f.ledger.state, "ready");
+        assert!(f.tick());
+        // A stale completion of an earlier turn leaves the open one alone.
+        f.mod_says(Working, Some((TurnEvent::Start, "t2")));
+        f.mod_says(Working, Some((TurnEvent::Complete, "t1")));
+        assert_eq!(f.ledger.state, "working");
+        f.mod_says(Idle, Some((TurnEvent::Complete, "t2")));
+        assert_eq!(f.ledger.state, "ready");
+    }
+    #[test]
+    fn turns_that_end_without_stop_end_for_delivery_without_the_mod() {
+        for event in ["StopFailure", "Interrupt"] {
+            let mut f = Fixture::new();
+            f.hook("UserPromptSubmit");
+            f.send();
+            assert!(!f.tick());
+            f.hook(event);
+            assert_eq!(f.ledger.state, "ready", "{event}");
+            assert!(f.tick(), "{event}");
+        }
     }
     #[test]
     fn a_stale_inbox_read_changes_nothing() {

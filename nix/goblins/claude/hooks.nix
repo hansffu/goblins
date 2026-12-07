@@ -21,20 +21,15 @@ let
       }
     ];
   };
-  # Turn boundaries drive inbox wakeups; the rest only report activity.
+  # Turn boundaries drive inbox wakeups; no hook reports activity, the Goblins
+  # mod does (ADR 0024). StopFailure and Interrupt end a turn that has no Stop
+  # (an API error, Esc, a rejected permission prompt), also without the mod.
   events = {
     SessionStart = "";
     UserPromptSubmit = "";
     Stop = "";
     StopFailure = "";
-    PreToolUse = "AskUserQuestion|ExitPlanMode";
-    # Every tool end, so waiting for an approval ends with its tool.
-    PostToolUse = "";
-    PostToolUseFailure = "";
-    Elicitation = "";
-    ElicitationResult = "";
-    PermissionRequest = "";
-    Notification = "idle_prompt|permission_prompt|elicitation_dialog|elicitation_url_dialog";
+    Interrupt = "";
   };
 in
 {

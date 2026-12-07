@@ -4,7 +4,6 @@ import type { On } from 'claude-code'
 const PLUGIN = 'goblins-daemon'
 const HELPER = /goblins-claude-message$/
 const CLAUDE = /\/bin\/goblins-claude$/
-const IDLE = JSON.stringify({ hook_event_name: 'Notification', notification_type: 'idle_prompt' })
 const GOBLIN = '/run/goblins/bin/goblin'
 
 const reply = {
@@ -79,7 +78,7 @@ function daemon(on: On, status: Record<string, unknown>, mail: Record<string, un
     }
     if (e.argv[0] === GOBLIN && e.argv[1] === 'inbox') return ran(JSON.stringify(status))
     if (CLAUDE.test(e.argv[0] ?? '') && e.argv[1] === 'status') return ran(JSON.stringify(status.integration))
-    if (CLAUDE.test(e.argv[0] ?? '') && e.argv[1] === 'hook') return ran('{}')
+    if (CLAUDE.test(e.argv[0] ?? '') && e.argv[1] === 'mod') return ran('{}')
     return ran('', 127)
   })
   return calls
@@ -312,40 +311,96 @@ test('the footer counts waiting messages and names a paused integration', async 
   await ui.unmount()
 })
 
-test('an interrupted turn ends only after its idle report', async ($, on) => {
-  const clock = mock.clock(on)
-  const order: string[] = []
-  on('process.run', async (_, e) => {
-    if (CLAUDE.test(e.argv[0] ?? '') && e.argv[1] === 'hook') {
-      await clock.sleep(1000)
-      order.push('idle report')
-    }
-    return ran('{}')
-  })
-  engine(on)
-  const ended = $.turn.complete({ answer: '', durationMs: 1, turnId: 'x', isAborted: true, reason: 'aborted' }).then(() =>
-    order.push('turn ended'),
-  )
-  await clock.settle()
-  expect(order).toEqual([])
-  await clock.advance(1000)
-  await ended
-  expect(order).toEqual(['idle report', 'turn ended'])
-})
+// What the mod handed goblins-claude, in order.
+const handed = (calls: string[][]) =>
+  calls.filter(call => CLAUDE.test(call[0] ?? '') && call[1] === 'mod').map(call => JSON.parse(call[2] ?? 'null'))
 
-test('an interrupted main turn reports idle activity; others report nothing', async ($, on) => {
+test('activity follows session.state: busy works, a permission waits for approval, a question for input', async ($, on) => {
   const clock = mock.clock(on)
   const calls = daemon(on, STATUS, [])
   engine(on)
-  const hooks = () => calls.filter(call => CLAUDE.test(call[0] ?? '') && call[1] === 'hook').map(call => call.slice(1))
-  const base = { answer: '', durationMs: 1, turnId: 'x' }
-  await $.turn.complete({ ...base, isAborted: false, reason: 'answer' })
-  await $.turn.complete({ ...base, isAborted: true, reason: 'aborted', agentId: 'sub-1' })
+  on('session.state', (_, e) => ({ status: e.status }))
+  const states = [
+    [{ status: 'busy' }, 'working'],
+    [{ status: 'waiting', waitingFor: 'permission prompt' }, 'waiting-approval'],
+    [{ status: 'waiting', waitingFor: 'sandbox request' }, 'waiting-approval'],
+    [{ status: 'waiting', waitingFor: 'input needed' }, 'waiting-input'],
+    [{ status: 'waiting', waitingFor: 'dialog open' }, 'waiting-input'],
+    [{ status: 'idle' }, 'idle'],
+  ] as const
+  for (const [state] of states) {
+    await $.session.state(state)
+    await clock.settle()
+  }
+  expect(handed(calls).map(entry => entry.activity)).toEqual(states.map(([, activity]) => activity))
+})
+
+test('a background command or Monitor keeps an idle session working until it ends', async ($, on) => {
+  const clock = mock.clock(on)
+  const calls = daemon(on, STATUS, [])
+  engine(on)
+  on('session.state', (_, e) => ({ status: e.status }))
+  on('tool.call', (_, e) => {
+    if (e.tool === 'Bash') return { result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bash-1' } }
+    if (e.tool === 'Monitor') return { result: { taskId: 'mon-1', timeoutMs: 0, persistent: true } }
+    if (e.tool === 'TaskStop') return { result: { message: 'stopped', task_id: 'mon-1', task_type: 'monitor' } }
+    return { result: {} }
+  })
+  const last = () => handed(calls).at(-1)?.activity
+  await $.tool.call({ tool: 'Bash', command: 'make test', run_in_background: true })
+  await $.tool.call({ tool: 'Monitor', command: 'tail -f log', description: 'log' } as never)
+  // A subagent's background command is not the goblin's.
+  await $.tool.call({ tool: 'Bash', command: 'sleep 9', run_in_background: true, agentId: 'sub-1' } as never)
+  await $.session.state({ status: 'idle' })
   await clock.settle()
-  expect(hooks()).toEqual([])
-  await $.turn.complete({ ...base, isAborted: true, reason: 'aborted' })
+  expect(last()).toBe('working')
+  // A Monitor's intermediate event ends nothing; the command's notification ends it.
+  await $.session.append(
+    append('event', '<task-notification>\n<task-id>mon-1</task-id>\n<summary>Monitor event: "log"</summary>\n<event>line</event>\n</task-notification>'),
+  )
+  await $.session.append(
+    append(
+      'done',
+      '<task-notification>\n<task-id>bash-1</task-id>\n<status>completed</status>\n<summary>Background command "make test" completed (exit code 0)</summary>\n</task-notification>',
+    ),
+  )
   await clock.settle()
-  expect(hooks()).toEqual([['hook', IDLE]])
+  expect(last()).toBe('working')
+  // A stopped task sends no notification: the TaskStop result ends it.
+  await $.tool.call({ tool: 'TaskStop', task_id: 'mon-1' })
+  await clock.settle()
+  expect(last()).toBe('idle')
+})
+
+test('main-loop turn boundaries are handed over, aborted ones too; a subagent turn is not', async ($, on) => {
+  const clock = mock.clock(on)
+  const calls = daemon(on, STATUS, [])
+  engine(on)
+  const turns = () => handed(calls).filter(entry => entry.turn).map(entry => entry.turn)
+  const base = { answer: '', durationMs: 1 }
+  await $.turn.start({ text: '', turnId: 'sub', agentId: 'sub-1' })
+  await $.turn.complete({ ...base, turnId: 'sub', isAborted: false, reason: 'answer', agentId: 'sub-1' })
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await $.turn.complete({ ...base, turnId: 't1', isAborted: true, reason: 'aborted' })
+  await clock.settle()
+  expect(turns()).toEqual([
+    { event: 'start', id: 't1' },
+    { event: 'complete', id: 't1' },
+  ])
+})
+
+test('the mod refreshes its activity while the session runs', async ($, on) => {
+  const clock = mock.clock(on)
+  const calls = daemon(on, STATUS, [])
+  engine(on)
+  on('session.info', () => ({ value: { state: { status: 'idle' } } }) as never)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  const first = handed(calls).length
+  expect(first).toBeGreaterThan(0)
+  expect(handed(calls).at(-1)?.activity).toBe('idle')
+  await clock.advance(3000)
+  expect(handed(calls).length).toBeGreaterThan(first)
 })
 
 test('/inbox opens the pane on the newest message', async ($, on) => {

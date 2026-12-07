@@ -1,10 +1,10 @@
-// The Goblins mod: what Claude Code's settings hooks cannot do. The managed
-// hooks and the plugin monitor (goblins-claude) stay authoritative for the
-// integration lifecycle and inbox delivery; this module only reports
-// interrupted turns and draws the inbox: wake rows, a footer count and a
-// message pane.
+// The Goblins mod: what Claude Code's settings hooks cannot do. It hands
+// goblins-claude the goblin's activity and its main-loop turn boundaries
+// (ADR 0024), and draws the inbox: wake rows, a footer count and a message
+// pane. goblins-claude watch alone reports activity to the daemon; the
+// managed hooks and the plugin monitor keep inbox delivery.
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, Register, SessionState } from 'claude-code'
 
 import type { GoblinsInbox, GoblinsMessage } from '../types'
 
@@ -23,6 +23,7 @@ const inbox = atom({ plugin: 'goblins-daemon', key: 'inbox' } as const, null, { 
 const messages = atom({ plugin: 'goblins-daemon', key: 'messages' } as const, {}, { shape: 'messages-1' })
 const wakes = atom({ plugin: 'goblins-daemon', key: 'wakes' } as const, {}, { shape: 'wakes-2' })
 const selected = atom({ plugin: 'goblins-daemon', key: 'selected' } as const, null)
+const background = atom({ plugin: 'goblins-daemon', key: 'background' } as const, {}, { shape: 'background-1' })
 
 // Module state: a reload starts these over.
 let isPolling = false
@@ -178,12 +179,59 @@ async function openPane($: EngineInterface, id: string | null): Promise<void> {
   await $.ui.open({ id: PANE, title: '✉ Goblins inbox', focus: true, closeOnEscape: true })
 }
 
-async function reportInterrupt($: EngineInterface): Promise<void> {
-  // Activity only: goblins-claude maps Claude's idle reminder to idle. The
-  // integration lifecycle waits for the next turn, as for any interruption.
-  // Bounded and awaited, so it cannot land after the next turn's report.
-  await integration($, ['hook'], JSON.stringify({ hook_event_name: 'Notification', notification_type: 'idle_prompt' }))
+// Activity, as ADR 0024 decides it: Claude Code's session.state, kept
+// working while a background command or Monitor the main loop started has
+// not ended. The goblins monitor never starts through a tool call, so it
+// never counts.
+export type Activity = 'unknown' | 'idle' | 'working' | 'waiting-input' | 'waiting-approval'
+
+export function activityOf(state: SessionState | undefined, open: number): Activity {
+  if (!state) return 'unknown'
+  if (state.status === 'busy') return 'working'
+  if (state.status === 'waiting') {
+    return state.waitingFor === 'permission prompt' || state.waitingFor === 'sandbox request'
+      ? 'waiting-approval'
+      : 'waiting-input'
+  }
+  return open > 0 ? 'working' : 'idle'
 }
+
+// Module state: a reload asks the engine again.
+let sessionState: SessionState | undefined
+let handing: Promise<unknown> = Promise.resolve()
+
+type Turn = { event: 'start' | 'complete'; id: string }
+
+// Hands goblins-claude the activity as it stands now, with a main-loop turn
+// boundary when there is one. One at a time, in order, so a boundary never
+// lands behind a later refresh; goblins-claude stamps each with its time.
+function handOver($: EngineInterface, turn?: Turn): Promise<unknown> {
+  const sent = handing.then(async () => {
+    if (!sessionState) {
+      try {
+        sessionState = (await $.session.info()).state
+      } catch {
+        // Unknown until the engine says.
+      }
+    }
+    const open = Object.keys(await read($, background)).length
+    await integration($, ['mod'], JSON.stringify({ activity: activityOf(sessionState, open), ...(turn ? { turn } : {}) }))
+  })
+  handing = sent.catch(() => undefined)
+  return handing
+}
+
+async function changeBackground($: EngineInterface, fn: (open: Background) => Background): Promise<void> {
+  await update($, background, fn)
+  void handOver($)
+}
+
+type Background = Record<string, { tool: string; at: number }>
+
+// A task notification ends its task when it carries the task's status; a
+// Monitor's intermediate events carry none.
+const TASK = /<task-id>([^<]{1,128})<\/task-id>/
+const ENDED = /<status>[^<]{1,64}<\/status>/
 
 function newest<T>(all: Record<string, T>, order: (value: T) => number): Record<string, T> {
   const kept = Object.entries(all).sort(([, a], [, b]) => order(b) - order(a))
@@ -365,6 +413,9 @@ export const register: Register = on => {
     // The first count, without holding the session's start on the daemon.
     await Promise.race([poll($), $.clock.sleep(500)])
     $.clock.every(2000, () => void poll($))
+    // goblins-claude counts the mod as gone when its entry goes stale.
+    void handOver($)
+    $.clock.every(3000, () => void handOver($))
     try {
       await $.command.register({
         name: 'inbox',
@@ -398,6 +449,13 @@ export const register: Register = on => {
   on('session.append', { door: 'prompt', origin: { kind: 'task-notification' } }, async ($, e, next) => {
     if (e.agentId === undefined) {
       const text = e.message.content.map(block => (block.type === 'text' ? block.text : '')).join('')
+      const task = TASK.exec(text)?.[1]
+      if (task && ENDED.test(text) && (await read($, background))[task]) {
+        await changeBackground($, open => {
+          const { [task]: _, ...rest } = open
+          return rest
+        })
+      }
       const wake = WAKE.exec(text)
       // The row draws next: name its message first, if that is quick.
       if (wake) await Promise.race([noteWake($, e.uuid, wake[1] ?? null), $.clock.sleep(500)])
@@ -405,9 +463,47 @@ export const register: Register = on => {
     return next(e)
   }).catch(($, e, next) => next(e))
 
+  on('session.state', async ($, e, next) => {
+    sessionState = e
+    void handOver($)
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // Background work the main loop starts: a background command or a Monitor,
+  // until its task notification, or a TaskStop of it, which sends none.
+  on('tool.call', async ($, e, next) => {
+    const done = await next(e)
+    try {
+      if (e.agentId === undefined && done.result !== undefined && !done.isError) {
+        const result = done.result as Record<string, unknown>
+        const started = e.tool === 'Bash' ? result.backgroundTaskId : e.tool === 'Monitor' ? result.taskId : undefined
+        const stopped = e.tool === 'TaskStop' ? result.task_id : undefined
+        if (typeof started === 'string') {
+          const at = await $.clock.now()
+          await changeBackground($, open => ({ ...open, [started]: { tool: e.tool, at } }))
+        }
+        if (typeof stopped === 'string' && (await read($, background))[stopped]) {
+          await changeBackground($, open => {
+            const { [stopped]: _, ...rest } = open
+            return rest
+          })
+        }
+      }
+    } catch {
+      // The call stands; activity may lag until the next refresh.
+    }
+    return done
+  })
+
+  // Main-loop turn boundaries, aborted turns included; a subagent's turns
+  // are not the goblin's.
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined) void handOver($, { event: 'start', id: e.turnId })
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
   on('turn.complete', async ($, e, next) => {
-    // Claude runs no settings hook when a person interrupts a turn.
-    if (e.agentId === undefined && e.isAborted) await reportInterrupt($)
+    if (e.agentId === undefined) void handOver($, { event: 'complete', id: e.turnId })
     return next(e)
   }).catch(($, e, next) => next(e))
 

@@ -43,7 +43,7 @@ report_variables() {
   fi
 }
 # A Claude started from inside the goblin's Claude leaves the integration
-# alone: its hooks would otherwise move the session's activity and inbox.
+# alone: its hooks would otherwise move the session's inbox lifecycle.
 if [[ ${GOBLINS_CLAUDE_SESSION:-} == nested ]]; then
   printf '{}\n'
   exit 0
@@ -57,9 +57,13 @@ raw=$(cat)
 event=$(jq -r '.hook_event_name // ""' <<< "$raw")
 case "$event" in
   SessionStart | UserPromptSubmit | Stop) ;;
-  *)
-    # Activity reports never speak to the model or change a decision.
+  StopFailure | Interrupt)
+    # A turn that ended without Stop: it never speaks to the model.
     goblins-claude hook <<< "$raw" >/dev/null 2>&1 || true
+    printf '{}\n'
+    exit 0
+    ;;
+  *)
     printf '{}\n'
     exit 0
     ;;
