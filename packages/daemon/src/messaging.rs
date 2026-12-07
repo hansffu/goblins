@@ -277,6 +277,9 @@ impl<L: Log> State<L> {
             contract::host::InboxStatus::NAME => {
                 parse::<contract::MailboxStatusParams>(params).map(|_| mailbox.status(&actor))
             }
+            contract::host::InboxList::NAME => {
+                parse::<contract::MailboxStatusParams>(params).map(|_| mailbox.list(&actor))
+            }
             contract::host::CommunicationsList::NAME if actor == "host" => parse::<List>(params)
                 .and_then(|p| page(journal.events(), known, p))
                 .map(|p| json!(p)),

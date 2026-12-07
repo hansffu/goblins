@@ -1507,3 +1507,46 @@ fn c13b2_claim_event_preserves_max_generation_and_rejected_mutations_publish_not
         json!({"key":"done","method":"inbox.complete","change":{"message":sent["id"],"claim_generation":u64::MAX}}),
     );
 }
+
+#[test]
+fn a_goblin_lists_its_own_queued_items_unclaimed_in_delivery_order() {
+    let mut f = Fixture::new();
+    let body = "\n  Please review  \nthe rest of the body";
+    f.send("p", "c", "first", body);
+    let question = f.send("c", "p", "question", "ready?");
+    let claim = f.next("p", "fetch")["message"].clone();
+    f.reply("p", &claim, "answer").unwrap();
+    f.send("host", "scout", "long", &"x".repeat(300));
+    f.send("p", "g", "elsewhere", "not yours");
+    let before = f.mailbox.status("c")["revision"].clone();
+    let list = |f: &Fixture| {
+        goblins_protocol::contract::decode_reply::<goblins_protocol::contract::sandbox::InboxList>(
+            f.mailbox.list("c"),
+        )
+        .unwrap()
+    };
+    let listed = list(&f);
+    assert_eq!(json!(listed.revision), before);
+    let items: Vec<_> = listed
+        .items
+        .iter()
+        .map(|i| (i.sender_name.as_str(), json!(i.kind), i.first_line.len()))
+        .collect();
+    assert_eq!(
+        items,
+        [
+            ("chief", json!("message"), "Please review".len()),
+            ("chief", json!("reply"), "answer".len()),
+            ("host", json!("message"), 200),
+        ]
+    );
+    assert_eq!(listed.items[0].first_line, "Please review");
+    assert_eq!(listed.items[1].sender, "p");
+    assert!(question["id"].is_string());
+    // Claiming takes an item off the list; reading the list changes nothing.
+    let claimed = f.next("c", "mine")["message"]["id"].clone();
+    assert_eq!(json!(listed.items[0].id), claimed);
+    let after = list(&f);
+    assert_eq!(after.items.len(), 2);
+    assert_eq!(f.mailbox.status("c")["claim"], claimed);
+}

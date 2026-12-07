@@ -68,19 +68,6 @@ case "$event" in
     exit 0
     ;;
 esac
-# While the plugin monitor runs, a turn never continues from its Stop:
-# goblins-claude settles ready and the monitor delivers what is pending (and
-# retries it) as its notification, which starts the next turn. Without the
-# monitor, Stop blocks the turn into the inbox as before.
-monitor_alive() {
-  local pid
-  pid=$(cat "$runtime/monitor.pid" 2>/dev/null) && [[ $pid =~ ^[0-9]+$ ]] &&
-    tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q goblins-claude-monitor
-}
-args=()
-if [[ "$event" == Stop ]] && monitor_alive; then
-  args+=(--monitor)
-fi
 # The hook itself only hands over its input: the inbox decision below must
 # reach Claude within the hook's timeout, whatever the transcript or daemon.
 if { [[ -d "$runtime" ]] || mkdir -m 700 "$runtime"; } && printf '%s' "$raw" > "$runtime/latest.json.$$" &&
@@ -88,7 +75,9 @@ if { [[ -d "$runtime" ]] || mkdir -m 700 "$runtime"; } && printf '%s' "$raw" > "
   # Its own session, so it outlives this hook and holds none of its pipes.
   setsid -f "$0" --report-variables </dev/null >/dev/null 2>&1 || true
 fi
-if ! decision=$(goblins-claude hook "${args[@]}" <<< "$raw"); then
+# Stop continues the turn for anything left unclaimed, within the reminders
+# goblins-claude bounds per inbox head, whether or not the monitor runs.
+if ! decision=$(goblins-claude hook <<< "$raw"); then
   if [[ "$event" == SessionStart ]]; then
     printf 'Goblins SessionStart daemon update failed.\n' >&2
     printf '{}\n'

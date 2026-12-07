@@ -45,6 +45,7 @@ pub fn messaging(method: &str) -> bool {
             | contract::sandbox::MessagesReply::NAME
             | contract::sandbox::InboxNext::NAME
             | contract::sandbox::InboxStatus::NAME
+            | contract::sandbox::InboxList::NAME
             | contract::sandbox::InboxComplete::NAME
             | contract::sandbox::InboxRequeue::NAME
     )

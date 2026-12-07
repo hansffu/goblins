@@ -3362,6 +3362,7 @@ impl Controller {
                     | "messages.reply"
                     | "inbox.next"
                     | "inbox.status"
+                    | "inbox.list"
                     | "inbox.complete"
                     | "inbox.requeue"
                     | "communications.list"

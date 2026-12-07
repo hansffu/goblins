@@ -1993,6 +1993,33 @@
       }
     },
     {
+      "name": "inbox.list",
+      "x-rust-name": "InboxList",
+      "description": "Read only, the caller's own inbox (the host's here): its queued items in delivery order, each with its ID, sender, kind and the first line of its body, without claiming them. The claimed item is not listed (inbox.status names it). Readable after audit failure, like inbox.status.",
+      "paramStructure": "either",
+      "params": [],
+      "result": {
+        "$ref": "common.json#/components/contentDescriptors/InboxListRecordResultDescriptor"
+      },
+      "errors": [
+        {
+          "$ref": "common.json#/components/errors/InvalidReadParameters"
+        },
+        {
+          "$ref": "common.json#/components/errors/RecordAbsentOrUnavailable"
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/MailboxStatusParams"
+      },
+      "x-positional-schema": {
+        "type": "array",
+        "items": false,
+        "minItems": 0,
+        "maxItems": 0
+      }
+    },
+    {
       "name": "communications.list",
       "x-rust-name": "CommunicationsList",
       "description": "Host-only communications pagination. Closed named params default after=0 and limit=100, with optional nullable session. Original positional [after,limit,session] requires all three slots because session had no Serde sequence default. Decode first, then validate limit1..100 before resolving an exact session ID or a unique running agent name. Filter by actor or sessions, advance cursor through excluded events, and stop before advancing past an included event exceeding 100 rows or 512KiB of summed serialized event bytes. latest is the last global sequence, independently of the page/filter. Preserve offline regular-file, 128MiB, final newline, sequence and instance checks. Body limit64KiB. C13b owns event payload variants.",

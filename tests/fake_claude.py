@@ -8,7 +8,8 @@ PostToolUse, then Stop. Esc and a rejected permission end a turn with
 Interrupt and no Stop. With the plugin loaded (--plugin-dir), it also does
 what the Goblins mod does with the events the probes saw: it hands
 goblins-claude the session's activity, refreshed every two seconds, and the
-main-loop turn boundaries.
+main-loop turn boundaries, and submits the inbox announcements it answers
+into the running turn (recorded in /tmp/fake-claude-announced).
 """
 import json
 import os
@@ -44,6 +45,8 @@ TRANSCRIPT = Path("/tmp/fake-claude-transcript.jsonl")
 # Every monitor line, for the tests to read back.
 WAKES = Path("/tmp/fake-claude-wakes")
 RELEASE = Path("/tmp/fake-claude-release")
+# Every line the mod announced into a running turn.
+ANNOUNCED = Path("/tmp/fake-claude-announced")
 TRANSCRIPT.write_text(json.dumps({"type": "ai-title", "aiTitle": "Resumed task" if RESUMED else "Fake task",
                                   "sessionId": SESSION}) + "\n")
 
@@ -84,15 +87,26 @@ MOD_LOCK = threading.Lock()
 
 def mod(activity=None, turn=None):
     """The mod's hand-over, in order: the activity as session.state and the
-    open Background work give it, and a turn boundary when there is one."""
+    open Background work give it, a turn boundary when there is one, and
+    whether it may announce (no permission prompt is open). It submits each
+    line goblins-claude answers into the running turn, which reads its
+    inbox until empty anyway."""
     if PLUGIN is None:
         return
     with MOD_LOCK:
         if activity is not None:
             MOD["activity"] = activity
-        payload = {"activity": MOD["activity"], **({"turn": turn} if turn else {})}
-        subprocess.run([str(PLUGIN / "bin/goblins-claude"), "mod"], input=json.dumps(payload).encode(),
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        payload = {"activity": MOD["activity"], **({"turn": turn} if turn else {}),
+                   "announce": MOD["activity"] != "waiting-approval"}
+        run = subprocess.run([str(PLUGIN / "bin/goblins-claude"), "mod"], input=json.dumps(payload).encode(),
+                             capture_output=True, timeout=5)
+        try:
+            announce = json.loads(run.stdout).get("announce", []) if run.returncode == 0 else []
+        except ValueError:
+            announce = []
+        if announce:
+            with ANNOUNCED.open("a") as announced:
+                announced.writelines(item["line"] + "\n" for item in announce)
 
 def refresh():
     while True:

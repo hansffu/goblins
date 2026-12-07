@@ -130,22 +130,9 @@ def main():
             assert time.monotonic()<deadline, 'background report did not finish'
             time.sleep(.01)
         assert cache()['session_name'] == 'FIFO title'
-        # The monitor PID must identify the monitor, not a stale or unrelated process.
-        monitor_file = root / 'goblins-claude-monitor'
-        monitor_file.write_text('#!/bin/sh\nexec sleep 300\n')
-        monitor_file.chmod(0o700)
-        # A shell retaining the script in argv is visible in /proc/cmdline.
-        monitor_file.write_text('#!/bin/sh\nsleep 300 &\nwait\n')
-        monitor = subprocess.Popen([str(monitor_file)], start_new_session=True)
-        try:
-            for pid, expected in [(str(monitor.pid),['hook','--monitor']), ('not-a-pid',['hook']),
-                                  (str(os.getpid()),['hook']),('999999999',['hook'])]:
-                (runtime / 'monitor.pid').write_text(pid)
-                run(payload={'hook_event_name':'Stop'})
-                assert rows('hooks.log')[-1]['args'] == expected
-        finally:
-            os.killpg(monitor.pid,15)
-            monitor.wait(timeout=3)
+        # Stop decides alone whether the turn continues, monitor or not.
+        run(payload={'hook_event_name':'Stop'})
+        assert rows('hooks.log')[-1]['args'] == ['hook']
         (root / 'hook-fail').touch()
         assert json.loads(run(payload={'hook_event_name':'SessionStart'}).stdout) == {}
         assert 'no inbox item was consumed' in json.loads(run(payload={'hook_event_name':'Stop'}).stdout)['systemMessage']

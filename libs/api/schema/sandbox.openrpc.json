@@ -1714,6 +1714,33 @@
       }
     },
     {
+      "name": "inbox.list",
+      "x-rust-name": "InboxList",
+      "description": "Read only, the caller's own inbox: its queued items in delivery order, each with its ID, sender, kind and the first line of its body, so an integration can announce items it has not announced yet without claiming them. The claimed item is not listed (inbox.status names it). Readable after audit failure, like inbox.status.",
+      "paramStructure": "either",
+      "params": [],
+      "result": {
+        "$ref": "common.json#/components/contentDescriptors/InboxListRecordResultDescriptor"
+      },
+      "errors": [
+        {
+          "$ref": "common.json#/components/errors/InvalidReadParameters"
+        },
+        {
+          "$ref": "common.json#/components/errors/RecordAbsentOrUnavailable"
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/MailboxStatusParams"
+      },
+      "x-positional-schema": {
+        "type": "array",
+        "items": false,
+        "minItems": 0,
+        "maxItems": 0
+      }
+    },
+    {
       "name": "ports.list",
       "description": "The port mappings in the caller's network, the scope's and every member's when it is in a scope, and the listening TCP sockets in it, as ports.list on the host endpoint does for the caller's goblin. An agent sees which localhost ports lead to the host and which of its servers are forwarded.",
       "paramStructure": "by-name",

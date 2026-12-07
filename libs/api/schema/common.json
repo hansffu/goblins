@@ -7879,6 +7879,72 @@
       "additionalProperties": true,
       "description": "Require every inbox field so malformed or missing data cannot become an empty inbox. Wrong scalar/container types, float counters, tuple arity and u64 overflow are errors."
     },
+    "InboxItemKind": {
+      "type": "string",
+      "enum": [
+        "message",
+        "reply",
+        "operation",
+        "raid"
+      ],
+      "description": "What a queued item is: a message from a goblin or the host, a reply to one, a Goblins operation or terminal notice, or a raid notice."
+    },
+    "InboxItem": {
+      "type": "object",
+      "description": "A queued item, without its body: enough to announce it.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "sender": {
+          "type": "string"
+        },
+        "sender_name": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/definitions/InboxItemKind"
+        },
+        "first_line": {
+          "type": "string",
+          "description": "The body's first non-blank line, trimmed, at most 200 characters."
+        }
+      },
+      "required": [
+        "id",
+        "sender",
+        "sender_name",
+        "kind",
+        "first_line"
+      ],
+      "additionalProperties": true
+    },
+    "InboxListRecord": {
+      "type": "object",
+      "description": "The caller's queued items in delivery order, the claimed item excluded, at most 64; queued in inbox.status counts them all.",
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "format": "uint64",
+          "x-json-integer": true,
+          "description": "The inbox revision this listing reflects, as inbox.status reports it."
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/InboxItem"
+          },
+          "maxItems": 64
+        }
+      },
+      "required": [
+        "revision",
+        "items"
+      ],
+      "additionalProperties": true
+    },
     "MailboxStatusParams": {
       "allOf": [
         {
@@ -19380,6 +19446,12 @@
         "name": "result",
         "schema": {
           "$ref": "common.json#/definitions/InboxStatusRecord"
+        }
+      },
+      "InboxListRecordResultDescriptor": {
+        "name": "result",
+        "schema": {
+          "$ref": "common.json#/definitions/InboxListRecord"
         }
       },
       "HostTerminalTargetParamsPropertiesSessionParameter": {

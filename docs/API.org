@@ -484,6 +484,13 @@ Summarizes the caller's inbox. Generated status readers require queued, claim, h
 - Input :: ={}=
 - Output :: ={"queued", "claim", "head", "revision", "audit_failed", "raid_audit_failed", "operations"}=. =claim= is the claimed message ID or null; =head= is =[message ID, claim_generation]= of the first unresolved message or null; =operations= lists the caller's unfinished operations as ={"request", "kind", "subject", "state"}= with =state= =pending= (awaiting a decision) or =running= (approved, executing).
 
+*** =inbox.list=
+
+Lists the caller's queued items, read only and without claiming them, so an integration can announce each item once (ADR 0024). On the host endpoint it lists the host's inbox. Readable after an audit failure, like =inbox.status=.
+
+- Input :: ={}=
+- Output :: ={"revision", "items"}=. =revision= is the inbox revision the listing reflects, as =inbox.status= reports it. =items= holds at most 64 queued items in delivery order, the claimed item excluded (=inbox.status= names it, and its =queued= counts every queued item), each ={"id", "sender", "sender_name", "kind", "first_line"}=: =kind= is =message=, =reply= (it answers a message the caller sent), =operation= (a Goblins operation or =--notify= terminal notice) or =raid= (a raid notice); =first_line= is the body's first non-blank line, trimmed, at most 200 characters.
+
 *** =inbox.next=
 
 Claims the next queued message.
@@ -694,7 +701,7 @@ Sets the caller's own role.
 
 ** Messaging
 
-=messages.send=, =messages.get=, =messages.reply=, =inbox.status=, =inbox.next=, =inbox.complete= and =inbox.requeue= are as on the host endpoint, acting on the caller's inbox. Agent integrations live inside the goblin and use only these and the generic calls (=sessions.set-state=, =sessions.set-variables=); see [[file:specs/AGENT-INTEGRATION.org][specs/AGENT-INTEGRATION.org]].
+=messages.send=, =messages.get=, =messages.reply=, =inbox.status=, =inbox.list=, =inbox.next=, =inbox.complete= and =inbox.requeue= are as on the host endpoint, acting on the caller's inbox. Agent integrations live inside the goblin and use only these and the generic calls (=sessions.set-state=, =sessions.set-variables=); see [[file:specs/AGENT-INTEGRATION.org][specs/AGENT-INTEGRATION.org]].
 
 * Records
 

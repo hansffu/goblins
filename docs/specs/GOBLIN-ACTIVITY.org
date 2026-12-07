@@ -1,6 +1,6 @@
 #+title: Goblin activity and eager delivery: implementation plan
 
-Status: in progress, 2026-12-07. Phase 0 is done, and its results are in ADR 0024's "Probe results"; phase 1 is implemented. The decision is [[file:../adr/0024-goblin-activity-from-agent-events.md][ADR 0024]]; read it first. This plan says where the work goes and in which order. Where the two disagree, the ADR wins; record any change to a decision in the ADR in the same change. Terms are in [[file:../../GLOSSARY.md][GLOSSARY.md]]: *Goblin activity*, *Turn* and *Background work*.
+Status: in progress, 2026-12-07. Phase 0 is done, and its results are in ADR 0024's "Probe results"; phases 1–4 and 6 are implemented, and phase 5 is skipped. The decision is [[file:../adr/0024-goblin-activity-from-agent-events.md][ADR 0024]]; read it first. This plan says where the work goes and in which order. Where the two disagree, the ADR wins; record any change to a decision in the ADR in the same change. Terms are in [[file:../../GLOSSARY.md][GLOSSARY.md]]: *Goblin activity*, *Turn* and *Background work*.
 
 * Goal
 
