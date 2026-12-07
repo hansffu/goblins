@@ -63,6 +63,7 @@ impl Report {
                 "the Goblins mod has not refreshed its activity for {} s",
                 MOD_FRESH_MS / 1000
             ),
+            _ => return None, // The Claude watcher only emits the two codes above.
         };
         Some(ActivityProblem { code, message })
     }

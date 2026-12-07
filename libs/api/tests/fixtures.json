@@ -271,6 +271,7 @@
     {"method": "sessions.set-state", "params": ["waiting-approval"], "valid": true},
     {"method": "sessions.set-state", "params": {"state": "unknown", "problem": {"code": "mod-not-loaded", "message": "the Goblins mod did not load"}}, "valid": true},
     {"method": "sessions.set-state", "params": ["unknown", {"code": "reporter-silent", "message": "quiet"}], "valid": true},
+    {"method": "sessions.set-state", "params": {"state": "unknown", "problem": {"code": "codex-system-error", "message": "the bound Codex thread reported a system error"}}, "valid": true},
     {"method": "sessions.set-state", "params": {"state": "idle", "problem": null}, "valid": true},
     {"method": "sessions.set-state", "params": {"state": "unknown", "problem": {"code": "bored", "message": "x"}}, "valid": false},
     {"method": "sessions.set-state", "params": {"state": "unknown", "problem": {"code": "mod-not-loaded"}}, "valid": false},

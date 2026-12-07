@@ -2,7 +2,8 @@
 //! owns the goblin's conversation on its own App Server connection, follows
 //! the attached terminal's conversation switches, and delivers inbox reminders.
 use clap::{Parser, Subcommand};
-use goblins_codex::{Delivery, activity};
+use goblins_codex::Delivery;
+#[cfg(test)]
 use goblins_jsonrpc as rpc;
 use goblins_protocol::AgentState;
 use goblins_protocol::contract;
@@ -23,7 +24,12 @@ use std::{
     sync::mpsc::{self, Receiver, Sender},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tungstenite::{Message, WebSocket, protocol::WebSocketConfig};
+use tungstenite::protocol::WebSocketConfig;
+#[cfg(test)]
+use tungstenite::{Message, WebSocket};
+
+mod app_server;
+use app_server::{Activity, Rejected, Server};
 
 /// Match Codex's remote client receive limits. The handshake's advertised
 /// 16 MiB cap limits client uploads; server model/configuration responses can
@@ -36,7 +42,7 @@ fn websocket_config() -> WebSocketConfig {
         .max_write_buffer_size((128 << 20) + (128 << 10))
 }
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 #[derive(Parser)]
 struct Cli {
     #[arg(long, global = true)]
@@ -143,31 +149,36 @@ fn daemon_typed<M: contract::Method>(params: M::Params) -> Result<M::Result> {
 /// A separate reporter keeps ten-second freshness heartbeats independent of
 /// provider RPC delays and reports every observed transition, even short turns.
 struct Reporter {
-    transitions: Sender<AgentState>,
+    transitions: Sender<Activity>,
     errors: Receiver<Option<String>>,
 }
 impl Reporter {
     fn start() -> Self {
-        let (transitions, states) = mpsc::channel();
+        let (transitions, states) = mpsc::channel::<Activity>();
         let (diagnostics, errors) = mpsc::channel();
         std::thread::spawn(move || {
-            let mut state = AgentState::Unknown;
+            let Ok(mut activity) = states.recv() else {
+                return;
+            };
             let mut reported = None;
             let mut at = Instant::now() - Duration::from_secs(10);
             loop {
                 let wait = Duration::from_secs(10).saturating_sub(at.elapsed());
                 match states.recv_timeout(wait) {
-                    Ok(next) => state = next,
+                    Ok(next) => activity = next,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     Err(mpsc::RecvTimeoutError::Timeout) => (),
                 }
-                if reported != Some(state) || at.elapsed() >= Duration::from_secs(10) {
-                    let error = daemon_typed::<contract::sandbox::SessionsSetState>(
-                        contract::SetStateParams { state, problem: None },
-                    )
-                    .err()
-                    .map(|e| format!("activity report failed: {e}"));
-                    reported = if error.is_none() { Some(state) } else { None };
+                if reported != Some(activity) || at.elapsed() >= Duration::from_secs(10) {
+                    let error =
+                        daemon_typed::<contract::sandbox::SessionsSetState>(activity.params())
+                            .err()
+                            .map(|e| format!("activity report failed: {e}"));
+                    reported = if error.is_none() {
+                        Some(activity)
+                    } else {
+                        None
+                    };
                     let _ = diagnostics.send(error);
                     at = Instant::now();
                 }
@@ -243,162 +254,7 @@ fn variable_text(text: &str) -> String {
     }
     value
 }
-#[derive(Debug)]
-struct Rejected(String);
-impl std::fmt::Display for Rejected {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-impl std::error::Error for Rejected {}
-struct Server {
-    ws: WebSocket<UnixStream>,
-    serial: u64,
-    thread: Option<String>,
-    status: Value,
-    subscribed: bool,
-    transitions: Sender<AgentState>,
-    /// Notifications the adapter follows conversations by, oldest first.
-    events: VecDeque<Value>,
-}
 impl Server {
-    fn connect(path: &Path, transitions: Sender<AgentState>) -> Result<Self> {
-        let stream = UnixStream::connect(path)?;
-        stream.set_read_timeout(Some(Duration::from_secs(3)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(3)))?;
-        // Codex's explicit Unix transport is RFC6455, unlike its NDJSON stdio.
-        let (ws, _) = tungstenite::client::client_with_config(
-            "ws://localhost/",
-            stream,
-            Some(websocket_config()),
-        )?;
-        ws.get_ref()
-            .set_read_timeout(Some(Duration::from_millis(50)))?;
-        let mut server = Self {
-            ws,
-            serial: 0,
-            thread: None,
-            status: Value::Null,
-            subscribed: false,
-            transitions,
-            events: VecDeque::new(),
-        };
-        server.call("initialize",json!({"clientInfo":{"name":"goblins-codex","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))?;
-        server
-            .ws
-            .send(Message::text(json!({"method":"initialized"}).to_string()))?;
-        Ok(server)
-    }
-    fn receive(&mut self) -> Result<Option<Value>> {
-        match self.ws.read() {
-            Ok(Message::Text(t)) => Ok(Some(serde_json::from_str(&t)?)),
-            Ok(Message::Close(_)) => Err("App Server disconnected".into()),
-            Ok(_) => Ok(None),
-            Err(tungstenite::Error::Io(e))
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) =>
-            {
-                Ok(None)
-            }
-            Err(e) => Err(e.into()),
-        }
-    }
-    fn event(&mut self, v: &Value) {
-        // Never reply to server requests: the native terminal owns approvals/input.
-        if v.get("id").is_some() {
-            return;
-        }
-        if matches!(
-            v["method"].as_str(),
-            Some(
-                "thread/started" | "thread/status/changed" | "item/started" | "thread/name/updated"
-            )
-        ) && self.events.len() < 4096
-        {
-            self.events.push_back(v.clone());
-        }
-        if v["params"]["threadId"].as_str() != self.thread.as_deref() {
-            return;
-        }
-        if v["method"] == "thread/status/changed" {
-            self.set_status(v["params"]["status"].clone());
-        }
-    }
-    fn set_status(&mut self, status: Value) {
-        if activity(&self.status) != activity(&status) {
-            let _ = self.transitions.send(activity(&status));
-        }
-        self.status = status;
-    }
-    fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-        self.serial += 1;
-        let id = self.serial;
-        self.ws.send(Message::text(
-            json!({"id":id,"method":method,"params":params}).to_string(),
-        ))?;
-        // Starting or loading a thread waits for Codex's model refresh, which
-        // takes about five seconds without network access.
-        let wait = if matches!(method, "thread/start" | "thread/resume") {
-            30
-        } else {
-            3
-        };
-        let deadline = Instant::now() + Duration::from_secs(wait);
-        while Instant::now() < deadline {
-            if let Some(v) = self.receive()? {
-                // Server requests and client responses have separate ID namespaces.
-                if v.get("method").is_none() && v["id"] == id {
-                    if let Some(e) = v.get("error") {
-                        return Err(Box::new(Rejected(e.to_string())));
-                    }
-                    return v
-                        .get("result")
-                        .cloned()
-                        .ok_or_else(|| "missing RPC result".into());
-                }
-                self.event(&v);
-            }
-        }
-        Err("App Server request timed out; acceptance may be uncertain".into())
-    }
-    fn bind(&mut self, thread: &str) -> Result<()> {
-        // The previous thread stays subscribed: the terminal may return to it.
-        if self.thread.as_deref() != Some(thread) {
-            self.thread = Some(thread.to_owned());
-            self.subscribed = false;
-            self.set_status(Value::Null);
-        }
-        // A metadata read must prove this is loaded before resume; never resurrect
-        // a historical task or change its configuration to obtain a subscription.
-        let view = self.call(
-            "thread/read",
-            json!({"threadId":thread,"includeTurns":false}),
-        )?;
-        self.set_status(view["thread"]["status"].clone());
-        if matches!(activity(&self.status), AgentState::Unknown) {
-            return Err("bound thread unavailable".into());
-        }
-        if !self.subscribed {
-            match self.call(
-                "thread/resume",
-                json!({"threadId":thread,"excludeTurns":true}),
-            ) {
-                Ok(v) => {
-                    self.subscribed = true;
-                    self.set_status(v["thread"]["status"].clone());
-                }
-                // New threads have no rollout until their first turn. Global
-                // status events and metadata reads still report their activity.
-                Err(e)
-                    if e.downcast_ref::<Rejected>()
-                        .is_some_and(|e| e.0.contains("no rollout found")) => {}
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(())
-    }
     fn queue(&mut self, thread: &str) -> Result<Vec<Value>> {
         let mut queue = vec![];
         let mut cursor = Value::Null;
@@ -450,18 +306,18 @@ impl Server {
         d.reconcile(
             &queue,
             &json!(history),
-            activity(&self.status) == AgentState::Idle,
+            self.activity().state == AgentState::Idle,
         );
         if let Some(p) = &d.pending
             && let Some(queue_id) = &p.queue_id
             && queue.iter().any(|q| q["id"] == *queue_id)
-            && activity(&self.status) == AgentState::Idle
+            && self.activity().state == AgentState::Idle
         {
             match self.call(
                 "thread/queue/start",
                 json!({"threadId":thread,"queuedSubmissionId":queue_id}),
             ) {
-                Ok(_) => self.set_status(json!({"type":"active","activeFlags":[]})),
+                Ok(_) => (),
                 // Races with native user submissions and automatic queue start
                 // are reconciled next poll without resubmitting the reminder.
                 Err(e) if e.downcast_ref::<Rejected>().is_some() => (),
@@ -703,16 +559,8 @@ fn run(dir: &Path, socket: &Path, thread: Option<&str>, bypass: bool) -> Result<
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err("adapter already running".into());
     }
-    let mut ledger: Ledger = match read(&dir.join("ledger.json")) {
-        Ok(v) => v,
-        Err(e)
-            if e.downcast_ref::<io::Error>()
-                .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
-        {
-            Ledger::default()
-        }
-        Err(e) => return Err(e),
-    };
+    let mut ledger = None;
+    let ledger_path = dir.join("ledger.json");
     let reporter = Reporter::start();
     let conversation = conversation_reporter();
     let name = daemon_typed::<contract::sandbox::SessionsStatus>(contract::EmptyParams {})
@@ -720,25 +568,49 @@ fn run(dir: &Path, socket: &Path, thread: Option<&str>, bypass: bool) -> Result<
         .and_then(|s| s.agent_name)
         .unwrap_or_else(|| "goblin".into());
     // A conversation that cannot be created or loaded stops the goblin.
-    let mut s = Server::connect(socket, reporter.transitions.clone())?;
+    let mut s = match Server::connect(socket, reporter.transitions.clone()) {
+        Ok(server) => server,
+        Err(error) => {
+            let _ = daemon_typed::<contract::sandbox::SessionsSetState>(
+                Activity::disconnected().params(),
+            );
+            return Err(error);
+        }
+    };
+    let _ = reporter.transitions.send(Activity::missing());
     let opened = open(&mut s, thread, bypass, &name)?;
     let mut bound = opened["id"].as_str().ok_or("thread has no id")?.to_owned();
     let _ = conversation.send((
         bound.clone(),
         opened["name"].as_str().unwrap_or_default().to_owned(),
     ));
-    let mut server = Some(s);
+    s.bind(&bound)?;
+    let mut generation = s.generation();
     // Joined threads and their directories; threads that are not the person's.
     let mut joined: BTreeMap<String, Value> = BTreeMap::new();
     let mut ignored: BTreeSet<String> = BTreeSet::new();
     let mut follow = Follow::default();
-    let mut report = AgentState::Unknown;
     let mut report_error = None;
+    let mut status_error = None;
+    let mut logged_error = None;
     loop {
         let tick = Instant::now();
         let mut diagnostic = None;
         let mut paused = false;
         let result = (|| -> Result<()> {
+            if ledger.is_none() {
+                ledger = Some(match read::<Ledger>(&ledger_path) {
+                    Ok(v) => v,
+                    Err(e)
+                        if e.downcast_ref::<io::Error>()
+                            .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+                    {
+                        Ledger::default()
+                    }
+                    Err(e) => return Err(format!("inbox ledger read failed: {e}").into()),
+                });
+            }
+            let ledger = ledger.as_mut().unwrap();
             let control: Controls = match read(&dir.join("controls.json")) {
                 Ok(v) => v,
                 Err(e)
@@ -756,12 +628,13 @@ fn run(dir: &Path, socket: &Path, thread: Option<&str>, bypass: bool) -> Result<
                 }
                 ledger.resume = control.resume;
             }
-            if server.is_none() {
-                server = Some(Server::connect(socket, reporter.transitions.clone())?);
+            let current_generation = s.generation();
+            if generation != current_generation {
                 // Rejoin and catch up on everything after a reconnect.
                 joined.clear();
+                generation = current_generation;
             }
-            let s = server.as_mut().unwrap();
+            let s = &mut s;
             // Follow the terminal only while a client is attached.
             // An unanswered status keeps the attachment last known.
             if let Ok(status) =
@@ -773,11 +646,11 @@ fn run(dir: &Path, socket: &Path, thread: Option<&str>, bypass: bool) -> Result<
                 )
             {
                 for thread in joined.keys().cloned().collect::<Vec<_>>() {
-                    catch_up(s, &mut follow, &ledger, &thread)?;
+                    catch_up(s, &mut follow, ledger, &thread)?;
                 }
             }
             let mut found: BTreeSet<String> = loaded(s)?.into_iter().collect();
-            for v in std::mem::take(&mut s.events) {
+            for v in s.take_events() {
                 let params = &v["params"];
                 match v["method"].as_str() {
                     Some("thread/started") if user_thread(&params["thread"]) => {
@@ -836,7 +709,7 @@ fn run(dir: &Path, socket: &Path, thread: Option<&str>, bypass: bool) -> Result<
                 match join(s, &thread)? {
                     Some(view) if user_thread(&view) => {
                         joined.insert(thread.clone(), view["cwd"].clone());
-                        catch_up(s, &mut follow, &ledger, &thread)?;
+                        catch_up(s, &mut follow, ledger, &thread)?;
                     }
                     Some(_) => {
                         let _ = s.call("thread/unsubscribe", json!({"threadId":thread}));
@@ -863,9 +736,11 @@ fn run(dir: &Path, socket: &Path, thread: Option<&str>, bypass: bool) -> Result<
                 bound = thread;
                 let name = verified["thread"]["name"].as_str().unwrap_or_default();
                 let _ = conversation.send((bound.clone(), name.to_owned()));
+                s.bind(&bound)?;
             }
-            s.bind(&bound)?;
-            report = activity(&s.status);
+            if s.activity().state == AgentState::Unknown {
+                return Ok(());
+            }
             let inbox = inbox_status()?;
             if inbox["audit_failed"] != false {
                 return Err("inbox audit unavailable; delivery suspended".into());
@@ -875,8 +750,12 @@ fn run(dir: &Path, socket: &Path, thread: Option<&str>, bypass: bool) -> Result<
             s.reconcile(&bound, d)?;
             if d.eligible(now_ms(), paused, &inbox) {
                 let id = goblins_protocol::messages::operation_key(None)?;
+                let previous = d.clone();
                 d.begin(id.clone(), now_ms());
-                atomic(&dir.join("ledger.json"), &ledger)?; // write ahead of send
+                if let Err(e) = atomic(&ledger_path, ledger) {
+                    ledger.threads.insert(bound.clone(), previous);
+                    return Err(format!("inbox ledger write failed: {e}").into());
+                }
                 let d = ledger.threads.get_mut(&bound).unwrap();
                 match s.call("thread/queue/add",json!({"threadId":bound,"clientUserMessageId":id,"input":[{"type":"text","text":goblins_protocol::INTEGRATION_PROMPT}]})) {
                     Ok(v) => {
@@ -895,34 +774,40 @@ fn run(dir: &Path, socket: &Path, thread: Option<&str>, bypass: bool) -> Result<
             } else if d.attempts >= 3 && d.pending.is_none() {
                 diagnostic=Some("no inbox progress after three reminders; resume locally to reset the retry limit".to_string());
             }
-            // Drain a bounded set of observer events between polling cycles.
-            for _ in 0..64 {
-                if let Some(v) = s.receive()? {
-                    s.event(&v);
-                } else {
-                    break;
-                }
-            }
-            report = activity(&s.status);
             Ok(())
         })();
         if let Err(e) = result {
             diagnostic = Some(e.to_string());
-            report = AgentState::Unknown;
-            server = None;
         }
-        atomic(&dir.join("ledger.json"), &ledger)?;
+        if let Some(ledger) = &ledger
+            && let Err(e) = atomic(&ledger_path, ledger)
+        {
+            diagnostic = Some(format!("inbox ledger write failed: {e}"));
+        }
         for error in reporter.errors.try_iter() {
             report_error = error;
         }
-        if report_error.is_some() {
-            diagnostic = report_error.clone();
-        }
-        let _ = reporter.transitions.send(report);
-        atomic(
+        let snapshot = s.activity().params();
+        if let Err(e) = atomic(
             &dir.join("status.json"),
-            &json!({"thread_id":bound,"agent_state":report,"paused":paused,"diagnostic":diagnostic,"updated_at_ms":now_ms(),"threads":ledger.threads}),
-        )?;
+            &json!({"thread_id":bound,"agent_state":snapshot.state,"activity_problem":snapshot.problem,
+                "paused":paused,"diagnostic":diagnostic.as_ref().or(status_error.as_ref()).or(report_error.as_ref()),
+                "updated_at_ms":now_ms(),"threads":ledger.as_ref().map(|l| &l.threads)}),
+        ) {
+            status_error = Some(format!("inbox status write failed: {e}"));
+        } else {
+            status_error = None;
+        }
+        let error = status_error
+            .as_ref()
+            .or(diagnostic.as_ref())
+            .or(report_error.as_ref());
+        if logged_error.as_ref() != error {
+            if let Some(error) = error {
+                eprintln!("{error}");
+            }
+            logged_error = error.cloned();
+        }
         std::thread::sleep(Duration::from_millis(500).saturating_sub(tick.elapsed()));
     }
 }
@@ -1064,6 +949,14 @@ fn profile_arguments(input: &str, path: &Path, base: &toml::Table) -> Result<Vec
 }
 
 #[cfg(test)]
+fn socket() -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "gc-{}.sock",
+        goblins_protocol::messages::operation_key(None).unwrap()
+    ))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
@@ -1154,12 +1047,6 @@ mod tests {
         assert_eq!(state["trusted_hash"].as_str(), Some("sha256:original"));
         assert_eq!(states.len(), 2); // original preference plus its server alias
     }
-    fn socket() -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "gc-{}.sock",
-            goblins_protocol::messages::operation_key(None).unwrap()
-        ))
-    }
     #[test]
     fn server_request_id_collision_never_answers_native_approvals() {
         let path = socket();
@@ -1176,6 +1063,9 @@ mod tests {
             ))
             .unwrap();
             ws.read().unwrap(); // initialized
+            let read: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(read["method"], "thread/read");
+            ws.send(Message::text(json!({"id":read["id"],"result":{"thread":{"id":"bound","status":{"type":"notLoaded"}}}}).to_string())).unwrap();
             let call: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
             ws.send(Message::text(json!({"id":call["id"],"method":"item/tool/requestUserInput","params":{"threadId":"bound"}}).to_string())).unwrap();
             ws.send(Message::text(json!({"method":"thread/status/changed","params":{"threadId":"another-thread","status":{"type":"active","activeFlags":[]}}}).to_string())).unwrap();
@@ -1186,13 +1076,18 @@ mod tests {
             assert!(matches!(ws.read(), Err(tungstenite::Error::Io(_))));
         });
         let (tx, rx) = mpsc::channel();
-        let mut server = Server::connect(&path, tx).unwrap();
-        server.thread = Some("bound".into());
+        let server = Server::connect(&path, tx).unwrap();
+        server.bind("bound").unwrap();
         assert_eq!(
             server
                 .call("thread/queue/list", json!({"threadId":"bound"}))
                 .unwrap(),
             json!({"ok":true})
+        );
+        let observed = rx.try_recv().unwrap().params();
+        assert_eq!(
+            observed.problem.unwrap().code,
+            contract::ActivityProblemCode::CodexThreadNotLoaded
         );
         assert!(rx.try_recv().is_err());
         worker.join().unwrap();
@@ -1291,7 +1186,7 @@ mod tests {
             ws.read().unwrap(); // submission committed, reply lost
         });
         let (tx, _) = mpsc::channel();
-        let mut server = Server::connect(&path, tx).unwrap();
+        let server = Server::connect(&path, tx).unwrap();
         let error = server
             .call("thread/queue/add", json!({"clientUserMessageId":"owned"}))
             .unwrap_err();

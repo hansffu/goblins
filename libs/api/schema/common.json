@@ -337,10 +337,15 @@
     },
     "ActivityProblemCode": {
       "type": "string",
-      "description": "Why activity is unknown: mod-not-loaded (the Claude mod did not load), reporter-silent (no activity report for the expiry period). More codes may be added; readers show an unrecognized code as text.",
+      "description": "Why activity is unknown: mod-not-loaded (the Claude mod did not load), reporter-silent (no activity report for the expiry period), and Codex App Server or bound-thread problems. More codes may be added; readers show an unrecognized code as text.",
       "enum": [
         "mod-not-loaded",
-        "reporter-silent"
+        "reporter-silent",
+        "codex-disconnected",
+        "codex-thread-missing",
+        "codex-thread-not-loaded",
+        "codex-system-error",
+        "codex-status-unavailable"
       ]
     },
     "ActivityProblem": {

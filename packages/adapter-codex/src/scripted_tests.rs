@@ -305,3 +305,109 @@ fn catch_up_uses_current_attachment_excludes_reminders_and_stops_at_old_history(
         },
     );
 }
+
+#[test]
+fn observes_bound_status_between_calls_and_explains_unknown_states() {
+    use AgentState::*;
+    use contract::ActivityProblemCode::*;
+    let path = socket();
+    let listener = UnixListener::bind(&path).unwrap();
+    let (advance, wait) = mpsc::channel();
+    let peer = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut ws = tungstenite::accept(stream).unwrap();
+        let read = |ws: &mut WebSocket<UnixStream>| {
+            serde_json::from_str::<Value>(ws.read().unwrap().to_text().unwrap()).unwrap()
+        };
+        let send = |ws: &mut WebSocket<UnixStream>, v: Value| {
+            ws.send(Message::text(v.to_string())).unwrap();
+        };
+        let init = read(&mut ws);
+        send(&mut ws, json!({"id":init["id"],"result":{}}));
+        read(&mut ws); // initialized
+        let request = read(&mut ws);
+        assert_eq!(request["method"], "thread/read");
+        send(
+            &mut ws,
+            json!({"id":request["id"],"error":{"message":"no rollout found for thread"}}),
+        );
+
+        let event = |ws: &mut WebSocket<UnixStream>, method: &str, params: Value| {
+            send(ws, json!({"method":method,"params":params}));
+        };
+        let status = |ws: &mut WebSocket<UnixStream>, thread: &str, status: Value| {
+            event(
+                ws,
+                "thread/status/changed",
+                json!({"threadId":thread,"status":status}),
+            );
+        };
+        let active = |flags: &[&str]| json!({"type":"active","activeFlags":flags});
+        let turn = |status| json!({"threadId":"bound","turn":{"id":"turn","status":status}});
+        wait.recv_timeout(Duration::from_secs(3)).unwrap();
+        status(&mut ws, "bound", json!({"type":"notLoaded"}));
+        status(&mut ws, "bound", json!({"type":"idle"}));
+        status(&mut ws, "bound", active(&[]));
+        event(&mut ws, "turn/started", turn("inProgress"));
+        status(&mut ws, "bound", active(&["waitingOnUserInput"]));
+        status(
+            &mut ws,
+            "bound",
+            active(&["waitingOnUserInput", "waitingOnApproval"]),
+        );
+        status(&mut ws, "bound", active(&["waitingOnUserInput"]));
+        event(
+            &mut ws,
+            "serverRequest/resolved",
+            json!({"threadId":"bound","requestId":2}),
+        );
+        status(&mut ws, "bound", json!({"type":"idle"}));
+        event(&mut ws, "turn/completed", turn("interrupted"));
+        event(
+            &mut ws,
+            "serverRequest/resolved",
+            json!({"threadId":"bound","requestId":1}),
+        );
+        status(&mut ws, "child", active(&[]));
+        event(
+            &mut ws,
+            "item/completed",
+            json!({"threadId":"bound","item":{"type":"commandExecution"}}),
+        );
+        status(&mut ws, "bound", json!({"type":"systemError"}));
+    });
+    let (tx, reports) = mpsc::channel();
+    let server = Server::connect(&path, tx).unwrap();
+    server.bind("bound").unwrap();
+    assert_eq!(
+        server.activity().params().problem.unwrap().code,
+        CodexThreadMissing
+    );
+    advance.send(()).unwrap();
+    for (state, problem) in [
+        (Unknown, Some(CodexThreadNotLoaded)),
+        (Idle, None),
+        (Working, None),
+        (WaitingInput, None),
+        (WaitingApproval, None),
+        (WaitingInput, None),
+        (Idle, None),
+        (Unknown, Some(CodexSystemError)),
+        (Unknown, Some(CodexDisconnected)),
+    ] {
+        let observed = reports
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .params();
+        assert_eq!(
+            (observed.state, observed.problem.map(|p| p.code)),
+            (state, problem)
+        );
+    }
+    peer.join().unwrap();
+    drop(server);
+    fs::remove_file(path).unwrap();
+}

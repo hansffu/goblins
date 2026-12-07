@@ -30,14 +30,16 @@ def serve(path):
     listener.listen()
     clients = []
     lock = threading.RLock()
+    rollouts = Path(os.environ['CODEX_HOME']) / 'goblins-test-rollouts'
+    rollouts.mkdir(exist_ok=True)
     state = {'approval': 'on-request', 'sandbox': {'type':'dangerFullAccess'}, 'thread': str(uuid.uuid4()), 'name': None, 'status': {'type': 'idle'}, 'queue': [], 'items': []}
     def send(c, value):
         wire, write_lock = c
         try:
             with write_lock: wire.send(value)
         except (OSError, EOFError): pass
-    def event(method, params):
-        for c in clients[:]: send(c, {'method': method, 'params': params})
+    def event(method, params, **fields):
+        for c in clients[:]: send(c, {'method': method, 'params': params, **fields})
     def status(value):
         state['status'] = value
         event('thread/status/changed', {'threadId': state['thread'], 'status': value})
@@ -45,8 +47,12 @@ def serve(path):
         status({'type': 'active', 'activeFlags': []})
         item = {'type': 'userMessage', 'id': str(uuid.uuid4()), 'clientId': client_id, 'content': [{'type': 'text', 'text': text}]}
         turn, started = str(uuid.uuid4()), int(time.time() * 1000)
+        parent = state['thread']
+        def boundary(method, outcome):
+            event(method, {'threadId': parent, 'turn': {'id': turn, 'status': outcome}})
+        boundary('turn/started', 'inProgress')
         state['items'].append({'item': item, 'turnId': turn, 'startedAtMs': started, 'completedAtMs': None})
-        event('item/started', {'threadId': state['thread'], 'turnId': turn, 'item': item, 'startedAtMs': started})
+        event('item/started', {'threadId': parent, 'turnId': turn, 'item': item, 'startedAtMs': started})
         def work():
             outcome = 'completed'
             if text == 'busy':
@@ -55,7 +61,8 @@ def serve(path):
                     if time.monotonic() >= deadline:
                         raise RuntimeError('test did not release the busy turn')
                     time.sleep(.01)
-            elif text in ('failed', 'interrupted'): outcome = text
+            elif text in ('failed', 'interrupted', 'auth-failed'):
+                outcome = 'failed' if text == 'auth-failed' else text
             elif text == 'notifier-fail':
                 for path in Path('/proc').glob('[0-9]*/cmdline'):
                     try:
@@ -70,11 +77,26 @@ def serve(path):
                     else: cli('reply', *args, '--message', 'processed: ' + item['message']['body'])
             else: raise RuntimeError('unexpected human text: ' + repr(text))
             with lock:
-                event('turn/completed', {'threadId': state['thread'], 'turn': {'id': str(uuid.uuid4()), 'status': outcome}})
-                status({'type': 'idle'})
+                if text == 'interrupted':
+                    input_flag, approval_flag = 'waitingOnUserInput', 'waitingOnApproval'
+                    status({'type': 'active', 'activeFlags': [input_flag]})
+                    event('item/tool/requestUserInput', {'threadId': parent, 'turnId': turn}, id=100)
+                    status({'type': 'active', 'activeFlags': [input_flag, approval_flag]})
+                    event('item/commandExecution/requestApproval', {'threadId': parent, 'turnId': turn}, id=101)
+                    status({'type': 'active', 'activeFlags': [input_flag]})
+                    event('serverRequest/resolved', {'threadId': parent, 'requestId': 101})
+                status({'type': 'systemError' if text == 'auth-failed' else 'idle'})
+                boundary('turn/completed', outcome)
+                if text == 'interrupted':
+                    event('serverRequest/resolved', {'threadId': parent, 'requestId': 100})
+                if text == 'busy':
+                    event('thread/status/changed', {'threadId': 'background-child',
+                                                    'status': {'type': 'active', 'activeFlags': []}})
+                    event('item/completed', {'threadId': parent, 'turnId': turn,
+                                             'item': {'type': 'commandExecution', 'id': 'late-command'}})
                 schedule()
         threading.Thread(target=work, daemon=True).start()
-        return {'turn': {'id': str(uuid.uuid4()), 'status': 'inProgress'}}
+        return {'turn': {'id': turn, 'status': 'inProgress'}}
     def schedule():
         if state['status']['type'] == 'idle' and state['queue']:
             q = state['queue'].pop(0)
@@ -85,30 +107,39 @@ def serve(path):
         try:
             while True:
                 request = c[0].receive()
-                method, params = request['method'], request.get('params', {})
-                if 'id' not in request: continue
+                method, params = request.get('method'), request.get('params', {})
+                if not method or 'id' not in request: continue
                 with lock:
                     error = None
                     thread = lambda: {'id': state['thread'], 'status': state['status'], 'cwd': os.getcwd(), 'name': state['name'], 'ephemeral': False}
-                    if method == 'initialize': result = {'userAgent': 'fake-codex/0.163.0'}
+                    if method == 'initialize': result = {'userAgent': 'fake-codex/0.174.0'}
                     elif method == 'thread/start':
                         Path('/tmp/goblins-codex/start-params.json').write_text(json.dumps(params))
                         state['approval'] = params['approvalPolicy']
                         result = {'thread': thread(), 'approvalPolicy':state['approval'], 'sandbox':state['sandbox']}
                     elif method == 'thread/name/set':
                         state['name'] = params['name']
+                        (rollouts / state['thread']).touch()
                         result = {}
                     elif method == 'thread/loaded/list': result = {'data': [state['thread']], 'nextCursor': None}
                     elif method == 'config/read': result = {'config': {'approval_policy': None}}
-                    elif method == 'thread/resume' and params.get('threadId') != state['thread'] and not state['items']:
-                        # The adapter loading a recorded thread, with this
-                        # goblin's permissions.
-                        Path('/tmp/goblins-codex/resume-params.json').write_text(json.dumps(params))
-                        state['thread'] = params['threadId']
-                        state['name'] = 'Resumed thread'
-                        state['approval'] = params['approvalPolicy']
-                        result = {'thread': thread(), 'approvalPolicy':state['approval'], 'sandbox':state['sandbox']}
-                    elif method in ('thread/read', 'thread/resume'): result = {'thread': thread(), 'approvalPolicy':state['approval'], 'sandbox':state['sandbox']}
+                    elif method in ('thread/read', 'thread/resume'):
+                        requested = params['threadId']
+                        if requested == state['thread']:
+                            result = {'thread': thread(), 'approvalPolicy': state['approval'], 'sandbox': state['sandbox']}
+                        elif requested not in {rollout.name for rollout in rollouts.iterdir()}:
+                            result, error = None, {'code': -32600, 'message': 'no rollout found for thread'}
+                        elif method == 'thread/read':
+                            result = {'thread': {**thread(), 'id': requested, 'status': {'type': 'notLoaded'}}}
+                        elif 'approvalPolicy' in params and not state['items']:
+                            # Recreate loads a saved thread with the new goblin's policy.
+                            Path('/tmp/goblins-codex/resume-params.json').write_text(json.dumps(params))
+                            state['thread'] = requested
+                            state['name'] = 'Resumed thread'
+                            state['approval'] = params['approvalPolicy']
+                            result = {'thread': thread(), 'approvalPolicy': state['approval'], 'sandbox': state['sandbox']}
+                        else:
+                            result, error = None, {'code': -32600, 'message': 'thread not loaded'}
                     elif method == 'thread/settings/update':
                         state['approval'] = params['approvalPolicy']
                         state['sandbox'] = params['sandboxPolicy']
@@ -121,7 +152,10 @@ def serve(path):
                         state['queue'].append(q)
                         result = {'queuedSubmission': q}
                     elif method == 'thread/queue/start':
-                        if state['status']['type'] != 'idle' or not state['queue']: error = {'code': -32600, 'message': 'thread already has an active or pending turn'}
+                        if not state['queue'] or state['queue'][0]['id'] != params['queuedSubmissionId']:
+                            error = {'code': -32600, 'message': 'queued submission no longer exists'}
+                        elif state['status']['type'] != 'idle':
+                            error = {'code': -32600, 'message': 'thread already has an active or pending turn'}
                         result = {}
                     elif method == 'turn/start': result = start(params['input'][0]['text'], params.get('clientUserMessageId'))
                     else: raise RuntimeError('unexpected method: ' + method)
@@ -136,7 +170,7 @@ def serve(path):
         threading.Thread(target=client, args=(peer,), daemon=True).start()
 
 if '--version' in sys.argv:
-    print('codex-cli 0.163.0')
+    print('codex-cli 0.174.0')
     sys.exit(0)
 if sys.argv[1:2] == ['app-server']:
     serve(sys.argv[sys.argv.index('--listen') + 1].removeprefix('unix://'))
@@ -169,7 +203,8 @@ def events():
             active = False
             redraw()
             return
-        view = v.get('params', {}).get('status') if v.get('method') == 'thread/status/changed' else v.get('result', {}).get('thread', {}).get('status')
+        params = v.get('params', {})
+        view = (params.get('status') if params.get('threadId') == thread else None) if v.get('method') == 'thread/status/changed' else v.get('result', {}).get('thread', {}).get('status')
         if view:
             active = view['type'] == 'active'
             redraw()

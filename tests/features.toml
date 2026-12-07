@@ -109,7 +109,7 @@ paths = ["packages/daemon/src/history.rs", "packages/daemon/src/records.rs"]
 description = "Codex configuration, native adapter and operation notices"
 python = ["test_codex_native", "test_codex_config", "test_fake_codex", "test_operation_notices.CodexNoticesWorkflow"]
 checks = ["rust", "nix"]
-paths = ["packages/adapter-codex/*", "nix/goblins/codex/*", "nix/builders/mk-codex.nix", "tests/fake_codex.py", "tests/codex_wire.py", "tests/codex_shell.py", "tests/agent-shell-checks.nix"]
+paths = ["packages/adapter-codex/*", "nix/goblins/codex/*", "nix/builders/mk-codex.nix", "tests/fake_codex.py", "tests/test_codex_config.py", "tests/codex_wire.py", "tests/codex_shell.py", "tests/agent-shell-checks.nix"]
 
 [features.real-agents]
 description = "Opt-in real Codex App Server and native terminal checks with synthetic credentials"
