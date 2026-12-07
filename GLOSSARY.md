@@ -145,3 +145,17 @@ _Avoid_: Operation, event, notification
 **Inbox**:
 The **Messages** and **Notices** waiting for one **Goblin**, held outside its **Sandbox**. An agent **Goblin** is always told when its inbox has something waiting; how it is told is up to its **Agent integration**.
 _Avoid_: Mailbox, queue, wakeup, reminder
+
+### Activity
+
+**Goblin activity**:
+What an agent **Goblin** is doing right now: working, waiting for the **Human**, idle or unknown. It is separate from whether the **Goblin** is running, and a **Goblin** that is not an agent has none.
+_Avoid_: Activity (alone), status, state, busy
+
+**Turn**:
+One stretch in which an agent **Goblin** thinks and acts, started by the **Human**'s prompt, an **Inbox** item or the end of **Background work**.
+_Avoid_: Run (which starts a **Goblin**), task
+
+**Background work**:
+Work an agent **Goblin** started during a **Turn** that will start a new **Turn** for it when it ends, such as an approved **Host request** or, for an agent that is woken by them, a background command or a subagent. A **Goblin** with **Background work** is working, not idle; waiting on its **Inbox** is not **Background work**.
+_Avoid_: Background task, job
