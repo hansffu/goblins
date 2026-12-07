@@ -1,6 +1,6 @@
 ---
 name: goblins-messaging
-description: MUST use whenever the user explicitly requests Goblins daemon messaging or communication with a Goblin. Send tasks, guesses, follow-ups, and replies as separate goblin CLI daemon messages; never substitute native SendMessage/team tools. Also process Goblins inbox notifications, including operation notices for requests Goblins carries out such as Docker attachment, and use it when waiting for such a request to finish. No inbox check is needed for unrelated requests.
+description: MUST use whenever the user explicitly requests Goblins daemon messaging or communication with a Goblin. Send tasks, guesses, follow-ups, and replies as separate goblin CLI daemon messages; never substitute native SendMessage/team tools. Also process Goblins inbox notifications and announcements, including operation notices for requests Goblins carries out such as Docker attachment, and use it when waiting for such a request to finish. No inbox check is needed for unrelated requests.
 ---
 
 Use the sandbox's `goblin` CLI for agent communication. To create a recipient
@@ -62,18 +62,25 @@ When the next action depends on a recipient's answer, receive and process the
 matching reply before taking that action. Independent messages may be sent
 without waiting. If the inbox is empty, continue any independent work; when
 only the reply or a pending operation (see below) remains, end the turn with a
-brief waiting status. The turn-end
-hook checks for pending work, and the idle notifier resumes you when work
-arrives. Do not keep a tool running in a polling or sleep loop: yield so the
-notification can start the next turn. Waiting is not task completion.
+brief waiting status; Goblins brings you the reply when it arrives (see When
+inbox items arrive). Do not keep a tool running in a polling or sleep loop:
+yield so the notification can start the next turn. Waiting is not task
+completion.
 
 On an inbox notification or hook continuation, process items sequentially until
 empty, replying or completing each claim. Resume dependent work when its reply
-arrives. For delivery problems, `goblin inbox status` reports queue, claim and
-integration health without consuming messages. An empty inbox says nothing
-about the recipient's progress. Report stalled or degraded delivery honestly;
-human typing or interruption defers notifications until another submitted turn
-or explicit host resume.
+arrives. For delivery problems, `goblin inbox status` reports the queue, claim,
+audit state and unfinished operations without consuming messages. An empty inbox says nothing
+about the recipient's progress. Report stalled or degraded delivery honestly.
+
+## When inbox items arrive
+
+Goblins announces each inbox item to you once, as a line naming its ID and its sender or notice kind, never its full body. An announcement does not claim the item: it stays in the inbox until you claim it with `goblin inbox next`, and if you leave it unclaimed, a few bounded reminders bring it back.
+
+- Claude Code: during your turn, an announcement enters it at your next step, after the tool calls under way. Finish what you are doing, then claim the item at a good point in the turn. When you are idle, the inbox notifier starts a turn at once, and at the end of a turn the turn-end hook holds it open while an item is unclaimed. New announcements wait while a permission prompt is open, and an idle wake waits while the person's draft is non-empty and was edited in the last 30 seconds. Without the Goblins mod, items reach you only when a turn ends.
+- Codex: an item that arrives during your turn waits until the turn ends, then arrives as a queued prompt naming the new items; when you are idle it arrives at once. Codex cannot see the person's draft, so delivery does not wait for typing.
+
+A paused integration or a failed audit log holds all delivery. `goblin inbox status` shows a failed audit log as `audit_failed`; `goblins-claude status` or `goblins-codex status`, whichever your goblin has, shows a pause and the integration's health.
 
 ## Waiting for an operation
 
@@ -92,10 +99,8 @@ one operation notice in your inbox. Its sender is `goblins` and its
 `message.operation` field holds `request`, `kind`, `subject`, `status` and
 `message`. Usually the notice arrives even when the command already printed
 the same result, because Goblins cannot tell whether you saw that output; an
-operation's own skill says when it does not. It wakes you
-like any other inbox item: the idle notifier resumes you after you yield, and
-the turn-end hook holds your turn open if it arrived while you were working.
-Human typing, interruption and a paused integration defer it in the same way.
+operation's own skill says when it does not. It reaches
+you like any other inbox item (see When inbox items arrive).
 
 So if an operation command is still waiting when nothing else remains to do,
 end the turn with a brief waiting status instead of polling or sleeping. When
