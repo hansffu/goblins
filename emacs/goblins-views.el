@@ -94,10 +94,16 @@ after those in their directory."
                   (t (string< (or (cadr a) "") (or (cadr b) ""))))))))
 
 (defun goblins--sidebar-status (session)
-  "SESSION's activity line, or its lifecycle state while not running, or nil."
+  "SESSION's activity line, or its lifecycle state while not running, or nil.
+When the daemon says why the activity cannot be known, the line is that
+warning."
   (let ((state (plist-get session :state)))
-    (if (not (equal state "running"))
-        (propertize (format "◌ %s" (goblins--safe state)) 'face 'goblins-dim)
+    (cond
+     ((not (equal state "running"))
+      (propertize (format "◌ %s" (goblins--safe state)) 'face 'goblins-dim))
+     ((goblins--activity-problem session)
+      (propertize (goblins--activity-problem session) 'face 'goblins-attention))
+     (t
       (when-let* ((activity (pcase (plist-get session :agent_state)
                               ("working" '("◐ working" goblins-activity-working))
                               ("waiting-input" '("◆ needs input" goblins-activity-waiting))
@@ -107,7 +113,7 @@ after those in their directory."
                             (when-let* ((age (goblins--sidebar-duration
                                               (plist-get session :agent_state_since))))
                               (concat " · " age)))
-                    'face (cadr activity))))))
+                    'face (cadr activity)))))))
 
 (defun goblins--state-glyph (state)
   "A one-character marker for the session STATE."
@@ -783,6 +789,7 @@ end of the buffer.  Add your own to show more."
         (insert (propertize (goblins--safe description) 'face 'goblins-dim) "\n"))
       (insert "\n")
       (goblins--info-row "Activity" (or (plist-get session :agent_state) "unknown"))
+      (goblins--info-row "" (goblins--activity-problem session))
       (goblins--info-row "Session" (plist-get session :id))
       (goblins--info-row "Directory" (let ((cwd (plist-get session :cwd)))
                                        (and (stringp cwd) (abbreviate-file-name cwd))))

@@ -67,9 +67,13 @@
 ;;;; Activity
 
 (defun goblins--activity (session)
-  "SESSION's lifecycle state and agent activity as (WORD GLYPH FACE)."
+  "SESSION's lifecycle state and agent activity as (WORD GLYPH FACE).
+A running goblin whose activity the daemon says cannot be known, with
+`activity_problem', is \"unknown\" with a warning glyph; its details say why."
   (let ((state (plist-get session :state)))
     (pcase state
+      ((and "running" (guard (goblins--activity-problem session)))
+       '("unknown" "⚠" goblins-status-input))
       ("running"
        (pcase (plist-get session :agent_state)
          ("working" '("working" "●" goblins-status-working))

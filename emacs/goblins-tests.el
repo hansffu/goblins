@@ -5746,6 +5746,80 @@ drops what was typed before it took over the terminal."
                                        :agent_state "waiting-input"))
     (should (string-match-p "Activity:.*waiting-input" (buffer-string)))))
 
+(ert-deftest goblins-unknown-activity-shows-why ()
+  (let* ((problem '(:code "mod-not-loaded" :message "The Goblins mod is not loaded"))
+         (silent (goblins-test--session "silent" :cwd "/p" :agent_state "unknown"
+                                        :activity_problem problem))
+         (warning "⚠ activity unknown: The Goblins mod is not loaded (mod-not-loaded)"))
+    (should (equal (goblins--activity-problem silent) warning))
+    (should-not (goblins--activity-problem
+                 (goblins-test--session "quiet" :agent_state "unknown" :activity_problem nil)))
+    ;; Details in the status buffer.
+    (with-temp-buffer
+      (goblins--insert-agent-fields silent)
+      (should (string-match-p (concat "Activity:.*unknown\n *" (regexp-quote warning))
+                              (buffer-string))))
+    ;; The goblin's info page.
+    (goblins-test--view nil
+      (with-current-buffer source
+        (setq goblins--snapshot
+              (plist-put goblins--snapshot :sessions
+                         (vconcat (mapcar (lambda (s)
+                                            (if (equal (plist-get s :id) "session-a")
+                                                (append (list :activity_problem problem) s)
+                                              s))
+                                          (plist-get goblins--snapshot :sessions))))))
+      (with-current-buffer (goblins-info-buffer source "session-a")
+        (should (string-match-p (regexp-quote warning) (buffer-string)))))
+    ;; The dashboard row.
+    (should (equal (goblins--activity silent) '("unknown" "⚠" goblins-status-input)))
+    ;; The sidebar, unfolded and folded.
+    (goblins-test--sidebar (list silent)
+      (setq goblins--sidebar-view 'all)
+      (goblins--sidebar-render)
+      (should (string-match-p (regexp-quote warning) (goblins-test--sidebar-plain)))
+      (should (equal (substring-no-properties (goblins--sidebar-activity silent)) "⚠"))
+      (should (equal (get-text-property 0 'help-echo (goblins--sidebar-activity silent))
+                     warning)))))
+
+(ert-deftest goblins-activity-functions-run-on-every-change ()
+  (goblins-test--buffer
+    (let (changes approvals
+          (snapshot (lambda (&rest states)
+                      (list :permissions []
+                            :sessions (vconcat
+                                       (cl-loop for (id state) on states by #'cddr
+                                                collect (goblins-test--session id :agent_state state)))))))
+      (let ((goblins-activity-functions
+             (list (lambda (session new old)
+                     (push (list (plist-get session :id) new old) changes))))
+            (goblins-approval-hook (list (lambda (s) (push (plist-get s :id) approvals)))))
+        ;; Activity already shown when Emacs connects is not reported.
+        (setq goblins--seen-activity 'unset goblins--seen-approvals 'unset
+              goblins--snapshot (funcall snapshot "a" "idle"))
+        (goblins--note-requests)
+        (should-not changes)
+        ;; A change, and a goblin the last snapshot did not hold.
+        (setq goblins--snapshot (funcall snapshot "a" "working" "b" "unknown"))
+        (goblins--note-requests)
+        (should (equal (reverse changes) '(("a" "working" "idle") ("b" "unknown" nil))))
+        ;; An unchanged snapshot reports nothing.
+        (setq changes nil)
+        (goblins--note-requests)
+        (should-not changes)
+        ;; The approval hook still runs, after the activity functions.
+        (setq goblins--snapshot (funcall snapshot "a" "waiting-approval" "b" "unknown"))
+        (goblins--note-requests)
+        (should (equal changes '(("a" "waiting-approval" "working"))))
+        (should (equal approvals '("a")))
+        ;; A failing function does not stop the approval hook.
+        (setq changes nil approvals nil)
+        (let ((goblins-activity-functions
+               (cons (lambda (&rest _) (error "Broken")) goblins-activity-functions)))
+          (setq goblins--snapshot (funcall snapshot "a" "working" "b" "waiting-approval"))
+          (goblins--note-requests))
+        (should (equal approvals '("b")))))))
+
 ;;; Messages
 
 (require 'goblins-messages)

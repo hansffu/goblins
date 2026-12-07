@@ -56,10 +56,13 @@ Lifecycle state and agent activity become one word with one glyph, each with its
 | needs input | running, =waiting-input= | ◐ | yellow =#e5c07b= |
 | needs approval | running, =waiting-approval= | ◆ | orange =#d19a66= |
 | idle | running, =idle= | ○ | grey |
-| running | running, =unknown= | · | grey |
+| unknown | running, =unknown= with an =activity_problem= | ⚠ | yellow =#e5c07b= |
+| running | running, =unknown= without one | · | grey |
 | starting / stopping | that lifecycle state | ◌ | cyan =#56b6c2= |
 | failed | =failed= | ✖ | red =#e06c75= |
 | stopped | =stopped= | ■ | grey |
+
+An =activity_problem= says why activity cannot be known (for example =mod-not-loaded= or =reporter-silent=); the goblin's details (=RET=) show it as =⚠ activity unknown: MESSAGE (CODE)= under its activity, as the sidebar and the goblin's info page do. =goblins-activity-functions= run with the goblin's record, its new activity and its previous one whenever a snapshot changes a goblin's =agent_state=; =goblins-approval-hook= still runs for each new permission prompt.
 
 Every state has its own glyph, so colour is never the only signal. The faces (=goblins-status-*=) carry the mockups' One Dark colours on a dark background and One Light's on a light one, so the buffer looks as designed whatever the theme's syntax colours are; elsewhere, such as on a terminal with few colours, they inherit standard faces (=font-lock-*=, =success=, =warning=, =error=). A theme changes them by setting the faces. Section headings are blue and bold, keys and the =Goblins= title purple and bold, roles purple, scopes cyan, branches green and the =?= menu's group headings yellow. Dim text uses =#959dab=, which stays readable where One Dark's comment grey =#5c6370= is too faint. A window narrower than 120 columns sizes the row columns to their values instead of the mockups' widths, leaving more room for the location and badges; long values can still push them past the window's edge.
 
@@ -93,7 +96,7 @@ A transient like =magit-dispatch= lists every action, grouped *Launch*, *Goblin*
 
 * Data
 
-Already in the snapshot or =server.status=: =agent_state=, =agent_state_since=, =inbox=, =options=, =worktree=, =raid= with its role, owner and paused flag, =scope=, =cwd=, port mappings, pending requests, and the server's manifest, worktrees directory and history.
+Already in the snapshot or =server.status=: =agent_state=, =agent_state_since=, =activity_problem=, =inbox=, =options=, =worktree=, =raid= with its role, owner and paused flag, =scope=, =cwd=, port mappings, pending requests, and the server's manifest, worktrees directory and history.
 
 Needed:
 
@@ -111,7 +114,7 @@ Needed:
 
 - Header line: counts, zero counts omitted, state directory abbreviation, the empty and disconnected forms.
 - Messaging warnings for =audit_failed= and =raid_audit_failed=, each alone and both.
-- Rows: each Activity row's word, glyph and face, stopped included; options, worktree branch and badges; a goblin that left its worktree shows its checkout; grouping by raid and directory matching the sidebar, including a raid spread over several directories.
+- Rows: each Activity row's word, glyph and face, stopped and unknown with an =activity_problem= included; options, worktree branch and badges; a goblin that left its worktree shows its checkout; grouping by raid and directory matching the sidebar, including a raid spread over several directories.
 - Needs you: requests and paused raids together, hidden when empty; age shown only when =created_at= is present.
 - Empty view: point starts on =L launch preset=; =RET= on a configuration runs it; history rows resume; a failing =history.list= shows its reason while the rest works.
 - Empty view after the last live goblin exits: Server open and Stopped folded are shown.

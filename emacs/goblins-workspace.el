@@ -689,10 +689,16 @@ SHELLS are its shell buffers the sidebar lists."
 
 (defun goblins--sidebar-activity (session)
   "SESSION's activity in short, like \"◐ 4m\", or its state while it is not
-running, or nil while its activity is unknown."
+running, \"⚠\" when its activity cannot be known for a reason the daemon
+gives, or nil while it is otherwise unknown."
   (let ((state (plist-get session :state)))
-    (if (not (equal state "running"))
-        (propertize (format "◌ %s" (goblins--safe state)) 'face 'goblins-dim)
+    (cond
+     ((not (equal state "running"))
+      (propertize (format "◌ %s" (goblins--safe state)) 'face 'goblins-dim))
+     ((goblins--activity-problem session)
+      (propertize "⚠" 'face 'goblins-attention
+                  'help-echo (goblins--activity-problem session)))
+     (t
       (when-let* ((activity (pcase (plist-get session :agent_state)
                               ("working" '("◐" goblins-activity-working))
                               ((or "waiting-input" "waiting-approval")
@@ -702,7 +708,7 @@ running, or nil while its activity is unknown."
                             (when-let* ((age (goblins--sidebar-duration
                                               (plist-get session :agent_state_since))))
                               (concat " " age)))
-                    'face (cadr activity))))))
+                    'face (cadr activity)))))))
 
 (defun goblins--sidebar-badges (session shells)
   "What a folded goblin shows on the right of its name: \"⇄\" for shells

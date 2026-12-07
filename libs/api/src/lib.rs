@@ -181,12 +181,21 @@ pub fn launch_choices(options: &serde_json::Value) -> Option<String> {
 pub fn raid_members(record: &serde_json::Value) -> String {
     raid_members_typed(&contract::raid_display_reply(record))
 }
+/// A member's Goblin activity, with the reason it cannot be known when the
+/// daemon has one: `unknown:reporter-silent`.
+fn member_activity(member: &contract::RaidMemberDisplay) -> String {
+    match member.activity_problem.as_str() {
+        "-" => member.agent_state.clone(),
+        problem => format!("{}:{problem}", member.agent_state),
+    }
+}
 pub fn raid_members_typed(record: &contract::RaidDisplayReply) -> String {
     let mut rows = vec![[
         "NAME".to_string(),
         "ROLE".into(),
         "CONFIGURATION".into(),
         "STATE".into(),
+        "ACTIVITY".into(),
         "OWNER".into(),
         "CREATED".into(),
         "OPTIONS".into(),
@@ -198,6 +207,7 @@ pub fn raid_members_typed(record: &contract::RaidDisplayReply) -> String {
             m.role.clone(),
             m.name.clone(),
             m.state.clone(),
+            member_activity(m),
             if m.owner { "owner" } else { "-" }.into(),
             // Run by an owner of the raid, which may stop it.
             if m.created { "yes" } else { "-" }.into(),
@@ -205,7 +215,7 @@ pub fn raid_members_typed(record: &contract::RaidDisplayReply) -> String {
             m.id.clone(),
         ]);
     }
-    let widths: Vec<_> = (0..8)
+    let widths: Vec<_> = (0..9)
         .map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0))
         .collect();
     let mut out = format!("Raid {} ({})\n", record.name, record.id);
@@ -234,17 +244,19 @@ mod tests {
     fn raid_members_show_each_members_launch_options() {
         let record = serde_json::json!({"name": "crew", "id": "r1", "members": [
             {"agent_name": "boss", "name": "claude", "state": "running", "owner": true,
-             "id": "s1", "options": {}},
+             "agent_state": "working", "activity_problem": null, "id": "s1", "options": {}},
             {"agent_name": "kid", "role": "reviewer", "name": "claude", "state": "running",
+             "agent_state": "unknown",
+             "activity_problem": {"code": "mod-not-loaded", "message": "no mod"},
              "owner": false, "created_by": "s1", "id": "s2",
              "options": {"model": "sonnet", "effort": "high"}},
         ]});
         assert_eq!(
             raid_members(&record),
             "Raid crew (r1)\n\
-             NAME  ROLE      CONFIGURATION  STATE    OWNER  CREATED  OPTIONS                   ID\n\
-             boss  -         claude         running  owner  -        -                         s1\n\
-             kid   reviewer  claude         running  -      yes      effort=high,model=sonnet  s2\n"
+             NAME  ROLE      CONFIGURATION  STATE    ACTIVITY                OWNER  CREATED  OPTIONS                   ID\n\
+             boss  -         claude         running  working                 owner  -        -                         s1\n\
+             kid   reviewer  claude         running  unknown:mod-not-loaded  -      yes      effort=high,model=sonnet  s2\n"
         );
         assert_eq!(launch_choices(&serde_json::json!({})), None);
     }

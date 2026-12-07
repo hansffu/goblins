@@ -99,6 +99,14 @@ fn has_diff(request: &PermissionRecord) -> bool {
         .and_then(|v| v["diff"].as_str())
         .is_some_and(|d| !d.is_empty())
 }
+/// A goblin's activity, with a warning when it cannot be known and why.
+fn activity_cell(session: &SessionRecord) -> Cell<'static> {
+    match &session.activity_problem {
+        Some(problem) => Cell::from(format!("{} ⚠ {}", session.agent_state, problem.code))
+            .style(tone("attention")),
+        None => Cell::from(session.agent_state.to_string()),
+    }
+}
 fn session_label(session: &SessionRecord) -> String {
     safe(&session.agent_name)
 }
@@ -736,7 +744,7 @@ impl View {
                 .unwrap_or_default();
             let table = Table::new(rows, [Constraint::Min(20), Constraint::Length(12)])
                 .block(border(&format!(
-                    " Packages{} · {} ",
+                    " Packages{} · {}{} ",
                     if self.focus == Focus::Sandboxes {
                         " [focused]"
                     } else {
@@ -744,6 +752,10 @@ impl View {
                     },
                     selected
                         .map(|s| format!("{} ({})", session_label(s), safe(&s.name)))
+                        .unwrap_or_default(),
+                    selected
+                        .and_then(|s| s.activity_problem.as_ref())
+                        .map(|p| format!(" · ⚠ activity unknown: {}", safe(&p.message)))
                         .unwrap_or_default()
                 )))
                 .row_highlight_style(Style::default().reversed());
@@ -759,6 +771,7 @@ impl View {
                             .unwrap_or_default(),
                     ),
                     Cell::from(s.state.clone()),
+                    activity_cell(s),
                     Cell::from(format!(
                         "{} startup / {} granted",
                         s.initial_packages.len(),
@@ -772,10 +785,11 @@ impl View {
                     Constraint::Min(12),
                     Constraint::Length(9),
                     Constraint::Length(12),
+                    Constraint::Length(28),
                     Constraint::Length(25),
                 ],
             )
-            .header(Row::new(["host", "PID", "State", "Packages"]))
+            .header(Row::new(["host", "PID", "State", "Activity", "Packages"]))
             .block(border(if self.focus == Focus::Sandboxes {
                 " Sandboxes [focused] "
             } else {
@@ -2083,6 +2097,32 @@ mod tests {
             &draw(&mut view, &snapshot),
             "Packages [focused] · kid (shell)"
         ));
+    }
+    #[test]
+    fn each_row_shows_the_goblins_activity_and_why_it_is_unknown() {
+        let mut host = Host::start();
+        let mut busy = session("busy");
+        busy.agent_state = goblins_protocol::AgentState::Working;
+        let mut silent = session("silent");
+        silent.activity_problem = Some(contract::ActivityProblem {
+            code: contract::ActivityProblemCode::ReporterSilent,
+            message: "no activity report for 30 s".into(),
+        });
+        let snapshot = snapshot(vec![busy, silent], vec![]);
+        let mut view = View::new();
+        let screen = draw(&mut view, &snapshot);
+        assert!(shows(&screen, "Activity"));
+        let (_, row) = locate(&screen, "busy (shell)");
+        assert!(screen[row as usize].contains("working"));
+        let (_, row) = locate(&screen, "silent (shell)");
+        assert!(screen[row as usize].contains("unknown ⚠ reporter-silent"));
+        view.input(press(KeyCode::Down), &snapshot, &mut host.client);
+        view.input(press(KeyCode::Enter), &snapshot, &mut host.client);
+        assert!(shows(
+            &draw(&mut view, &snapshot),
+            "silent (shell) · ⚠ activity unknown: no activity report for 30 s"
+        ));
+        host.nothing_decided();
     }
     #[test]
     fn a_failed_request_shows_the_host_diagnostic_once_its_popup_closed() {

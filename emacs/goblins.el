@@ -119,11 +119,25 @@ permission prompt (one without `bypassPermissions').  Functions run in the
 server's status buffer and receive the session record.  Goblins already
 waiting when Emacs first connects are not announced.")
 
+(defvar goblins-activity-functions nil
+  "Abnormal hook run whenever a goblin's activity changes.
+Functions run in the server's status buffer and receive the goblin's session
+record, its new activity and its previous activity, each an `agent_state'
+string such as \"working\", \"idle\", \"waiting-input\",
+\"waiting-approval\" or \"unknown\".  The previous activity is nil for a
+goblin the last snapshot did not hold.  The record's `activity_problem' says
+why an unknown activity cannot be known.  Activity already shown when Emacs
+first connects is not reported.  `goblins-approval-hook' runs after these
+functions for a goblin that began waiting for approval.")
+
 (defvar-local goblins--reconnect-timer nil)
 (defvar-local goblins--reconnect-attempt 0)
 (defvar-local goblins--seen-requests 'unset
   "IDs of the pending requests already announced, or `unset' before the first
 snapshot.")
+(defvar-local goblins--seen-activity 'unset
+  "Alist of (ID . ACTIVITY) of the goblins at the last snapshot, or `unset'
+before the first.")
 (defvar-local goblins--seen-approvals 'unset
   "IDs of the goblins waiting at their agent's own permission prompt at the
 last snapshot, or `unset' before the first.")
@@ -1018,6 +1032,8 @@ it and a free port to approve instead; else the empty string."
                           (when-let* ((since (plist-get agent :agent_state_since))
                                       ((numberp since)))
                             (concat " for " (goblins--host-duration (/ since 1000.0))))))
+  (when-let* ((problem (goblins--activity-problem agent)))
+    (goblins--field "" problem))
   (goblins--field "Config:" (plist-get agent :name))
   (when-let* ((creator (goblins--created-by agent)))
     (goblins--field "Created by:" creator))
@@ -1279,7 +1295,38 @@ process the next snapshot meanwhile, which must not announce them again."
                           (lambda (r) (equal (plist-get r :state) "pending"))
                           (append (plist-get goblins--snapshot :permissions) nil))
                          'goblins--seen-requests 'goblins-request-hook)
+  (goblins--note-activity)
   (goblins--note-approvals))
+
+(defun goblins--note-activity ()
+  "Run `goblins-activity-functions' for each goblin whose activity changed
+since the last snapshot, or that it did not hold.  As in
+`goblins--announce-new', the baseline moves before the functions run."
+  (let ((before goblins--seen-activity)
+        (sessions (append (plist-get goblins--snapshot :sessions) nil)))
+    (setq goblins--seen-activity
+          (mapcar (lambda (s) (cons (plist-get s :id) (plist-get s :agent_state)))
+                  sessions))
+    (unless (eq before 'unset)
+      (dolist (session sessions)
+        (let ((seen (assoc (plist-get session :id) before))
+              (now (plist-get session :agent_state)))
+          (unless (and seen (equal (cdr seen) now))
+            (condition-case-unless-debug err
+                (run-hook-with-args 'goblins-activity-functions session now (cdr seen))
+              (error (message "goblins-activity-functions: %S" err)))))))))
+
+(defun goblins--activity-problem (session)
+  "Why SESSION's activity cannot be known, as a one-line warning like
+\"⚠ activity unknown: MESSAGE (CODE)\", or nil when it can."
+  (when-let* ((problem (plist-get session :activity_problem))
+              ((listp problem))
+              (code (plist-get problem :code))
+              ((stringp code)))
+    (let ((message (plist-get problem :message)))
+      (goblins--safe (if (and (stringp message) (not (equal message "")))
+                         (format "⚠ activity unknown: %s (%s)" message code)
+                       (format "⚠ activity unknown (%s)" code))))))
 
 (defun goblins--waiting-approval (snapshot)
   "The running goblins of SNAPSHOT waiting at their agent's own permission
