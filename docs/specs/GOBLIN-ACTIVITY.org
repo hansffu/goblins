@@ -15,8 +15,7 @@ And an inbox item reaches the agent as soon as it can use it: at the next step o
 
 * How to work
 
-- This is two logical changes, each reviewed and committed on its own as =AGENTS.md= says: first *activity* (phases 0–5), then *eager delivery* (phases 6–8), which depends on activity's turn tracking.
-- Work in your own worktree inside the Git-backed =nix develop=, and follow =AGENTS.md= for test plans, the merge gate and review.
+- This is two logical changes: first *activity* (phases 0–4), then *eager delivery* (phases 6–7), which depends on activity's turn tracking. All work happens on branch =goblin-activity= in the worktree =$GOBLINS_WORKTREES/goblin-activity=, inside the Git-backed =nix develop=; follow =AGENTS.md= for test plans and the merge gate. The team, order and review are in [[*Team and order][Team and order]].
 - Every RPC change updates =docs/API.org= and =libs/api/schema/= in the same phase, then =just api-generate=.
 - Tests assert behaviour the person or a goblin can observe: what a client or =goblin status= shows after a sequence of agent events. Do not add tests that restate the implementation (for example asserting a mapping table against a copy of itself), and do not make the suite slower: no real-agent runs, no new sleeps beyond the existing expiry overrides (=GOBLINS_ACTIVITY_EXPIRY=). Keep =tests/features.toml= current.
 - Real agents are only used in the manual probes of phase 0. Their recorded event sequences are what the fake agents replay.
@@ -57,7 +56,7 @@ By hand, in a goblin, against the pinned Claude Code and Codex. For each case re
 
 Confirm in particular: that =session.state= stays =idle= for a background shell and the goblins monitor and is =busy= for a background subagent; that =turn.start= and =turn.complete= fire for every main-loop turn, task-notification and aborted turns included; that the mod can pair a background command's start with its notification; what fires on a rejected permission; that =$.prompt.submit({wait: false})= lands in the running turn and how it is drawn.
 
-Add the results to ADR 0024 as a "Probe results" section, with the agent versions, and correct any decision they contradict before going on. Update =tests/fake_claude.py= and the Codex fakes so they emit those sequences.
+Phase 0a probes Claude Code, phase 0b Codex. The prober sends the results, with the agent versions, to the delegator and changes no files. A decision they contradict goes to the user before phase 1. At the start of phase 1, =zug= adds them to ADR 0024 as a "Probe results" section and updates =tests/fake_claude.py= to emit those sequences; =snag= updates the Codex fakes in phase 3.
 
 ** Phase 1: daemon and API
 
@@ -87,9 +86,9 @@ Add the results to ADR 0024 as a "Probe results" section, with the agent version
 - Emacs: the sidebar and status pages show the warning; add =goblins-activity-functions=, run on every activity change with the goblin's record, its new state and its previous state. =goblins-approval-hook= stays as it is.
 - Update =docs/specs/EMACS-DASHBOARD.org= and =docs/USAGE.org=.
 
-** Phase 5: review and merge
+** Phase 5: no review here
 
-Run the feature tasks =just test-plan= names, then review, then =just test-merge=, as =AGENTS.md= says.
+The user chose one review at the end of the whole task (phase 8), so activity is not reviewed or merged on its own.
 
 * Change 2: eager delivery
 
@@ -110,4 +109,31 @@ Run the feature tasks =just test-plan= names, then review, then =just test-merge
 
 ** Phase 8: review and merge
 
-As phase 5, and update =docs/specs/AGENT-INTEGRATION.org= and the =goblins-messaging= skill's description of when items arrive.
+Update =docs/specs/AGENT-INTEGRATION.org= and the =goblins-messaging= skill's description of when items arrive, then review the whole branch and run the merge gate, as [[*Team and order][Team and order]] describes.
+
+* Team and order
+
+The user chose this setup; it overrides =AGENTS.md= where the two differ, as noted.
+
+| Member | Configuration | Role | Owns |
+|---|---|---|---|
+| =grimbol= (new) | =goblins-codex=, =model=gpt-6.2-sol=, =effort=medium= | =delegator=, raid owner | Order, briefs, handoffs, escalation to the user. Writes no code and runs no test runner. |
+| =probe= (new, disposable) | =goblins-codex=, =model=gpt-6.2-sol=, =effort=medium= | =prober= | Phases 0a (Claude Code) and 0b (Codex): runs the probes and sends the recorded results to the delegator. It commits nothing, and the delegator stops it once the results are in. |
+| =zug= (exists) | =goblins-claude=, opus, medium | =developer= | Recording the probe results in ADR 0024 and the Claude fakes (start of phase 1), phases 1, 2, 4 and 6, the final documentation of phase 8, review fixes in its phases, and the merge gate. |
+| =snag= (new) | =goblins-codex=, =model=gpt-6.2-sol=, =effort=medium= | =codex-developer= | Phases 3 and 7, including the Codex fakes from the probe results, and review fixes in them. |
+| =vork= (exists) | =goblins-codex=, sol, medium | =reviewer= | The single review of the whole branch in phase 8. |
+
+** Rules
+
+- *One at a time.* Exactly one member works at any moment; nobody starts a phase until the delegator hands it over. This also keeps to one test runner per checkout.
+- *Order.* 0a (Claude probes, =probe=) → 0b (Codex probes, =probe=) → 1 (=zug=) → 2 (=zug=) → 3 (=snag=) → 4 (=zug=) → 6 (=zug=) → 7 (=snag=) → 8 (=zug= documents, =vork= reviews, owners fix, =zug= runs the gate).
+- *Briefs.* For each phase the delegator sends its owner: the phase's section of this plan, the commits so far (=git log master..goblin-activity=), and anything earlier phases reported that it depends on. Members work only in =$GOBLINS_WORKTREES/goblin-activity= (=goblin worktree goblin-activity=).
+- *Finishing a phase.* The owner runs =just test-plan --changed master= and every task it names in one =just test-feature …= call, commits the phase as one commit on the branch (=Phase N: …=), and replies to the delegator with the commit, what changed, the test results (passed, failed, skipped Docker or Testcontainers checks) and anything the next phase must know. A phase with failing tests is not handed on.
+- *Commits before review.* Unlike =AGENTS.md=, each phase is committed before review, because the user chose a single review at the end. Review fixes are folded into the commit of the phase they belong to (=git commit --fixup=, then =GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash master=), so the history shows the phases, not the review rounds.
+- *Questions and decisions.* A member asks the delegator; the delegator answers from the ADR and this plan, and asks the user for anything they do not settle. The delegator checks phase 0's results against ADR 0024; if they contradict a decision, it stops the work and asks the user before phase 1 starts. If =probe= cannot run an agent (for example, no login for it in its sandbox), the delegator asks the user.
+- *Phase 8.* After phase 7, =zug= finishes the documentation. Then the delegator sends =vork= the whole branch (=git diff master...goblin-activity=, the commit list, ADR 0024 and this plan). The delegator verifies each finding with the reviewer's evidence and routes it to the owner of the phase it falls in, one fix at a time, and sends the fixes back to =vork= until it has no findings. Then =zug= runs =just test-merge= on the final branch; any later change needs a new run.
+- *Merge.* The delegator reports to the user: the commits, test and merge-gate results, the review outcome, and anything left open. The branch is merged only when the user says so.
+
+** Handover
+
+When the user approves this plan, =zoggit=, the current raid owner, runs =grimbol= and =snag= into the raid in this worktree, sends =grimbol= this plan as its brief, and leaves the raid. =grimbol=, once owner, runs =probe= (=goblin run goblins-codex --name probe --worktree goblin-activity -o model=gpt-6.2-sol -o effort=medium=) for phase 0 and stops it afterwards. Goblins has no ownership transfer, so the raid pauses until the user selects =grimbol= as its new owner in their client; =grimbol= then sets its own role with =goblin raid set-role delegator=, asks =snag= to set =codex-developer= (a goblin can only set its own role), and starts phase 0a.
