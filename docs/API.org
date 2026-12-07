@@ -523,14 +523,14 @@ The self-reporting methods below have executable OpenRPC contracts and generated
 *** =sessions.status=
 
 - Input :: ={}=
-- Output :: ={"id", "agent_name", "name", "description", "state", "agent_state", "scope", "docker_enabled", "dev_shell", "attached", "attached_since", "nix", "host_commands", "permission_bypass", "allowed_run_targets", "raid", "worktree", "created_by", "options", "ports", "port_requests"}=. =ports= is the caller's own =[PortMapping]=, as in =Session=; =port_requests= is whether it may ask for forwards (=ports.requests=). =worktree= is the =Worktree= the goblin works in, or null. =options= is the caller's own launch options, as in =Session=. =attached= is whether a frontend is attached. =attached_since= is when the attached client started, in Unix milliseconds, for a goblin with =onAttach=; otherwise null. =raid= is ={"id", "name", "role", "owner", "paused", "owner_name"}= or null.
+- Output :: ={"id", "agent_name", "name", "description", "state", "agent_state", "activity_problem", "scope", "docker_enabled", "dev_shell", "attached", "attached_since", "nix", "host_commands", "permission_bypass", "allowed_run_targets", "raid", "worktree", "created_by", "options", "ports", "port_requests"}=. =ports= is the caller's own =[PortMapping]=, as in =Session=; =port_requests= is whether it may ask for forwards (=ports.requests=). =worktree= is the =Worktree= the goblin works in, or null. =options= is the caller's own launch options, as in =Session=. =attached= is whether a frontend is attached. =attached_since= is when the attached client started, in Unix milliseconds, for a goblin with =onAttach=; otherwise null. =raid= is ={"id", "name", "role", "owner", "paused", "owner_name"}= or null.
 
 *** =sessions.set-state=
 
-Reports the agent's activity, shown as =agent_state=.
+Reports the agent's activity, shown as =agent_state= (see [[*Activity][Activity]]). Each report also refreshes the reporter's freshness, so an unchanged report is a heartbeat that publishes nothing. =problem= says why the state is =unknown=; it is refused with any other state. It stays published until a report without one, and its message is cut to its first 512 characters. The positional form is =[state, problem?]=.
 
-- Input :: ={"state": "unknown"|"idle"|"working"|"waiting-input"|"waiting-approval"}=
-- Output :: ={"accepted": true}=
+- Input :: ={"state": "unknown"|"idle"|"working"|"waiting-input"|"waiting-approval", "problem"?: ActivityProblem|null}=
+- Output :: ={"accepted": true}=. =-32602= for an unknown state or problem code, or a problem with a state other than =unknown=; =-32009= while the caller is not running.
 
 *** =sessions.set-variables=
 
@@ -636,7 +636,7 @@ A raid owner sees and stops only the goblins it ran in its raid, while it owns i
 *** =sessions.list= / =sessions.get=
 
 - Input :: ={}= / ={"session"}=
-- Output :: =[SandboxSession]= / =SandboxSession=. List includes only live controlled members: their runtime has not yet been released, so a retiring member can still have a stopped lifecycle state. Released-but-retained records are omitted. Get resolves an ID or live agent name and returns =-32004= when the member is absent or outside the caller's control. The record is a subset of =Session=: =id, agent_name, name, created_by, description, state, agent_state, initial_packages, packages, auto_approve, scope, docker_enabled, exit_code, stop_reason, terminal_complete, terminal_interrupted, terminal_detached, terminal_attached, worktree, options, ports=.
+- Output :: =[SandboxSession]= / =SandboxSession=. List includes only live controlled members: their runtime has not yet been released, so a retiring member can still have a stopped lifecycle state. Released-but-retained records are omitted. Get resolves an ID or live agent name and returns =-32004= when the member is absent or outside the caller's control. The record is a subset of =Session=: =id, agent_name, name, created_by, description, state, agent_state, activity_problem, initial_packages, packages, auto_approve, scope, docker_enabled, exit_code, stop_reason, terminal_complete, terminal_interrupted, terminal_detached, terminal_attached, worktree, options, ports=.
 
 *** =sessions.start=
 
@@ -727,6 +727,7 @@ Publication aims for 900 KiB of serialized snapshot data, port mappings included
 | =state=                                       | =starting=, =running=, =stopping=, =stopped= or =failed=                 |
 | =agent_state=                                 | =unknown=, =idle=, =working=, =waiting-input= or =waiting-approval=      |
 | =agent_state_since=                           | When =agent_state= last changed, or null                                 |
+| =activity_problem=                            | =ActivityProblem= saying why =agent_state= is =unknown=, or null (see Activity) |
 | =inbox=                                       | Queued inbox messages                                                    |
 | =scope=, =dev_shell=, =cwd=                   | Launch scope, dev shell reference and directory, or null                 |
 | =docker_enabled=                              | Whether Docker is attached                                               |
@@ -747,6 +748,14 @@ Publication aims for 900 KiB of serialized snapshot data, port mappings included
 | =recreated_from=                              | History record it was recreated from, or null                            |
 | =skipped=                                     | =[{"name", "reason"}]= that a recreate could not restore                 |
 | =ports=                                       | =[PortMapping]=: the port mappings the goblin's supervisor holds, at most 64 |
+
+** Activity
+
+=agent_state= is the goblin's activity: what its agent integration last reported with =sessions.set-state=, combined with the Background work the daemon owns (ADR 0024). While the goblin has an approved permission request still being carried out (=realizing=, =mounting=, =publishing= or =running=), or a terminal created with =notify= whose program has not exited, a reported =idle= is published as =working=, because each ends in an inbox notice that wakes the agent. A request awaiting the person's decision changes nothing, and reported waiting states are never overridden. The integration's last report is kept apart from the published value: when the last such operation or terminal ends (a terminal once its notice is queued), the goblin shows its last report again without a new one.
+
+The reporter has 30 seconds (=GOBLINS_ACTIVITY_EXPIRY= whole seconds override it) between reports. The clock starts when the daemon first sees the goblin running, so a reporter has the whole period for its first report. When it passes without a report, =agent_state= becomes =unknown= and, for a goblin with an agent integration, =activity_problem= becomes =reporter-silent=, until the next report. A goblin that is not running has =unknown= activity and no problem; stopping it forgets its reports, and a relaunch starts the clock again. A goblin without an agent integration never gets a problem from the daemon.
+
+Readers accept an absent =activity_problem= in =Session=, =SandboxSession= and =sessions.status=, from an older daemon, as null. =ActivityProblem= is ={"code", "message"}=. =code= is =mod-not-loaded= (the Claude mod did not load; reported by the integration) or =reporter-silent= (set by the daemon on expiry, or reported by an integration whose own source went silent); more codes may be added. Direct readers keep a code they do not know as text; snapshot views refuse it, as they refuse an unknown =agent_state=. =message= is for the person.
 
 ** PortMapping
 
@@ -802,9 +811,9 @@ Record readers require =kind=, the other producer fields through =message= and =
 
 ** Raid
 
-={"id", "name", "owner", "former_owner", "paused", "generation", "members": [{"id", "agent_name", "name", "role", "state", "owner", "created_by", "options"}]}=. A member's =options= are its launch options, as in =Session=. =owner= is null while paused; =generation= changes on every pause and owner change.
+={"id", "name", "owner", "former_owner", "paused", "generation", "members": [{"id", "agent_name", "name", "role", "state", "agent_state", "activity_problem", "owner", "created_by", "options"}]}=. A member's =options= are its launch options, and =agent_state= and =activity_problem= its activity, as in =Session=. =owner= is null while paused; =generation= changes on every pause and owner change.
 
-Current raid and member records always emit every documented field, including nullable owner/former_owner/role/created_by, false paused/owner flags, generation zero and empty options. Member rows follow join order, omit vanished sessions and contain no host paths, process identities, terminal endpoints or diagnostics. Snapshot readers require every record and member field and accept only named records; they keep open additions and unrestricted string states/roles. Mutable raid/member domain records remain local through generated conversions until C15. The remaining sandbox and TUI/Emacs consumers use the same contracts. Local session membership now wraps generated SessionRaid data; its reader requires a named record with every field, without moving mutable raid authority into DTOs.
+Current raid and member records always emit every documented field, including nullable owner/former_owner/role/created_by, false paused/owner flags, generation zero and empty options. Member rows follow join order, omit vanished sessions and contain no host paths, process identities, terminal endpoints or diagnostics. Snapshot readers require every record and member field except a member's =agent_state= and =activity_problem=, which an older daemon does not send: absent, or with a value the reader does not know, they read as =unknown= and null. They accept only named records; they keep open additions and unrestricted string states/roles. Mutable raid/member domain records remain local through generated conversions until C15. The remaining sandbox and TUI/Emacs consumers use the same contracts. Local session membership now wraps generated SessionRaid data; its reader requires a named record with every field, without moving mutable raid authority into DTOs.
 
 ** HostJob
 

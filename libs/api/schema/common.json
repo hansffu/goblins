@@ -335,6 +335,49 @@
       ],
       "default": "unknown"
     },
+    "ActivityProblemCode": {
+      "type": "string",
+      "description": "Why activity is unknown: mod-not-loaded (the Claude mod did not load), reporter-silent (no activity report for the expiry period). More codes may be added; readers show an unrecognized code as text.",
+      "enum": [
+        "mod-not-loaded",
+        "reporter-silent"
+      ]
+    },
+    "ActivityProblem": {
+      "type": "object",
+      "description": "Why a goblin's activity cannot be known.",
+      "properties": {
+        "code": {
+          "$ref": "#/definitions/ActivityProblemCode"
+        },
+        "message": {
+          "type": "string",
+          "description": "For the person; the daemon keeps the first 512 characters."
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "ActivityProblemReply": {
+      "type": "object",
+      "description": "An activity problem as a reader accepts it: codes this version does not know are kept as text.",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "additionalProperties": true
+    },
     "SessionState": {
       "type": "string",
       "enum": [
@@ -350,6 +393,17 @@
       "properties": {
         "state": {
           "$ref": "#/definitions/AgentState"
+        },
+        "problem": {
+          "description": "Why the reported state is unknown; only with state unknown. Omitted or null when there is no problem.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ActivityProblem"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -653,6 +707,16 @@
         "agent_state": {
           "$ref": "#/definitions/AgentState"
         },
+        "activity_problem": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ActivityProblem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "scope": {
           "anyOf": [
             {
@@ -769,6 +833,7 @@
         "description",
         "state",
         "agent_state",
+        "activity_problem",
         "scope",
         "docker_enabled",
         "dev_shell",
@@ -849,6 +914,17 @@
               "type": "null"
             }
           ]
+        },
+        "activity_problem": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ActivityProblemReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "scope": {
           "anyOf": [
@@ -1537,6 +1613,16 @@
             }
           ]
         },
+        "activity_problem": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ActivityProblem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "inbox": {
           "type": "integer",
           "format": "uint64",
@@ -1719,6 +1805,7 @@
         "created_by",
         "agent_state",
         "agent_state_since",
+        "activity_problem",
         "inbox",
         "state",
         "identity",
@@ -1841,6 +1928,17 @@
               "type": "null"
             }
           ]
+        },
+        "activity_problem": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ActivityProblemReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "inbox": {
           "type": "integer",
@@ -2078,6 +2176,16 @@
         "agent_state": {
           "$ref": "#/definitions/AgentState"
         },
+        "activity_problem": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ActivityProblem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "initial_packages": {
           "type": "array",
           "items": {
@@ -2177,6 +2285,7 @@
         "description",
         "state",
         "agent_state",
+        "activity_problem",
         "initial_packages",
         "packages",
         "auto_approve",
@@ -2226,6 +2335,17 @@
         "agent_state": {
           "type": "string",
           "description": "Direct readers preserve activity text; snapshot views separately enforce their existing AgentState decoder."
+        },
+        "activity_problem": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ActivityProblemReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "initial_packages": {
           "type": "array",
@@ -6792,6 +6912,19 @@
         "state": {
           "type": "string"
         },
+        "agent_state": {
+          "$ref": "#/definitions/AgentState"
+        },
+        "activity_problem": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ActivityProblem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "owner": {
           "type": "boolean"
         },
@@ -6811,6 +6944,8 @@
         "name",
         "role",
         "state",
+        "agent_state",
+        "activity_problem",
         "owner",
         "created_by",
         "options"
@@ -6843,6 +6978,21 @@
         },
         "state": {
           "type": "string"
+        },
+        "agent_state": {
+          "type": "string",
+          "default": "unknown"
+        },
+        "activity_problem": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ActivityProblemReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "owner": {
           "type": "boolean"
@@ -6980,6 +7130,13 @@
         "state": {
           "type": "string"
         },
+        "agent_state": {
+          "type": "string"
+        },
+        "activity_problem": {
+          "type": "string",
+          "description": "The problem's code, or - when there is none."
+        },
         "options": {
           "type": "string"
         },
@@ -6996,6 +7153,8 @@
         "name",
         "role",
         "state",
+        "agent_state",
+        "activity_problem",
         "options",
         "owner",
         "created"
@@ -16000,10 +16159,21 @@
       "items": [
         {
           "$ref": "#/definitions/AgentState"
+        },
+        {
+          "description": "Why the reported state is unknown; only with state unknown. Omitted or null when there is no problem.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ActivityProblem"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       ],
       "minItems": 1,
-      "maxItems": 1
+      "maxItems": 2
     },
     "SetVariablesPositional": {
       "type": "array",

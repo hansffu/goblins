@@ -1,6 +1,6 @@
 #+title: Goblin activity and eager delivery: implementation plan
 
-Status: planned, 2026-12-07; nothing is implemented. The decision is [[file:../adr/0024-goblin-activity-from-agent-events.md][ADR 0024]]; read it first. This plan says where the work goes and in which order. Where the two disagree, the ADR wins; record any change to a decision in the ADR in the same change. Terms are in [[file:../../GLOSSARY.md][GLOSSARY.md]]: *Goblin activity*, *Turn* and *Background work*.
+Status: in progress, 2026-12-07. Phase 0 is done, and its results are in ADR 0024's "Probe results"; phase 1 is implemented. The decision is [[file:../adr/0024-goblin-activity-from-agent-events.md][ADR 0024]]; read it first. This plan says where the work goes and in which order. Where the two disagree, the ADR wins; record any change to a decision in the ADR in the same change. Terms are in [[file:../../GLOSSARY.md][GLOSSARY.md]]: *Goblin activity*, *Turn* and *Background work*.
 
 * Goal
 
@@ -11,7 +11,7 @@ The person can trust what a goblin's activity says, and stops having to poll gob
 - =idle= only when nothing will happen until the person or an inbox item starts a turn.
 - =unknown= only when activity cannot be known (the reporter went silent, the Claude mod is not loaded, or the agent has no usable status), with the reason.
 
-And an inbox item reaches the agent as soon as it can use it: at the next step of a running turn, or at once when idle, without interrupting the agent. A Claude goblin also waits while the person is typing; Codex cannot see the draft, so it delivers at once and leaves the draft alone.
+And an inbox item reaches the agent as soon as it can use it without interrupting it: a Claude goblin gets it at the next step of a running turn, a Codex goblin at the end of its running turn, and either at once when idle. A Claude goblin also waits while the person is typing; Codex cannot see the draft, so it delivers at once and leaves the draft alone.
 
 * How to work
 
@@ -58,6 +58,10 @@ Confirm in particular: that =session.state= stays =idle= for a background shell 
 
 Phase 0a probes Claude Code, phase 0b Codex. The prober sends the results, with the agent versions, to the delegator and changes no files. A decision they contradict goes to the user before phase 1. At the start of phase 1, =zug= adds them to ADR 0024 as a "Probe results" section and updates =tests/fake_claude.py= to emit those sequences; =snag= updates the Codex fakes in phase 3.
 
+A real agent a probe starts runs in a dedicated terminal (=goblin terminal create=). Goblins share one PID namespace, so a probe cleans up only by closing the terminal it launched, or through the subprocess handle it started the agent with; never by matching process names or patterns, which can kill another goblin's agent.
+
+Done on 2026-12-07; the results are in ADR 0024. Repeat these probes, with this cleanup, whenever a pinned agent is bumped.
+
 ** Phase 1: daemon and API
 
 - Add =activity_problem= to the session records that carry =agent_state= (=HostSession=, =SandboxSession=, =SelfStatus=): null, or ={code, message}= with =code= one of =mod-not-loaded=, =reporter-silent= (set by expiry) and room for more. Let =sessions.set-state= carry an optional =problem= so the integration can report one alongside =unknown=. Schema, =docs/API.org= and generated readers in the same phase.
@@ -67,8 +71,8 @@ Phase 0a probes Claude Code, phase 0b Codex. The prober sends the results, with 
 
 ** Phase 2: Claude
 
-- The mod subscribes to =session.state= and records the open background commands and Monitors it saw start through =tool.call= until their task notification arrives. It derives the activity (=busy= → =working=; =waiting= → =waiting-approval= for a permission prompt or sandbox request, =waiting-input= otherwise; =idle= with open Background work → =working=; else =idle=) and hands it to =goblins-claude watch= inside the sandbox, through the ledger or a file beside it, refreshed every few seconds. The mod never reports activity to the daemon.
-- The mod also hands over main-loop turn boundaries (=turn.start= and =turn.complete= without =agentId=, aborted turns included), apart from activity, since a goblin can be =working= from Background work alone. The ledger's wakeup state follows them, so an interrupted turn ends for delivery too.
+- The mod subscribes to =session.state= and records the open background commands and Monitors it saw start through =tool.call= (the result's =backgroundTaskId= or =taskId=) until their task notification arrives, or until a successful =TaskStop= whose result names the task, since a stopped task sends no notification. It derives the activity (=busy= → =working=; =waiting= → =waiting-approval= for a permission prompt or sandbox request, =waiting-input= otherwise; =idle= with open Background work → =working=; else =idle=) and hands it to =goblins-claude watch= inside the sandbox, through the ledger or a file beside it, refreshed every few seconds. The mod never reports activity to the daemon.
+- The mod also hands over main-loop turn boundaries (=turn.start= and =turn.complete= without =agentId=, aborted turns included), apart from activity, since a goblin can be =working= from Background work alone, and a background subagent's end can blip =session.state= to =idle= and back. The ledger's wakeup state follows them, so an interrupted turn ends for delivery too.
 - =watch= is the only activity reporter, as now; the mod's read-only message helper (=goblins-claude-message=, =messages.get=) stays. =watch= reports the mod's activity; if no mod entry appears within a few seconds of =SessionStart= it reports =unknown= with =mod-not-loaded=, and if the mod's entry stops being refreshed, =unknown= with =reporter-silent=. If the plugin's monitor itself does not run, nothing reports and the daemon's expiry sets =reporter-silent=; =mod-not-loaded= is only ever reported by a running =watch=.
 - Remove the hook-derived activity (=hook_activity= and the activity side of =Ledger::event= and =Ledger::stop=) and =reportInterrupt=. Hooks keep what delivery and the rest of the integration need, including =hook.sh='s conversation-variable reporting on =SessionStart=, =UserPromptSubmit= and =Stop=.
 - Update =docs/specs/AGENT-INTEGRATION.org=, =CLAUDE-INTEGRATION-IN-GOBLIN.org= and ADR 0015's status line.
@@ -97,15 +101,19 @@ The user chose one review at the end of the whole task (phase 8), so activity is
 - Add a read-only, ordered listing of the goblin's queued inbox items (ID, sender, kind, first line) for its own sandbox, since =inbox.status= shows only the head and =messages.get= needs an ID. Schema and =docs/API.org= in the same phase.
 - Each item is announced at most once, by exactly one path. The integration keeps, per item ID and apart from the reminders counted per head, whether it was announced, and by which path: for Claude in the ledger, under its lock, which the mod and =watch= both mark before announcing (a mid-turn line or a monitor wake), so the two never announce the same item; for Codex in the adapter. An announcement whose outcome is uncertain counts as made. Items that stay unclaimed are left to the bounded per-head reminders and the =Stop= backstop. Pause and audit-failure gates apply to announcements as to wakeups.
 - =watch= tells the mod about inbox items it has not yet announced. While a main-loop turn runs, the mod announces each item once with =$.prompt.submit({wait: false})=: "Message from NAME: FIRST LINE. Claim it with =goblin inbox next=." (or the notice's kind and subject). Never into a subagent's turn. The item stays in the inbox until claimed.
+- While a permission prompt is open (=session.state= =waiting= on a permission prompt), the mod announces nothing new and announces when it closes. A submit Claude Code has already queued is Claude Code's to run or drop; after a rejection it can start a new turn.
+- When Claude Code resolves an announcement's submit as dropped before it ran (Esc can), the mod clears the item's announced mark, so the item returns to normal delivery, including the draft hold. A submit whose outcome is not known stays announced.
 - While idle, including after an interrupted turn, =watch= wakes the goblin at once through the monitor as today, unless the mod reports that the person's draft is non-empty and was edited in the last 30 seconds; it then wakes when the draft is submitted or cleared, or 30 seconds after the last edit. =watch= prints no monitor line while a turn runs.
 - =Stop= continues the turn when an item is still unclaimed, also while the monitor runs (today the monitor's presence makes =Stop= never continue). It shares the bounds =Ledger::tick= keeps for wakeups (at most three reminders per inbox head, 30 seconds apart), which =Ledger::stop= does not have yet, so an ignored item cannot loop, and it honours the draft hold: while the person's draft holds it, =Stop= lets the turn end and =watch= wakes later.
 - Without the mod, delivery is =Stop= only: =watch= reports =mod-not-loaded= and prints no wake lines, there are no mid-turn announcements and no draft hold, and =Stop= continues for any pending head within the same bounds, even while the monitor runs. Turn boundaries for =Stop= come from the hooks.
 
 ** Phase 7: Codex
 
-- Track the bound thread's active turn ID: read it at bind and reconnect (=thread/read=), and follow =turn/started= and =turn/completed=.
-- While the bound thread has an active turn, announce each new item once with =turn/steer= (=expectedTurnId= set, a =clientUserMessageId= per announcement). On a turn-id mismatch, retry once with the new ID; on "no active turn" or a non-steerable turn, use the existing =thread/queue/add= path. Fall back to the queue only on a definite refusal. When a steer's outcome is uncertain, its =clientUserMessageId= in the thread's history proves it landed; a missing record proves nothing, so the item counts as announced and is not steered again; if it stays unclaimed, the bounded per-head reminders bring it back.
-- Codex cannot see the person's draft; idle delivery is unchanged. Record that gap in =AGENT-INTEGRATION.org=.
+The user chose to wait for a safe turn boundary: Goblins never steers an inbox item into a running Codex turn (=turn/steer= preempted the streamed item in the probe; see ADR 0024).
+
+- Track the bound thread's active turn: read it at bind and reconnect (=thread/read=), and follow =turn/started= and =turn/completed= for the bound thread only. The thread's status can go =idle= before =turn/completed=, so the turn, not the status, decides.
+- While the bound thread has an active turn, hold new inbox items. When the turn completes, announce each held item once through the existing =thread/queue/add= path, as idle delivery does; idle delivery is otherwise unchanged. An announcement whose outcome is uncertain counts as made and is not repeated; if the item stays unclaimed, the bounded per-head reminders bring it back.
+- Codex cannot see the person's draft. Record that gap, and that items wait for the turn's end, in =AGENT-INTEGRATION.org=.
 
 ** Phase 8: review and merge
 

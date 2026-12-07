@@ -26,6 +26,8 @@ pub fn raid_display_reply(record: &Value) -> RaidDisplayReply {
                 name: text(&member["name"]),
                 role: text(&member["role"]),
                 state: text(&member["state"]),
+                agent_state: text(&member["agent_state"]),
+                activity_problem: text(&member["activity_problem"]["code"]),
                 owner: member["owner"] == true,
                 created: member["created_by"].is_string(),
                 options: crate::launch_choices(&member["options"])

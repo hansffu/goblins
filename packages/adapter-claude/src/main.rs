@@ -250,7 +250,7 @@ fn report(dir: &Path, run: &str, state: AgentState) -> Result<()> {
         dir,
         run,
         state,
-        daemon_typed::<contract::sandbox::SessionsSetState>(contract::SetStateParams { state })
+        daemon_typed::<contract::sandbox::SessionsSetState>(contract::SetStateParams { state, problem: None })
             .map(|r| json!(r)),
     )
 }

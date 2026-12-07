@@ -83,7 +83,8 @@ fn run() -> Result<i32, String> {
                         contract::SetStateParams {
                             state: state
                                 .parse::<contract::AgentState>()
-                                .map_err(|e| e.to_string())?
+                                .map_err(|e| e.to_string())?,
+                            problem: None,
                         }
                     )?)
                 );

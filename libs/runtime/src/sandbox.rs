@@ -231,7 +231,10 @@ pub fn check(
             None
         }
         "sessions.set-state" => {
-            let _: goblins_protocol::SetState = parse(&call.params)?;
+            goblins_protocol::contract::decode_params::<
+                goblins_protocol::contract::sandbox::SessionsSetState,
+            >(call.params.clone())
+            .map_err(|e| invalid(e.to_string()))?;
             None
         }
         "sessions.set-variables" => {

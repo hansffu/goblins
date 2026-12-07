@@ -1384,7 +1384,7 @@ mod tests {
             let value = case["params"].clone();
             let valid = match case["method"].as_str().unwrap() {
                 "sessions.status" => serde_json::from_value::<EmptyParams>(value).is_ok(),
-                "sessions.set-state" => serde_json::from_value::<SetStateParams>(value).is_ok(),
+                "sessions.set-state" => decode_params::<sandbox::SessionsSetState>(value).is_ok(),
                 "sessions.set-variables" => serde_json::from_value::<SetVariablesParams>(value)
                     .is_ok_and(|p| p.validate().is_ok()),
                 "sessions.set-worktree" => decode_params::<sandbox::SessionsSetWorktree>(value)

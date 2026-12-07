@@ -1,7 +1,15 @@
 #!/usr/bin/env python3
-"""Offline native-TUI stand-in. Receives only the fixed wakeup, then fetches."""
+"""Offline native-TUI stand-in. Receives only the fixed wakeup, then fetches.
+
+Settings hooks fire in the order the pinned Claude Code 2.1.337 fired them
+in the probes recorded in ADR 0024 ("Probe results"), with their matchers
+applied: a turn is UserPromptSubmit, then per tool PreToolUse and
+PostToolUse, then Stop. Esc and a rejected permission end a turn with
+Interrupt and no Stop. Mod events are not replayed: no mod runs here.
+"""
 import json
 import os
+import re
 import subprocess
 import sys
 import signal
@@ -17,7 +25,11 @@ PROMPT = "Check your Goblins inbox and process the next item."
 COMPOSER = os.environ.get("GOBLINS_TEST_COMPOSER", "› ")
 
 def cli(*args):
-    return json.loads(subprocess.check_output([CLI, *args], stderr=subprocess.DEVNULL))
+    # The agent runs the CLI through its Bash tool.
+    hook("PreToolUse", tool_name="Bash", tool_input={"command": " ".join(["goblin", *args])})
+    result = json.loads(subprocess.check_output([CLI, *args], stderr=subprocess.DEVNULL))
+    hook("PostToolUse", tool_name="Bash", tool_input={"command": " ".join(["goblin", *args])}, tool_response={})
+    return result
 
 # The real Goblins hook, with the payload fields Claude Code sends: a
 # conversation id, kept on --resume as Claude does, and its transcript.
@@ -31,10 +43,36 @@ RELEASE = Path("/tmp/fake-claude-release")
 TRANSCRIPT.write_text(json.dumps({"type": "ai-title", "aiTitle": "Resumed task" if RESUMED else "Fake task",
                                   "sessionId": SESSION}) + "\n")
 
+# What each event's matcher is matched against, as Claude Code does.
+MATCHED = {"PreToolUse": "tool_name", "PostToolUse": "tool_name", "PostToolUseFailure": "tool_name",
+           "PermissionRequest": "tool_name", "Notification": "notification_type"}
+
 def hook(event, **extra):
-    command = SETTINGS["hooks"][event][0]["hooks"][0]["command"]
+    """Run the event's configured command hooks whose matcher matches, as
+    Claude Code does, and merge their output; an unconfigured event runs
+    nothing."""
     payload = {"hook_event_name": event, "session_id": SESSION, "transcript_path": str(TRANSCRIPT), **extra}
-    return json.loads(subprocess.check_output([command], input=json.dumps(payload).encode(), stderr=subprocess.DEVNULL))
+    subject = extra.get(MATCHED.get(event, ""), "")
+    result = {}
+    for group in SETTINGS["hooks"].get(event, []):
+        matcher = group.get("matcher", "")
+        if matcher not in ("", "*") and event in MATCHED and not re.fullmatch(matcher, subject):
+            continue
+        for handler in group["hooks"]:
+            if handler.get("type") == "command":
+                out = subprocess.check_output([handler["command"]], input=json.dumps(payload).encode(),
+                                              stderr=subprocess.DEVNULL)
+                result.update(json.loads(out) if out.strip() else {})
+    return result
+
+def tool(name, **tool_input):
+    """A tool the turn runs without asking: PreToolUse, then PostToolUse."""
+    hook("PreToolUse", tool_name=name, tool_input=tool_input)
+    hook("PostToolUse", tool_name=name, tool_input=tool_input, tool_response={})
+
+def turn_ends_without_stop(reason=None):
+    """Esc, or a rejected permission: Interrupt, and no Stop."""
+    hook("Interrupt", **({"reason": reason} if reason else {}))
 
 def ready():
     sys.stdout.write("\x1b[2J\x1b[H" + COMPOSER + "\x1b[?25h")
@@ -98,6 +136,28 @@ try:
             while not RELEASE.exists():
                 time.sleep(0.05)
             RELEASE.unlink()
+        elif submitted in ("esc", "reject"):
+            # Esc during a tool, or a rejected permission prompt: the turn
+            # ends at once, with Interrupt and without Stop; nothing is fetched.
+            command = {"command": "make test"}
+            hook("PreToolUse", tool_name="Bash", tool_input=command)
+            if submitted == "reject":
+                hook("PermissionRequest", tool_name="Bash", tool_input=command)
+            turn_ends_without_stop("permission_denied" if submitted == "reject" else None)
+            ready()
+            continue
+        elif submitted == "approve":
+            # A permission prompt the person approves; the tool then ends.
+            command = {"command": "make test"}
+            hook("PreToolUse", tool_name="Bash", tool_input=command)
+            hook("PermissionRequest", tool_name="Bash", tool_input=command)
+            hook("PostToolUse", tool_name="Bash", tool_input=command, tool_response={})
+        elif submitted == "ask":
+            # AskUserQuestion waits for input like a permission prompt.
+            question = {"questions": [{"question": "Which?"}]}
+            hook("PreToolUse", tool_name="AskUserQuestion", tool_input=question)
+            hook("PermissionRequest", tool_name="AskUserQuestion", tool_input=question)
+            hook("PostToolUse", tool_name="AskUserQuestion", tool_input=question, tool_response={})
         elif submitted == "notifier-fail":
             for path in Path("/proc").glob("[0-9]*/cmdline"):
                 try:

@@ -114,6 +114,10 @@ impl Set {
             e.started && (e.record.id == designator || e.record.name.as_deref() == Some(designator))
         })
     }
+    /// A terminal created with `--notify` whose exit the agent will hear of.
+    pub(super) fn notified_running(&self) -> bool {
+        self.entries.iter().any(|e| e.notify && !e.closing)
+    }
     fn by_exec(&self, exec: u64) -> Option<usize> {
         self.entries.iter().position(|e| e.exec == exec)
     }
@@ -720,10 +724,13 @@ impl Controller {
         if value["status"].as_str() != Some("exited") {
             return;
         }
-        let entry = &a.terminals.entries[index];
+        let entry = &mut a.terminals.entries[index];
         if entry.closing || !entry.notify {
             return;
         }
+        // Noticed: no second notice, and no longer Background work.
+        entry.notify = false;
+        let entry = &a.terminals.entries[index];
         let message = notice_message(
             value["code"].as_i64(),
             value["signal"].as_i64(),

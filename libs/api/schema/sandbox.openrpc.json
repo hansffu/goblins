@@ -40,7 +40,7 @@
     },
     {
       "name": "sessions.set-state",
-      "description": "Report provider-neutral activity; this does not change sandbox lifecycle.",
+      "description": "Report provider-neutral activity, with an optional problem alongside unknown; this does not change sandbox lifecycle.",
       "paramStructure": "either",
       "params": [
         {
@@ -48,6 +48,13 @@
           "required": true,
           "schema": {
             "$ref": "common.json#/definitions/SetStateParams/properties/state"
+          }
+        },
+        {
+          "name": "problem",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/SetStateParams/properties/problem"
           }
         }
       ],

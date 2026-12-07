@@ -163,7 +163,7 @@ impl Reporter {
                 }
                 if reported != Some(state) || at.elapsed() >= Duration::from_secs(10) {
                     let error = daemon_typed::<contract::sandbox::SessionsSetState>(
-                        contract::SetStateParams { state },
+                        contract::SetStateParams { state, problem: None },
                     )
                     .err()
                     .map(|e| format!("activity report failed: {e}"));

@@ -74,6 +74,9 @@ pub struct SessionRecord {
     /// When `agent_state` last changed, in Unix milliseconds.
     #[serde(default)]
     pub agent_state_since: Option<u64>,
+    /// Why `agent_state` is unknown, when the reporter said or went silent.
+    #[serde(default)]
+    pub activity_problem: Option<contract::ActivityProblem>,
     /// Messages queued in the goblin's inbox, as the messaging worker last
     /// counted them.
     #[serde(default)]
@@ -167,6 +170,7 @@ impl From<&SessionRecord> for contract::HostSession {
             }),
             agent_state: r.agent_state.clone(),
             agent_state_since: r.agent_state_since.clone(),
+            activity_problem: r.activity_problem.clone(),
             inbox: r.inbox.clone(),
             state: r.state.parse().expect("controller lifecycle state"),
             identity: r.identity.as_ref().map(|i| contract::ProcessIdentity {
@@ -243,6 +247,18 @@ impl TryFrom<contract::HostSessionReply> for SessionRecord {
             }),
             agent_state,
             agent_state_since: r.agent_state_since,
+            activity_problem: r
+                .activity_problem
+                .map(|p| {
+                    Ok::<_, &'static str>(contract::ActivityProblem {
+                        code: p
+                            .code
+                            .parse()
+                            .map_err(|_| "invalid snapshot activity_problem")?,
+                        message: p.message,
+                    })
+                })
+                .transpose()?,
             inbox: r.inbox,
             state: r.state,
             identity: r.identity.map(|i| Identity {
@@ -326,14 +342,23 @@ fn port_mapping(
     })
 }
 impl SessionRecord {
-    /// True when the visible activity changed; the change is timestamped.
-    fn set_agent_state(&mut self, state: goblins_protocol::AgentState) -> bool {
+    /// True when the visible activity changed; a new state is timestamped.
+    fn set_activity(
+        &mut self,
+        state: goblins_protocol::AgentState,
+        problem: Option<contract::ActivityProblem>,
+    ) -> bool {
         let changed = self.agent_state != state;
         if changed {
             self.agent_state = state;
             self.agent_state_since = Some(crate::messaging::now());
         }
-        changed
+        let key = |p: &Option<contract::ActivityProblem>| {
+            p.as_ref().map(|p| (p.code, p.message.clone()))
+        };
+        let problem_changed = key(&self.activity_problem) != key(&problem);
+        self.activity_problem = problem;
+        changed || problem_changed
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -515,7 +540,7 @@ struct Active {
     /// The mounted worktree folder, from `Started`: what `sessions.set-worktree`
     /// and `goblin run --worktree` resolve names in.
     worktree_folder: Option<PathBuf>,
-    activity_at: Option<Instant>,
+    activity: Activity,
     created: u64,
     record: SessionRecord,
     runtime: Option<Box<dyn Runtime>>,
@@ -647,11 +672,85 @@ impl Active {
             });
         }
     }
-    /// Refresh activity freshness; true when the visible activity changed.
-    fn report_activity(&mut self, state: goblins_protocol::AgentState) -> bool {
-        self.activity_at = Some(Instant::now());
-        self.record.set_agent_state(state)
+    /// Take the integration's report and refresh its freshness; true when
+    /// the visible activity changed.
+    fn report_activity(
+        &mut self,
+        state: goblins_protocol::AgentState,
+        problem: Option<contract::ActivityProblem>,
+        background: bool,
+    ) -> bool {
+        self.activity = Activity {
+            at: Some(Instant::now()),
+            reported: state,
+            problem,
+            silent: false,
+        };
+        self.publish_activity(background)
     }
+    /// Forget the reports and stop the clock: the goblin stopped, or is not
+    /// running yet. A relaunch starts again with `unknown` and no problem.
+    fn clear_activity(&mut self) -> bool {
+        self.activity = Activity::default();
+        self.record
+            .set_activity(goblins_protocol::AgentState::Unknown, None)
+    }
+    /// An agent integration reports this goblin's activity.
+    fn agent(&self) -> bool {
+        self.policy.as_ref().is_some_and(|p| p.integration.is_some())
+    }
+    /// Age the last report. The clock starts when the goblin is first seen
+    /// running, so a reporter gets the whole expiry for its first report.
+    fn age_activity(&mut self, now: Instant, expiry: std::time::Duration) {
+        if self.record.state != "running" {
+            self.activity = Activity::default();
+            return;
+        }
+        match self.activity.at {
+            None => self.activity.at = Some(now),
+            Some(at) if !self.activity.silent && now.saturating_duration_since(at) >= expiry => {
+                self.activity = Activity {
+                    at: Some(at),
+                    reported: Default::default(),
+                    problem: self.agent().then(|| contract::ActivityProblem {
+                        code: contract::ActivityProblemCode::ReporterSilent,
+                        message: format!(
+                            "the agent's activity reporter has not reported for {} s",
+                            expiry.as_secs()
+                        ),
+                    }),
+                    silent: true,
+                };
+            }
+            Some(_) => (),
+        }
+    }
+    /// Publish the integration's last report merged with the daemon's own
+    /// Background work: an idle agent whose approved operation or notified
+    /// terminal still runs is working, since its end wakes the agent.
+    fn publish_activity(&mut self, background: bool) -> bool {
+        use goblins_protocol::AgentState;
+        if self.record.state != "running" {
+            return self.clear_activity();
+        }
+        let state = match self.activity.reported {
+            AgentState::Idle if background => AgentState::Working,
+            state => state,
+        };
+        self.record.set_activity(state, self.activity.problem.clone())
+    }
+}
+/// What the agent integration last reported, and the clock that ages it
+/// (ADR 0024). The published activity adds the daemon's own Background work.
+#[derive(Default)]
+struct Activity {
+    /// The last report, or when the clock started; none until the goblin
+    /// is seen running.
+    at: Option<Instant>,
+    reported: goblins_protocol::AgentState,
+    problem: Option<contract::ActivityProblem>,
+    /// The reporter went silent: `unknown` until its next report.
+    silent: bool,
 }
 #[derive(Clone)]
 enum Role {
@@ -1837,6 +1936,7 @@ impl Controller {
     }
     fn publish(&mut self) {
         self.sync_ports();
+        self.sync_activity();
         // A stop dispatched just before must not publish the old membership.
         self.reconcile_raids();
         self.refresh_raid_prompts();
@@ -2011,6 +2111,7 @@ impl Controller {
             description: r.description,
             state: r.state,
             agent_state: r.agent_state,
+            activity_problem: r.activity_problem,
             initial_packages: r.initial_packages,
             packages: r.packages,
             auto_approve: r.auto_approve,
@@ -2117,8 +2218,7 @@ impl Controller {
             let _ = runtime.send(Command::Stop);
             a.record.state = "stopping".into();
         }
-        a.activity_at = None;
-        if a.record.set_agent_state(Default::default()) {
+        if a.clear_activity() {
             self.dirty = true;
         }
         if let Some(p) = a.take_preparing() {
@@ -2461,6 +2561,7 @@ impl Controller {
         let record = SessionRecord {
             agent_state: Default::default(),
             agent_state_since: None,
+            activity_problem: None,
             inbox: 0,
             docker_enabled: false,
             scope: None,
@@ -2513,7 +2614,7 @@ impl Controller {
             id.clone(),
             Active {
                 worktree_folder: None,
-                activity_at: None,
+                activity: Activity::default(),
                 member_scope: owner.as_ref().and_then(|o| o.scope_name.clone()),
                 launch_manifest,
                 exporting: owner.as_ref().map(|o| o.id.clone()),
@@ -2692,12 +2793,21 @@ impl Controller {
     ) -> std::result::Result<Value, Fault> {
         match method {
             contract::sandbox::SessionsSetState::NAME => {
-                let p: goblins_protocol::SetState = params(value)?;
+                let p = contract_params::<contract::sandbox::SessionsSetState>(value)?;
                 let a = self.sessions.get_mut(scope).ok_or_else(missing)?;
                 if a.record.state != "running" || !a.live() {
                     return Err(conflict());
                 }
-                self.dirty |= a.report_activity(p.state);
+                if p.problem.is_some() && p.state != goblins_protocol::AgentState::Unknown {
+                    return Err((-32602, "a problem is reported only with state unknown".into()));
+                }
+                let problem = p.problem.map(|p| contract::ActivityProblem {
+                    message: bounded(&p.message),
+                    ..p
+                });
+                let background = self.background_work().contains(scope);
+                let a = self.sessions.get_mut(scope).unwrap();
+                self.dirty |= a.report_activity(p.state, problem, background);
                 Ok(json!(contract::ServerStopResult { accepted: true }))
             }
             contract::sandbox::SessionsSetWorktree::NAME => {
@@ -2791,6 +2901,7 @@ impl Controller {
                     description: record.description.clone(),
                     state: record.state.parse().expect("controller lifecycle state"),
                     agent_state: record.agent_state,
+                    activity_problem: record.activity_problem.clone(),
                     scope: record.scope.clone(),
                     docker_enabled: record.docker_enabled,
                     dev_shell: record.dev_shell.clone(),
@@ -3789,13 +3900,38 @@ impl Controller {
     }
     fn expire_activity_within(&mut self, now: Instant, expiry: std::time::Duration) {
         for a in self.sessions.values_mut() {
-            if a.record.state != "running"
-                || a.activity_at
-                    .is_none_or(|at| now.saturating_duration_since(at) >= expiry)
-            {
-                a.activity_at = None;
-                self.dirty |= a.record.set_agent_state(Default::default());
-            }
+            a.age_activity(now, expiry);
+        }
+        self.sync_activity();
+    }
+    /// Goblins with Background work the daemon owns: an approved operation
+    /// still being carried out, or a terminal created with `--notify` whose
+    /// program still runs. Both end in an inbox notice that wakes the agent.
+    /// A request awaiting the person's decision is not among them.
+    fn background_work(&self) -> BTreeSet<String> {
+        const IN_FLIGHT: &[&str] = &["realizing", "mounting", "publishing", "running"];
+        self.permissions
+            .iter()
+            .filter(|r| {
+                r.kind != raids::RAID_OWNER
+                    && r.approved == Some(true)
+                    && IN_FLIGHT.contains(&r.state.as_str())
+            })
+            .map(|r| r.session.clone())
+            .chain(
+                self.sessions
+                    .iter()
+                    .filter(|(_, a)| a.terminals.notified_running())
+                    .map(|(id, _)| id.clone()),
+            )
+            .collect()
+    }
+    /// Republish every goblin's activity, so the daemon's own work ending
+    /// restores the integration's last report without a new one.
+    fn sync_activity(&mut self) {
+        let background = self.background_work();
+        for (id, a) in &mut self.sessions {
+            self.dirty |= a.publish_activity(background.contains(id));
         }
     }
     pub fn tick(&mut self) -> Result<()> {
@@ -4310,8 +4446,7 @@ impl Controller {
             let exited = payload_exited && a.record.state == "running";
             let stopped = ["stopped", "failed"].contains(&a.record.state.as_str());
             if a.record.state != "running" {
-                a.activity_at = None;
-                self.dirty |= a.record.set_agent_state(Default::default());
+                self.dirty |= a.publish_activity(false);
             }
             self.sessions.insert(id.clone(), a);
             if stopped {
@@ -4635,7 +4770,7 @@ mod tests {
             id.clone(),
             Active {
                 worktree_folder: None,
-                activity_at: None,
+                activity: Activity::default(),
                 member_scope: None,
                 launch_manifest: None,
                 exporting: None,
@@ -4659,6 +4794,7 @@ mod tests {
                 record: SessionRecord {
                     agent_state: Default::default(),
                     agent_state_since: None,
+                    activity_problem: None,
                     inbox: 0,
                     docker_enabled: false,
                     scope: None,
@@ -6212,12 +6348,12 @@ mod tests {
         assert!(d.dirty);
         assert_eq!(d.sessions[&id].record.state, "running");
         assert_eq!(d.sessions[&id].record.agent_state, AgentState::Working);
-        let at = d.sessions[&id].activity_at.unwrap();
+        let at = d.sessions[&id].activity.at.unwrap();
         d.dirty = false;
         d.sandbox_control_for_test(&id, "sessions.set-state", json!({"state":"working"}))
             .unwrap();
         assert!(!d.dirty); // heartbeats refresh freshness without publishing
-        assert!(d.sessions[&id].activity_at.unwrap() >= at);
+        assert!(d.sessions[&id].activity.at.unwrap() >= at);
         d.expire_activity(at + std::time::Duration::from_secs(31));
         assert!(d.dirty);
         assert_eq!(d.sessions[&id].record.agent_state, AgentState::Unknown);
@@ -6239,17 +6375,140 @@ mod tests {
         let path = d.state.clone();
         let id = session_with_results(&mut d, vec![]);
         let a = d.sessions.get_mut(&id).unwrap();
-        assert!(a.report_activity(AgentState::Working));
+        assert!(a.report_activity(AgentState::Working, None, false));
         let since = a.record.agent_state_since.unwrap();
         // A repeated report is a heartbeat, not a new state.
         a.record.agent_state_since = Some(since - 5000);
-        assert!(!a.report_activity(AgentState::Working));
+        assert!(!a.report_activity(AgentState::Working, None, false));
         assert_eq!(a.record.agent_state_since, Some(since - 5000));
-        assert!(a.report_activity(AgentState::Idle));
+        assert!(a.report_activity(AgentState::Idle, None, false));
         assert!(a.record.agent_state_since.unwrap() >= since);
         d.stop(&id, None).unwrap();
         assert_eq!(d.sessions[&id].record.agent_state, AgentState::Unknown);
         assert!(d.sessions[&id].record.agent_state_since.unwrap() >= since);
+        drop(d);
+        fs::remove_dir_all(path).unwrap();
+    }
+    /// A running agent goblin with no operation in flight.
+    fn agent_session(d: &mut Controller) -> String {
+        let id = session_with_results(d, vec![]);
+        d.permissions.clear();
+        let a = d.sessions.get_mut(&id).unwrap();
+        a.policy.as_mut().unwrap().integration = Some("claude".into());
+        id
+    }
+    fn activity_of(d: &mut Controller, id: &str) -> (Value, Value) {
+        d.publish();
+        let status = d.sandbox_control_for_test(id, "sessions.status", json!({})).unwrap();
+        (status["agent_state"].clone(), status["activity_problem"].clone())
+    }
+    #[test]
+    fn a_silent_agent_reporter_turns_unknown_with_the_reason() {
+        use std::time::Duration;
+        let mut d = daemon();
+        let path = d.state.clone();
+        let id = agent_session(&mut d);
+        let expiry = Duration::from_secs(30);
+        // The clock starts when the goblin is first seen running: the
+        // reporter has the whole expiry for its first report.
+        let start = Instant::now();
+        d.expire_activity_within(start, expiry);
+        d.expire_activity_within(start + Duration::from_secs(29), expiry);
+        assert_eq!(activity_of(&mut d, &id), (json!("unknown"), Value::Null));
+        d.expire_activity_within(start + expiry, expiry);
+        let (state, problem) = activity_of(&mut d, &id);
+        assert_eq!(state, "unknown");
+        assert_eq!(problem["code"], "reporter-silent", "{problem}");
+        assert!(problem["message"].as_str().unwrap().contains("30 s"), "{problem}");
+        // The next report ends the silence.
+        d.sandbox_control_for_test(&id, "sessions.set-state", json!({"state":"working"}))
+            .unwrap();
+        assert_eq!(activity_of(&mut d, &id), (json!("working"), Value::Null));
+        // A problem the reporter sends stays until a report without one.
+        let silent_mod = json!({"code":"mod-not-loaded","message":"the Goblins mod did not load"});
+        d.sandbox_control_for_test(
+            &id,
+            "sessions.set-state",
+            json!({"state":"unknown","problem":silent_mod}),
+        )
+        .unwrap();
+        assert_eq!(activity_of(&mut d, &id), (json!("unknown"), silent_mod.clone()));
+        d.sandbox_control_for_test(&id, "sessions.set-state", json!(["unknown", silent_mod]))
+            .unwrap();
+        assert_eq!(activity_of(&mut d, &id).1, silent_mod);
+        d.sandbox_control_for_test(&id, "sessions.set-state", json!({"state":"unknown"}))
+            .unwrap();
+        assert_eq!(activity_of(&mut d, &id), (json!("unknown"), Value::Null));
+        // A problem explains unknown activity only; unknown codes are refused.
+        for bad in [
+            json!({"state":"idle","problem":silent_mod}),
+            json!({"state":"unknown","problem":{"code":"bored","message":"x"}}),
+        ] {
+            assert!(d.sandbox_control_for_test(&id, "sessions.set-state", bad).is_err());
+        }
+        // Stopping clears it.
+        d.sandbox_control_for_test(&id, "sessions.set-state", json!({"state":"unknown","problem":silent_mod}))
+            .unwrap();
+        d.stop(&id, None).unwrap();
+        d.publish();
+        assert!(d.sessions[&id].record.activity_problem.is_none());
+        drop(d);
+        fs::remove_dir_all(path).unwrap();
+    }
+    #[test]
+    fn a_goblin_without_an_agent_has_no_activity_problem() {
+        use std::time::Duration;
+        let mut d = daemon();
+        let path = d.state.clone();
+        let id = session_with_results(&mut d, vec![]);
+        let start = Instant::now();
+        d.expire_activity_within(start, Duration::from_secs(30));
+        d.expire_activity_within(start + Duration::from_secs(31), Duration::from_secs(30));
+        assert_eq!(activity_of(&mut d, &id), (json!("unknown"), Value::Null));
+        drop(d);
+        fs::remove_dir_all(path).unwrap();
+    }
+    #[test]
+    fn an_approved_operation_in_flight_keeps_an_idle_agent_working() {
+        let mut d = daemon();
+        let path = d.state.clone();
+        let id = agent_session(&mut d);
+        d.sandbox_control_for_test(&id, "sessions.set-state", json!({"state":"idle"}))
+            .unwrap();
+        assert_eq!(activity_of(&mut d, &id).0, "idle");
+        // A request awaiting the person's decision is not activity.
+        let request = |state: &str, approved| PermissionRecord {
+            kind: "package".into(),
+            id: "r".into(),
+            session: id.clone(),
+            agent_name: "snikk".into(),
+            approval: "a".into(),
+            package: "hello".into(),
+            reason: "test".into(),
+            state: state.into(),
+            approved,
+            preview: None,
+            message: None,
+            name: None,
+            started_at: None,
+            log: None,
+            created_at: 0,
+        };
+        d.permissions.push_back(request("pending", None));
+        assert_eq!(activity_of(&mut d, &id).0, "idle");
+        // Approved and being carried out: its notice will wake the agent.
+        d.permissions[0] = request("realizing", Some(true));
+        assert_eq!(activity_of(&mut d, &id).0, "working");
+        // Waiting on the person always shows.
+        d.sandbox_control_for_test(&id, "sessions.set-state", json!({"state":"waiting-approval"}))
+            .unwrap();
+        assert_eq!(activity_of(&mut d, &id).0, "waiting-approval");
+        d.sandbox_control_for_test(&id, "sessions.set-state", json!({"state":"idle"}))
+            .unwrap();
+        assert_eq!(activity_of(&mut d, &id).0, "working");
+        // It ends: the agent's last report shows again without a new one.
+        d.permissions[0].state = "granted".into();
+        assert_eq!(activity_of(&mut d, &id).0, "idle");
         drop(d);
         fs::remove_dir_all(path).unwrap();
     }
@@ -11171,13 +11430,13 @@ mod tests {
         d.sandbox_control_for_test(&a, "sessions.set-state", json!({"state":"working"}))
             .unwrap();
         assert_eq!(published(&mut d).unwrap()["agent_state"], "working");
-        let at = d.sessions[&a].activity_at.unwrap();
+        let at = d.sessions[&a].activity.at.unwrap();
         // A heartbeat refreshes the activity without publishing anything.
         d.sandbox_control_for_test(&a, "sessions.set-state", json!({"state":"working"}))
             .unwrap();
         assert!(published(&mut d).is_none());
         let expiry = expiry_from(Some("2"));
-        let at = d.sessions[&a].activity_at.unwrap().max(at);
+        let at = d.sessions[&a].activity.at.unwrap().max(at);
         d.expire_activity_within(at + std::time::Duration::from_secs(1), expiry);
         assert!(published(&mut d).is_none());
         d.expire_activity_within(at + expiry, expiry);
