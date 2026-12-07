@@ -29,7 +29,7 @@ use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket};
 
 mod app_server;
-use app_server::{Activity, Rejected, Server};
+use app_server::{Activity, DeliveryDeferred, Rejected, Server};
 
 /// Match Codex's remote client receive limits. The handshake's advertised
 /// 16 MiB cap limits client uploads; server model/configuration responses can
@@ -87,6 +87,9 @@ struct Controls {
 struct Ledger {
     threads: BTreeMap<String, Delivery>,
     resume: String,
+    /// Mailbox-wide so changing the bound conversation cannot repeat an announcement.
+    #[serde(default)]
+    announced: BTreeSet<String>,
 }
 fn read<T: for<'a> Deserialize<'a>>(path: &Path) -> Result<T> {
     Ok(serde_json::from_slice(&fs::read(path)?)?)
@@ -277,7 +280,7 @@ impl Server {
         }
         Err("queue pagination limit exceeded".into())
     }
-    fn reconcile(&mut self, thread: &str, d: &mut Delivery) -> Result<()> {
+    fn reconcile(&mut self, thread: &str, d: &mut Delivery, can_start: bool) -> Result<()> {
         if d.pending.is_none() {
             return Ok(());
         }
@@ -303,28 +306,158 @@ impl Server {
                 }
             }
         }
-        d.reconcile(
-            &queue,
-            &json!(history),
-            self.activity().state == AgentState::Idle,
-        );
-        if let Some(p) = &d.pending
+        d.reconcile(&queue, &json!(history), self.delivery_ready());
+        if can_start
+            && let Some(p) = &d.pending
             && let Some(queue_id) = &p.queue_id
             && queue.iter().any(|q| q["id"] == *queue_id)
-            && self.activity().state == AgentState::Idle
+            && self.delivery_ready()
         {
-            match self.call(
+            match self.deliver(
                 "thread/queue/start",
                 json!({"threadId":thread,"queuedSubmissionId":queue_id}),
             ) {
                 Ok(_) => (),
                 // Races with native user submissions and automatic queue start
                 // are reconciled next poll without resubmitting the reminder.
-                Err(e) if e.downcast_ref::<Rejected>().is_some() => (),
+                Err(e)
+                    if e.downcast_ref::<Rejected>().is_some()
+                        || e.downcast_ref::<DeliveryDeferred>().is_some() =>
+                {
+                    ()
+                }
                 Err(e) => return Err(e),
             }
         }
         Ok(())
+    }
+}
+
+fn deliver_inbox(
+    s: &mut Server,
+    bound: &str,
+    ledger: &mut Ledger,
+    ledger_path: &Path,
+    paused: bool,
+    listing: &mut Option<contract::InboxListRecord>,
+) -> Result<()> {
+    let inbox = inbox_status()?;
+    if inbox["audit_failed"] != false {
+        return Err("inbox audit unavailable; delivery suspended".into());
+    }
+    let d = ledger.threads.entry(bound.to_owned()).or_default();
+    d.progress(&inbox["head"]);
+    if !s.delivery_ready() {
+        return Ok(());
+    }
+    s.reconcile(bound, d, !paused)?;
+    if paused || !s.delivery_ready() {
+        return Ok(());
+    }
+    let queued = inbox["queued"].as_u64().unwrap_or_default();
+    let claim = inbox["claim"].as_str();
+    let mut fresh = Vec::new();
+    if queued > 0 {
+        if listing
+            .as_ref()
+            .is_none_or(|view| inbox["revision"] != view.revision)
+        {
+            *listing = Some(daemon_typed::<contract::sandbox::InboxList>(
+                contract::MailboxStatusParams {},
+            )?);
+        }
+        let view = listing.as_ref().unwrap();
+        if inbox["revision"] != view.revision {
+            // Use a matching claim and listing before dropping announcement marks.
+            return Ok(());
+        }
+        if queued == view.items.len() as u64 {
+            ledger.announced.retain(|id| {
+                Some(id.as_str()) == claim || view.items.iter().any(|item| item.id == *id)
+            });
+        }
+        fresh.extend(
+            view.items
+                .iter()
+                .filter(|item| !ledger.announced.contains(&item.id)),
+        );
+    } else {
+        ledger.announced.retain(|id| Some(id.as_str()) == claim);
+    }
+
+    if d.uncertain {
+        return Err("submission ownership uncertain; automatic submissions suspended".into());
+    }
+    if d.pending.is_some() {
+        return Ok(());
+    }
+    let announcement = !fresh.is_empty();
+    let now = now_ms();
+    if !announcement && !d.eligible(now, paused, &inbox) {
+        if d.attempts >= 3 {
+            return Err(
+                "no inbox progress after three reminders; resume locally to reset the retry limit"
+                    .into(),
+            );
+        }
+        return Ok(());
+    }
+    let mut prompt = goblins_protocol::INTEGRATION_PROMPT.to_owned();
+    for item in &fresh {
+        use std::fmt::Write as _;
+        let _ = write!(
+            prompt,
+            "\nGoblins inbox item {} from {}.",
+            variable_text(&item.id),
+            variable_text(&item.sender_name),
+        );
+    }
+    let id = goblins_protocol::messages::operation_key(None)?;
+    let previous = d.clone();
+    let head = inbox["head"][0].as_str();
+    let head_attempt = !announcement
+        || (d.attempts == 0 && fresh.iter().any(|item| Some(item.id.as_str()) == head));
+    d.begin(id.clone(), announcement, head_attempt.then_some(now));
+    ledger
+        .announced
+        .extend(fresh.iter().map(|item| item.id.clone()));
+    if let Err(e) = atomic(ledger_path, ledger) {
+        for item in fresh {
+            ledger.announced.remove(&item.id);
+        }
+        ledger.threads.insert(bound.to_owned(), previous);
+        return Err(format!("inbox ledger write failed: {e}").into());
+    }
+    let result = s.deliver(
+        "thread/queue/add",
+        json!({"threadId":bound,"clientUserMessageId":id,"input":[{"type":"text","text":prompt}]}),
+    );
+    let d = ledger.threads.get_mut(bound).unwrap();
+    match result {
+        Ok(v) => {
+            let pending = d.pending.as_mut().unwrap();
+            pending.queue_id = v["queuedSubmission"]["id"].as_str().map(str::to_owned);
+            d.uncertain = pending.queue_id.is_none();
+            Ok(())
+        }
+        Err(e) if e.downcast_ref::<Rejected>().is_some() => {
+            for item in fresh {
+                ledger.announced.remove(&item.id);
+            }
+            d.pending = None;
+            Err(e)
+        }
+        Err(e) if e.downcast_ref::<DeliveryDeferred>().is_some() => {
+            for item in fresh {
+                ledger.announced.remove(&item.id);
+            }
+            *d = previous;
+            Ok(())
+        }
+        Err(e) => {
+            d.uncertain = true;
+            Err(e)
+        }
     }
 }
 /// A thread the person works in: not ephemeral, not a subagent's, not a
@@ -593,6 +726,7 @@ fn run(dir: &Path, socket: &Path, thread: Option<&str>, bypass: bool) -> Result<
     let mut report_error = None;
     let mut status_error = None;
     let mut logged_error = None;
+    let mut listing = None;
     loop {
         let tick = Instant::now();
         let mut diagnostic = None;
@@ -741,40 +875,7 @@ fn run(dir: &Path, socket: &Path, thread: Option<&str>, bypass: bool) -> Result<
             if s.activity().state == AgentState::Unknown {
                 return Ok(());
             }
-            let inbox = inbox_status()?;
-            if inbox["audit_failed"] != false {
-                return Err("inbox audit unavailable; delivery suspended".into());
-            }
-            let d = ledger.threads.entry(bound.clone()).or_default();
-            d.progress(&inbox["head"]);
-            s.reconcile(&bound, d)?;
-            if d.eligible(now_ms(), paused, &inbox) {
-                let id = goblins_protocol::messages::operation_key(None)?;
-                let previous = d.clone();
-                d.begin(id.clone(), now_ms());
-                if let Err(e) = atomic(&ledger_path, ledger) {
-                    ledger.threads.insert(bound.clone(), previous);
-                    return Err(format!("inbox ledger write failed: {e}").into());
-                }
-                let d = ledger.threads.get_mut(&bound).unwrap();
-                match s.call("thread/queue/add",json!({"threadId":bound,"clientUserMessageId":id,"input":[{"type":"text","text":goblins_protocol::INTEGRATION_PROMPT}]})) {
-                    Ok(v) => {
-                        d.pending.as_mut().unwrap().queue_id=v["queuedSubmission"]["id"].as_str().map(str::to_owned);
-                        if d.pending.as_ref().unwrap().queue_id.is_none() { d.uncertain=true; }
-                    }
-                    Err(e) if e.downcast_ref::<Rejected>().is_some() => { d.pending=None;return Err(e); }
-                    Err(e) => { d.uncertain=true;return Err(e); }
-                }
-            }
-            let d = ledger.threads.get(&bound).unwrap();
-            if d.uncertain {
-                diagnostic = Some(
-                    "submission ownership uncertain; automatic submissions suspended".to_string(),
-                );
-            } else if d.attempts >= 3 && d.pending.is_none() {
-                diagnostic=Some("no inbox progress after three reminders; resume locally to reset the retry limit".to_string());
-            }
-            Ok(())
+            deliver_inbox(s, &bound, ledger, &ledger_path, paused, &mut listing)
         })();
         if let Err(e) = result {
             diagnostic = Some(e.to_string());

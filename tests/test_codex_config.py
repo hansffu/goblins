@@ -269,6 +269,55 @@ class CodexConfigTests(unittest.TestCase):
                     == "codex-system-error")
         self.assertEqual(self.d.get(receiver)["agent_state"], "unknown")
 
+    def test_codex_announces_held_items_after_the_parent_turn_completes(self):
+        receiver = self.d.start("notifier", agent_name="receiver")["session"]
+        self.d.wait(lambda: self.thread(receiver))
+        peer = Terminal([str(self.app), "--state-dir", str(self.d.state), "attach", receiver])
+        self.addCleanup(peer.close)
+        peer.expect("› ")
+        peer.send("busy-boundary\r")
+        self.d.wait(lambda: self.d.get(receiver)["agent_state"] == "working")
+        ids = [
+            self.d.rpc.call("messages.send", {
+                "key": key, "to": receiver, "body": f"{key} held item",
+            })["id"]
+            for key in ("first", "second")
+        ]
+
+        def runtime(code):
+            result = self.exec(receiver, "python3", "-c", "from pathlib import Path; " + code)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+        def submissions():
+            return [
+                json.loads(line)["input"][0]["text"]
+                for line in runtime(
+                    "p = Path('/tmp/goblins-codex/queue-add.jsonl'); print(p.read_text() if p.exists() else '')"
+                ).splitlines() if line
+            ]
+
+        def observe_polls():
+            before = self.adapter_status(receiver)["updated_at_ms"]
+            self.d.wait(lambda: self.adapter_status(receiver)["updated_at_ms"] >= before + 1000)
+
+        observe_polls()
+        self.assertEqual(submissions(), [])
+        runtime("Path('/tmp/fake-codex-release').touch()")
+        self.d.wait(lambda: self.d.get(receiver)["agent_state"] == "idle")
+        observe_polls()
+        self.assertEqual(submissions(), [])
+        self.assertEqual(self.sandbox(receiver, "inbox.status", {})["queued"], 2)
+        runtime("Path('/tmp/fake-codex-complete').touch()")
+        self.d.wait(lambda: self.d.rpc.call("inbox.status", {})["queued"] == 2)
+        observe_polls()
+        prompt, = submissions()
+        self.assertEqual(
+            [line.split()[3] for line in prompt.splitlines()[1:]], ids,
+        )
+        self.assertNotIn("first held item", prompt)
+        self.assertNotIn("second held item", prompt)
+
     def test_a_codex_goblin_handles_its_inbox_and_resumes_its_conversation(self):
         receiver = self.d.start("notifier", agent_name="receiver")["session"]
         def paused_and_quiescent():

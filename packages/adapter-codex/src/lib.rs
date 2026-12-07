@@ -11,6 +11,8 @@ pub struct Submission {
     pub client_id: String,
     pub queue_id: Option<String>,
     pub seen_in_history: bool,
+    #[serde(default)]
+    pub announcement: bool,
 }
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Delivery {
@@ -47,7 +49,7 @@ impl Delivery {
                 .last_attempt_ms
                 .is_none_or(|at| now_ms.saturating_sub(at) >= 30_000)
     }
-    pub fn begin(&mut self, client_id: String, now_ms: u64) {
+    pub fn begin(&mut self, client_id: String, announcement: bool, head_attempt_at: Option<u64>) {
         assert!(self.pending.is_none());
         self.reminders.push_back(client_id.clone());
         if self.reminders.len() > REMINDERS {
@@ -57,9 +59,12 @@ impl Delivery {
             client_id,
             queue_id: None,
             seen_in_history: false,
+            announcement,
         });
-        self.attempts += 1;
-        self.last_attempt_ms = Some(now_ms);
+        if let Some(now_ms) = head_attempt_at {
+            self.attempts += 1;
+            self.last_attempt_ms = Some(now_ms);
+        }
     }
     /// A queue absence alone cannot establish whether a submission was rejected.
     pub fn reconcile(&mut self, queue: &[Value], items: &Value, idle: bool) {
@@ -78,9 +83,13 @@ impl Delivery {
             pending.seen_in_history = true;
             self.uncertain = false;
         }
-        if pending.seen_in_history {
+        // A named announcement's items are already marked in the mailbox
+        // ledger. Missing evidence must not cause their resubmission or stop
+        // the separate bounded reminders for the inbox head.
+        if pending.seen_in_history || pending.announcement {
             if idle {
                 self.pending = None;
+                self.uncertain = false;
             }
         } else {
             self.uncertain = true;
@@ -140,7 +149,7 @@ mod tests {
         for n in 0..3 {
             let now = n * 30_000;
             assert!(d.eligible(now, false, &inbox));
-            d.begin(format!("c{n}"), now);
+            d.begin(format!("c{n}"), false, Some(now));
             inbox["queued"] = json!(9);
             assert!(!d.eligible(now, false, &inbox));
             d.reconcile(&[], &items(&format!("c{n}")), true);
@@ -154,7 +163,7 @@ mod tests {
     #[test]
     fn uncertain_ack_reconciles_queue_and_history_without_duplicate() {
         let mut d = Delivery::default();
-        d.begin("c".into(), 0);
+        d.begin("c".into(), false, Some(0));
         d.reconcile(&[], &json!({}), true);
         assert!(d.uncertain);
         d.resume();
@@ -170,6 +179,17 @@ mod tests {
         assert!(d.pending.is_some());
         d.reconcile(&[], &items("c"), true);
         assert!(d.pending.is_none());
+    }
+    #[test]
+    fn uncertain_announcement_leaves_the_head_reminder_eligible_after_its_delay() {
+        let mut d = Delivery::default();
+        d.begin("announcement".into(), true, Some(0));
+        d.uncertain = true;
+        d.reconcile(&[], &json!({}), true);
+        assert!(d.pending.is_none());
+        assert!(d.reminded("announcement"));
+        assert!(!d.eligible(29_999, false, &inbox()));
+        assert!(d.eligible(30_000, false, &inbox()));
     }
     #[test]
     fn pause_audit_failure_and_claims() {
@@ -203,7 +223,7 @@ mod tests {
     #[test]
     fn persist_before_send_and_thread_switch_keeps_ownership() {
         let mut a = Delivery::default();
-        a.begin("a".into(), 1);
+        a.begin("a".into(), false, Some(1));
         let restored: Delivery = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
         assert!(!restored.eligible(90_000, false, &inbox()));
         let b = Delivery::default();
@@ -214,7 +234,7 @@ mod tests {
     fn reminders_are_recognised_after_they_complete_and_bounded() {
         let mut d = Delivery::default();
         for n in 0..=REMINDERS {
-            d.begin(format!("r{n}"), 0);
+            d.begin(format!("r{n}"), false, Some(0));
             d.reconcile(&[], &items(&format!("r{n}")), true);
         }
         assert!(d.pending.is_none());
@@ -225,7 +245,7 @@ mod tests {
     fn completed_failed_and_interrupted_reminders_all_allow_pending_work() {
         for outcome in ["completed", "failed", "interrupted"] {
             let mut d = Delivery::default();
-            d.begin("c".into(), 0);
+            d.begin("c".into(), false, Some(0));
             d.reconcile(
                 &[],
                 &json!({"turn":{"status":outcome,"items":items("c")}}),
