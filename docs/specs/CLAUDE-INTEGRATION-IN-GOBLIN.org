@@ -1,6 +1,6 @@
 #+title: Claude's integration inside the goblin
 
-Status: proposed 2026-10-28, to be recorded as [[file:../adr/0017-claude-integration-in-goblin.md][ADR 0017]]. Its activity and delivery design is replaced by [[file:../adr/0024-goblin-activity-from-agent-events.md][ADR 0024]]: the Goblins mod hands over activity and turn boundaries, and hooks report no activity (see "Activity" below); items are announced into a running turn, and Stop continues whether or not the monitor runs (see =AGENT-INTEGRATION.org=). It carries out the two =TODO.org= items "Move the Claude driver into mkClaudeGoblin" and "Remove the unused terminal delivery path", and replaces [[file:CLAUDE-SERVER-GOBLINS.org][CLAUDE-SERVER-GOBLINS.org]], which was not pursued.
+Status: proposed 2026-10-28, to be recorded as [[file:../adr/0017-claude-integration-in-goblin.md][ADR 0017]]. Its activity and delivery design is replaced by [[file:../adr/0024-goblin-activity-from-agent-events.md][ADR 0024]]: the Goblins mod hands over activity and the open main-loop turn, and hooks report no activity (see "Activity" below); items are announced into a running turn, and Stop continues whether or not the monitor runs (see =AGENT-INTEGRATION.org=). It carries out the two =TODO.org= items "Move the Claude driver into mkClaudeGoblin" and "Remove the unused terminal delivery path", and replaces [[file:CLAUDE-SERVER-GOBLINS.org][CLAUDE-SERVER-GOBLINS.org]], which was not pursued.
 
 * Problem
 
@@ -27,7 +27,7 @@ A new crate, =packages/adapter-claude=, builds =goblins-claude=, as =packages/ad
 
 - =start= :: run by the launcher before it executes Claude. Starts a fresh ledger for this run, replacing =goblin integration register= and =GOBLINS_INTEGRATION_EPOCH=. A monitor of an earlier run in the same goblin exits when it sees a newer run.
 - =hook= :: run by every managed hook. Reads Claude's hook input from stdin, updates the ledger's wakeup lifecycle, and prints the hook's output. It replaces =goblin integration hook= and the decision part of =hook.sh=; the =session_id= and =session_name= reporting in =hook.sh= stays as it is.
-- =mod= :: run by the Goblins mod. Reads its activity and any main-loop turn boundary as JSON from stdin and records them in the ledger (ADR 0024).
+- =mod= :: run by the Goblins mod. Reads its activity and the open main-loop turn or its absence as JSON from stdin and records them in the ledger (ADR 0024).
 - =watch= :: the plugin monitor's process, replacing =goblin integration watch=. It prints one line per wakeup, in the form =monitor.sh= prints today, naming the message it is about.
 - =status=, =pause=, =resume= :: as for =goblins-codex=: the ledger's state, health and diagnostic as JSON, and local control of wakeups. =resume= also resets the retry limit.
 
@@ -37,7 +37,7 @@ The ledger is =/tmp/goblins-claude/ledger.json=, private to the goblin, changed 
 
 The rules move from =integration.rs= unchanged, except that nothing depends on terminal input:
 
-- =SessionStart= sets the lifecycle to starting. =UserPromptSubmit= sets working, and unpauses. The mod's main-loop =turn.start= sets working and its =turn.complete= ready, aborted turns included; =StopFailure= and =Interrupt= set ready too, for a turn that ends without =Stop=.
+- =SessionStart= sets the lifecycle to starting. =UserPromptSubmit= sets working, and unpauses. A newly reported main-loop turn sets working and its end sets ready, including after an abort; =StopFailure= and =Interrupt= set ready too, for a turn that ends without =Stop=.
 - =Stop= reads =inbox.status=. While the monitor ran (=hook.sh= checked its PID) the turn never continued and the lifecycle settled ready; without the monitor, the turn continued into the inbox when something was pending, the hook was not already continuing, wakeups were not paused, and nothing was claimed or the claim differed from the one at the last =Stop=. Since ADR 0024 =Stop= continues whether or not the monitor runs, within the reminders per inbox head the monitor's wakeups use, and not while the person's draft holds delivery.
 - =watch= reads =inbox.status= every 500 ms. A new inbox head resets the attempts; an empty inbox resets them and forgets the remembered claim. A wakeup is due when something is pending, wakeups are not paused, the lifecycle is starting or ready and the audit log is healthy; there are at most three attempts per head, 30 seconds apart. Health is =paused=, =degraded= (=watch= has not run for five seconds), =stalled= (three attempts without progress) or =healthy=, as =integration.status= reports it today, and failed daemon calls are a diagnostic in =status=.
 - A daemon call that fails in a hook never blocks Claude: the hook prints today's messages (the =SessionStart= warning, or the =systemMessage= that the inbox check failed).
@@ -48,7 +48,7 @@ Superseded by ADR 0024. Hooks report no activity. The Goblins mod derives it fro
 
 ** The mod
 
-The Goblins mod reads the health it shows from =goblins-claude status= instead of =inbox.status='s =integration= field. Since ADR 0024 it hands over activity and turn boundaries through =goblins-claude mod=, which also ends an interrupted turn for delivery.
+The Goblins mod reads the health it shows from =goblins-claude status= instead of =inbox.status='s =integration= field. Since ADR 0024 it hands over activity and the open main-loop turn through =goblins-claude mod=. The next refresh repairs a missed hand-over when a turn starts or ends.
 
 ** What the daemon loses
 
