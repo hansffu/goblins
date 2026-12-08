@@ -83,7 +83,10 @@ function daemon(
     }
     if (e.argv[0] === GOBLIN && e.argv[1] === 'inbox') return ran(JSON.stringify(status))
     if (CLAUDE.test(e.argv[0] ?? '') && e.argv[1] === 'status') return ran(JSON.stringify(status.integration))
-    if (CLAUDE.test(e.argv[0] ?? '') && e.argv[1] === 'mod') return ran(JSON.stringify(await answer(JSON.parse(e.init?.stdin ?? 'null'))))
+    if (CLAUDE.test(e.argv[0] ?? '') && e.argv[1] === 'mod') {
+      const result = await answer(JSON.parse(e.init?.stdin ?? 'null'))
+      return result === undefined ? ran('', 1) : ran(JSON.stringify(result))
+    }
     return ran('', 127)
   })
   return calls
@@ -381,17 +384,56 @@ test('main-loop turn boundaries are handed over, aborted ones too; a subagent tu
   const clock = mock.clock(on)
   const calls = daemon(on, STATUS, [])
   engine(on)
-  const turns = () => handed(calls).filter(entry => entry.turn).map(entry => entry.turn)
+  const turns = () => handed(calls).map(entry => entry.turn)
   const base = { answer: '', durationMs: 1 }
   await $.turn.start({ text: '', turnId: 'sub', agentId: 'sub-1' })
   await $.turn.complete({ ...base, turnId: 'sub', isAborted: false, reason: 'answer', agentId: 'sub-1' })
+  await clock.settle()
+  expect(turns()).toEqual([])
   await $.turn.start({ text: 'go', turnId: 't1' })
+  await clock.settle()
   await $.turn.complete({ ...base, turnId: 't1', isAborted: true, reason: 'aborted' })
   await clock.settle()
-  expect(turns()).toEqual([
-    { event: 'start', id: 't1' },
-    { event: 'complete', id: 't1' },
-  ])
+  expect(turns()).toEqual(['t1', null])
+})
+
+test('activity refreshes repair lost start and completion hand-overs', async ($, on) => {
+  const clock = mock.clock(on)
+  let fail = false
+  const accepted: (string | null)[] = []
+  daemon(on, STATUS, [], input => {
+    if (fail) return undefined
+    accepted.push(input.turn)
+    return {}
+  })
+  engine(on)
+  on('session.info', () => ({ value: { state: { status: 'idle' } } }) as never)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  expect(accepted.at(-1)).toBeNull()
+
+  fail = true
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await clock.settle()
+  expect(accepted.at(-1)).toBeNull()
+  fail = false
+  await clock.advance(3000)
+  expect(accepted.at(-1)).toBe('t1')
+
+  fail = true
+  await $.turn.complete({ ...ended, turnId: 't1' })
+  await clock.settle()
+  expect(accepted.at(-1)).toBe('t1')
+  fail = false
+  await clock.advance(3000)
+  expect(accepted.at(-1)).toBeNull()
+
+  await $.turn.start({ text: 'go again', turnId: 't2' })
+  await clock.settle()
+  expect(accepted.at(-1)).toBe('t2')
+  await $.session.end({ reason: 'resume', sessionId: 'conv-a', resume: { sessionId: 'conv-b' } } as never)
+  await clock.settle()
+  expect(accepted.at(-1)).toBeNull()
 })
 
 test('the mod refreshes its activity while the session runs', async ($, on) => {

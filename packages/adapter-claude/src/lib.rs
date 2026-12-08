@@ -23,14 +23,14 @@ pub struct Hook {
 
 /// What the Goblins mod hands over: the activity it derives from Claude
 /// Code's `session.state` and the background commands and Monitors it saw
-/// start, a main-loop turn boundary when there is one, the person's draft,
+/// start, the current main-loop turn, the person's draft,
 /// whether it may announce inbox items now (no permission prompt is open),
 /// and the announcements Claude Code dropped before they ran.
 #[derive(Deserialize, Default)]
 pub struct ModInput {
     pub activity: AgentState,
     #[serde(default)]
-    pub turn: Option<ModTurn>,
+    pub turn: Option<String>,
     #[serde(default)]
     pub draft: Option<Draft>,
     #[serde(default)]
@@ -45,18 +45,6 @@ pub struct Draft {
     pub nonempty: bool,
     pub idle_ms: u64,
 }
-#[derive(Deserialize)]
-pub struct ModTurn {
-    pub event: TurnEvent,
-    pub id: String,
-}
-#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
-#[serde(rename_all = "lowercase")]
-pub enum TurnEvent {
-    Start,
-    Complete,
-}
-
 /// A non-empty draft edited this recently holds the monitor's wakeups and
 /// Stop's continuation, so an item does not start a turn under the person.
 pub const DRAFT_HOLD_MS: u64 = 30_000;
@@ -365,11 +353,9 @@ impl Ledger {
         }
         Ok(())
     }
-    /// The mod's hand-over. A main-loop turn's start and completion move the
-    /// wakeup lifecycle, aborted turns included, so an interrupted turn ends
-    /// for delivery too; activity alone never does (a goblin is working
-    /// while Background work runs, and a background subagent's end can blip
-    /// it idle).
+    /// The mod reports the open main-loop turn on every hand-over, so the
+    /// wakeup lifecycle can recover if a start or completion hand-over was
+    /// lost. Activity alone never moves it.
     ///
     /// Returns the items the mod announces now: while a main-loop turn runs
     /// and the mod may (no permission prompt is open), each not yet
@@ -390,24 +376,14 @@ impl Ledger {
                 self.announced.remove(id);
             }
         }
-        match input.turn {
-            Some(ModTurn {
-                event: TurnEvent::Start,
-                id,
-            }) => {
-                self.turn = Some(id);
+        if self.turn != input.turn {
+            self.turn = input.turn;
+            if self.turn.is_some() {
                 self.state = "working".into();
                 self.waking = false;
-            }
-            // A completion of another turn than the open one is stale.
-            Some(ModTurn {
-                event: TurnEvent::Complete,
-                id,
-            }) if self.turn.as_ref().is_none_or(|open| *open == id) => {
-                self.turn = None;
+            } else {
                 self.state = "ready".into();
             }
-            _ => (),
         }
         // The mod's open main-loop turn, not the lifecycle: Stop or a resume
         // can settle it ready before the turn's completion arrives.
@@ -621,16 +597,12 @@ mod tests {
             self.now += 1;
             self.ledger.event(event, self.now).unwrap();
         }
-        fn mod_says(&mut self, activity: AgentState, turn: Option<(TurnEvent, &str)>) {
+        fn mod_says(&mut self, activity: AgentState, turn: Option<&str>) {
             self.now += 1;
-            let turn = turn.map(|(event, id)| ModTurn {
-                event,
-                id: id.into(),
-            });
             self.ledger.hand_over(
                 ModInput {
                     activity,
-                    turn,
+                    turn: turn.map(str::to_owned),
                     ..Default::default()
                 },
                 self.now,
@@ -642,6 +614,7 @@ mod tests {
             self.read();
             let input = ModInput {
                 activity: AgentState::Working,
+                turn: self.ledger.turn.clone(),
                 announce: true,
                 ..Default::default()
             };
@@ -874,21 +847,31 @@ mod tests {
         f.mod_says(Idle, None);
         // A task-notification turn has no UserPromptSubmit of its own in
         // every case; the mod's turn.start marks it.
-        f.mod_says(Working, Some((TurnEvent::Start, "t1")));
+        f.mod_says(Working, Some("t1"));
         assert_eq!(f.ledger.state, "working");
         f.send();
         assert!(!f.tick());
         // Esc: an aborted turn.complete and no Stop; the turn ends for
         // delivery at once.
-        f.mod_says(Idle, Some((TurnEvent::Complete, "t1")));
+        f.mod_says(Idle, None);
         assert_eq!(f.ledger.state, "ready");
         assert!(f.tick());
-        // A stale completion of an earlier turn leaves the open one alone.
-        f.mod_says(Working, Some((TurnEvent::Start, "t2")));
-        f.mod_says(Working, Some((TurnEvent::Complete, "t1")));
+        // The next turn can be reported by a refresh even if the start
+        // hand-over was lost.
+        f.mod_says(Working, Some("t2"));
         assert_eq!(f.ledger.state, "working");
-        f.mod_says(Idle, Some((TurnEvent::Complete, "t2")));
+        f.send();
+        assert_eq!(f.mod_announces(), ["m2"]);
+        // An Interrupt hook puts the lifecycle back to ready, but only
+        // the mod knows whether the turn is still open.
+        f.hook("Interrupt");
+        f.send();
+        assert!(!f.tick());
+        // The completion hand-over was lost. The next idle refresh
+        // closes the old turn and lets the monitor wake the goblin.
+        f.mod_says(Idle, None);
         assert_eq!(f.ledger.state, "ready");
+        assert!(f.wake().unwrap().ends_with("[goblins-inbox-wake m3]"));
     }
     #[test]
     fn turns_that_end_without_stop_end_for_delivery_from_the_hooks_too() {
@@ -934,7 +917,7 @@ mod tests {
     #[test]
     fn an_item_is_announced_once_mid_turn_and_never_again_by_the_monitor() {
         let mut f = Fixture::new();
-        f.mod_says(AgentState::Working, Some((TurnEvent::Start, "t1")));
+        f.mod_says(AgentState::Working, Some("t1"));
         f.send();
         assert_eq!(f.mod_announces(), ["m1"]);
         // Each refresh announces only what is new.
@@ -948,7 +931,7 @@ mod tests {
         );
         // The turn ends with both unclaimed: the monitor announces nothing
         // again, though the bounded reminders still come.
-        f.mod_says(AgentState::Idle, Some((TurnEvent::Complete, "t1")));
+        f.mod_says(AgentState::Idle, None);
         assert!(f.ledger.announce(Path::Watch).is_empty());
         assert!(f.tick());
         assert!(!f.tick());
@@ -962,7 +945,7 @@ mod tests {
         assert!(f.mod_announces().is_empty());
         assert!(f.tick());
         assert_eq!(f.ledger.announced.get("m1"), Some(&Path::Watch));
-        f.mod_says(AgentState::Working, Some((TurnEvent::Start, "t1")));
+        f.mod_says(AgentState::Working, Some("t1"));
         assert!(f.mod_announces().is_empty());
         // An open permission prompt: the mod does not ask to announce.
         f.send();
@@ -970,6 +953,7 @@ mod tests {
         f.read();
         let input = ModInput {
             activity: AgentState::WaitingApproval,
+            turn: Some("t1".into()),
             ..Default::default()
         };
         assert!(f.ledger.hand_over(input, f.now).is_empty());
@@ -987,7 +971,7 @@ mod tests {
     #[test]
     fn a_dropped_announcement_returns_to_the_monitor_subject_to_the_draft() {
         let mut f = Fixture::new();
-        f.mod_says(AgentState::Working, Some((TurnEvent::Start, "t1")));
+        f.mod_says(AgentState::Working, Some("t1"));
         f.send();
         assert_eq!(f.mod_announces(), ["m1"]);
         // Esc dropped the submit before it ran; the person starts typing.
@@ -998,13 +982,14 @@ mod tests {
         });
         let input = ModInput {
             activity: AgentState::Working,
+            turn: Some("t1".into()),
             announce: true,
             draft,
             dropped: vec!["m1".into()],
             ..Default::default()
         };
         assert!(f.ledger.hand_over(input, f.now).is_empty());
-        f.mod_says(AgentState::Idle, Some((TurnEvent::Complete, "t1")));
+        f.mod_says(AgentState::Idle, None);
         assert!(!f.ledger.announced.contains_key("m1"));
         // The draft holds the wake for 30 s from the last edit.
         assert!(!f.tick());
@@ -1014,7 +999,7 @@ mod tests {
         assert!(f.tick());
         assert_eq!(f.ledger.announced.get("m1"), Some(&Path::Watch));
         // An uncertain announcement (no drop reported) stays made.
-        f.mod_says(AgentState::Working, Some((TurnEvent::Start, "t2")));
+        f.mod_says(AgentState::Working, Some("t2"));
         assert!(f.mod_announces().is_empty());
     }
     #[test]
@@ -1112,11 +1097,11 @@ mod tests {
         assert!(!f.ledger.announced.contains_key("m2"));
         // The woken turn: the mod announces the second, and only it.
         f.hook("UserPromptSubmit");
-        f.mod_says(AgentState::Working, Some((TurnEvent::Start, "t1")));
+        f.mod_says(AgentState::Working, Some("t1"));
         assert_eq!(f.mod_announces(), ["m2"]);
         // An ignored wake: after the turn the reminders name the head,
         // within the bounds the wake counted towards.
-        f.mod_says(AgentState::Idle, Some((TurnEvent::Complete, "t1")));
+        f.mod_says(AgentState::Idle, None);
         f.stop(true);
         assert_eq!(f.wake(), None);
         f.now += 30_000;
@@ -1138,9 +1123,9 @@ mod tests {
         // Nothing is left for the mod, and the next wake is a bounded
         // reminder.
         f.hook("UserPromptSubmit");
-        f.mod_says(AgentState::Working, Some((TurnEvent::Start, "t1")));
+        f.mod_says(AgentState::Working, Some("t1"));
         assert!(f.mod_announces().is_empty());
-        f.mod_says(AgentState::Idle, Some((TurnEvent::Complete, "t1")));
+        f.mod_says(AgentState::Idle, None);
         f.stop(true);
         assert_eq!(f.wake(), None);
     }
@@ -1202,7 +1187,7 @@ mod tests {
     fn an_open_main_turn_outranks_a_ready_lifecycle_until_the_mod_falls_silent() {
         // Stop settles ready before the mod's turn.complete arrives.
         let mut f = Fixture::new();
-        f.mod_says(AgentState::Working, Some((TurnEvent::Start, "t1")));
+        f.mod_says(AgentState::Working, Some("t1"));
         assert!(!f.stop(false));
         assert_eq!(f.ledger.state, "ready");
         f.send();
@@ -1210,7 +1195,7 @@ mod tests {
         assert_eq!(f.mod_announces(), ["m1"]);
         // A resume during a main turn changes neither gate.
         let mut f = Fixture::new();
-        f.mod_says(AgentState::Working, Some((TurnEvent::Start, "t1")));
+        f.mod_says(AgentState::Working, Some("t1"));
         f.ledger.resume();
         f.send();
         assert_eq!(f.wake(), None);
@@ -1224,7 +1209,7 @@ mod tests {
     #[test]
     fn an_item_claimed_before_it_was_announced_is_not_announced() {
         let mut f = Fixture::new();
-        f.mod_says(AgentState::Working, Some((TurnEvent::Start, "t1")));
+        f.mod_says(AgentState::Working, Some("t1"));
         f.send();
         let (listing, inbox) = (f.listing(), f.inbox());
         assert!(f.ledger.list(&listing, &inbox));
@@ -1235,6 +1220,7 @@ mod tests {
         assert!(f.ledger.tick(&inbox, f.now).is_none());
         let input = ModInput {
             activity: AgentState::Working,
+            turn: Some("t1".into()),
             announce: true,
             ..Default::default()
         };

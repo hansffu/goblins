@@ -216,7 +216,6 @@ let dropped: string[] = []
 // The running main-loop turn, as its boundaries arrive.
 let mainTurn: string | undefined
 
-type Turn = { event: 'start' | 'complete'; id: string }
 type Announcement = { id: string; line: string }
 
 // Whether the mod may announce now: not while a permission prompt is open,
@@ -225,11 +224,10 @@ export function mayAnnounce(state: SessionState | undefined): boolean {
   return activityOf(state, 0) !== 'waiting-approval'
 }
 
-// Hands goblins-claude the activity as it stands now, with a main-loop turn
-// boundary when there is one, the draft and any dropped announcements, and
-// announces what it answers. One at a time, in order, so a boundary never
-// lands behind a later refresh; goblins-claude stamps each with its time.
-function handOver($: EngineInterface, turn?: Turn): Promise<unknown> {
+// Hands goblins-claude the current activity, main-loop turn and draft, plus
+// any dropped announcements. Refreshes carry the turn too, so a lost
+// hand-over cannot leave the ledger stuck on an old turn.
+function handOver($: EngineInterface): Promise<unknown> {
   const sent = handing.then(async () => {
     if (!sessionState) {
       try {
@@ -249,7 +247,7 @@ function handOver($: EngineInterface, turn?: Turn): Promise<unknown> {
       ['mod'],
       JSON.stringify({
         activity: activityOf(sessionState, open),
-        ...(turn ? { turn } : {}),
+        turn: during ?? null,
         draft: { nonempty: draft.trim() !== '', idle_ms: Math.max(0, now - (editedAt ?? 0)) },
         // Only for a main-loop turn the mod saw start, which it can check
         // again before it submits.
@@ -522,6 +520,10 @@ export const register: Register = on => {
   // /clear, a resume or a branch puts another conversation in the process:
   // the views drop this one's history, and load the next one's when it is in force.
   on('session.end', async ($, e, next) => {
+    if (mainTurn !== undefined) {
+      mainTurn = undefined
+      void handOver($)
+    }
     forget(undefined)
     const token = generation
     await changeWakes($, token, () => ({}))
@@ -601,15 +603,15 @@ export const register: Register = on => {
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
       mainTurn = e.turnId
-      void handOver($, { event: 'start', id: e.turnId })
+      void handOver($)
     }
     return next(e)
   }).catch(($, e, next) => next(e))
 
   on('turn.complete', async ($, e, next) => {
-    if (e.agentId === undefined) {
-      if (mainTurn === e.turnId) mainTurn = undefined
-      void handOver($, { event: 'complete', id: e.turnId })
+    if (e.agentId === undefined && mainTurn === e.turnId) {
+      mainTurn = undefined
+      void handOver($)
     }
     return next(e)
   }).catch(($, e, next) => next(e))

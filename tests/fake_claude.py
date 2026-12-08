@@ -82,12 +82,13 @@ def turn_ends_without_stop(reason=None):
     hook("Interrupt", **({"reason": reason} if reason else {}))
 
 PLUGIN = Path(sys.argv[sys.argv.index("--plugin-dir") + 1]) if "--plugin-dir" in sys.argv else None
-MOD = {"activity": "idle", "turns": 0}
+MOD = {"activity": "idle", "turns": 0, "turn": None}
 MOD_LOCK = threading.Lock()
+KEEP_TURN = object()
 
-def mod(activity=None, turn=None):
+def mod(activity=None, turn=KEEP_TURN):
     """The mod's hand-over, in order: the activity as session.state and the
-    open Background work give it, a turn boundary when there is one, and
+    open Background work give it, the current main-loop turn, and
     whether it may announce (no permission prompt is open). It submits each
     line goblins-claude answers into the running turn, which reads its
     inbox until empty anyway."""
@@ -96,8 +97,10 @@ def mod(activity=None, turn=None):
     with MOD_LOCK:
         if activity is not None:
             MOD["activity"] = activity
-        payload = {"activity": MOD["activity"], **({"turn": turn} if turn else {}),
-                   "announce": MOD["activity"] != "waiting-approval"}
+        if turn is not KEEP_TURN:
+            MOD["turn"] = turn
+        payload = {"activity": MOD["activity"], "turn": MOD["turn"],
+                   "announce": MOD["turn"] is not None and MOD["activity"] != "waiting-approval"}
         run = subprocess.run([str(PLUGIN / "bin/goblins-claude"), "mod"], input=json.dumps(payload).encode(),
                              capture_output=True, timeout=5)
         try:
@@ -118,11 +121,11 @@ def turn_starts():
     MOD["turns"] += 1
     mod("working")
     hook("UserPromptSubmit")
-    mod(turn={"event": "start", "id": f"turn-{MOD['turns']}"})
+    mod(turn=f"turn-{MOD['turns']}")
 
 def turn_completes():
     """The main loop's turn.complete, then idle."""
-    mod("idle", turn={"event": "complete", "id": f"turn-{MOD['turns']}"})
+    mod("idle", turn=None)
 
 def ready():
     sys.stdout.write("\x1b[2J\x1b[H" + COMPOSER + "\x1b[?25h")
@@ -179,7 +182,7 @@ try:
             hook("UserPromptSubmit", prompt=f"<task-notification>\n<task-id>monitor</task-id>\n"
                  f"<summary>Monitor event: \"{spec['description']}\"</summary>\n"
                  f"<event>{submitted}</event>\n</task-notification>")
-            mod(turn={"event": "start", "id": f"turn-{MOD['turns']}"})
+            mod(turn=f"turn-{MOD['turns']}")
         else:
             turn_starts()
         sys.stdout.write("\x1b[2J\x1b[HWorking (esc to interrupt)\x1b[?25l")

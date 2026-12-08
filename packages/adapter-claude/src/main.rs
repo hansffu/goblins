@@ -35,7 +35,7 @@ enum Command {
     /// Run a managed hook: Claude's hook input on stdin, its output on stdout
     Hook,
     /// The Goblins mod's hand-over, as JSON on stdin: its activity, any
-    /// main-loop turn boundary, the draft and dropped announcements. Prints
+    /// open main-loop turn, the draft and dropped announcements. Prints
     /// the items it is to announce now.
     Mod,
     /// The plugin monitor: one line per inbox wakeup, and the activity reports
