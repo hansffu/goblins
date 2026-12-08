@@ -241,6 +241,11 @@ impl Ledger {
     /// A new inbox head resets the attempts.
     fn progress(&mut self, inbox: &Value) {
         self.audit_failed = inbox["audit_failed"] == true;
+        if self.listed < self.revision {
+            // A newer status can arrive without its listing. Keep the marks
+            // for deduplication, but don't announce from the old inventory.
+            self.items.clear();
+        }
         if self.head != inbox["head"] {
             self.head = inbox["head"].clone();
             self.attempts = 0;
@@ -1226,6 +1231,27 @@ mod tests {
         };
         assert!(f.ledger.hand_over(input, f.now).is_empty());
         assert!(f.ledger.items.is_empty());
+    }
+    #[test]
+    fn a_newer_status_without_a_listing_invalidates_the_announcement_inventory() {
+        let mut f = Fixture::new();
+        f.mod_says(AgentState::Working, Some("t1"));
+        f.send();
+        f.send();
+        f.read();
+        f.fetch();
+
+        // Stop read the claim before watch obtained a matching listing.
+        let inbox = f.inbox();
+        assert!(!f.ledger.stop(true, &inbox, f.now));
+        let input = ModInput {
+            activity: AgentState::Working,
+            turn: Some("t1".into()),
+            announce: true,
+            ..Default::default()
+        };
+        assert!(f.ledger.hand_over(input, f.now).is_empty());
+        assert_eq!(f.mod_announces(), ["m2"]);
     }
     #[test]
     fn audit_failure_prevents_a_wakeup() {
