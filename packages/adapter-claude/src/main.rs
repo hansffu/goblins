@@ -343,10 +343,6 @@ fn trust_worktree() {
     ) else {
         return;
     };
-    // Claude Code then keeps its config in another file.
-    if std::env::var_os("CLAUDE_CODE_CUSTOM_OAUTH_URL").is_some() {
-        return;
-    }
     let Ok(cwd) = std::env::current_dir() else {
         return;
     };

@@ -7,14 +7,12 @@
 //! because the dialog comes before any hook.
 //!
 //! The layout of `.claude.json` is Claude Code's own and undocumented: if it
-//! changes, nothing is written and the dialog comes back. So does a config
-//! directory that also has Claude Code's legacy `.config.json`, which Claude
-//! Code may read instead.
+//! changes, nothing is written and the dialog comes back.
 use serde_json::Value;
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    fs::{self, OpenOptions},
+    io::{self, Write},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -22,7 +20,6 @@ use std::{
 /// How long to wait for Claude Code's own lock on `.claude.json`.
 pub const LOCK_WAIT: Duration = Duration::from_secs(3);
 const CONFIG: &str = ".claude.json";
-const LEGACY: &str = ".config.json";
 
 /// Where a launch is and what it may trust.
 pub struct Launch<'a> {
@@ -49,15 +46,10 @@ pub fn trust_worktree(launch: &Launch, wait: Duration) -> Result<bool, String> {
     else {
         return Ok(false);
     };
-    // Which of the two files Claude Code uses is its own decision.
-    if fs::symlink_metadata(launch.config_dir.join(LEGACY)).is_ok() {
-        return Ok(false);
-    }
-    // The file by the config directory's real path, as a lock beside it is
-    // the same entry whatever the directory's spelling.
-    let path = fs::canonicalize(launch.config_dir)
-        .map_err(|e| format!("{}: {e}", launch.config_dir.display()))?
-        .join(CONFIG);
+    let path = launch.config_dir.join(CONFIG);
+    let link = fs::symlink_metadata(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .is_symlink();
     // A symlinked .claude.json stays a link: its target is read and replaced,
     // the one resolved here.
     let target = fs::canonicalize(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -68,7 +60,7 @@ pub fn trust_worktree(launch: &Launch, wait: Duration) -> Result<bool, String> {
     // beside the link, one given the target (the host's) beside the target.
     let deadline = Instant::now() + wait;
     let _lock = Lock::take(&lock_path(&path), deadline)?;
-    let _target_lock = match target != path {
+    let _target_lock = match link {
         true => Some(Lock::take(&lock_path(&target), deadline)?),
         false => None,
     };
@@ -97,12 +89,12 @@ pub fn trust_worktree(launch: &Launch, wait: Duration) -> Result<bool, String> {
 /// packages may not link the host-authority libraries; it guards nothing the
 /// goblin could not write itself.
 fn worktree_of(folder: &Path, checkout: &Path, cwd: &Path) -> Option<PathBuf> {
-    let small = |path: &Path, flags| String::from_utf8(read_regular(path, flags, 4096).ok()?).ok();
     let name = cwd.strip_prefix(folder).ok()?.components().next()?;
     let root = folder.join(name);
     let git = root.join(".git");
     let admin = PathBuf::from(
-        small(&git, libc::O_NOFOLLOW)?
+        fs::read_to_string(&git)
+            .ok()?
             .lines()
             .next()?
             .strip_prefix("gitdir:")?
@@ -112,7 +104,7 @@ fn worktree_of(folder: &Path, checkout: &Path, cwd: &Path) -> Option<PathBuf> {
     if admin.parent()? != checkout.join(".git/worktrees") {
         return None;
     }
-    let recorded = small(&admin.join("gitdir"), 0)?;
+    let recorded = fs::read_to_string(admin.join("gitdir")).ok()?;
     (fs::canonicalize(recorded.trim()).ok()? == git).then_some(root)
 }
 
@@ -123,23 +115,8 @@ fn lock_path(path: &Path) -> PathBuf {
     PathBuf::from(lock)
 }
 
-/// At most `limit` bytes of the regular file at `path`, opened without
-/// blocking: a FIFO or a device there cannot hold up Claude Code's start.
-fn read_regular(path: &Path, flags: i32, limit: u64) -> io::Result<Vec<u8>> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | flags)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::other("not a regular file"));
-    }
-    let mut bytes = Vec::new();
-    file.take(limit).read_to_end(&mut bytes)?;
-    Ok(bytes)
-}
-
 fn read(path: &Path) -> Result<Value, String> {
-    let text = read_regular(path, 0, u64::MAX).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -151,9 +128,8 @@ fn needs_trust(config: &Value, checkout: &str, worktree: &str) -> bool {
 }
 
 /// Write `config` to a new file beside `target` and rename it over the
-/// target, as Claude Code does, keeping the target's mode.
+/// target, private to the user, as Claude Code does.
 fn replace(target: &Path, config: &Value) -> io::Result<()> {
-    let mode = fs::metadata(target)?.permissions().mode() & 0o7777;
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -169,9 +145,6 @@ fn replace(target: &Path, config: &Value) -> io::Result<()> {
             .mode(0o600)
             .open(&temp)?;
         file.write_all(serde_json::to_string_pretty(config)?.as_bytes())?;
-        // Private while written, then exactly the target's mode, whatever
-        // the umask.
-        file.set_permissions(fs::Permissions::from_mode(mode))?;
         file.sync_all()?;
         fs::rename(&temp, target)
     })();
@@ -422,7 +395,6 @@ mod tests {
         let fixture = Fixture::new();
         let real = fixture.root.join("shared.json");
         fs::write(&real, serde_json::to_vec(&fixture.trusted()).unwrap()).unwrap();
-        fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
         symlink(&real, fixture.config()).unwrap();
         // The lock of a Claude Code given the target itself is respected too.
         let lock = fixture.root.join("shared.json.lock");
@@ -450,112 +422,5 @@ mod tests {
         );
         assert_eq!(fs::read_link(fixture.config()).unwrap(), real);
         assert_eq!(fixture.entry(), json!({"hasTrustDialogAccepted": true}));
-        assert_eq!(
-            fs::metadata(&real).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-    }
-
-    #[test]
-    fn the_config_keeps_its_mode_whatever_the_umask() {
-        // The umask is the process's: this test runs again alone in a child
-        // with umask 077, leaving the other tests' umask alone.
-        const CHILD: &str = "GOBLINS_CLAUDE_TRUST_UMASK_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            use std::os::unix::process::CommandExt;
-            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-            child
-                .args([
-                    "--exact",
-                    "trust::tests::the_config_keeps_its_mode_whatever_the_umask",
-                ])
-                .env(CHILD, "1");
-            // SAFETY: umask is async-signal-safe.
-            unsafe {
-                child.pre_exec(|| {
-                    libc::umask(0o077);
-                    Ok(())
-                });
-            }
-            let output = child.output().unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(output.status.success(), "{stdout}");
-            assert!(stdout.contains("1 passed"), "{stdout}");
-            return;
-        }
-        assert_eq!(unsafe { libc::umask(0o077) }, 0o077);
-        let fixture = Fixture::new();
-        fixture.write(fixture.trusted());
-        fs::set_permissions(fixture.config(), fs::Permissions::from_mode(0o640)).unwrap();
-        assert_eq!(fixture.run(&fixture.worktree()), Ok(true));
-        assert_eq!(
-            fs::metadata(fixture.config()).unwrap().permissions().mode() & 0o777,
-            0o640
-        );
-    }
-
-    #[test]
-    fn a_symlinked_config_directory_is_one_lock() {
-        let fixture = Fixture::new();
-        fixture.write(fixture.trusted());
-        let alias = fixture.root.join("alias");
-        symlink(fixture.root.join("config"), &alias).unwrap();
-        let (worktrees, checkout) = (fixture.folder(), fixture.checkout());
-        let cwd = fixture.worktree();
-        // Through the link and through a path with a parent component.
-        for config_dir in [alias.clone(), fixture.root.join("code/../alias")] {
-            fixture.write(fixture.trusted());
-            let launch = Launch {
-                config_dir: &config_dir,
-                worktrees: &worktrees,
-                checkout: &checkout,
-                cwd: &cwd,
-            };
-            assert_eq!(
-                trust_worktree(&launch, Duration::ZERO),
-                Ok(true),
-                "{}",
-                config_dir.display()
-            );
-            assert_eq!(fixture.entry(), json!({"hasTrustDialogAccepted": true}));
-            assert!(
-                !fixture
-                    .root
-                    .join("config")
-                    .join(format!("{CONFIG}.lock"))
-                    .exists()
-            );
-        }
-    }
-
-    #[test]
-    fn a_fifo_never_holds_up_the_launch() {
-        let fifo = |path: &Path| {
-            let _ = fs::remove_file(path);
-            let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
-            assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-        };
-        let fixture = Fixture::new();
-        fixture.write(fixture.trusted());
-        // A worktree whose checkout record, or its own .git, is a FIFO.
-        fixture.link(&fixture.checkout(), "piped");
-        fifo(&fixture.checkout().join(".git/worktrees/piped/gitdir"));
-        assert_eq!(fixture.run(&fixture.folder().join("piped")), Ok(false));
-        fifo(&fixture.folder().join("piped/.git"));
-        assert_eq!(fixture.run(&fixture.folder().join("piped")), Ok(false));
-        // A FIFO in place of the config.
-        fifo(&fixture.config());
-        assert!(fixture.run(&fixture.worktree()).is_err());
-    }
-
-    #[test]
-    fn a_legacy_config_beside_it_leaves_both_alone() {
-        let fixture = Fixture::new();
-        fixture.write(fixture.trusted());
-        let legacy = fixture.root.join("config").join(LEGACY);
-        fs::write(&legacy, serde_json::to_vec(&fixture.trusted()).unwrap()).unwrap();
-        assert_eq!(fixture.run(&fixture.worktree()), Ok(false));
-        assert_eq!(fixture.read(), fixture.trusted());
-        assert_eq!(read(&legacy).unwrap(), fixture.trusted());
     }
 }
