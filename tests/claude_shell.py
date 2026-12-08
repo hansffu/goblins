@@ -22,6 +22,8 @@ def mock():
         with (root / 'starts.log').open('a') as out:
             out.write('{}\n')
         return
+    if args == ['trust-worktree']:
+        return
     if ENDPOINT == 'goblin':
         with (root / 'variables.log').open('a') as out:
             out.write(json.dumps(args) + '\n')

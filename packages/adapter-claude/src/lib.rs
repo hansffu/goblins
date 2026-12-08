@@ -2,6 +2,8 @@
 //! and its plugin monitor, and the activity the mod hands over (ADR 0024).
 //! It keeps no message bodies: only each queued item's ID and the one line
 //! that announces it.
+pub mod trust;
+
 use goblins_protocol::AgentState;
 use goblins_protocol::contract::{
     ActivityProblem, ActivityProblemCode, InboxItem, InboxItemKind, InboxListRecord,

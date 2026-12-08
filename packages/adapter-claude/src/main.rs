@@ -32,6 +32,9 @@ struct Cli {
 enum Command {
     /// Start a fresh ledger for this launch of Claude
     Start,
+    /// Before Claude starts in a worktree of a trusted checkout, trust the
+    /// worktree too. Quietly does nothing when it may not or cannot.
+    TrustWorktree,
     /// Run a managed hook: Claude's hook input on stdin, its output on stdout
     Hook,
     /// The Goblins mod's hand-over, as JSON on stdin: its activity, any
@@ -329,16 +332,49 @@ fn watch(dir: &Path) -> Result<()> {
         std::thread::sleep(Duration::from_millis(500).saturating_sub(tick.elapsed()));
     }
 }
+/// The worst case is Claude Code's own trust dialog, so every failure is
+/// quiet.
+fn trust_worktree() {
+    let env = |name| std::env::var_os(name).map(PathBuf::from);
+    let (Some(config_dir), Some(worktrees), Some(checkout)) = (
+        env("CLAUDE_CONFIG_DIR"),
+        env("GOBLINS_WORKTREES"),
+        env("GOBLINS_CHECKOUT"),
+    ) else {
+        return;
+    };
+    // Claude Code then keeps its config in another file.
+    if std::env::var_os("CLAUDE_CODE_CUSTOM_OAUTH_URL").is_some() {
+        return;
+    }
+    let Ok(cwd) = std::env::current_dir() else {
+        return;
+    };
+    let _ = goblins_claude::trust::trust_worktree(
+        &goblins_claude::trust::Launch {
+            config_dir: &config_dir,
+            worktrees: &worktrees,
+            checkout: &checkout,
+            cwd: &cwd,
+        },
+        goblins_claude::trust::LOCK_WAIT,
+    );
+}
 fn main() {
     let cli = Cli::parse();
     let dir = Path::new(RUNTIME);
     let result = (|| -> Result<Value> {
-        if let Command::Start = cli.command {
-            return Ok(json!({"run":start(dir)?}));
+        match cli.command {
+            Command::Start => return Ok(json!({"run":start(dir)?})),
+            Command::TrustWorktree => {
+                trust_worktree();
+                return Ok(Value::Null);
+            }
+            _ => (),
         }
         private(dir)?;
         match cli.command {
-            Command::Start => unreachable!(),
+            Command::Start | Command::TrustWorktree => unreachable!(),
             Command::Hook => hook(dir, &serde_json::from_reader(io::stdin())?),
             Command::Mod => {
                 let input: ModInput = serde_json::from_reader(io::stdin())?;
