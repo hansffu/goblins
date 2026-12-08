@@ -5103,6 +5103,160 @@ programs started, each as (ARGS IDENTITY BUFFER)."
       (should-not (cl-find 'terminals.close calls :key #'car))
       (should-not (goblins--session-terminal-buffer source "session-a" "t1")))))
 
+;;;; Closing a buffer whose attachment was detached
+
+(defmacro goblins-test--detach (&rest body)
+  "Run BODY with a connected status buffer `status' of /tmp/goblins-test and
+daemon-a, an agent buffer `agent' of session-a, a terminal buffer `terminal'
+of its terminal t1 and `jsonrpc-async-request' stubbed: `requests' holds each
+request as (METHOD PARAMS SUCCESS ERROR), newest first."
+  (declare (indent 0))
+  `(let ((status (get-buffer-create "*Goblins: /tmp/goblins-test*"))
+         (agent (generate-new-buffer " *goblins test agent*"))
+         (terminal (goblins-test--terminal-buffer "session-a" "t1"))
+         (goblins-kill-buffer-on-detach t)
+         requests)
+     (unwind-protect
+         (progn
+           (with-current-buffer status
+             (goblins-status-mode)
+             (setq goblins--directory "/tmp/goblins-test"
+                   goblins--instance "daemon-a"
+                   goblins--connection 'connection))
+           (with-current-buffer agent
+             (setq-local goblins--session-key '("/tmp/goblins-test" "daemon-a" "session-a")))
+           (cl-letf (((symbol-function 'jsonrpc-async-request)
+                      (lambda (connection method params &rest args)
+                        (should (eq connection 'connection))
+                        (push (list method params (plist-get args :success-fn)
+                                    (plist-get args :error-fn))
+                              requests))))
+             ,@body))
+       (with-current-buffer status (setq goblins--connection nil))
+       (dolist (buffer (list status agent terminal))
+         (when (buffer-live-p buffer) (kill-buffer buffer))))))
+
+(ert-deftest goblins-a-detached-agent-buffer-closes ()
+  (goblins-test--detach
+    (goblins--terminal-exited agent "finished\n")
+    (should (equal (mapcar (lambda (r) (seq-take r 2)) requests)
+                   '((sessions.get (:session "session-a")))))
+    (funcall (nth 2 (car requests)) (goblins-test--session "session-a"))
+    (should-not (buffer-live-p agent))))
+
+(ert-deftest goblins-an-agent-buffer-whose-goblin-ended-is-kept ()
+  (dolist (state '("stopped" "failed"))
+    (goblins-test--detach
+      (goblins--terminal-exited agent "finished\n")
+      (funcall (nth 2 (car requests)) (goblins-test--session "session-a" :state state))
+      (should (buffer-live-p agent))))
+  ;; A released goblin is unknown to the daemon, which keeps the connection.
+  (goblins-test--detach
+    (cl-letf (((symbol-function 'goblins--fail) (lambda (&rest _) (error "Connection failed"))))
+      (goblins--terminal-exited agent "finished\n")
+      (funcall (nth 3 (car requests)) '(:code -32004 :message "no such session")))
+    (should (buffer-live-p agent))
+    (should (eq (buffer-local-value 'goblins--connection status) 'connection))))
+
+(ert-deftest goblins-an-agent-buffer-is-kept-without-a-clean-exit-or-daemon ()
+  ;; A failed client, a disconnected daemon, another instance or the option off.
+  (goblins-test--detach
+    (goblins--terminal-exited agent "exited abnormally with code 1\n")
+    (with-current-buffer status (setq goblins--connection nil))
+    (goblins--terminal-exited agent "finished\n")
+    (with-current-buffer status (setq goblins--connection 'connection goblins--instance "daemon-b"))
+    (goblins--terminal-exited agent "finished\n")
+    (with-current-buffer status (setq goblins--instance "daemon-a"))
+    (let ((goblins-kill-buffer-on-detach nil))
+      (goblins--terminal-exited agent "finished\n"))
+    (should-not requests)
+    (should (buffer-live-p agent))))
+
+(ert-deftest goblins-an-answer-on-a-replaced-connection-keeps-the-buffer ()
+  (dolist (connection '(nil other))
+    (goblins-test--detach
+      (goblins--terminal-exited agent "finished\n")
+      (goblins-tramp--shell-exited terminal "finished\n")
+      (with-current-buffer status (setq goblins--connection connection))
+      (funcall (nth 2 (nth 1 requests)) (goblins-test--session "session-a"))
+      (funcall (nth 2 (car requests))
+               (list :terminals (vector (goblins-test--terminal-record
+                                         "t1" "app" "host" :attached :json-false))))
+      (should (buffer-live-p agent))
+      (should (buffer-live-p terminal)))))
+
+(ert-deftest goblins-a-detached-buffer-honors-the-users-kill-queries ()
+  (goblins-test--detach
+    (with-current-buffer agent
+      (add-hook 'kill-buffer-query-functions #'ignore nil t))
+    (goblins--terminal-exited agent "finished\n")
+    (funcall (nth 2 (car requests)) (goblins-test--session "session-a"))
+    (should (buffer-live-p agent))
+    (with-current-buffer agent
+      (remove-hook 'kill-buffer-query-functions #'ignore t))))
+
+(ert-deftest goblins-an-agent-buffer-killed-before-the-answer-stays-killed ()
+  (goblins-test--detach
+    (goblins--terminal-exited agent "finished\n")
+    (kill-buffer agent)
+    (funcall (nth 2 (car requests)) (goblins-test--session "session-a"))
+    (should-not (buffer-live-p agent))))
+
+(ert-deftest goblins-open-terminal-closes-its-buffer-on-detach ()
+  (goblins-test--buffer
+    (let ((goblins--terminal-buffers (make-hash-table :test #'equal)) buffer)
+      (cl-letf (((symbol-function 'goblins--require-ghostel) #'ignore)
+                ((symbol-function 'ghostel-exec) #'ignore))
+        (unwind-protect
+            (progn
+              (setq buffer (goblins--open-terminal "s1" "snikk" "/p/" #'ignore t))
+              (should (memq #'goblins--terminal-exited
+                            (buffer-local-value 'ghostel-exit-functions buffer))))
+          (when (buffer-live-p buffer) (kill-buffer buffer)))))))
+
+(ert-deftest goblins-a-detached-terminal-buffer-closes ()
+  (goblins-test--detach
+    (goblins-tramp--shell-exited terminal "finished\n")
+    (should (equal (mapcar (lambda (r) (seq-take r 2)) requests)
+                   '((terminals.list (:session "session-a")))))
+    (funcall (nth 2 (car requests))
+             (list :terminals (vector (goblins-test--terminal-record "t2" "shell" "host"
+                                                                     :attached :json-false)
+                                      (goblins-test--terminal-record "t1" "app" "host"
+                                                                     :attached :json-false))))
+    (should-not (buffer-live-p terminal))))
+
+(ert-deftest goblins-a-terminal-buffer-whose-terminal-ended-is-kept ()
+  ;; An ended terminal stays attached while listed, then leaves the list.
+  ;; Only an explicit false is a detach, as for the CLI.
+  (dolist (terminals (list (vector (goblins-test--terminal-record "t1" "app" "host" :attached t))
+                           (vector (goblins-test--terminal-record "t1" "app" "host"))
+                           (vector (goblins-test--terminal-record "t2" "app" "host"
+                                                                  :attached :json-false))
+                           []))
+    (goblins-test--detach
+      (goblins-tramp--shell-exited terminal "finished\n")
+      (funcall (nth 2 (car requests)) (list :terminals terminals))
+      (should (buffer-live-p terminal)))))
+
+(ert-deftest goblins-a-terminal-buffer-is-kept-without-a-clean-exit-or-daemon ()
+  (goblins-test--detach
+    (goblins-tramp--shell-exited terminal "exited abnormally with code 255\n")
+    (let ((goblins-kill-buffer-on-detach nil))
+      (goblins-tramp--shell-exited terminal "finished\n"))
+    (with-current-buffer status (setq goblins--connection nil))
+    (goblins-tramp--shell-exited terminal "finished\n")
+    (should-not requests)
+    (with-current-buffer status (setq goblins--connection 'connection))
+    ;; An exec shell is never detached; a request error keeps the buffer.
+    (with-current-buffer terminal (setq goblins--terminal-id nil))
+    (goblins-tramp--shell-exited terminal "finished\n")
+    (should-not requests)
+    (with-current-buffer terminal (setq goblins--terminal-id "t1"))
+    (goblins-tramp--shell-exited terminal "finished\n")
+    (funcall (nth 3 (car requests)) '(:code -32004 :message "no such session"))
+    (should (buffer-live-p terminal))))
+
 (ert-deftest goblins-shell-cleans-up-its-terminal-when-attaching-fails ()
   (goblins-test--with-terminal-daemon
     (cl-letf (((symbol-function 'ghostel-exec) (lambda (&rest _) (error "No module"))))

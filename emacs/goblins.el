@@ -2329,6 +2329,56 @@ paints those with the underlined `nobreak-space' face."
                (fboundp 'ghostel-exec))
     (user-error "Goblins terminals require installed Ghostel with its native module")))
 
+(defcustom goblins-kill-buffer-on-detach t
+  "Whether a goblin's terminal buffer closes when its attachment is detached.
+A detach from this Emacs, another frontend, the CLI or the goblin itself
+closes the buffer of the agent or terminal it ended, while the goblin goes on.
+A buffer keeps its last screen when its goblin stopped, its terminal ended, its
+client failed or its connection dropped, or the daemon cannot say which."
+  :type 'boolean)
+
+(defun goblins--ask-daemon (directory instance method params function)
+  "Send METHOD with PARAMS to DIRECTORY's daemon and call FUNCTION with the result.
+Only while the daemon's status buffer is connected to INSTANCE, and only if
+that connection is still the status buffer's when the result arrives.  An
+error, a timeout or a lost connection calls nothing and leaves the connection
+alone: the caller only learns whether to close a buffer."
+  (when-let* ((status (get-buffer (format "*Goblins: %s*" directory)))
+              ((eq (buffer-local-value 'major-mode status) 'goblins-status-mode))
+              (connection (buffer-local-value 'goblins--connection status))
+              ((equal (buffer-local-value 'goblins--instance status) instance)))
+    (condition-case err
+        (jsonrpc-async-request
+         connection method params
+         :timeout (with-current-buffer status (goblins--wait-seconds))
+         :success-fn (lambda (result)
+                       (when (and (buffer-live-p status)
+                                  (eq (buffer-local-value 'goblins--connection status)
+                                      connection))
+                         (funcall function result)))
+         :error-fn #'ignore :timeout-fn #'ignore)
+      (error (message "Goblins: %s" (error-message-string err))))))
+
+(defun goblins--kill-detached (buffer)
+  "Kill BUFFER, whose client ended because it was detached, if it is live.
+Its process has ended, so only the user's own `kill-buffer-query-functions'
+can keep it."
+  (when (buffer-live-p buffer)
+    (kill-buffer buffer)))
+
+(defun goblins--terminal-exited (buffer event)
+  "Close BUFFER, an agent terminal whose client ended with EVENT, if detached.
+The client exits 0 both when detached and when the goblin stopped cleanly, so
+ask the daemon: a goblin that is still running was detached."
+  (when-let* ((goblins-kill-buffer-on-detach)
+              ((equal event "finished\n"))
+              ((buffer-live-p buffer))
+              (key (buffer-local-value 'goblins--session-key buffer)))
+    (goblins--ask-daemon (car key) (nth 1 key) 'sessions.get (list :session (nth 2 key))
+                         (lambda (record)
+                           (unless (goblins--finished-p record)
+                             (goblins--kill-detached buffer))))))
+
 (defun goblins--open-terminal (session agent-name cwd &optional display hidden)
   "Attach a new Ghostel buffer to SESSION and return it.
 Call in a connected status buffer.  AGENT-NAME names the buffer and CWD is its
@@ -2361,7 +2411,8 @@ On failure the buffer is killed and the error re-signalled."
             (when goblins-remove-nobreak-underline
               (face-remap-add-relative 'nobreak-space :underline nil))
             (goblins-goblin-mode 1)
-            (add-hook 'kill-buffer-hook #'goblins--forget-terminal nil t))
+            (add-hook 'kill-buffer-hook #'goblins--forget-terminal nil t)
+            (add-hook 'ghostel-exit-functions #'goblins--terminal-exited nil t))
           (puthash key buffer goblins--terminal-buffers)
           (unless hidden (goblins--note-selected (cons (car key) session)))
           (goblins--render-status-buffers)
