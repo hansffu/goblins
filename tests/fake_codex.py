@@ -32,7 +32,7 @@ def serve(path):
     lock = threading.RLock()
     rollouts = Path(os.environ['CODEX_HOME']) / 'goblins-test-rollouts'
     rollouts.mkdir(exist_ok=True)
-    state = {'approval': 'on-request', 'sandbox': {'type':'dangerFullAccess'}, 'thread': str(uuid.uuid4()), 'name': None, 'status': {'type': 'idle'}, 'turn': None, 'queue': [], 'items': []}
+    state = {'approval': 'on-request', 'sandbox': {'type':'dangerFullAccess'}, 'thread': str(uuid.uuid4()), 'name': None, 'status': {'type': 'idle'}, 'queue': [], 'items': []}
     def send(c, value):
         wire, write_lock = c
         try:
@@ -47,7 +47,6 @@ def serve(path):
         status({'type': 'active', 'activeFlags': []})
         item = {'type': 'userMessage', 'id': str(uuid.uuid4()), 'clientId': client_id, 'content': [{'type': 'text', 'text': text}]}
         turn, started = str(uuid.uuid4()), int(time.time() * 1000)
-        state['turn'] = {'id': turn, 'status': 'inProgress'}
         parent = state['thread']
         def boundary(method, outcome):
             event(method, {'threadId': parent, 'turn': {'id': turn, 'status': outcome}})
@@ -56,7 +55,7 @@ def serve(path):
         event('item/started', {'threadId': parent, 'turnId': turn, 'item': item, 'startedAtMs': started})
         def work():
             outcome = 'completed'
-            if text in ('busy', 'busy-boundary'):
+            if text == 'busy':
                 deadline = time.monotonic() + 15
                 while not Path('/tmp/fake-codex-release').exists():
                     if time.monotonic() >= deadline:
@@ -69,7 +68,7 @@ def serve(path):
                     try:
                         if b'goblins-codex\x00run\x00' in path.read_bytes(): os.kill(int(path.parent.name), signal.SIGTERM)
                     except (OSError, ValueError): pass
-            elif text.split('\n', 1)[0] == PROMPT:
+            elif text == PROMPT:
                 while True:
                     item = cli('inbox', 'next')
                     if item['message'] is None: break
@@ -87,21 +86,10 @@ def serve(path):
                     status({'type': 'active', 'activeFlags': [input_flag]})
                     event('serverRequest/resolved', {'threadId': parent, 'requestId': 101})
                 status({'type': 'systemError' if text == 'auth-failed' else 'idle'})
-            if text == 'busy-boundary':
-                with lock:
-                    event('turn/completed', {'threadId': 'background-child',
-                                             'turn': {'id': turn, 'status': 'completed'}})
-                deadline = time.monotonic() + 15
-                while not Path('/tmp/fake-codex-complete').exists():
-                    if time.monotonic() >= deadline:
-                        raise RuntimeError('test did not release the turn completion event')
-                    time.sleep(.01)
-            with lock:
-                state['turn'] = None
                 boundary('turn/completed', outcome)
                 if text == 'interrupted':
                     event('serverRequest/resolved', {'threadId': parent, 'requestId': 100})
-                if text in ('busy', 'busy-boundary'):
+                if text == 'busy':
                     event('thread/status/changed', {'threadId': 'background-child',
                                                     'status': {'type': 'active', 'activeFlags': []}})
                     event('item/completed', {'threadId': parent, 'turnId': turn,
@@ -110,7 +98,7 @@ def serve(path):
         threading.Thread(target=work, daemon=True).start()
         return {'turn': {'id': turn, 'status': 'inProgress'}}
     def schedule():
-        if state['status']['type'] == 'idle' and state['turn'] is None and state['queue']:
+        if state['status']['type'] == 'idle' and state['queue']:
             q = state['queue'].pop(0)
             start(q['input'][0]['text'], q['clientUserMessageId'])
     def client(peer):
@@ -123,8 +111,7 @@ def serve(path):
                 if not method or 'id' not in request: continue
                 with lock:
                     error = None
-                    thread = lambda: {'id': state['thread'], 'status': state['status'], 'cwd': os.getcwd(), 'name': state['name'], 'ephemeral': False,
-                                      'turns': [state['turn']] if params.get('includeTurns') and state['turn'] else []}
+                    thread = lambda: {'id': state['thread'], 'status': state['status'], 'cwd': os.getcwd(), 'name': state['name'], 'ephemeral': False}
                     if method == 'initialize': result = {'userAgent': 'fake-codex/0.174.0'}
                     elif method == 'thread/start':
                         Path('/tmp/goblins-codex/start-params.json').write_text(json.dumps(params))
@@ -162,14 +149,12 @@ def serve(path):
                     elif method == 'thread/queue/list': result = {'data': state['queue'][:], 'nextCursor': None}
                     elif method == 'thread/queue/add':
                         q = {'id': str(uuid.uuid4()), 'clientUserMessageId': params['clientUserMessageId'], 'input': params['input']}
-                        with Path('/tmp/goblins-codex/queue-add.jsonl').open('a') as log:
-                            log.write(json.dumps(q) + '\n')
                         state['queue'].append(q)
                         result = {'queuedSubmission': q}
                     elif method == 'thread/queue/start':
                         if not state['queue'] or state['queue'][0]['id'] != params['queuedSubmissionId']:
                             error = {'code': -32600, 'message': 'queued submission no longer exists'}
-                        elif state['status']['type'] != 'idle' or state['turn'] is not None:
+                        elif state['status']['type'] != 'idle':
                             error = {'code': -32600, 'message': 'thread already has an active or pending turn'}
                         result = {}
                     elif method == 'turn/start': result = start(params['input'][0]['text'], params.get('clientUserMessageId'))

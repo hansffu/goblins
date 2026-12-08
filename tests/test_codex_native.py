@@ -288,7 +288,7 @@ requires_openai_auth=false
     def fake_daemon(self):
         """A sandbox endpoint that records the adapter's conversation reports.
         `self.attached_since` is the attachment it reports, None when detached,
-        `self.inbox` what inbox.status returns, and `self.inbox_items` the listing."""
+        and `self.inbox` what inbox.status returns."""
         from daemon_support import frame, receive
         import socket
         path = self.root/'daemon.sock'
@@ -299,7 +299,6 @@ requires_openai_auth=false
         self.attached_since = None
         self.status_held, self.reported_since = False, None
         self.inbox = json.loads((Path(__file__).resolve().parents[1] / 'libs/api/tests/fixtures.json').read_text())['native_inbox_status'].copy()
-        self.inbox_items = []
         def serve():
             while True:
                 try: peer, _ = listener.accept()
@@ -320,10 +319,6 @@ requires_openai_auth=false
                             peer.sendall(frame({'jsonrpc':'2.0','id':call['id'],'result':status}))
                         elif call['method'] == 'inbox.status':
                             peer.sendall(frame({'jsonrpc':'2.0','id':call['id'],'result':self.inbox}))
-                        elif call['method'] == 'inbox.list':
-                            peer.sendall(frame({'jsonrpc':'2.0','id':call['id'],'result':{
-                                'revision':self.inbox['revision'], 'items':self.inbox_items,
-                            }}))
                         elif call['method'] == 'sessions.set-state':
                             self.states.put(call['params']['state'])
                             peer.sendall(frame({'jsonrpc':'2.0','id':call['id'],'result':{'accepted':True}}))
@@ -515,36 +510,35 @@ requires_openai_auth=false
 
     def test_reminders_never_move_the_binding_even_once_completed(self):
         request_socket, _ = self.fake_daemon()
-        home, terminal = self.thread, self.owner
-        # Start the turn before the adapter binds so it has to read the active
-        # turn from the server instead of observing turn/started.
+        runtime, _ = self.start_adapter(request_socket)
+        home = self.bound(runtime)
+        self.attach()
+        terminal = self.client('native-terminal')
+        terminal.call('thread/resume', {'threadId': home})
+        # The person is busy in the bound conversation when a message arrives:
+        # the reminder waits in its queue.
         gate = threading.Event()
         self.addCleanup(gate.set)
         self.script(gate)
         terminal.call('turn/start', {'threadId': home, 'input': [{'type': 'text', 'text': 'long task'}]})
         terminal.event('turn/started', lambda p: p['threadId'] == home)
-        runtime, _ = self.start_adapter(request_socket, thread=home)
-        self.attach()
-        self.inbox_items = [{'id': 'm', 'sender': 'host', 'sender_name': 'host',
-                             'kind': 'message', 'first_line': 'private content'}]
+        self.bound(runtime, home)
         self.inbox = {'queued': 1, 'claim': None, 'head': ['m', 0], 'revision': 1, 'audit_failed': False, 'raid_audit_failed': False, 'operations': []}
-        self.stays(runtime, home, seconds=1.5)
-        self.assertEqual(self.observer.call('thread/queue/list', {'threadId': home})['data'], [])
-        self.script()
-        gate.set()
-        terminal.event('turn/completed', lambda p: p['threadId'] == home)
-        reminder = terminal.event('item/started', lambda p: p['threadId'] == home and p['item'].get('type') == 'userMessage' and p['item'].get('clientId'))
-        self.assertEqual(reminder['item']['content'][0]['text'],
-                         'Check your Goblins inbox and process the next item.\nGoblins inbox item m from host.')
-        self.inbox_items = []
-        self.inbox = {'queued': 0, 'claim': None, 'head': None, 'revision': 2, 'audit_failed': False, 'raid_audit_failed': False, 'operations': []}
-        terminal.event('turn/completed', lambda p: p['threadId'] == home)
-
-        # The completed reminder must not win when attachment catch-up sees
-        # it alongside user input from a different thread.
+        deadline = time.monotonic() + 10
+        while not self.observer.call('thread/queue/list', {'threadId': home})['data']:
+            self.assertLess(time.monotonic(), deadline, 'no reminder queued')
+            time.sleep(.1)
+        # Then they move to another conversation, and the reminder's turn runs
+        # in the old one after the person's turn there ends.
         other = self.owner.call('thread/start', {'cwd':str(self.root)})['thread']['id']
         self.turn(self.owner, other)
         self.bound(runtime, other)
+        self.script()
+        gate.set()
+        reminder = terminal.event('item/started', lambda p: p['threadId'] == home and p['item'].get('type') == 'userMessage' and p['item'].get('clientId'))
+        self.assertEqual(reminder['item']['content'][0]['text'], 'Check your Goblins inbox and process the next item.')
+        terminal.event('turn/completed', lambda p: p['threadId'] == home)
+        self.inbox = {'queued': 0, 'claim': None, 'head': None, 'revision': 2, 'audit_failed': False, 'raid_audit_failed': False, 'operations': []}
         self.stays(runtime, other)
         # Rebinding by hand.
         subprocess.run([str(self.adapter), '--runtime-dir', str(runtime), 'bind', home], check=True, stdout=subprocess.DEVNULL)

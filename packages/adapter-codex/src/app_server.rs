@@ -84,37 +84,14 @@ impl std::fmt::Display for Rejected {
 }
 impl std::error::Error for Rejected {}
 
-#[derive(Debug)]
-pub(super) struct DeliveryDeferred;
-impl std::fmt::Display for DeliveryDeferred {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("waiting for the bound Codex turn to end")
-    }
-}
-impl std::error::Error for DeliveryDeferred {}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Turn {
-    Unknown,
-    Idle,
-    Active(String),
-}
-
 struct Observation {
     activity: Activity,
-    turn: Turn,
     generation: u64,
     events: VecDeque<Value>,
 }
 
-impl Observation {
-    fn delivery_ready(&self) -> bool {
-        self.turn == Turn::Idle && self.activity.state == AgentState::Idle
-    }
-}
-
 enum Request {
-    Call(String, Value, bool, Sender<Result<Value>>),
+    Call(String, Value, Sender<Result<Value>>),
     Bind(String, Sender<()>),
 }
 
@@ -127,7 +104,6 @@ impl Server {
     pub(super) fn connect(path: &Path, transitions: Sender<Activity>) -> Result<Self> {
         let observation = Arc::new(Mutex::new(Observation {
             activity: Activity::missing(),
-            turn: Turn::Unknown,
             generation: 0,
             events: VecDeque::new(),
         }));
@@ -150,13 +126,8 @@ impl Server {
                         }
                         Err(_) => {
                             match commands.recv_timeout(Duration::from_millis(500)) {
-                                Ok(Request::Call(_, _, delivery, reply)) => {
-                                    let error = if delivery {
-                                        Box::new(DeliveryDeferred) as _
-                                    } else {
-                                        "App Server disconnected".into()
-                                    };
-                                    let _ = reply.send(Err(error));
+                                Ok(Request::Call(_, _, reply)) => {
+                                    let _ = reply.send(Err("App Server disconnected".into()));
                                 }
                                 Ok(Request::Bind(thread, reply)) => {
                                     bound = Some(thread);
@@ -176,20 +147,14 @@ impl Server {
                 }
                 if !server.failed {
                     match commands.try_recv() {
-                        Ok(Request::Call(method, params, delivery, reply)) => {
-                            let result = if delivery {
-                                server.deliver(&method, params)
-                            } else {
-                                server.call(&method, params)
-                            };
-                            let _ = reply.send(result);
+                        Ok(Request::Call(method, params, reply)) => {
+                            let _ = reply.send(server.call(&method, params));
                         }
                         Ok(Request::Bind(thread, reply)) => {
                             if bound.as_ref() != Some(&thread) {
                                 bound = Some(thread);
                                 server.thread = bound.clone();
                                 server.subscribed = false;
-                                shared.lock().unwrap().turn = Turn::Unknown;
                                 server.refresh();
                                 next_check = Instant::now() + Duration::from_millis(500);
                             }
@@ -204,7 +169,6 @@ impl Server {
                     }
                 }
                 if server.failed {
-                    shared.lock().unwrap().turn = Turn::Unknown;
                     server.publish(Activity::disconnected());
                     transport = None;
                 }
@@ -217,17 +181,9 @@ impl Server {
     }
 
     pub(super) fn call(&self, method: &str, params: Value) -> Result<Value> {
-        self.request(method, params, false)
-    }
-
-    pub(super) fn deliver(&self, method: &str, params: Value) -> Result<Value> {
-        self.request(method, params, true)
-    }
-
-    fn request(&self, method: &str, params: Value, delivery: bool) -> Result<Value> {
         let (reply, result) = mpsc::channel();
         self.requests
-            .send(Request::Call(method.to_owned(), params, delivery, reply))?;
+            .send(Request::Call(method.to_owned(), params, reply))?;
         result.recv()?
     }
 
@@ -240,10 +196,6 @@ impl Server {
 
     pub(super) fn activity(&self) -> Activity {
         self.observation.lock().unwrap().activity
-    }
-
-    pub(super) fn delivery_ready(&self) -> bool {
-        self.observation.lock().unwrap().delivery_ready()
     }
 
     pub(super) fn generation(&self) -> u64 {
@@ -261,7 +213,6 @@ struct Transport {
     thread: Option<String>,
     subscribed: bool,
     status_events: u64,
-    turn_events: u64,
     failed: bool,
     transitions: Sender<Activity>,
     observation: Arc<Mutex<Observation>>,
@@ -291,7 +242,6 @@ impl Transport {
             thread: None,
             subscribed: false,
             status_events: 0,
-            turn_events: 0,
             failed: false,
             transitions,
             observation,
@@ -340,32 +290,14 @@ impl Transport {
         if v.get("id").is_some() {
             return;
         }
-        if self
-            .thread
-            .as_deref()
-            .is_some_and(|id| v["params"]["threadId"] == id)
+        if v["method"] == "thread/status/changed"
+            && self
+                .thread
+                .as_deref()
+                .is_some_and(|id| v["params"]["threadId"] == id)
         {
-            match v["method"].as_str() {
-                Some("thread/status/changed") => {
-                    self.status_events += 1;
-                    self.publish(Activity::from_status(&v["params"]["status"]));
-                }
-                Some("turn/started" | "turn/completed")
-                    if let Some(id) = v["params"]["turn"]["id"].as_str() =>
-                {
-                    let mut observation = self.observation.lock().unwrap();
-                    if v["method"] == "turn/started" {
-                        self.turn_events += 1;
-                        observation.turn = Turn::Active(id.to_owned());
-                    } else if observation.turn == Turn::Unknown
-                        || matches!(&observation.turn, Turn::Active(active) if active == id)
-                    {
-                        self.turn_events += 1;
-                        observation.turn = Turn::Idle;
-                    }
-                }
-                _ => (),
-            }
+            self.status_events += 1;
+            self.publish(Activity::from_status(&v["params"]["status"]));
         }
         if matches!(
             v["method"].as_str(),
@@ -417,70 +349,6 @@ impl Transport {
         Err("App Server request timed out; acceptance may be uncertain".into())
     }
 
-    fn deliver(&mut self, method: &str, params: Value) -> Result<Value> {
-        // Consume notifications already on this connection before mutating the
-        // queue. A new native turn can still race the request on the server,
-        // where queue/add schedules the input for the next idle boundary.
-        for _ in 0..256 {
-            match self.receive() {
-                Ok(Some(event)) => self.event(event),
-                Ok(None) => {
-                    let ready = self.observation.lock().unwrap().delivery_ready();
-                    if ready
-                        && self
-                            .thread
-                            .as_deref()
-                            .is_some_and(|id| params["threadId"] == id)
-                    {
-                        return self.call(method, params);
-                    }
-                    break;
-                }
-                Err(_) => break,
-            }
-        }
-        Err(DeliveryDeferred.into())
-    }
-
-    fn refresh_turn(&mut self, thread: &str) {
-        let events_before_read = self.turn_events;
-        let next = match self.call(
-            "thread/read",
-            json!({"threadId":thread,"includeTurns":true}),
-        ) {
-            Ok(view) if view["thread"]["id"] == thread => {
-                view["thread"]["turns"].as_array().map(|turns| {
-                    match turns
-                        .iter()
-                        .rev()
-                        .find(|turn| turn["status"] == "inProgress")
-                    {
-                        Some(turn) => turn["id"]
-                            .as_str()
-                            .map_or(Turn::Unknown, |id| Turn::Active(id.to_owned())),
-                        None => Turn::Idle,
-                    }
-                })
-            }
-            // Codex gives no turn history before the first user message.
-            Err(e)
-                if e.downcast_ref::<Rejected>().is_some_and(|error| {
-                    error
-                        .0
-                        .contains("includeTurns is unavailable before first user message")
-                }) =>
-            {
-                Some(Turn::Idle)
-            }
-            _ => None,
-        };
-        if self.turn_events == events_before_read
-            && let Some(next) = next
-        {
-            self.observation.lock().unwrap().turn = next;
-        }
-    }
-
     fn refresh(&mut self) {
         let Some(thread) = self.thread.clone() else {
             return;
@@ -528,10 +396,6 @@ impl Transport {
                     json!({"threadId":thread,"excludeTurns":true}),
                 )
                 .is_ok();
-        }
-        let needs_turn = self.observation.lock().unwrap().turn == Turn::Unknown;
-        if !self.failed && observed.state != AgentState::Unknown && needs_turn {
-            self.refresh_turn(&thread);
         }
     }
 }

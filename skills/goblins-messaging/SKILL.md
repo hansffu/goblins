@@ -75,10 +75,10 @@ about the recipient's progress. Report stalled or degraded delivery honestly.
 
 ## When inbox items arrive
 
-Goblins announces each inbox item to you once, as a line naming its ID and its sender or notice kind, never its full body. An announcement does not claim the item: it stays in the inbox until you claim it with `goblin inbox next`, and if you leave it unclaimed, a few bounded reminders bring it back.
+Goblins tells you about inbox items; it never claims one for you. Each item stays in the inbox until you claim it with `goblin inbox next`, and while an item is unclaimed, a few bounded reminders bring it back.
 
-- Claude Code: during your turn, an announcement enters it at your next step, after the tool calls under way. Finish what you are doing, then claim the item at a good point in the turn. When you are idle, the inbox notifier starts a turn at once, and at the end of a turn the turn-end hook holds it open while an item is unclaimed. New announcements wait while a permission prompt is open, and an idle wake waits while the person's draft is non-empty and was edited in the last 30 seconds. Without the Goblins mod, items reach you only when a turn ends.
-- Codex: an item that arrives during your turn waits until the turn ends, then arrives as a queued prompt naming the new items; when you are idle it arrives at once. Codex cannot see the person's draft, so delivery does not wait for typing.
+- Claude Code: each item is announced once, as a line naming its ID and its sender or notice kind, never its full body. During your turn, the announcement enters it at your next step, after the tool calls under way: finish what you are doing, then claim the item at a good point in the turn. When you are idle, the inbox notifier starts a turn at once, and at the end of a turn the turn-end hook holds it open while an item is unclaimed. New announcements wait while a permission prompt is open, and an idle wake waits while the person's draft is non-empty and was edited in the last 30 seconds. Without the Goblins mod, items reach you only when a turn ends.
+- Codex: a queued prompt, "Check your Goblins inbox and process the next item.", names no item; claim with `goblin inbox next` to see what arrived. An item that arrives during your turn reaches you when the turn ends; when you are idle it arrives at once. Codex cannot see the person's draft, so delivery does not wait for typing.
 
 A paused integration or a failed audit log holds all delivery. `goblin inbox status` shows a failed audit log as `audit_failed`; `goblins-claude status` or `goblins-codex status`, whichever your goblin has, shows a pause and the integration's health.
 
