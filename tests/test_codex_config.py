@@ -154,7 +154,8 @@ class CodexConfigTests(unittest.TestCase):
         status = self.exec(native, "codex", "login", "status")
         self.assertEqual(status.returncode, 0, status.stderr)
         self.assertIn("skipping MCP server missing_fixture", status.stderr)
-        self.assertIn("Logged in using an API key", status.stdout + status.stderr)
+        # Codex 0.174.0 reports API-key mode with the fixture key masked.
+        self.assertIn("API key configured - goblins-***l-key", status.stdout + status.stderr)
         self.assertEqual(self.local(native, "status")["thread_id"], thread)
         self.assertEqual((self.codex / "config.toml").read_bytes(), config)
 
