@@ -332,6 +332,13 @@ in
       != [ ]
     then
       fail "injectedFiles and devShellInjectedFiles cannot name the same file"
+    # The supervisor's limit (libs/supervisor/src/sandbox_etc.rs), checked on
+    # the merged maps, scope defaults and agent helpers' files included.
+    else if
+      builtins.length (builtins.attrNames injectedFiles ++ builtins.attrNames devShellInjectedFiles)
+      > 128
+    then
+      fail "at most 128 injectedFiles and devShellInjectedFiles files are supported, Goblins' own included"
     else if
       !builtins.isAttrs env
       || !builtins.all (

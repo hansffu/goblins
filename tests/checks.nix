@@ -200,6 +200,8 @@ let
       ]
   ++ map (options: { goblins.bad = mkGoblin (base // options); }) [
     { binName = "../bash"; }
+    # The supervisor's limit of 128 injected files.
+    { injectedFiles = pkgs.lib.genAttrs (map (i: "f${toString i}") (pkgs.lib.range 1 129)) (_: "x"); }
     { description = ""; }
     { description = "two\nlines"; }
     { description = 1; }
@@ -804,6 +806,202 @@ in
       '';
   # Inside a sandbox the CLI is `goblin`; `goblins` is the host CLI, named in
   # agent instructions only where a line says it is for the host.
+  # Your own skills (`skills`) become injected files in each agent's skill
+  # folder, and every malformed definition fails evaluation.
+  user-skills =
+    let
+      inherit (pkgs) lib;
+      fixtures = ./user-skills;
+      text = name: ''
+        ---
+        name: ${name}
+        description: The ${name} skill.
+        ---
+        Do ${name}.
+      '';
+      skills = [
+        "${fixtures}/team"
+        {
+          notes = fixtures + "/notes.md";
+          # Text keeps its context: the store paths it names are mounted too.
+          hello = text "hello" + "Run ${pkgs.hello}/bin/hello.\n";
+          # Text that starts like a path is still text, context and all.
+          command = {
+            text = text "command";
+            files."run.txt" = "/bin/echo ${pkgs.hello}/bin/hello\n";
+            files."cat.txt" = "/bin/cat ${fixtures}/notes.md\n";
+          };
+          # A YAML comment and quotes around the name.
+          commented = ''
+            ---
+            name: commented # the skill
+            description: d
+            ---
+          '';
+          quoted = ''
+            ---
+            name: 'quoted'   # the skill
+            description: d
+            ---
+          '';
+          deploy = {
+            text = text "deploy";
+            files."scripts/run.sh" = "echo run\n";
+            agents.openai.interface.display_name = "Deploy";
+          };
+          solo = {
+            source = fixtures + "/solo";
+            files."references/a.md" = "a\n";
+          };
+          # A derivation is a SKILL.md the evaluator does not read.
+          built = pkgs.writeText "SKILL.md" "not read while evaluating\n";
+        }
+      ];
+      claude = (mkClaudeGoblin { inherit skills; }).goblin.sandbox_etc;
+      codex = (mkCodexGoblin { inherit skills; }).goblin.sandbox_etc;
+      own =
+        directory: files:
+        lib.sort (a: b: a < b) (
+          map (lib.removePrefix "${directory}/") (
+            builtins.filter (
+              name: lib.hasPrefix "${directory}/" name && !lib.hasPrefix "${directory}/goblins-" name
+            ) (builtins.attrNames files)
+          )
+        );
+      common = [
+        "built/SKILL.md"
+        "command/SKILL.md"
+        "command/cat.txt"
+        "command/run.txt"
+        "commented/SKILL.md"
+        "deploy/SKILL.md"
+        "deploy/scripts/run.sh"
+        "hello/SKILL.md"
+        "lint/SKILL.md"
+        "notes/SKILL.md"
+        "quoted/SKILL.md"
+        "review/SKILL.md"
+        "review/scripts/check.sh"
+        "solo/SKILL.md"
+        "solo/references/a.md"
+      ];
+      rejectedBy =
+        mk: options:
+        !(builtins.tryEval (
+          builtins.deepSeq (lib.mapAttrs (_: file: "${file}") (mk options).goblin.sandbox_etc) true
+        )).success;
+      rejectedByBoth = options: rejectedBy mkClaudeGoblin options && rejectedBy mkCodexGoblin options;
+    in
+    # Claude does not read agents/; Codex gets it, given or generated.
+    assert own "claude-code/.claude/skills" claude == common;
+    assert
+      own "codex/skills" codex
+      == lib.sort (a: b: a < b) (
+        common
+        ++ [
+          "deploy/agents/openai.yaml"
+          "review/agents/openai.yaml"
+        ]
+      );
+    # The file limit counts scope defaults too.
+    assert
+      !(builtins.tryEval
+        (mkGoblins {
+          scopes.dev = mkScope {
+            defaults.injectedFiles = lib.genAttrs (map (i: "f${toString i}") (lib.range 1 120)) (_: "x");
+          };
+          goblins.agent = mkCodexGoblin {
+            scope = "dev";
+            skills.hello = text "hello";
+          };
+        }).config.drvPath
+      ).success;
+    # A flake input is an attribute set with an outPath, read like a path.
+    assert
+      own "codex/skills" (mkCodexGoblin { skills = { outPath = "${fixtures}/team"; }; }).goblin.sandbox_etc
+      == [
+        "lint/SKILL.md"
+        "review/SKILL.md"
+        "review/agents/openai.yaml"
+        "review/scripts/check.sh"
+      ];
+    # No skills, no files.
+    assert own "codex/skills" (mkCodexGoblin { }).goblin.sandbox_etc == [ ];
+    assert builtins.all rejectedByBoth [
+      # Defined twice, across the list.
+      { skills = [ "${fixtures}/team" { review = text "review"; } ]; }
+      # A Goblins skill name, or a name that is not one folder.
+      { skills.goblins-spawn = text "goblins-spawn"; }
+      { skills.".hidden" = text ".hidden"; }
+      { skills."a/b" = text "a/b"; }
+      # No SKILL.md, no frontmatter name, or a different one.
+      { skills.no-skill = fixtures + "/no-skill"; }
+      { skills.plain = "/home/someone/skills/plain"; }
+      { skills.other = text "hello"; }
+      { skills.other = fixtures + "/notes.md"; }
+      # Text with context is still read for its name.
+      { skills.other = text "hello" + "See ${fixtures}/notes.md.\n"; }
+      # A name /etc cannot mount, in a folder or in files.
+      { skills.spaced = fixtures + "/spaced"; }
+      { skills.x = { text = text "x"; files."a b.txt" = "x"; }; }
+      # A folder of skills holds only skill folders.
+      { skills = fixtures; }
+      # The full form.
+      { skills.x = { }; }
+      { skills.x = { text = text "x"; source = fixtures + "/solo"; }; }
+      { skills.x = { text = text "x"; unknown = 1; }; }
+      { skills.x = { text = text "x"; agents.claude = { }; }; }
+      { skills.x = { text = text "x"; files."../escape" = "x"; }; }
+      { skills.x = { text = text "x"; files."/absolute" = "x"; }; }
+      { skills.x = { text = text "x"; files."a//b" = "x"; }; }
+      { skills.x = { text = text "x"; files."SKILL.md" = "x"; }; }
+      { skills.x = { text = text "x"; files.folder = fixtures + "/solo"; }; }
+      # Too many files in all.
+      { skills = lib.genAttrs (map (i: "s${toString i}") (lib.range 1 130)) text; }
+      {
+        skills.review = {
+          source = "${fixtures}/team/review";
+          agents.openai = { };
+        };
+      }
+      {
+        skills.x = {
+          text = text "x";
+          files."agents/openai.yaml" = "a: 1\n";
+          agents.openai = { };
+        };
+      }
+      # Derivation outputs cannot be read as folders.
+      { skills = pkgs.hello; }
+      { skills.x = "${pkgs.hello}"; }
+      { skills.x = { source = "${pkgs.hello}/share"; }; }
+      # Not a skill value at all.
+      { skills = 1; }
+      { skills.x = 1; }
+    ];
+    # injectedFiles cannot name a skill file.
+    assert rejectedBy mkClaudeGoblin {
+      skills.hello = text "hello";
+      injectedFiles."claude-code/.claude/skills/hello/SKILL.md" = "x";
+    };
+    assert rejectedBy mkCodexGoblin {
+      skills.hello = text "hello";
+      devShellInjectedFiles."codex/skills/hello/SKILL.md" = "x";
+    };
+    pkgs.runCommand "goblins-user-skills" { } ''
+      set -eu
+      cmp ${claude."claude-code/.claude/skills/review/SKILL.md"} ${fixtures}/team/review/SKILL.md
+      # Scripts stay executable; text files are not.
+      grep -qF '${pkgs.hello}/bin/hello' ${claude."claude-code/.claude/skills/hello/SKILL.md"}
+      test -x ${claude."claude-code/.claude/skills/review/scripts/check.sh"}
+      test ! -x ${claude."claude-code/.claude/skills/notes/SKILL.md"}
+      cmp ${codex."codex/skills/review/agents/openai.yaml"} ${fixtures}/team/review/agents/openai.yaml
+      grep -q 'display_name' ${codex."codex/skills/deploy/agents/openai.yaml"}
+      grep -q 'Deploy' ${codex."codex/skills/deploy/agents/openai.yaml"}
+      test "$(cat ${codex."codex/skills/solo/references/a.md"})" = a
+      grep -qF '/bin/cat ${fixtures}/notes.md' ${codex."codex/skills/command/cat.txt"}
+      touch $out
+    '';
   sandbox-cli-name =
     pkgs.runCommand "goblins-sandbox-cli-name" { nativeBuildInputs = [ pkgs.gnugrep ]; }
       ''

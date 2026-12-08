@@ -1249,11 +1249,7 @@ When activity is =unknown= for a reason, the goblin carries an activity problem,
 The subscription-backed counting game is a manual acceptance exercise, never a
 default test or a reusable automated live-game script.
 
-For other integrations, =mkGoblin.injectedFiles= maps relative =/etc= file names
-to text or regular-file derivations. Files are mounted read-only only inside
-the sandbox, their store closures are retained, and overlapping host mounts
-are rejected. This supports injected configuration without editing host files.
-It is supplied by the trusted Nix manifest, never by agent RPC requests.
+For other integrations, =mkGoblin.injectedFiles= maps relative =/etc= file names to text or regular-file derivations. Files are mounted read-only only inside the sandbox, their store closures are retained, and overlapping host mounts are rejected. This supports injected configuration without editing host files. It is supplied by the trusted Nix manifest, never by agent RPC requests. A goblin mounts at most 128 injected files in all, scope defaults and Goblins' own included; evaluation fails beyond that, as the supervisor would refuse the launch. For skills, the agent helpers' =skills= option (see [[*Your own skills][Your own skills]]) builds these files for you.
 
 For example, this creates =/etc/my-agent/config.json= read-only inside the sandbox:
 
@@ -1317,6 +1313,92 @@ The plugin also holds a Claude Code [[https://code.claude.com/docs/en/plugins/mo
 - An interrupted turn shows the goblin idle at once. Claude Code runs no hook then, so without the mod it shows working until Claude's idle reminder a minute later.
 
 The mod reads message metadata and bodies with the sandbox's own read-only =messages.get=, and keeps each conversation's row labels and message previews in its plugin store under =claudeConfigDir=, so a resumed conversation keeps its labels (also after =/resume= inside a session) and other conversations sharing the directory never see them. The oldest conversations are dropped to keep the store within Claude Code's limit. Without the mod, for example under =--safe-mode=, delivery works as described above and the rows show the monitor's own text.
+
+* Your own skills
+
+Skills in =claudeConfigDir= or =codexConfigDir= already reach a goblin through its writable mount of that directory. To give goblins skills from your Nix configuration instead, without touching those directories, set =skills= on =mkClaudeGoblin= or =mkCodexGoblin=. The same value works for both, so a set of skills can be defined once:
+
+#+begin_src nix
+let
+  mySkills = {
+    # A folder: every file in it is mounted
+    # (SKILL.md, scripts/, references/, agents/openai.yaml, …).
+    review = ./skills/review;
+
+    # A file: mounted as SKILL.md.
+    notes = ./skills/notes.md;
+
+    # Text: the contents of SKILL.md.
+    hello = ''
+      ---
+      name: hello
+      description: Use when the user says hello.
+      ---
+      Greet them back.
+    '';
+
+    # The full form: source or text, with extra files and a generated
+    # agents/openai.yaml.
+    deploy = {
+      text = ''
+        ---
+        name: deploy
+        description: Deploy the current branch to staging.
+        disable-model-invocation: true
+        ---
+        Run scripts/deploy.sh and report the URL.
+      '';
+      files."scripts/deploy.sh" = ./deploy.sh;
+      agents.openai = {
+        interface.display_name = "Deploy";
+        policy.allow_implicit_invocation = false;
+      };
+    };
+  };
+in
+{
+  goblins.claude = mkClaudeGoblin { skills = mySkills; };
+  # A folder of skill folders and an attribute set, merged in order.
+  goblins.codex = mkCodexGoblin { skills = [ inputs.team-skills mySkills ]; };
+}
+#+end_src
+
+=skills= is one of:
+
+- a folder of skills: a path, a flake input (an attribute set whose =outPath= is a store path string) or a string that is just a store path of a source. Each subfolder is a skill named after it; any other entry is an error.
+- an attribute set from skill names to skill definitions.
+- a list of those, merged in order. A skill defined twice is an error, not an override.
+
+A skill definition is one of:
+
+| Form                                   | Mounted                                                    |
+|----------------------------------------+------------------------------------------------------------|
+| folder (path, flake input)             | Every file beneath it at the same relative path            |
+| file (path, flake input)               | As =SKILL.md=                                              |
+| derivation                             | Its output as =SKILL.md=; it must be a single file         |
+| string                                 | Text of =SKILL.md=; store paths it names come along        |
+| ={ source = …; files; agents; }=       | =source= as a folder or file above, plus the fields below  |
+| ={ text = "…"; files; agents; }=       | =text= as =SKILL.md=, plus the fields below                |
+
+In the full form, =files."REL/PATH"= adds a file, given as a path, a single-file derivation or text, and =agents.openai= generates =agents/openai.yaml= from an attribute set. Give exactly one of =source= and =text=. A file that =source= already provides cannot be given again in =files=, and =agents.openai= cannot be set when =source= or =files= already provides =agents/openai.yaml=.
+
+A string that is just a store path, or a path beneath one, such as ="${./skills/review}"=, is read as that file or folder; any other string is text, and the store paths it names, such as ="${pkgs.jq}/bin/jq"= in an instruction, are kept with it.
+
+Each skill is mounted read-only in the agent's system skill folder: =/etc/claude-code/.claude/skills/NAME/= for Claude and =/etc/codex/skills/NAME/= for Codex. Claude does not read a skill's =agents/= folder, so it is left out of Claude's copy. Files keep their executable bit, so scripts stay runnable. Dotfiles in a folder are skipped; symbolic links are an error. Skill files are =injectedFiles= underneath, so their limits apply: file and folder names use ASCII letters, digits, =.=, =_= and =-= only, and a goblin mounts at most 128 injected files in all.
+
+Goblins only places the files: how a skill is invoked is set in the skill itself, for example =disable-model-invocation= in Claude's =SKILL.md= frontmatter and =policy.allow_implicit_invocation= in Codex's =agents/openai.yaml=.
+
+Evaluation fails, naming the skill, when:
+
+- the name is not one folder name (=[A-Za-z0-9][A-Za-z0-9._-]*=) or is the name of a Goblins skill, such as =goblins-spawn=.
+- the skill has no =SKILL.md=.
+- a =SKILL.md= Nix can read, given as a path or text, has no =name:= line in its frontmatter, or a different name. Codex uses that name and Claude the folder's, so a mismatch would make one skill behave differently in each. A =SKILL.md= from a derivation is not read and not checked.
+- a file or folder name, in a folder or in =files=, cannot be mounted (see above), or a =files= path is not relative.
+- a mounted file is also named in =injectedFiles= or =devShellInjectedFiles=.
+- the goblin would mount more than 128 injected files in all, scope defaults and Goblins' own included.
+- a folder is a derivation output. =injectedFiles= mounts single files, so a folder has to be listed while Nix evaluates, and reading a derivation's output then would need import-from-derivation. Use a path in your configuration or a flake input (=flake = false= for a plain repository).
+
+Plain =mkGoblin= has no =skills=: only the agent helpers know where their agent reads skills.
 
 * Manual inbox messaging
 
