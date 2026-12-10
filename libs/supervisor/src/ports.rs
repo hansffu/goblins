@@ -1,14 +1,16 @@
-//! Port forwards (ADR 0023): host listeners whose connections are relayed to
-//! a port on the goblin's loopback.
+//! Port mappings (ADR 0023): forwards, host listeners whose connections are
+//! relayed to a port on the goblin's loopback, and reverses, listeners on the
+//! goblin's loopback whose connections are relayed to the host's
+//! `127.0.0.1`.
 //!
 //! The goblin-side sockets come from a socket keeper, a process that joined
 //! the goblin's user and network namespaces (`goblins-mount-helper
-//! --socket-keeper`). It only creates sockets; this side connects them, and
-//! they act in the namespace they were created in. Each holder of forwards
-//! runs its own keeper for the network it uses.
+//! --socket-keeper`). It only creates sockets; this side binds or connects
+//! them, and they act in the namespace they were created in. Each holder of
+//! mappings runs its own keeper for the network it uses.
 //!
-//! A forward is activated in steps, so the daemon can admit the concrete
-//! endpoints before anything is reachable: `bind` (no `listen`), `listen`
+//! A mapping is activated in steps, so the daemon can admit it before
+//! anything is reachable: `bind` or `bind_reverse` (no `listen`), `listen`
 //! for a whole batch, then `enable`, from which on accepted connections are
 //! relayed. Relaying runs on one thread with `poll`, never on the caller's.
 use crate::Result;
@@ -24,13 +26,13 @@ use std::{
     },
     path::Path,
     process::{Child, Command, Stdio},
-    sync::mpsc,
+    sync::{Arc, Mutex, MutexGuard, mpsc},
     thread,
 };
 
-/// Connections one forward carries at once; more are accepted and closed.
+/// Connections one mapping carries at once; more are accepted and closed.
 pub const MAX_PER_FORWARD: usize = 256;
-/// Connections one forwarder carries at once, over all its forwards.
+/// Connections one forwarder carries at once, over all its mappings.
 pub const MAX_TOTAL: usize = 1024;
 const BUFFER: usize = 64 * 1024;
 
@@ -38,6 +40,57 @@ const BUFFER: usize = 64 * 1024;
 pub enum Family {
     V4,
     V6,
+}
+
+/// Which way a mapping carries connections.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Forward,
+    Reverse,
+}
+
+impl Direction {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Forward => "forward",
+            Self::Reverse => "reverse",
+        }
+    }
+
+    /// The side its listeners are on.
+    fn listening_side(self) -> &'static str {
+        match self {
+            Self::Forward => "host",
+            Self::Reverse => "goblin",
+        }
+    }
+}
+
+/// Where a mapping's accepted connections go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    /// A forward's goblin port, through the keeper: `127.0.0.1`, then
+    /// `[::1]` if refused.
+    Goblin(u16),
+    /// A reverse's host port: `127.0.0.1` only, from this process.
+    Host(u16),
+}
+
+impl Target {
+    fn direction(self) -> Direction {
+        match self {
+            Self::Goblin(_) => Direction::Forward,
+            Self::Host(_) => Direction::Reverse,
+        }
+    }
+
+    /// The family to try once `family` is refused.
+    fn fallback(self, family: Family) -> Option<Family> {
+        match (self, family) {
+            (Self::Goblin(_), Family::V4) => Some(Family::V6),
+            _ => None,
+        }
+    }
 }
 
 /// Where goblin-side sockets come from.
@@ -166,10 +219,9 @@ impl Drop for Keeper {
     }
 }
 
-/// Sockets in this process's own network, for tests.
-#[cfg(test)]
+/// Sockets in this process's own network: a reverse's host side, and a
+/// forward's goblin side in tests.
 pub struct Local;
-#[cfg(test)]
 impl Sockets for Local {
     fn socket(&mut self, family: Family) -> io::Result<OwnedFd> {
         socket(match family {
@@ -292,21 +344,58 @@ fn socket_error(fd: RawFd) -> io::Result<()> {
     }
 }
 
-/// A forward's identity within its forwarder.
+/// Set the options every mapping's listener has and bind it to `address`.
+fn bind_to(socket: &OwnedFd, address: SocketAddr) -> io::Result<()> {
+    let fd = socket.as_raw_fd();
+    set_option(fd, libc::SOL_SOCKET, libc::SO_REUSEADDR, 1)?;
+    if address.is_ipv6() {
+        set_option(fd, libc::IPPROTO_IPV6, libc::IPV6_V6ONLY, 1)?;
+    }
+    let (storage, length) = sockaddr(address);
+    unix::cvt(unsafe {
+        libc::bind(
+            fd,
+            (&storage as *const libc::sockaddr_storage).cast(),
+            length,
+        )
+    })
+    .map(drop)
+}
+
+fn failed(
+    what: &str,
+    address: SocketAddr,
+    error: io::Error,
+) -> Box<dyn std::error::Error + Send + Sync> {
+    format!(
+        "cannot {what} {}: {error}",
+        goblins_protocol::ports::endpoint(address.ip(), address.port())
+    )
+    .into()
+}
+
+fn lock(keeper: &Mutex<Box<dyn Sockets>>) -> MutexGuard<'_, Box<dyn Sockets>> {
+    keeper
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// A mapping's identity within its forwarder.
 pub type Id = u64;
 
 struct Staged {
-    socket: OwnedFd,
-    endpoint: SocketAddr,
+    /// Bound, IPv4 first: one for a forward, one or two for a reverse.
+    sockets: Vec<(OwnedFd, SocketAddr)>,
+    /// A forward's target or a reverse's listening port.
     goblin: u16,
+    target: Target,
     listening: bool,
 }
 
 enum Request {
     Enable {
         id: Id,
-        listener: OwnedFd,
-        goblin: u16,
+        listener: Listener,
     },
     Remove {
         id: Id,
@@ -322,10 +411,14 @@ enum Request {
 
 pub type Log = Box<dyn Fn(&str, serde_json::Value) + Send>;
 
-/// The forwards of one holder in one network.
+/// The mappings of one holder in one network, in both directions.
 pub struct Forwarder {
     staged: BTreeMap<Id, Staged>,
-    enabled: BTreeMap<Id, SocketAddr>,
+    /// The direction and first listening address of each relaying mapping.
+    enabled: BTreeMap<Id, (Direction, SocketAddr)>,
+    /// Used by `bind_reverse` here and by the relay thread to connect
+    /// forwards; one request, one reply, so the exchanges take turns.
+    keeper: Arc<Mutex<Box<dyn Sockets>>>,
     next: Id,
     requests: mpsc::Sender<Request>,
     wake: OwnedFd,
@@ -346,8 +439,9 @@ impl Forwarder {
         let wake =
             unix::owned(unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) })?;
         let (requests, received) = mpsc::channel();
+        let keeper = Arc::new(Mutex::new(sockets));
         let mut relay = Relay {
-            sockets,
+            keeper: keeper.clone(),
             log,
             wake: wake.try_clone()?,
             requests: received,
@@ -362,6 +456,7 @@ impl Forwarder {
         Ok(Self {
             staged: BTreeMap::new(),
             enabled: BTreeMap::new(),
+            keeper,
             next: 1,
             requests,
             wake,
@@ -384,65 +479,86 @@ impl Forwarder {
         Ok(())
     }
 
+    fn stage(&mut self, staged: Staged) -> Id {
+        let id = self.next;
+        self.next += 1;
+        self.staged.insert(id, staged);
+        id
+    }
+
     /// Bind the host side of `spec` without listening, and return the
     /// endpoint it got: for `0:GOBLIN`, the kernel's port.
     pub fn bind(&mut self, spec: &Spec) -> Result<(Id, SocketAddr)> {
         let address = SocketAddr::new(spec.bind_address(), spec.host);
-        let fail = |error: io::Error| -> Box<dyn std::error::Error + Send + Sync> {
-            format!(
-                "cannot bind host {}: {error}",
-                goblins_protocol::ports::endpoint(address.ip(), address.port())
-            )
-            .into()
-        };
+        let fail = |error| failed("bind host", address, error);
         let socket = socket(match address {
             SocketAddr::V4(_) => libc::AF_INET,
             SocketAddr::V6(_) => libc::AF_INET6,
         })
         .map_err(fail)?;
-        let fd = socket.as_raw_fd();
-        set_option(fd, libc::SOL_SOCKET, libc::SO_REUSEADDR, 1).map_err(fail)?;
-        if address.is_ipv6() {
-            set_option(fd, libc::IPPROTO_IPV6, libc::IPV6_V6ONLY, 1).map_err(fail)?;
-        }
-        let (storage, length) = sockaddr(address);
-        unix::cvt(unsafe {
-            libc::bind(
-                fd,
-                (&storage as *const libc::sockaddr_storage).cast(),
-                length,
-            )
-        })
-        .map_err(fail)?;
-        let endpoint = local_address(fd).map_err(fail)?;
-        let id = self.next;
-        self.next += 1;
-        self.staged.insert(
-            id,
-            Staged {
-                socket,
-                endpoint,
-                goblin: spec.goblin,
-                listening: false,
-            },
-        );
+        bind_to(&socket, address).map_err(fail)?;
+        let endpoint = local_address(socket.as_raw_fd()).map_err(fail)?;
+        let id = self.stage(Staged {
+            sockets: vec![(socket, endpoint)],
+            goblin: spec.goblin,
+            target: Target::Goblin(spec.goblin),
+            listening: false,
+        });
         Ok((id, endpoint))
     }
 
+    /// Bind the goblin side of reverse `spec` without listening, with
+    /// sockets from the keeper: `127.0.0.1:GOBLIN`, then `[::1]:GOBLIN`.
+    /// Neither sets `SO_REUSEPORT`, so no process in the goblin can share
+    /// the port. Returns whether the reverse is IPv4 only, because the
+    /// network has no `::1`.
+    // Configured and host-made reverses call it from step 2's phase 10 on.
+    #[allow(dead_code)]
+    pub fn bind_reverse(&mut self, spec: &Spec) -> Result<(Id, bool)> {
+        spec.reverse()?;
+        let four = SocketAddr::from((Ipv4Addr::LOCALHOST, spec.goblin));
+        let six = SocketAddr::from((Ipv6Addr::LOCALHOST, spec.goblin));
+        let bound = |family, address| {
+            let socket = lock(&self.keeper).socket(family)?;
+            bind_to(&socket, address).map(|()| socket)
+        };
+        let mut sockets = vec![(
+            bound(Family::V4, four).map_err(|e| failed("bind goblin", four, e))?,
+            four,
+        )];
+        match bound(Family::V6, six) {
+            Ok(socket) => sockets.push((socket, six)),
+            Err(e)
+                if matches!(
+                    e.raw_os_error(),
+                    Some(libc::EAFNOSUPPORT | libc::EADDRNOTAVAIL)
+                ) => {}
+            // Dropping `sockets` closes the IPv4 one too.
+            Err(e) => return Err(failed("bind goblin", six, e)),
+        }
+        let ipv4_only = sockets.len() == 1;
+        let id = self.stage(Staged {
+            sockets,
+            goblin: spec.goblin,
+            target: Target::Host(spec.host),
+            listening: false,
+        });
+        Ok((id, ipv4_only))
+    }
+
     /// Listen on every socket of a staged batch. If one fails, the whole
-    /// batch is closed and the error names its endpoint.
+    /// batch is closed and the error names its address.
     pub fn listen(&mut self, ids: &[Id]) -> Result<()> {
         for id in ids {
-            let staged = self.staged.get_mut(id).ok_or("unknown staged forward")?;
-            let fd = staged.socket.as_raw_fd();
-            if let Err(error) = unix::cvt(unsafe { libc::listen(fd, 128) }) {
-                let endpoint = staged.endpoint;
+            let staged = self.staged.get_mut(id).ok_or("unknown staged mapping")?;
+            let refused = staged.sockets.iter().find_map(|(socket, address)| {
+                let listened = unix::cvt(unsafe { libc::listen(socket.as_raw_fd(), 128) });
+                listened.err().map(|error| (*address, error))
+            });
+            if let Some((address, error)) = refused {
+                let side = staged.target.direction().listening_side();
                 self.discard(ids);
-                return Err(format!(
-                    "cannot listen on host {}: {error}",
-                    goblins_protocol::ports::endpoint(endpoint.ip(), endpoint.port())
-                )
-                .into());
+                return Err(failed(&format!("listen on {side}"), address, error));
             }
             staged.listening = true;
         }
@@ -455,42 +571,48 @@ impl Forwarder {
             if let Some(staged) = self.staged.remove(id) {
                 // A forked child may hold a copy until it executes: shut a
                 // listening socket down, which acts on the socket itself.
-                unsafe { libc::shutdown(staged.socket.as_raw_fd(), libc::SHUT_RDWR) };
+                for (socket, _) in staged.sockets {
+                    unsafe { libc::shutdown(socket.as_raw_fd(), libc::SHUT_RDWR) };
+                }
             }
         }
     }
 
-    /// Start relaying the listening, staged forwards `ids`.
+    /// Start relaying the listening, staged mappings `ids`.
     pub fn enable(&mut self, ids: &[Id]) -> Result<()> {
         if ids
             .iter()
             .any(|id| !self.staged.get(id).is_some_and(|s| s.listening))
         {
-            return Err("only listening staged forwards can be enabled".into());
+            return Err("only listening staged mappings can be enabled".into());
         }
         // All or nothing: a failure closes the whole batch, those already
         // handed to the relay included.
         let prepared = ids
             .iter()
-            .try_for_each(|id| unix::nonblocking(self.staged[id].socket.as_raw_fd()));
+            .flat_map(|id| &self.staged[id].sockets)
+            .try_for_each(|(socket, _)| unix::nonblocking(socket.as_raw_fd()));
         if let Err(error) = prepared {
             self.discard(ids);
             return Err(error.into());
         }
         for (index, id) in ids.iter().enumerate() {
             let staged = self.staged.remove(id).unwrap();
-            self.enabled.insert(*id, staged.endpoint);
-            let sent = self.requests.send(Request::Enable {
-                id: *id,
-                listener: staged.socket,
+            let direction = staged.target.direction();
+            self.enabled.insert(*id, (direction, staged.sockets[0].1));
+            let listener = Listener {
+                sockets: staged
+                    .sockets
+                    .into_iter()
+                    .map(|(socket, _)| socket)
+                    .collect(),
                 goblin: staged.goblin,
-            });
-            let sent = match sent {
+                target: staged.target,
+                full: false,
+            };
+            // A listener the relay never gets is dropped, which shuts it down.
+            let sent = match self.requests.send(Request::Enable { id: *id, listener }) {
                 Ok(()) => self.wake(),
-                Err(mpsc::SendError(Request::Enable { listener, .. })) => {
-                    unsafe { libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR) };
-                    Err("the port forwarder stopped".into())
-                }
                 Err(_) => Err("the port forwarder stopped".into()),
             };
             if let Err(error) = sent {
@@ -523,7 +645,16 @@ impl Forwarder {
         Ok((id, endpoint))
     }
 
-    /// Close a forward's listener and every connection it carries; returns
+    /// Bind, listen and enable one reverse; for callers without admission.
+    #[cfg(test)]
+    pub fn reverse(&mut self, spec: &Spec) -> Result<(Id, bool)> {
+        let (id, ipv4_only) = self.bind_reverse(spec)?;
+        self.listen(&[id])?;
+        self.enable(&[id])?;
+        Ok((id, ipv4_only))
+    }
+
+    /// Close a mapping's listeners and every connection it carries; returns
     /// once they are closed.
     pub fn remove(&mut self, id: Id) -> Result<()> {
         if self.staged.contains_key(&id) {
@@ -531,7 +662,7 @@ impl Forwarder {
             return Ok(());
         }
         if self.enabled.remove(&id).is_none() {
-            return Err("unknown forward".into());
+            return Err("unknown mapping".into());
         }
         let (done, closed) = mpsc::channel();
         self.send(Request::Remove { id, done })?;
@@ -539,7 +670,7 @@ impl Forwarder {
         Ok(())
     }
 
-    /// Connections being relayed, by one forward or in all.
+    /// Connections being relayed, by one mapping or in all.
     #[cfg(test)]
     pub fn connections(&self, id: Option<Id>) -> Result<usize> {
         let (reply, count) = mpsc::channel();
@@ -549,9 +680,12 @@ impl Forwarder {
 }
 
 impl Forwarder {
-    /// The endpoints of the enabled forwards.
+    /// The host endpoints of the enabled forwards.
     pub fn endpoints(&self) -> impl Iterator<Item = (Id, SocketAddr)> + '_ {
-        self.enabled.iter().map(|(id, endpoint)| (*id, *endpoint))
+        self.enabled
+            .iter()
+            .filter(|(_, (direction, _))| *direction == Direction::Forward)
+            .map(|(id, (_, endpoint))| (*id, *endpoint))
     }
 }
 
@@ -904,10 +1038,12 @@ impl Drop for Forwarder {
 }
 
 struct Listener {
-    socket: OwnedFd,
+    sockets: Vec<OwnedFd>,
+    /// A forward's target or a reverse's listening port.
     goblin: u16,
+    target: Target,
     /// Whether refusals at the connection limit were logged since the
-    /// forward last had room.
+    /// mapping last had room.
     full: bool,
 }
 
@@ -916,7 +1052,9 @@ struct Listener {
 // which acts on the socket itself.
 impl Drop for Listener {
     fn drop(&mut self) {
-        unsafe { libc::shutdown(self.socket.as_raw_fd(), libc::SHUT_RDWR) };
+        for socket in &self.sockets {
+            unsafe { libc::shutdown(socket.as_raw_fd(), libc::SHUT_RDWR) };
+        }
     }
 }
 
@@ -924,7 +1062,7 @@ impl Drop for Connection {
     fn drop(&mut self) {
         unsafe {
             libc::shutdown(self.client.as_raw_fd(), libc::SHUT_RDWR);
-            libc::shutdown(self.goblin.as_raw_fd(), libc::SHUT_RDWR);
+            libc::shutdown(self.far.as_raw_fd(), libc::SHUT_RDWR);
         }
     }
 }
@@ -1000,18 +1138,20 @@ fn would_block() -> bool {
     )
 }
 
-enum Goblin {
-    /// A nonblocking connect in progress; IPv6 is tried after IPv4.
+/// The side a connection is relayed to.
+enum Far {
+    /// A nonblocking connect in progress.
     Connecting(Family),
     Open,
 }
 
 struct Connection {
-    forward: Id,
+    mapping: Id,
+    /// The accepted connection.
     client: OwnedFd,
-    goblin: OwnedFd,
-    goblin_port: u16,
-    state: Goblin,
+    far: OwnedFd,
+    target: Target,
+    state: Far,
     up: Flow,
     down: Flow,
 }
@@ -1023,7 +1163,7 @@ impl Connection {
 }
 
 struct Relay {
-    sockets: Box<dyn Sockets>,
+    keeper: Arc<Mutex<Box<dyn Sockets>>>,
     log: Log,
     wake: OwnedFd,
     requests: mpsc::Receiver<Request>,
@@ -1045,18 +1185,22 @@ impl Relay {
                 events: IN,
                 revents: 0,
             }];
-            let ids: Vec<Id> = self.listeners.keys().copied().collect();
-            for id in &ids {
+            let slots: Vec<(Id, usize)> = self
+                .listeners
+                .iter()
+                .flat_map(|(id, l)| (0..l.sockets.len()).map(move |index| (*id, index)))
+                .collect();
+            for (id, index) in &slots {
                 fds.push(libc::pollfd {
-                    fd: self.listeners[id].socket.as_raw_fd(),
+                    fd: self.listeners[id].sockets[*index].as_raw_fd(),
                     events: IN,
                     revents: 0,
                 });
             }
             for connection in &self.connections {
-                let (client, goblin) = match connection.state {
-                    Goblin::Connecting(_) => (0, OUT),
-                    Goblin::Open => (
+                let (client, far) = match connection.state {
+                    Far::Connecting(_) => (0, OUT),
+                    Far::Open => (
                         if connection.up.wants_read() { IN } else { 0 }
                             | if connection.down.empty() { 0 } else { OUT },
                         if connection.down.wants_read() { IN } else { 0 }
@@ -1069,8 +1213,8 @@ impl Relay {
                     revents: 0,
                 });
                 fds.push(libc::pollfd {
-                    fd: connection.goblin.as_raw_fd(),
-                    events: goblin,
+                    fd: connection.far.as_raw_fd(),
+                    events: far,
                     revents: 0,
                 });
             }
@@ -1085,22 +1229,22 @@ impl Relay {
                 );
                 return;
             }
-            let base = 1 + ids.len();
+            let base = 1 + slots.len();
             // Connections first, by their poll slots, before the set changes.
             let mut closed = vec![];
             for (index, connection) in self.connections.iter_mut().enumerate() {
                 let client = fds[base + 2 * index].revents;
-                let goblin = fds[base + 2 * index + 1].revents;
-                if !Self::step(&mut *self.sockets, connection, client, goblin) {
+                let far = fds[base + 2 * index + 1].revents;
+                if !Self::step(&self.keeper, connection, client, far) {
                     closed.push(index);
                 }
             }
             for index in closed.into_iter().rev() {
                 self.connections.swap_remove(index);
             }
-            for (slot, id) in ids.iter().enumerate() {
+            for (slot, (id, index)) in slots.iter().enumerate() {
                 if fds[1 + slot].revents != 0 {
-                    self.accept(*id);
+                    self.accept(*id, *index);
                 }
             }
             if fds[0].revents != 0 {
@@ -1108,23 +1252,12 @@ impl Relay {
                 unsafe { libc::read(self.wake.as_raw_fd(), (&mut value as *mut u64).cast(), 8) };
                 while let Ok(request) = self.requests.try_recv() {
                     match request {
-                        Request::Enable {
-                            id,
-                            listener,
-                            goblin,
-                        } => {
-                            self.listeners.insert(
-                                id,
-                                Listener {
-                                    socket: listener,
-                                    goblin,
-                                    full: false,
-                                },
-                            );
+                        Request::Enable { id, listener } => {
+                            self.listeners.insert(id, listener);
                         }
                         Request::Remove { id, done } => {
                             self.listeners.remove(&id);
-                            self.connections.retain(|c| c.forward != id);
+                            self.connections.retain(|c| c.mapping != id);
                             let _ = done.send(());
                         }
                         #[cfg(test)]
@@ -1132,7 +1265,7 @@ impl Relay {
                             let _ = reply.send(
                                 self.connections
                                     .iter()
-                                    .filter(|c| id.is_none_or(|id| c.forward == id))
+                                    .filter(|c| id.is_none_or(|id| c.mapping == id))
                                     .count(),
                             );
                         }
@@ -1143,13 +1276,13 @@ impl Relay {
         }
     }
 
-    fn accept(&mut self, id: Id) {
+    fn accept(&mut self, id: Id, index: usize) {
         let Some(listener) = self.listeners.get_mut(&id) else {
             return;
         };
         let client = unsafe {
             libc::accept4(
-                listener.socket.as_raw_fd(),
+                listener.sockets[index].as_raw_fd(),
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
@@ -1159,46 +1292,49 @@ impl Relay {
             return;
         }
         let client = unsafe { OwnedFd::from_raw_fd(client) };
-        let carried = self.connections.iter().filter(|c| c.forward == id).count();
+        let carried = self.connections.iter().filter(|c| c.mapping == id).count();
         if carried >= self.per_forward || self.connections.len() >= self.total {
             if !listener.full {
                 listener.full = true;
                 (self.log)(
                     "port-forward-full",
-                    serde_json::json!({"goblin_port": listener.goblin, "per_forward": self.per_forward, "total": self.total}),
+                    serde_json::json!({"direction": listener.target.direction().name(), "goblin_port": listener.goblin, "per_forward": self.per_forward, "total": self.total}),
                 );
             }
             return;
         }
         listener.full = false;
-        let goblin_port = listener.goblin;
-        if let Some((goblin, state)) = Self::connect(&mut *self.sockets, goblin_port, Family::V4) {
+        let target = listener.target;
+        if let Some((far, state)) = Self::connect(&self.keeper, target, Family::V4) {
             self.connections.push(Connection {
-                forward: id,
+                mapping: id,
                 client,
-                goblin,
-                goblin_port,
+                far,
+                target,
                 state,
                 up: Flow::new(),
                 down: Flow::new(),
             });
         }
-        // Otherwise nothing listens on the goblin port: the client is closed.
+        // Otherwise nothing listens on the target port: the client is closed.
     }
 
-    /// Start connecting to the goblin port, from `family` on: IPv4 loopback,
-    /// then IPv6 if refused.
+    /// Start connecting to the target, from `family` on.
     fn connect(
-        sockets: &mut dyn Sockets,
-        port: u16,
+        keeper: &Mutex<Box<dyn Sockets>>,
+        target: Target,
         mut family: Family,
-    ) -> Option<(OwnedFd, Goblin)> {
+    ) -> Option<(OwnedFd, Far)> {
         loop {
+            let (socket, port) = match target {
+                Target::Goblin(port) => (lock(keeper).socket(family), port),
+                Target::Host(port) => (Local.socket(family), port),
+            };
             let address: SocketAddr = match family {
                 Family::V4 => (Ipv4Addr::LOCALHOST, port).into(),
                 Family::V6 => (Ipv6Addr::LOCALHOST, port).into(),
             };
-            let attempt = sockets.socket(family).and_then(|socket| {
+            let attempt = socket.and_then(|socket| {
                 unix::nonblocking(socket.as_raw_fd())?;
                 let (storage, length) = sockaddr(address);
                 let result = unsafe {
@@ -1209,60 +1345,58 @@ impl Relay {
                     )
                 };
                 if result == 0 {
-                    return Ok((socket, Goblin::Open));
+                    return Ok((socket, Far::Open));
                 }
                 let error = io::Error::last_os_error();
                 if error.raw_os_error() == Some(libc::EINPROGRESS) {
-                    Ok((socket, Goblin::Connecting(family)))
+                    Ok((socket, Far::Connecting(family)))
                 } else {
                     Err(error)
                 }
             });
             match attempt {
                 Ok(connected) => return Some(connected),
-                Err(_) if family == Family::V4 => family = Family::V6,
-                Err(_) => return None,
+                Err(_) => family = target.fallback(family)?,
             }
         }
     }
 
     /// Advance one connection; false when it is over.
     fn step(
-        sockets: &mut dyn Sockets,
+        keeper: &Mutex<Box<dyn Sockets>>,
         connection: &mut Connection,
         client: i16,
-        goblin: i16,
+        far: i16,
     ) -> bool {
-        if let Goblin::Connecting(family) = connection.state {
-            if goblin == 0 {
+        if let Far::Connecting(family) = connection.state {
+            if far == 0 {
                 return true;
             }
-            match socket_error(connection.goblin.as_raw_fd()) {
-                Ok(()) => connection.state = Goblin::Open,
-                Err(_) if family == Family::V4 => {
-                    match Self::connect(sockets, connection.goblin_port, Family::V6) {
-                        Some((socket, state)) => {
-                            connection.goblin = socket;
-                            connection.state = state;
-                        }
-                        None => return false,
-                    }
-                    return true;
-                }
-                Err(_) => return false,
+            if socket_error(connection.far.as_raw_fd()).is_ok() {
+                connection.state = Far::Open;
+                return true;
             }
+            let Some((socket, state)) = connection
+                .target
+                .fallback(family)
+                .and_then(|next| Self::connect(keeper, connection.target, next))
+            else {
+                return false;
+            };
+            connection.far = socket;
+            connection.state = state;
             return true;
         }
-        let (c, g) = (connection.client.as_raw_fd(), connection.goblin.as_raw_fd());
+        let (c, g) = (connection.client.as_raw_fd(), connection.far.as_raw_fd());
         let error = libc::POLLERR | libc::POLLNVAL;
-        if client & error != 0 || goblin & error != 0 {
+        if client & error != 0 || far & error != 0 {
             return false;
         }
         let readable = IN | libc::POLLHUP;
         if client & readable != 0 && connection.up.wants_read() && !connection.up.read(c) {
             return false;
         }
-        if goblin & readable != 0 && connection.down.wants_read() && !connection.down.read(g) {
+        if far & readable != 0 && connection.down.wants_read() && !connection.down.read(g) {
             return false;
         }
         // Write what was just read without waiting for another poll round.
