@@ -344,6 +344,7 @@
     "name": "shell",
     "description": "Shell",
     "configuration": "/host/manifest.json",
+    "integration": "claude",
     "state": "running",
     "agent_state": "working",
     "agent_state_since": 100,

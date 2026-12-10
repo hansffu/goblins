@@ -7649,8 +7649,9 @@ status buffer that could not connect; second and big have none.  `remote' and
       (should (equal (car calls)
                      '("/cli" nil t nil "--host" "buildbox" "--state-dir" "/run/goblins"
                        "configurations")))))
-  ;; Rendering never connects: the icon of a goblin there is unknown until
-  ;; TRAMP has a connection, and is then read from that machine.
+  ;; Rendering never connects: without the daemon's report, the icon of a
+  ;; goblin there is unknown until TRAMP has a connection, and is then read
+  ;; from that machine.
   (goblins-test--manifest file "{\"goblins\":{\"goblins-claude\":{\"integration\":\"claude\"}}}"
     (let ((session (list :configuration file :name "goblins-claude")) read)
       (with-temp-buffer
@@ -7659,7 +7660,12 @@ status buffer that could not connect; second and big have none.  `remote' and
                    (lambda (path _name) (push path read) "claude")))
           (should-not (goblins--session-integration session))
           (should-not read)
-          (should (zerop (hash-table-count goblins--integrations))))
+          (should (zerop (hash-table-count goblins--integrations)))
+          ;; The daemon reports it once the goblin has started: no read.
+          (should (equal (goblins--session-integration
+                          (append '(:integration "codex") session))
+                         "codex"))
+          (should-not read))
         (let ((goblins--file-prefix-override ""))
           ;; A read that fails, as when the link drops, is tried again.
           (cl-letf (((symbol-function 'insert-file-contents)

@@ -740,6 +740,7 @@ Publication aims for 900 KiB of serialized snapshot data, port mappings included
 | =name=                                        | Configuration key                                                        |
 | =configuration=                               | Runtime manifest path                                                    |
 | =description=                                 | Configuration description                                                |
+| =integration=                                 | The configuration's agent integration, such as =claude= or =codex=, or null: null until the goblin's sandbox has started, and for a configuration without one. Readers accept an absent field, from an older daemon, as null |
 | =state=                                       | =starting=, =running=, =stopping=, =stopped= or =failed=                 |
 | =agent_state=                                 | =unknown=, =idle=, =working=, =waiting-input= or =waiting-approval=      |
 | =agent_state_since=                           | When =agent_state= last changed, or null                                 |
