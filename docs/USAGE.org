@@ -293,7 +293,8 @@ mkGoblins {
   online/offline policy; =mkGoblins= rejects conflicting configurations.
 - =mkScope { ports.forward = [ SPEC... ]; }= forwards host ports into the
   scope's network while the scope runs, whichever member listens, and so do a
-  member's own forwards. See [[*Ports][Ports]].
+  member's own forwards. =ports.reverse= leads scope ports to the host, and
+  every member reaches a member's reverse too. See [[*Ports][Ports]].
 - Scopes use the same subordinate-ID mapping as Docker, so they require the
   =newuidmap=/=newgidmap= and =/etc/subuid=/=/etc/subgid= prerequisites below.
 
@@ -462,7 +463,7 @@ Where forwards come from:
 - =goblins port forward NAME SPEC...= and =goblins port open NAME PORT= from the host, without approval. =open= opens =http://127.0.0.1:PORT=, offers any free host port when =PORT= is taken, and with =--host= prints the endpoint on the server's machine instead of opening a browser.
 - =goblin request-port SPEC --reason TEXT= from inside a goblin, approved like a package. A goblin may only ask for its host's =127.0.0.1=. You can approve it with another host side, in the TUI with =h=, in =goblins tui --plain= with =approve TOKEN [ADDR:]PORT=, and in Emacs at the prompt; the goblin's reply names the endpoint it got. =ports.requests = false= refuses requests.
 
-Every forward goes through the same steps, whoever makes it: the holder binds the host endpoints without listening, the server checks them against every other forward and reserves them, the holder listens, and only then is the forward published and relayed. A failure at any step undoes the whole batch. The server is the one place that checks; a forward bound at =0.0.0.0:8080= conflicts with one at =127.0.0.1:8080=. Each goblin or scope holds at most 64 forwards.
+Every forward goes through the same steps, whoever makes it: the holder binds the host endpoints without listening, the server checks them against every other forward and reserves them, the holder listens, and only then is the forward published and relayed. A failure at any step undoes the whole batch. The server is the one place that checks; a forward bound at =0.0.0.0:8080= conflicts with one at =127.0.0.1:8080=. Each goblin or scope holds at most 64 mappings, forwards and reverses together.
 
 #+begin_src sh
 goblins port list                       # every forward of every goblin and scope
@@ -478,6 +479,36 @@ The listing of one network reads its listening sockets when you ask and attribut
 A forward ends when it is removed, or when its goblin, or for a scope forward its scope, stops; a crash closes it too. Removing it closes its listener and every connection it carries. A server that exits does not end a forward: start it again and the same host endpoint reaches it. =goblins resume= makes configured forwards again; runtime ones are not restored, since their ports may have been taken since. In a scope, a forward reaches whichever member listens on the port, including ports the scope's Docker containers publish.
 
 Servers started with their own =--state-dir= do not see each other's forwards; to each, the other's listeners are host processes, which Goblins never stops or reports as its own.
+
+** Reverses
+
+A reverse maps a port on a goblin's =localhost= to the host's loopback: a goblin program that connects to =127.0.0.1:GOBLIN= or =[::1]:GOBLIN= is connected to the host's =127.0.0.1:HOST=, IPv4 only on the host side. Use it for a host service a goblin needs on =localhost=, such as a database or an API server you run. =localhost= resolves in every goblin, offline ones included.
+
+| Spec | Reverse |
+|------+---------|
+| =5432= | Goblin port 5432 to host =127.0.0.1:5432= |
+| =5432:6432= | Goblin port 6432 to host =127.0.0.1:5432= |
+| =…/tcp= | The default and only protocol |
+
+A reverse spec has no address and no host port 0. Reverses come only from you:
+
+- =mkGoblin { ports.reverse = [ ... ]; }= and =mkScope { ports.reverse = [ ... ]; }=: bound before the goblin's program, or the scope's first member, starts, and held as configured forwards are.
+- =goblins port reverse NAME SPEC...= from the host, for a running goblin. It prints each reverse as =localhost:GOBLIN -> host 127.0.0.1:HOST= and reminds you who can now reach the service.
+
+A reverse holds its goblin port on both =127.0.0.1= and =::1=, so a goblin process that tries to listen there gets "address in use" and cannot take connections meant for the host. If something in the network already listens on that port, the reverse fails, naming the address. When the network has no =::1=, the reverse listens on =127.0.0.1= alone and the listings say =127.0.0.1 only=. Nothing on the host needs to be listening when the reverse is made: a goblin connection with no host server behind it is closed at once, and one made after the service starts reaches it.
+
+Within one Goblins server, forwards and reverses are kept apart, so a host service cannot be re-exported and two of its networks cannot be joined through the host. In one network a goblin port is either a forward's target or a reverse's listening port, never both, and holds at most one reverse. A reverse cannot target a host port that a forward of the same server is bound to, on any address, and a forward cannot be bound to a host port one of its reverses targets. The second mapping is refused, naming the first. The rule covers only the mappings that server recorded: to a server started with another =--state-dir=, the other's forwards are ordinary host services that a reverse can reach.
+
+#+begin_src sh
+goblins port reverse NAME 15432:5432    # the goblin's localhost:5432 to the host's 127.0.0.1:15432
+goblins port list --port 15432          # forwards on host port 15432 and reverses to it
+goblins port remove NAME --reverse 5432 # a reverse, by its goblin port
+goblins port remove NAME 15432:5432     # or by the spec it was made with
+#+end_src
+
+=remove= takes a reverse's goblin port or its spec; when a selector matches a forward and a reverse, such as a bare =5432= with forward =5432:3000= and reverse =15432:5432=, it removes nothing and names the selector for each. =free= only removes forwards. A goblin sees its network's reverses in =goblin port list=, marked =<-=, and cannot remove them. Reverses end, and are made again on resume, as forwards do. The listing shows a reverse's own sockets as unattributed listeners on its goblin port; they are not one of the goblin's processes.
+
+A reverse exposes that host service to every process in the goblin, or in its whole scope, whether the goblin is online or not. A service that does not authenticate local connections is fully exposed.
 
 * Server commands, help and completion
 
@@ -934,6 +965,7 @@ The daemon reads the manifest with a 1 MiB limit, a budget for the whole manifes
 | =bypassPermissions= | =false= (default): Goblins asks the agent for no bypass, and its own permission settings decide. =true=: the agent skips its own permission prompts (Claude Code's =--dangerously-skip-permissions=, Codex's approval policy =never=). Agent goblins only. See [[*Codex configuration][Codex]] and [[*Claude Code configuration][Claude Code]] |
 | =launchOptions= | Options a raid owner picks when it runs this configuration; defaults to ={}=. See [[*Launch options][Launch options]] |
 | =ports.forward= | Port forwards made before the goblin starts and held while it runs, specs =[[ADDR:]HOST:]GOBLIN[/tcp]=; defaults to =[]=, at most 64. See [[*Ports][Ports]] |
+| =ports.reverse= | Reverses made before the goblin starts and held while it runs, specs =[HOST:]GOBLIN[/tcp]=; defaults to =[]=; at most 64 together with =ports.forward=. See [[*Reverses][Reverses]] |
 | =ports.requests= | =true= (default): the goblin may ask for forwards with =goblin request-port=. =false= refuses them; forwards from the configuration and the host still work |
 | =allowedDomains= | =null= (default): open internet; =[]= disables networking; domain filtering is not implemented |
 | =rwDirs=, =rwFiles=, =roDirs=, =roFiles= | Forwarded startup host bind paths; defaults to =[]= |

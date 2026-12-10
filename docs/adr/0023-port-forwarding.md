@@ -2,7 +2,7 @@
 
 Date: 2026-11-24
 
-Status: Accepted. Forwards are implemented (step 1, complete). Reverses (step 2) are not implemented yet; they will use the same mechanism and are tracked in [TODO.org](../specs/TODO.org). The plan is [PORT-FORWARDING.org](../specs/PORT-FORWARDING.org).
+Status: Accepted. Both steps are implemented: forwards (step 1) and reverses (step 2). The plan is [PORT-FORWARDING.org](../specs/PORT-FORWARDING.org).
 
 ## Context
 

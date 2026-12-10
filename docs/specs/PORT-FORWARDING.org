@@ -1,6 +1,6 @@
 #+title: Port forwarding: implementation plan
 
-Status: step 1 (forwards) is complete and merged, 2026-11-25. Step 2 (reverses) is planned in detail below (2026-12-09) and not started; it is tracked in [[file:TODO.org::*Reverse port forwards (ADR 0023 step 2)][TODO.org]]. The decision is [[file:../adr/0023-port-forwarding.md][ADR 0023]]; read it first. This plan says where the work goes and in which order. Where the two disagree, the ADR wins; record any change to a decision in the ADR in the same change.
+Status: step 1 (forwards) is complete and merged, 2026-11-25. Step 2 (reverses) is complete, on branch =reverse-ports=, not yet merged. The decision is [[file:../adr/0023-port-forwarding.md][ADR 0023]]; read it first. This plan says where the work goes and in which order. Where the two disagree, the ADR wins; record any change to a decision in the ADR in the same change.
 
 * How to work
 
