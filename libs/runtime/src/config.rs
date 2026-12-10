@@ -238,6 +238,9 @@ pub struct Ports {
     /// Specs forwarded while the goblin runs.
     #[serde(default)]
     pub forward: Vec<String>,
+    /// Specs reversed while the goblin runs.
+    #[serde(default)]
+    pub reverse: Vec<String>,
     /// False refuses the goblin's port requests.
     #[serde(default = "enabled")]
     pub requests: bool,
@@ -246,22 +249,28 @@ impl Default for Ports {
     fn default() -> Self {
         Self {
             forward: vec![],
+            reverse: vec![],
             requests: true,
         }
     }
 }
-/// Forwards one goblin or scope may hold at once (ADR 0023).
+/// Mappings, forwards and reverses together, one goblin or scope may hold at
+/// once (ADR 0023).
 pub const MAX_PORT_MAPPINGS: usize = 64;
-/// Whether `specs` parse and stay within the per-holder limit.
-pub fn check_forwards(specs: &[String]) -> std::result::Result<(), String> {
-    if specs.len() > MAX_PORT_MAPPINGS {
+/// Whether `forward` and `reverse` specs parse, reverses within their rules,
+/// and stay within the per-holder limit together.
+pub fn check_mappings(forward: &[String], reverse: &[String]) -> std::result::Result<(), String> {
+    let count = forward.len() + reverse.len();
+    if count > MAX_PORT_MAPPINGS {
         return Err(format!(
-            "at most {MAX_PORT_MAPPINGS} port forwards, not {}",
-            specs.len()
+            "at most {MAX_PORT_MAPPINGS} port mappings, not {count}"
         ));
     }
-    for spec in specs {
+    for spec in forward {
         goblins_protocol::ports::Spec::parse(spec)?;
+    }
+    for spec in reverse {
+        goblins_protocol::ports::Spec::parse(spec)?.reverse()?;
     }
     Ok(())
 }

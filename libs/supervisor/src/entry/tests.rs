@@ -163,7 +163,7 @@ fn missing_configuration(root: &Path) -> String {
 fn preflight(root: &Path) -> Value {
     fs::write(
         root.join("manifest.json"),
-        json!({"api":4,"helper_api":6,"goblins":{}}).to_string(),
+        json!({"api":5,"helper_api":6,"goblins":{}}).to_string(),
     )
     .unwrap();
     json!({"supervisor_api":1,"path":"manifest.json","directory":root.join("manifests"),"sequence":17})

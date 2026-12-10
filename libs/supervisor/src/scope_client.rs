@@ -24,28 +24,28 @@ pub(crate) struct Broker {
     pub events: crate::results::Results,
     pub scope_failures: SyncSender<String>,
     pub memberships: Receiver<std::result::Result<Fd, String>>,
-    /// The daemon's answer to configured forwards staged before the start.
+    /// The daemon's answer to configured mappings staged before the start.
     pub ports: Receiver<goblins_runtime::ports::Call>,
 }
 impl Broker {
-    /// Report configured forwards bound but not listening, and wait for the
+    /// Report configured mappings bound but not listening, and wait for the
     /// daemon to admit or refuse them (ADR 0023).
     pub fn admit_ports(
         &self,
-        forwards: Vec<goblins_runtime::ports::Bound>,
+        mappings: Vec<goblins_runtime::ports::Bound>,
         cancel: &Cancellation,
     ) -> Result<goblins_runtime::ports::Call> {
         self.ports_step(
-            Ok(goblins_runtime::ports::Reply::Staged { forwards }),
+            Ok(goblins_runtime::ports::Reply::Staged { mappings }),
             cancel,
         )
     }
-    /// Report that the admitted forwards listen, and wait for the daemon's
+    /// Report that the admitted mappings listen, and wait for the daemon's
     /// commit before relaying, or its abort.
     pub fn confirm_ports(&self, cancel: &Cancellation) -> Result<goblins_runtime::ports::Call> {
         self.ports_step(Ok(goblins_runtime::ports::Reply::Listening), cancel)
     }
-    /// Report that configured forwards failed; the daemon answers nothing,
+    /// Report that configured mappings failed; the daemon answers nothing,
     /// it releases them.
     pub fn fail_ports(&self, error: String) -> Result<()> {
         self.events.send(Event::Ports {

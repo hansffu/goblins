@@ -1,6 +1,6 @@
 //! `ports.*` on the host endpoint, against runtimes the test drives.
 use super::*;
-use goblins_runtime::ports::{Bound, Call, Endpoint, Reply};
+use goblins_runtime::ports::{Bound, Call, Direction, Endpoint, Key, Reply};
 
 type Received = std::sync::Arc<std::sync::Mutex<VecDeque<Command>>>;
 
@@ -63,10 +63,12 @@ fn call(d: &mut Controller, c: &mut Connection, method: &str, params: Value) {
 }
 fn bound(spec: &str, port: u16, goblin: u16) -> Bound {
     Bound {
+        direction: Direction::Forward,
         spec: spec.into(),
         host_address: "127.0.0.1".parse().unwrap(),
         host_port: port,
         goblin_port: goblin,
+        ipv4_only: false,
     }
 }
 /// Answer an owner's call the way the daemon's loop does.
@@ -100,6 +102,7 @@ fn forward(
     assert_eq!(
         call,
         Call::Bind {
+            direction: Direction::Forward,
             specs: vec![spec.into()]
         }
     );
@@ -108,7 +111,7 @@ fn forward(
         id,
         request,
         Ok(Reply::Bound {
-            forwards: vec![bound(spec, port, goblin)],
+            mappings: vec![bound(spec, port, goblin)],
         }),
     );
     assert_eq!(ports_call(received), (request, Call::Listen));
@@ -159,7 +162,7 @@ fn a_refused_admission_aborts_the_batch_and_names_the_holder() {
         "b",
         request,
         Ok(Reply::Bound {
-            forwards: vec![bound("9000", 9000, 9000), bound("8080:1", 8080, 1)],
+            mappings: vec![bound("9000", 9000, 9000), bound("8080:1", 8080, 1)],
         }),
     );
     assert!(matches!(ports_call(&b_received), (r, Call::Abort { .. }) if r == request));
@@ -173,7 +176,7 @@ fn a_refused_admission_aborts_the_batch_and_names_the_holder() {
     assert!(
         d.ports
             .live()
-            .all(|(h, _, _, _)| h == &ports::Holder::Session("a".into()))
+            .all(|(h, _, _)| h == &ports::Holder::Session("a".into()))
     );
     assert!(d.sessions["b"].record.ports.is_empty());
 }
@@ -197,7 +200,7 @@ fn a_listen_failure_releases_the_batch_without_a_reply_of_success() {
         "a",
         request,
         Ok(Reply::Bound {
-            forwards: vec![bound("3000", 3000, 3000)],
+            mappings: vec![bound("3000", 3000, 3000)],
         }),
     );
     let _ = ports_call(&received);
@@ -264,14 +267,16 @@ fn remove_and_free_select_by_endpoint_or_spec_and_refuse_ambiguity() {
     assert!(c.output.is_empty());
     d.connections.push(c);
     let (request, call_) = ports_call(&received);
-    let endpoint = |port| Endpoint {
-        host_address: "127.0.0.1".parse().unwrap(),
-        host_port: port,
+    let endpoint = |port| {
+        Key::Forward(Endpoint {
+            host_address: "127.0.0.1".parse().unwrap(),
+            host_port: port,
+        })
     };
     assert_eq!(
         call_,
         Call::Remove {
-            endpoints: vec![endpoint(41000), endpoint(3000)]
+            keys: vec![endpoint(41000), endpoint(3000)]
         }
     );
     answer(&mut d, "a", request, Ok(Reply::Removed));
@@ -290,7 +295,7 @@ fn remove_and_free_select_by_endpoint_or_spec_and_refuse_ambiguity() {
     assert_eq!(
         call_,
         Call::Remove {
-            endpoints: vec![endpoint(41001)]
+            keys: vec![endpoint(41001)]
         }
     );
     answer(&mut d, "a", request, Ok(Reply::Removed));
@@ -363,7 +368,7 @@ fn a_goblin_listing_merges_listeners_and_a_stopped_goblin_answers_its_calls() {
         "a",
         request,
         Ok(Reply::Bound {
-            forwards: vec![bound("3000", 3000, 3000)],
+            mappings: vec![bound("3000", 3000, 3000)],
         }),
     );
     d.sessions.get_mut("a").unwrap().runtime = None;
@@ -426,6 +431,7 @@ fn an_approved_port_request_is_granted_with_the_endpoint_it_got() {
     assert_eq!(
         call_,
         Call::Bind {
+            direction: Direction::Forward,
             specs: vec!["9000:3000".into()]
         }
     );
@@ -434,7 +440,7 @@ fn an_approved_port_request_is_granted_with_the_endpoint_it_got() {
         "a",
         request,
         Ok(Reply::Bound {
-            forwards: vec![bound("9000:3000", 9000, 3000)],
+            mappings: vec![bound("9000:3000", 9000, 3000)],
         }),
     );
     assert_eq!(ports_call(&received), (request, Call::Listen));
@@ -487,6 +493,7 @@ fn a_taken_replacement_leaves_the_request_pending_for_another_decision() {
     assert_eq!(
         call_,
         Call::Bind {
+            direction: Direction::Forward,
             specs: vec!["127.0.0.1:9000:3000".into()]
         }
     );
@@ -495,7 +502,7 @@ fn a_taken_replacement_leaves_the_request_pending_for_another_decision() {
         "a",
         request,
         Ok(Reply::Bound {
-            forwards: vec![bound("127.0.0.1:9000:3000", 9000, 3000)],
+            mappings: vec![bound("127.0.0.1:9000:3000", 9000, 3000)],
         }),
     );
     assert!(matches!(ports_call(&a_received), (r, Call::Abort { .. }) if r == request));
@@ -517,6 +524,7 @@ fn a_taken_replacement_leaves_the_request_pending_for_another_decision() {
     assert_eq!(
         call_,
         Call::Bind {
+            direction: Direction::Forward,
             specs: vec!["0:3000".into()]
         }
     );
@@ -525,7 +533,7 @@ fn a_taken_replacement_leaves_the_request_pending_for_another_decision() {
         "a",
         request,
         Ok(Reply::Bound {
-            forwards: vec![bound("0:3000", 41000, 3000)],
+            mappings: vec![bound("0:3000", 41000, 3000)],
         }),
     );
     let _ = ports_call(&a_received);
@@ -559,7 +567,7 @@ fn a_denial_cancels_an_approval_in_flight_and_its_late_reply_is_discarded() {
         "a",
         request,
         Ok(Reply::Bound {
-            forwards: vec![bound("3000", 3000, 3000)],
+            mappings: vec![bound("3000", 3000, 3000)],
         }),
     );
     let _ = ports_call(&received);
@@ -614,7 +622,7 @@ fn a_withdrawn_request_or_a_stopped_goblin_ends_the_approval_in_flight() {
         "a",
         request,
         Ok(Reply::Bound {
-            forwards: vec![bound("3000", 3000, 3000)],
+            mappings: vec![bound("3000", 3000, 3000)],
         }),
     );
     assert!(d.ports.holders().is_empty());
@@ -629,7 +637,7 @@ fn a_withdrawn_request_or_a_stopped_goblin_ends_the_approval_in_flight() {
         "a",
         request,
         Ok(Reply::Bound {
-            forwards: vec![bound("3000", 3000, 3000)],
+            mappings: vec![bound("3000", 3000, 3000)],
         }),
     );
     d.sessions.get_mut("a").unwrap().runtime = None;
@@ -703,7 +711,7 @@ fn a_failure_after_the_commit_releases_the_forward_and_reports_it() {
         "a",
         request,
         Ok(Reply::Bound {
-            forwards: vec![bound("3000", 3000, 3000)],
+            mappings: vec![bound("3000", 3000, 3000)],
         }),
     );
     let _ = ports_call(&received);
@@ -745,7 +753,7 @@ fn a_denial_naming_another_approval_changes_nothing() {
         "a",
         request,
         Ok(Reply::Bound {
-            forwards: vec![bound("3000", 3000, 3000)],
+            mappings: vec![bound("3000", 3000, 3000)],
         }),
     );
     assert_eq!(ports_call(&received), (request, Call::Listen));
@@ -767,7 +775,7 @@ fn a_withdrawal_earlier_in_the_same_batch_wins_over_a_listening_reply() {
         "a",
         request,
         Ok(Reply::Bound {
-            forwards: vec![bound("3000", 3000, 3000)],
+            mappings: vec![bound("3000", 3000, 3000)],
         }),
     );
     let _ = ports_call(&received);
@@ -798,7 +806,7 @@ fn configured_forwards_are_published_only_once_listening_and_released_on_failure
     let mut d = daemon();
     let (events, received) = goblin(&mut d, "a");
     let staged = Reply::Staged {
-        forwards: vec![bound("0:8000", 41000, 8000)],
+        mappings: vec![bound("0:8000", 41000, 8000)],
     };
     events
         .send(Event::Ports {
@@ -912,7 +920,7 @@ fn an_approval_is_decided_once_and_ends_once() {
         "a",
         request,
         Ok(Reply::Bound {
-            forwards: vec![bound("3000", 3000, 3000)],
+            mappings: vec![bound("3000", 3000, 3000)],
         }),
     );
     let _ = ports_call(&received);
@@ -937,7 +945,7 @@ fn a_stop_after_the_commit_ends_the_approval_and_a_late_success_changes_nothing(
         "a",
         request,
         Ok(Reply::Bound {
-            forwards: vec![bound("3000", 3000, 3000)],
+            mappings: vec![bound("3000", 3000, 3000)],
         }),
     );
     let _ = ports_call(&received);
@@ -987,7 +995,7 @@ fn a_host_forward_answered_in_the_batch_that_stops_its_goblin_is_refused() {
         "a",
         request,
         Ok(Reply::Bound {
-            forwards: vec![bound("3000", 3000, 3000)],
+            mappings: vec![bound("3000", 3000, 3000)],
         }),
     );
     let _ = ports_call(&received);
@@ -1024,7 +1032,7 @@ fn a_reaped_scope_process_takes_its_port_work_along_even_when_replaced_at_once()
         .admit(
             &holder,
             "work",
-            &[(ports::Direction::Forward, bound("5173", 5173, 5173))],
+            &[bound("5173", 5173, 5173)],
             goblins_runtime::ports::Source::Configuration,
             CONFIGURED,
             |_| String::new(),
@@ -1058,4 +1066,128 @@ fn a_reaped_scope_process_takes_its_port_work_along_even_when_replaced_at_once()
     assert!(d.scope_port_calls.is_empty());
     let mut c = d.connections.pop().unwrap();
     assert_eq!(frame(&mut c)["error"]["message"], "scope work has stopped");
+}
+
+/// A reverse from goblin port `goblin` to host port `host`.
+fn reverse(spec: &str, host: u16, goblin: u16, ipv4_only: bool) -> Bound {
+    Bound {
+        direction: Direction::Reverse,
+        spec: spec.into(),
+        host_address: "127.0.0.1".parse().unwrap(),
+        host_port: host,
+        goblin_port: goblin,
+        ipv4_only,
+    }
+}
+
+#[test]
+fn a_members_reserved_configured_batch_rolls_back_without_touching_its_scope() {
+    use goblins_runtime::ports::{CONFIGURED, Source};
+    let scope = ports::Holder::Scope("work".into());
+    let batch = || {
+        vec![
+            bound("18434:8003", 18434, 8003),
+            reverse("26432:6433", 26432, 6433, false),
+        ]
+    };
+    // The member's owner fails to listen, or exits, after its batch was
+    // reserved.
+    for ending in ["listen", "exit"] {
+        let mut d = daemon();
+        d.ports
+            .admit(
+                &scope,
+                "work",
+                &[reverse("18432:6432", 18432, 6432, false)],
+                Source::Configuration,
+                CONFIGURED,
+                |_| String::new(),
+            )
+            .unwrap();
+        d.ports.commit(&scope, CONFIGURED);
+        // The scope's process runs throughout.
+        let child = {
+            let _forking = unix::forking();
+            std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .unwrap()
+        };
+        let (control, _process) = UnixStream::pair().unwrap();
+        d.scopes.insert_fake_process("work", child, control, 1);
+        let (events, received) = goblin(&mut d, "a");
+        d.sessions.get_mut("a").unwrap().member_scope = Some("work".into());
+        events
+            .send(Event::Ports {
+                request: CONFIGURED,
+                result: Ok(Reply::Staged { mappings: batch() }),
+            })
+            .unwrap();
+        d.tick().unwrap();
+        assert_eq!(ports_call(&received), (CONFIGURED, Call::Listen));
+        let member = ports::Holder::Session("a".into());
+        assert!(d.ports.holders().contains(&member), "{ending}: reserved");
+        assert!(d.ports.of(&member).is_empty(), "{ending}: not yet live");
+        if ending == "listen" {
+            let failed = Err("cannot listen on goblin 127.0.0.1:6433".into());
+            events
+                .send(Event::Ports {
+                    request: CONFIGURED,
+                    result: failed,
+                })
+                .unwrap();
+        } else {
+            // The supervisor ends: its runtime is released.
+            events.send(Event::Stopped { exit_code: Some(1) }).unwrap();
+            drop(events);
+        }
+        d.tick().unwrap();
+        d.tick().unwrap();
+        d.sync_ports();
+        assert!(!d.ports.holders().contains(&member), "{ending}: released");
+        // The same endpoints and goblin port can be admitted again, and the
+        // scope's mapping stays live.
+        let other = ports::Holder::Session("b".into());
+        d.ports
+            .admit(&other, "work", &batch(), Source::Host, 9, |_| String::new())
+            .unwrap();
+        assert_eq!(d.ports.of(&scope).len(), 1, "{ending}");
+        // The stand-in scope process ends with the test, not at the
+        // daemon's shutdown deadline.
+        d.scopes.abort();
+        drop(d);
+    }
+}
+
+#[test]
+fn a_listing_marks_only_a_reverse_without_ipv6_as_ipv4_only() {
+    use goblins_runtime::ports::Source;
+    let _no_forks = unix::no_forks();
+    let mut d = daemon();
+    let (_events, _received) = goblin(&mut d, "a");
+    let holder = ports::Holder::Session("a".into());
+    d.ports
+        .admit(
+            &holder,
+            "a",
+            &[
+                reverse("15432:5432", 15432, 5432, true),
+                reverse("6379", 6379, 6379, false),
+            ],
+            Source::Configuration,
+            0,
+            |_| String::new(),
+        )
+        .unwrap();
+    d.ports.commit(&holder, 0);
+    let mut c = host(&mut d);
+    call(&mut d, &mut c, "ports.list", json!({}));
+    let list = frame(&mut c)["result"]["mappings"].clone();
+    assert_eq!(list[0]["direction"], "reverse");
+    assert_eq!(
+        (&list[0]["goblin_port"], &list[0]["ipv4_only"]),
+        (&json!(5432), &json!(true))
+    );
+    assert_eq!(list[1]["goblin_port"], 6379);
+    assert!(list[1].get("ipv4_only").is_none(), "{list}");
 }

@@ -339,6 +339,7 @@ fn port_mapping(
             .source
             .parse()
             .map_err(|_| "invalid snapshot port source")?,
+        ipv4_only: r.ipv4_only,
     })
 }
 impl SessionRecord {
@@ -1735,8 +1736,7 @@ impl Controller {
                 .into_iter()
                 .filter_map(|holder| match &holder {
                     ports::Holder::Scope(name) => {
-                        let live: Vec<_> =
-                            self.ports.of(&holder).into_iter().map(|(_, m)| m).collect();
+                        let live = self.ports.of(&holder);
                         (!live.is_empty()).then(|| (name.clone(), live))
                     }
                     ports::Holder::Session(_) => None,
@@ -1802,16 +1802,12 @@ impl Controller {
     ) -> Option<goblins_runtime::ports::Call> {
         use goblins_runtime::ports::{CONFIGURED, Call, Reply, Source};
         match result {
-            Ok(Reply::Staged { forwards }) => {
+            Ok(Reply::Staged { mappings }) => {
                 // A holder starts over: nothing of an earlier batch is left.
                 self.ports.release_request(holder, CONFIGURED);
                 let admitted = if stopping {
                     Err("the goblin is stopping".to_string())
                 } else {
-                    let mappings: Vec<_> = forwards
-                        .into_iter()
-                        .map(|bound| (ports::Direction::Forward, bound))
-                        .collect();
                     self.ports.admit(
                         holder,
                         network,
@@ -1932,12 +1928,7 @@ impl Controller {
             }
         }
         for (id, a) in &mut self.sessions {
-            let live: Vec<_> = self
-                .ports
-                .of(&ports::Holder::Session(id.clone()))
-                .into_iter()
-                .map(|(_, m)| m)
-                .collect();
+            let live = self.ports.of(&ports::Holder::Session(id.clone()));
             if serde_json::to_value(&a.record.ports).ok() != serde_json::to_value(&live).ok() {
                 a.record.ports = live;
                 self.dirty = true;
@@ -5691,7 +5682,7 @@ mod tests {
             value
         };
         let requested = json!({
-            "api": 4, "helper_api": 6,
+            "api": 5, "helper_api": 6,
             "scopes": {"work": {"persistent": false, "pid": true},
                        "other": {"persistent": false, "pid": true}},
             "goblins": {"shell": record(json!({
@@ -11048,16 +11039,15 @@ mod tests {
         let path = d.state.clone();
         // The longest mapping: a full IPv6 address and a spec at its limit.
         let address: std::net::IpAddr = "ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffe".parse().unwrap();
-        let forwards = |base: u16| -> Vec<(ports::Direction, Bound)> {
+        let forwards = |base: u16| -> Vec<Bound> {
             (0..goblins_runtime::config::MAX_PORT_MAPPINGS as u16)
-                .map(|i| {
-                    let bound = Bound {
-                        spec: format!("[{address}]:{}:65535/tcp", base + i),
-                        host_address: address,
-                        host_port: base + i,
-                        goblin_port: 65535,
-                    };
-                    (ports::Direction::Forward, bound)
+                .map(|i| Bound {
+                    direction: goblins_runtime::ports::Direction::Forward,
+                    spec: format!("[{address}]:{}:65535/tcp", base + i),
+                    host_address: address,
+                    host_port: base + i,
+                    goblin_port: 65535,
+                    ipv4_only: false,
                 })
                 .collect()
         };

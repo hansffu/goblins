@@ -512,8 +512,6 @@ impl Forwarder {
     /// Neither sets `SO_REUSEPORT`, so no process in the goblin can share
     /// the port. Returns whether the reverse is IPv4 only, because the
     /// network has no `::1`.
-    // Configured and host-made reverses call it from step 2's phase 10 on.
-    #[allow(dead_code)]
     pub fn bind_reverse(&mut self, spec: &Spec) -> Result<(Id, bool)> {
         spec.reverse()?;
         let four = SocketAddr::from((Ipv4Addr::LOCALHOST, spec.goblin));
@@ -680,12 +678,22 @@ impl Forwarder {
 }
 
 impl Forwarder {
-    /// The host endpoints of the enabled forwards.
-    pub fn endpoints(&self) -> impl Iterator<Item = (Id, SocketAddr)> + '_ {
-        self.enabled
-            .iter()
-            .filter(|(_, (direction, _))| *direction == Direction::Forward)
-            .map(|(id, (_, endpoint))| (*id, *endpoint))
+    /// What identifies each enabled mapping to the daemon: a forward's host
+    /// endpoint, a reverse's goblin port.
+    pub fn keys(&self) -> impl Iterator<Item = (Id, goblins_runtime::ports::Key)> + '_ {
+        use goblins_runtime::ports::{Endpoint, Key};
+        self.enabled.iter().map(|(id, (direction, address))| {
+            let key = match direction {
+                Direction::Forward => Key::Forward(Endpoint {
+                    host_address: address.ip(),
+                    host_port: address.port(),
+                }),
+                Direction::Reverse => Key::Reverse {
+                    goblin_port: address.port(),
+                },
+            };
+            (*id, key)
+        })
     }
 }
 
@@ -697,33 +705,25 @@ pub struct Network {
     pub directory: std::path::PathBuf,
 }
 
-/// The forwards of one holder, a supervisor or a scope process, as the
+/// The mappings of one holder, a supervisor or a scope process, as the
 /// daemon drives them (`goblins_runtime::ports::Call`).
 pub struct Holder {
     network: Option<Network>,
     forwarder: Option<Forwarder>,
     /// Bound or listening batches, by the request that bound them.
     attempts: BTreeMap<u64, Vec<Id>>,
-    /// Relaying forwards, by host endpoint.
-    live: BTreeMap<goblins_runtime::ports::Endpoint, Id>,
+    /// Relaying mappings, by key.
+    live: BTreeMap<goblins_runtime::ports::Key, Id>,
 }
 
 impl Holder {
-    /// `forwarder` holds forwards that already relay, such as configured
-    /// ones; `network` is where a first forward starts a keeper.
+    /// `forwarder` holds mappings that already relay, such as configured
+    /// ones; `network` is where a first mapping starts a keeper.
     pub fn new(forwarder: Option<Forwarder>, network: Option<Network>) -> Self {
         let live = forwarder
             .iter()
-            .flat_map(|f| f.endpoints())
-            .map(|(id, endpoint)| {
-                (
-                    goblins_runtime::ports::Endpoint {
-                        host_address: endpoint.ip(),
-                        host_port: endpoint.port(),
-                    },
-                    id,
-                )
-            })
+            .flat_map(|f| f.keys())
+            .map(|(id, key)| (key, id))
             .collect();
         Self {
             network,
@@ -778,43 +778,35 @@ impl Holder {
         request: u64,
         call: goblins_runtime::ports::Call,
     ) -> Option<std::result::Result<goblins_runtime::ports::Reply, String>> {
-        use goblins_runtime::ports::{Bound, Call, Reply};
+        use goblins_runtime::ports::{Call, Reply};
         let result = match call {
-            Call::Bind { specs } => (|| -> Result<Reply> {
+            Call::Bind { direction, specs } => (|| -> Result<Reply> {
                 if self.attempts.contains_key(&request) {
-                    return Err("this request already bound forwards".into());
+                    return Err("this request already bound mappings".into());
                 }
                 let forwarder = self.forwarder()?;
                 let mut ids = vec![];
-                let mut forwards = vec![];
+                let mut mappings = vec![];
                 for text in &specs {
-                    let bound = Spec::parse(text)
-                        .map_err(Into::into)
-                        .and_then(|spec| forwarder.bind(&spec).map(|bound| (spec, bound)));
-                    match bound {
-                        Ok((spec, (id, endpoint))) => {
+                    match bind(forwarder, direction, text) {
+                        Ok((id, bound)) => {
                             ids.push(id);
-                            forwards.push(Bound {
-                                spec: text.clone(),
-                                host_address: endpoint.ip(),
-                                host_port: endpoint.port(),
-                                goblin_port: spec.goblin,
-                            });
+                            mappings.push(bound);
                         }
                         Err(error) => {
                             forwarder.discard(&ids);
-                            return Err(format!("{text}: {error}").into());
+                            return Err(error);
                         }
                     }
                 }
                 self.attempts.insert(request, ids);
-                Ok(Reply::Bound { forwards })
+                Ok(Reply::Bound { mappings })
             })(),
             Call::Listen => (|| -> Result<Reply> {
                 let ids = self
                     .attempts
                     .get(&request)
-                    .ok_or("no bound forwards")?
+                    .ok_or("no bound mappings")?
                     .clone();
                 let listened = self.forwarder()?.listen(&ids);
                 if listened.is_err() {
@@ -826,20 +818,13 @@ impl Holder {
                 let ids = self
                     .attempts
                     .remove(&request)
-                    .ok_or("no listening forwards")?;
+                    .ok_or("no listening mappings")?;
                 let forwarder = self.forwarder()?;
                 // A failed enable closed the whole batch itself.
                 forwarder.enable(&ids)?;
-                let endpoints: BTreeMap<_, _> = forwarder.endpoints().collect();
+                let keys: BTreeMap<_, _> = forwarder.keys().collect();
                 for id in ids {
-                    let endpoint = endpoints[&id];
-                    self.live.insert(
-                        goblins_runtime::ports::Endpoint {
-                            host_address: endpoint.ip(),
-                            host_port: endpoint.port(),
-                        },
-                        id,
-                    );
+                    self.live.insert(keys[&id], id);
                 }
                 Ok(Reply::Committed)
             })(),
@@ -851,9 +836,9 @@ impl Holder {
                 }
                 return None;
             }
-            Call::Remove { endpoints } => (|| -> Result<Reply> {
-                for endpoint in endpoints {
-                    if let Some(id) = self.live.remove(&endpoint)
+            Call::Remove { keys } => (|| -> Result<Reply> {
+                for key in keys {
+                    if let Some(id) = self.live.remove(&key)
                         && let Some(forwarder) = self.forwarder.as_mut()
                     {
                         forwarder.remove(id)?;
@@ -865,6 +850,46 @@ impl Holder {
         };
         Some(result.map_err(|e| e.to_string()))
     }
+}
+
+/// Bind one mapping of `direction` without listening, for `Call::Bind`
+/// and a launch's configured mappings; an error names the spec.
+pub fn bind(
+    forwarder: &mut Forwarder,
+    direction: goblins_runtime::ports::Direction,
+    text: &str,
+) -> Result<(Id, goblins_runtime::ports::Bound)> {
+    use goblins_runtime::ports::{Bound, Direction};
+    let bound = (|| -> Result<(Id, Bound)> {
+        let spec = Spec::parse(text)?;
+        Ok(match direction {
+            Direction::Forward => {
+                let (id, endpoint) = forwarder.bind(&spec)?;
+                let bound = Bound {
+                    direction,
+                    spec: text.to_string(),
+                    host_address: endpoint.ip(),
+                    host_port: endpoint.port(),
+                    goblin_port: spec.goblin,
+                    ipv4_only: false,
+                };
+                (id, bound)
+            }
+            Direction::Reverse => {
+                let (id, ipv4_only) = forwarder.bind_reverse(&spec)?;
+                let bound = Bound {
+                    direction,
+                    spec: text.to_string(),
+                    host_address: Ipv4Addr::LOCALHOST.into(),
+                    host_port: spec.host,
+                    goblin_port: spec.goblin,
+                    ipv4_only,
+                };
+                (id, bound)
+            }
+        })
+    })();
+    bound.map_err(|error| format!("{text}: {error}").into())
 }
 
 /// The network a listing reads.

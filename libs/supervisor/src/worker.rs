@@ -829,7 +829,7 @@ mod output_tests {
         goblins_unix::private_directory(&root.join("state")).unwrap();
         let manifest = |args: &str| {
             serde_json::json!({
-                "api": 4, "helper_api": 6, "scopes": {},
+                "api": 5, "helper_api": 6, "scopes": {},
                 "goblins": {"shell": {
                     "allow_nix": false, "entry": "/unused/bin/bash",
                     "posix_shell": "/unused/bin/bash", "initial_packages": [],

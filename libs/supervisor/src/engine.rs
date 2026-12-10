@@ -1947,6 +1947,7 @@ mod tests {
             .send(Command::Ports {
                 request: 3,
                 call: Call::Bind {
+                    direction: goblins_runtime::ports::Direction::Forward,
                     specs: vec!["0:9".into()],
                 },
             })

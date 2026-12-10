@@ -69,11 +69,12 @@ fn send(channel: &mut Channel, message: &Message, mut fds: Vec<OwnedFd>) -> Resu
 }
 struct State {
     join: Join,
-    /// The scope's own forwards (mkScope ports.forward), and whether the
-    /// daemon admitted them. Members wait for the admission to join.
+    /// The scope's own mappings (mkScope ports.forward and ports.reverse),
+    /// and whether the daemon admitted them. Members wait for the admission
+    /// to join.
     ports: Option<(crate::ports::Forwarder, Vec<crate::ports::Id>)>,
     admitted: bool,
-    /// The admitted forwards, which the daemon may remove.
+    /// The admitted mappings, which the daemon may remove.
     holder: Option<crate::ports::Holder>,
     docker: crate::scope_docker::Docker,
     // Drop pasta before the keeper; drop storage last.
@@ -120,8 +121,10 @@ impl State {
             storage,
         })
     }
-    /// Bind the scope's configured forwards without listening, for the
-    /// daemon to admit (ADR 0023).
+    /// Bind the scope's configured forwards, then reverses, without
+    /// listening, for the daemon to admit (ADR 0023). This runs on the
+    /// first join, so the reverses hold their ports before any member's
+    /// process runs.
     fn stage_ports(
         &mut self,
         directory: &std::path::Path,
@@ -131,7 +134,7 @@ impl State {
             .definition
             .ports
             .as_ref()
-            .filter(|p| !p.forward.is_empty())
+            .filter(|p| !p.forward.is_empty() || !p.reverse.is_empty())
         else {
             return Ok(None);
         };
@@ -140,26 +143,34 @@ impl State {
             self.namespaces.user.as_raw_fd(),
             self.namespaces.net.as_raw_fd(),
         )?;
-        let directory = directory.to_path_buf();
+        let logs = directory.to_path_buf();
         let mut forwarder = crate::ports::Forwarder::new(
             Box::new(keeper),
-            Box::new(move |event, fields| crate::logging::log_event(&directory, event, fields)),
+            Box::new(move |event, fields| crate::logging::log_event(&logs, event, fields)),
         )?;
         let mut ids = vec![];
         let mut staged = vec![];
-        for text in &ports.forward {
-            let spec = goblins_protocol::ports::Spec::parse(text)
-                .map_err(|e| format!("invalid scope port forward: {e}"))?;
-            let (id, endpoint) = forwarder
-                .bind(&spec)
-                .map_err(|e| format!("scope port forward {text}: {e}"))?;
+        use goblins_runtime::ports::Direction;
+        let configured = (ports.forward.iter().map(|text| (Direction::Forward, text)))
+            .chain(ports.reverse.iter().map(|text| (Direction::Reverse, text)));
+        // A failure drops the forwarder, which closes what was staged.
+        for (direction, text) in configured {
+            let (id, bound) = crate::ports::bind(&mut forwarder, direction, text).map_err(|e| {
+                let kind = match direction {
+                    Direction::Forward => "forward",
+                    Direction::Reverse => "reverse",
+                };
+                format!("scope port {kind} {e}")
+            })?;
+            if bound.ipv4_only {
+                crate::logging::log_event(
+                    directory,
+                    "port-reverse-ipv4-only",
+                    serde_json::json!({"spec": text, "goblin_port": bound.goblin_port}),
+                );
+            }
             ids.push(id);
-            staged.push(goblins_runtime::ports::Bound {
-                spec: text.clone(),
-                host_address: endpoint.ip(),
-                host_port: endpoint.port(),
-                goblin_port: spec.goblin,
-            });
+            staged.push(bound);
         }
         self.ports = Some((forwarder, ids));
         self.admitted = false;
@@ -354,7 +365,7 @@ fn run(control: &mut Channel, name: &str, directory: PathBuf) -> Result<()> {
                                 send_ports(
                                     control,
                                     goblins_runtime::ports::CONFIGURED,
-                                    Ok(goblins_runtime::ports::Reply::Staged { forwards: staged }),
+                                    Ok(goblins_runtime::ports::Reply::Staged { mappings: staged }),
                                 )?;
                             }
                             state = Some(created);

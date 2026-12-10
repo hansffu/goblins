@@ -308,7 +308,7 @@ fn a_configured_forward_listens_once_admitted_and_reaches_a_server_in_the_goblin
     let daemon = std::thread::spawn(move || {
         let Ok(Event::Ports {
             request: 0,
-            result: Ok(Reply::Staged { forwards }),
+            result: Ok(Reply::Staged { mappings: forwards }),
         }) = received.recv_timeout(Duration::from_secs(30))
         else {
             panic!("no staged forwards");
@@ -394,7 +394,7 @@ fn a_refused_configured_forward_fails_the_launch_and_frees_its_endpoint() {
         "{error}"
     );
     let Ok(goblins_runtime::Event::Ports {
-        result: Ok(goblins_runtime::ports::Reply::Staged { forwards }),
+        result: Ok(goblins_runtime::ports::Reply::Staged { mappings: forwards }),
         ..
     }) = received.try_recv()
     else {

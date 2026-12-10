@@ -1384,7 +1384,8 @@
     "PortDirection": {
       "type": "string",
       "enum": [
-        "forward"
+        "forward",
+        "reverse"
       ]
     },
     "PortSource": {
@@ -1397,7 +1398,7 @@
     },
     "PortMapping": {
       "type": "object",
-      "description": "A port mapping (ADR 0023). A forward connects host_address:host_port to goblin_port on the goblin's loopback. spec is the text it was made with; for 0:GOBLIN, host_port is the port the kernel assigned.",
+      "description": "A port mapping (ADR 0023). A forward connects host_address:host_port to goblin_port on the goblin's loopback; a reverse connects goblin_port on the goblin's loopback to the host's host_address:host_port, which is always 127.0.0.1. spec is the text it was made with; for 0:GOBLIN, host_port is the port the kernel assigned.",
       "properties": {
         "direction": {
           "$ref": "#/definitions/PortDirection"
@@ -1425,6 +1426,10 @@
         },
         "source": {
           "$ref": "#/definitions/PortSource"
+        },
+        "ipv4_only": {
+          "type": "boolean",
+          "description": "Present and true only for a reverse bound on the goblin's 127.0.0.1 alone, because its network has no ::1."
         }
       },
       "required": [
@@ -1467,6 +1472,10 @@
         },
         "source": {
           "type": "string"
+        },
+        "ipv4_only": {
+          "type": "boolean",
+          "description": "Present and true only for a reverse bound on the goblin's 127.0.0.1 alone, because its network has no ::1."
         }
       },
       "required": [
@@ -14134,7 +14143,7 @@
       ]
     },
     "ScopePorts": {
-      "description": "mkScope's ports (ADR 0023): the forwards the scope process holds while the scope runs. Absent without forwards.",
+      "description": "mkScope's ports (ADR 0023): the forwards and reverses the scope process holds while the scope runs, at most 64 together. Absent without mappings.",
       "type": "object",
       "properties": {
         "forward": {
@@ -14145,6 +14154,16 @@
           "maxItems": 64,
           "x-rust-type": "Vec<String>",
           "x-rust-field-name": "forward"
+        },
+        "reverse": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "x-rust-type": "Vec<String>",
+          "x-rust-field-name": "reverse",
+          "x-rust-default": true
         }
       },
       "required": [
@@ -14154,7 +14173,8 @@
       "x-rust-name": "ScopePorts",
       "x-rust-module": "scope_metadata",
       "x-rust-field-order": [
-        "forward"
+        "forward",
+        "reverse"
       ],
       "x-rust-derives": [
         "Clone",
@@ -15766,6 +15786,10 @@
         "source": {
           "$ref": "#/definitions/PortSource"
         },
+        "ipv4_only": {
+          "type": "boolean",
+          "description": "Present and true only for a reverse bound on the goblin's 127.0.0.1 alone, because its network has no ::1."
+        },
         "session": {
           "anyOf": [
             {
@@ -15840,6 +15864,10 @@
         },
         "source": {
           "type": "string"
+        },
+        "ipv4_only": {
+          "type": "boolean",
+          "description": "Present and true only for a reverse bound on the goblin's 127.0.0.1 alone, because its network has no ::1."
         },
         "session": {
           "anyOf": [

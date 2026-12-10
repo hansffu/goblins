@@ -411,12 +411,13 @@ fn this_process_listeners_are_listed_and_attributed_to_its_own_mount_namespace()
 
 #[test]
 fn a_holder_binds_listens_commits_and_removes_in_the_daemons_order() {
-    use goblins_runtime::ports::{Call, Endpoint, Reply};
+    use goblins_runtime::ports::{Call, Endpoint, Key, Reply};
     let goblin = echo(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
     let mut holder = Holder::new(Some(forwarder()), None);
-    let Some(Ok(Reply::Bound { forwards })) = holder.call(
+    let Some(Ok(Reply::Bound { mappings: forwards })) = holder.call(
         7,
         Call::Bind {
+            direction: goblins_runtime::ports::Direction::Forward,
             specs: vec![format!("0:{goblin}")],
         },
     ) else {
@@ -432,17 +433,18 @@ fn a_holder_binds_listens_commits_and_removes_in_the_daemons_order() {
     let mut stream = client(endpoint);
     roundtrip(&mut stream, b"runtime");
     let remove = Call::Remove {
-        endpoints: vec![Endpoint {
+        keys: vec![Key::Forward(Endpoint {
             host_address: endpoint.ip(),
             host_port: endpoint.port(),
-        }],
+        })],
     };
     assert_eq!(holder.call(8, remove), Some(Ok(Reply::Removed)));
     ended(&mut stream);
     // An aborted batch frees its endpoints and answers nothing.
-    let Some(Ok(Reply::Bound { forwards })) = holder.call(
+    let Some(Ok(Reply::Bound { mappings: forwards })) = holder.call(
         9,
         Call::Bind {
+            direction: goblins_runtime::ports::Direction::Forward,
             specs: vec![format!("0:{goblin}"), "0:2".into()],
         },
     ) else {
@@ -467,6 +469,7 @@ fn a_holder_binds_listens_commits_and_removes_in_the_daemons_order() {
     let Some(Err(error)) = holder.call(
         10,
         Call::Bind {
+            direction: goblins_runtime::ports::Direction::Forward,
             specs: vec![format!("0:{goblin}"), format!("{taken}:1")],
         },
     ) else {
@@ -500,9 +503,10 @@ fn staged_listeners_close_even_while_a_copy_of_them_lives() {
 fn a_commit_that_fails_closes_the_whole_batch() {
     use goblins_runtime::ports::{Call, Reply};
     let mut holder = Holder::new(Some(forwarder()), None);
-    let Some(Ok(Reply::Bound { forwards })) = holder.call(
+    let Some(Ok(Reply::Bound { mappings: forwards })) = holder.call(
         5,
         Call::Bind {
+            direction: goblins_runtime::ports::Direction::Forward,
             specs: vec!["0:3000".into(), "0:3001".into()],
         },
     ) else {
