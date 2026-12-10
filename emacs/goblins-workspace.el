@@ -559,7 +559,8 @@ dimmed once its process has exited."
   "The snapshot of the daemon whose goblins are being drawn, bound while drawing.")
 
 (defun goblins--sidebar-forwards (session)
-  "The forwards that reach SESSION: its own, then its scope's, each by host port."
+  "The forwards and reverses in SESSION's network: its own, then its
+scope's, each by host port."
   (append (goblins--session-forwards session)
           (goblins--scope-forwards goblins--sidebar-snapshot (plist-get session :scope))))
 
@@ -591,8 +592,11 @@ name after LEAD; past `goblins-sidebar-port-lines', a line that counts the rest.
       (let ((start (point)))
         (insert (goblins--sidebar-port-line depth lead (goblins--port-label m) (goblins--port-tag m)))
         (add-text-properties start (point)
-                             (list 'goblins-port (list id (plist-get m :host_address)
-                                                       (plist-get m :host_port))
+                             ;; Two reverses may share a host port, never a goblin port.
+                             (list 'goblins-port (if (goblins--port-reverse-p m)
+                                                     (list id 'reverse (plist-get m :goblin_port))
+                                                   (list id (plist-get m :host_address)
+                                                         (plist-get m :host_port)))
                                    'goblins-port-mapping m
                                    'goblins-parent id 'goblins-in-group group-key))))
     (when (< (length shown) (length forwards))
@@ -1450,7 +1454,7 @@ only the headings, then every goblin on its name line, then everything."
   "Act on the sidebar line at point, or select the sidebar.
 On a goblin show it beside the sidebar, attaching if necessary; on a terminal
 show or attach it; on a running host command follow its output; on a forward
-open it in the browser, or on the line counting more, the goblin's ports; on
+open it in the browser, or on a reverse or the line counting more, the goblin's ports; on
 an external agent show it as a goblin; on a raid heading open its page; on a
 directory heading fold or unfold it.  Outside the sidebar, select it, opening the workspace or showing
 the sidebar as needed."
@@ -1473,9 +1477,10 @@ the sidebar as needed."
     (goblins-host-job-log (goblins--sidebar-ensure-source)
                           (get-text-property (line-beginning-position) 'goblins-host-job)))
    ((get-text-property (line-beginning-position) 'goblins-port)
-    (if-let* ((mapping (get-text-property (line-beginning-position) 'goblins-port-mapping)))
-        (goblins--browse-forward (goblins--sidebar-ensure-source) mapping)
-      (goblins-sidebar-ports)))
+    (let ((mapping (get-text-property (line-beginning-position) 'goblins-port-mapping)))
+      (if (and mapping (not (goblins--port-reverse-p mapping)))
+          (goblins--browse-forward (goblins--sidebar-ensure-source) mapping)
+        (goblins-sidebar-ports))))
    ((get-text-property (line-beginning-position) 'goblins-external)
     (goblins-select-external (get-text-property (line-beginning-position) 'goblins-external)))
    ((or (get-text-property (line-beginning-position) 'goblins-id)
@@ -1669,7 +1674,8 @@ Goblins in folded groups count too, in the order of the unfolded sidebar."
 
 (defun goblins-sidebar-stop ()
   "Stop the host command at point, close the terminal at point, remove the
-forward at point, or else stop the goblin at point, after confirming."
+forward or reverse at point, or else stop the goblin at point, after
+confirming."
   (interactive)
   (let ((line (line-beginning-position)))
     (cond
@@ -1677,7 +1683,7 @@ forward at point, or else stop the goblin at point, after confirming."
       (goblins-stop-host-job (goblins--sidebar-ensure-source)
                              (get-text-property line 'goblins-host-job)))
      ((get-text-property line 'goblins-port-mapping)
-      (goblins--remove-forward (goblins--sidebar-ensure-source)
+      (goblins--remove-mapping (goblins--sidebar-ensure-source)
                                (get-text-property line 'goblins-port-mapping)))
      ;; The line counting more forwards: never the goblin itself.
      ((get-text-property line 'goblins-port)

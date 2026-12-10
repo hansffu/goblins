@@ -1787,7 +1787,7 @@ none was read or the last read failed.")
 and what listens in it without one.
 \\<goblins-ports-mode-map>\\[goblins-ports-dwim] opens a forward in the browser, forwards a listener's port or
 approves a request.  \\[goblins-ports-forward] forwards with a spec you type, \\[goblins-ports-approve] approves and
-\\[goblins-ports-host-side] approves with another host side, \\[goblins-ports-remove] removes a forward or denies a request,
+\\[goblins-ports-host-side] approves with another host side, \\[goblins-ports-remove] removes a forward or reverse or denies a request,
 \\[goblins-ports-copy-url] copies a forward's URL, \\[goblins-ports-refresh] reads the listeners again."
   (setq-local revert-buffer-function (lambda (&rest _) (goblins-ports-refresh)))
   (add-hook 'kill-buffer-hook #'goblins--ports-stop nil t))
@@ -1808,8 +1808,8 @@ a goblin outside one, and the running goblins that share it."
               (cl-remove-if-not (lambda (s) (equal (plist-get s :scope) scope)) running)
             (cl-remove-if-not (lambda (s) (equal (plist-get s :id) (cdr target))) running)))))
 
-(defun goblins--ports-forwards (snapshot network)
-  "The forwards into NETWORK, (SCOPE . MEMBERS), by host port."
+(defun goblins--ports-mappings (snapshot network)
+  "The forwards and reverses of NETWORK, (SCOPE . MEMBERS), by host port."
   (goblins--port-sort
    (append (goblins--scope-forwards snapshot (car network))
            (cl-mapcan #'goblins--session-forwards (cdr network)))))
@@ -1925,6 +1925,7 @@ process; deleting it calls CALLBACK with nothing."
                                               ('request (plist-get item :id))
                                               ('forward (list (plist-get item :host_address)
                                                               (plist-get item :host_port)))
+                                              ('reverse (plist-get item :goblin_port))
                                               (_ (list (plist-get item :address)
                                                        (plist-get item :port))))))
     (oset section kind kind)
@@ -1994,6 +1995,19 @@ it was read, and whether its host side is free of Goblins forwards."
                  ""))
              "\n"))))
 
+(defun goblins--ports-insert-reverse (mapping)
+  "Insert MAPPING, a reverse: its host target, the goblin port that leads
+there, who holds it and its source.  Its listener is its own socket."
+  (goblins--ports-insert-row
+   'reverse mapping
+   (concat "  " (goblins--face "← " 'goblins-dim)
+           (format "%-22s" (goblins--port-endpoint (plist-get mapping :host_address)
+                                                   (plist-get mapping :host_port)))
+           (format " ← %-6s " (plist-get mapping :goblin_port))
+           (format "%-30s" (concat "reverse" (goblins--port-ipv4-note mapping)))
+           (format " %-14s %-5s" (goblins--port-holder mapping) (goblins--port-tag mapping))
+           "\n")))
+
 (defun goblins--ports-insert-listener (listener)
   (goblins--ports-insert-row
    'listener listener
@@ -2025,15 +2039,21 @@ point on the line it was on."
                                  (oref magit-root-section children)))))
          (snapshot (goblins--ports-snapshot))
          (network (goblins--ports-network snapshot goblins--ports-target))
-         (forwards (goblins--ports-forwards snapshot network))
+         (mappings (goblins--ports-mappings snapshot network))
+         (forwards (cl-remove-if #'goblins--port-reverse-p mappings))
+         (reverses (sort (cl-remove-if-not #'goblins--port-reverse-p mappings)
+                         (lambda (a b) (< (plist-get a :goblin_port) (plist-get b :goblin_port)))))
          (requests (goblins--ports-requests snapshot network))
          (listing goblins--ports-list)
          (listeners (append (plist-get listing :listeners) nil))
-         ;; A listener is forwarded when a forward reaches it.
+         ;; A listener is forwarded when a forward reaches it; a reverse's
+         ;; goblin port is its own sockets, mapped as the host CLI counts it.
          (unforwarded (cl-remove-if
-                       (lambda (l) (and (cl-find (plist-get l :port) forwards
-                                                 :key (lambda (m) (plist-get m :goblin_port)))
-                                        (eq l (goblins--ports-listener listeners (plist-get l :port)))))
+                       (lambda (l) (or (cl-find (plist-get l :port) reverses
+                                                :key (lambda (m) (plist-get m :goblin_port)))
+                                       (and (cl-find (plist-get l :port) forwards
+                                                     :key (lambda (m) (plist-get m :goblin_port)))
+                                            (eq l (goblins--ports-listener listeners (plist-get l :port))))))
                        listeners)))
     (erase-buffer)
     (magit-insert-section (goblins-section 'root)
@@ -2043,8 +2063,8 @@ point on the line it was on."
                                                    (cdr goblins--ports-target))))
                           'font-lock-face 'magit-section-heading)
               "  "
-              (goblins--face (format "%d forwarded · %s listening only · %d request%s"
-                                     (length forwards)
+              (goblins--face (format "%d forwarded · %d to the host · %s listening only · %d request%s"
+                                     (length forwards) (length reverses)
                                      (if listing (length unforwarded) "?")
                                      (length requests) (if (= (length requests) 1) "" "s"))
                              'goblins-dim)
@@ -2070,6 +2090,9 @@ point on the line it was on."
       (goblins--ports-group 'forwards "Forwarded" forwards
                             (lambda (m) (goblins--ports-insert-forward m listing))
                             "Nothing is forwarded")
+      (goblins--ports-group 'reverses "To the host" reverses
+                            #'goblins--ports-insert-reverse
+                            "No goblin port leads to the host")
       (goblins--ports-group 'listeners "Listening, not forwarded" unforwarded
                             #'goblins--ports-insert-listener
                             (cond (listing "Every listening port is forwarded")
@@ -2222,20 +2245,25 @@ same port, or approve the request as asked."
         (magit-section-toggle (magit-current-section))))))
 
 (defun goblins-ports-remove ()
-  "Remove the forward at point after confirming, or deny the request at point."
+  "Remove the forward or reverse at point after confirming, or deny the
+request at point."
   (interactive)
   (if-let* ((record (goblins--ports-at-point 'request)))
       (goblins--ports-decide record nil)
-    (let ((mapping (goblins--ports-at-point 'forward)))
-      (unless mapping (user-error "Place point on a forward or a request"))
-      (goblins--remove-forward goblins--ports-source mapping)
+    (let ((mapping (goblins--ports-at-point 'forward 'reverse)))
+      (unless mapping (user-error "Place point on a forward, a reverse or a request"))
+      (goblins--remove-mapping goblins--ports-source mapping)
       (goblins-ports-refresh))))
 
-(defun goblins--remove-forward (source mapping)
-  "Remove MAPPING, a forward of SOURCE's server, after confirming."
-  (let ((endpoint (goblins--port-endpoint (plist-get mapping :host_address)
-                                          (plist-get mapping :host_port))))
-    (when (y-or-n-p (format "Remove forward %s → %s%s? " endpoint (plist-get mapping :goblin_port)
+(defun goblins--remove-mapping (source mapping)
+  "Remove MAPPING, a forward or reverse of SOURCE's server, after confirming.
+A forward is selected by its host endpoint, a reverse by its goblin port."
+  (let* ((reverse (goblins--port-reverse-p mapping))
+         (endpoint (goblins--port-endpoint (plist-get mapping :host_address)
+                                           (plist-get mapping :host_port)))
+         (what (format (if reverse "reverse %s ← %s" "forward %s → %s")
+                       endpoint (plist-get mapping :goblin_port))))
+    (when (y-or-n-p (format "Remove %s%s? " what
                             (if (equal (plist-get mapping :source) "configuration")
                                 (format " until %s starts again"
                                         (if (plist-get mapping :session)
@@ -2246,8 +2274,11 @@ same port, or approve the request as asked."
                           (append (if (plist-get mapping :session)
                                       (list :session (plist-get mapping :session))
                                     (list :scope (plist-get mapping :scope)))
-                                  (list :selectors (vector endpoint))))
-      (message "Removed forward %s" endpoint))))
+                                  (list :selectors (vector (if reverse
+                                                               (format "%s" (plist-get mapping :goblin_port))
+                                                             endpoint)))
+                                  (and reverse (list :direction "reverse"))))
+      (message "Removed %s" what))))
 
 (defun goblins-ports-copy-url ()
   "Copy the URL of the forward at point."

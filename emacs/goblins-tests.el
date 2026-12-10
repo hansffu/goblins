@@ -7942,7 +7942,7 @@ targets whose listeners were read, newest first; a read answers at once."
         (should (string-match-p "brindle +port +5173  ✕ 127.0.0.1:5173 is held by scope work (scope) · a offers 5174" text))
         (should-not (string-match-p "snaggle +port +8000  ✕" text))
         ;; Every forward, folded under one heading that counts the exposed.
-        (should (string-match-p "Forwards (4)  ⚠ 1 exposed" text)))
+        (should (string-match-p "Port mappings (4)  ⚠ 1 exposed" text)))
       (magit-section-show (magit-get-section '((goblins-section . forwards) (goblins-section . root))))
       (should (string-match-p "⚠ 0.0.0.0:8080 +→ scope work:3000 +scope work +scope +0.0.0.0:8080:3000"
                               (buffer-string)))
@@ -7979,7 +7979,7 @@ targets whose listeners were read, newest first; a read answers at once."
       (should (equal scans '((scope . "work"))))
       (should-not calls)
       (let ((text (buffer-string)))
-        (should (string-match-p "Ports of scope work  3 forwarded · 2 listening only · 1 request" text))
+        (should (string-match-p "Ports of scope work  3 forwarded · 0 to the host · 2 listening only · 1 request" text))
         (should (string-match-p "members moggle, snaggle" text))
         (should (string-match-p "◆ snaggle +wants 8000 +\"Preview the docs\"\n +● listening: python3 (snaggle, pid 88)  · no Goblins forward holds 127.0.0.1:8000" text))
         (should (string-match-p "● 127.0.0.1:5173 +→ 5173 +node (moggle, pid 41) +scope work +scope" text))
@@ -8045,7 +8045,7 @@ targets whose listeners were read, newest first; a read answers at once."
       (setq goblins--ports-list nil goblins--ports-error "gone")
       (goblins--ports-render)
       (should (string-match-p "listeners not read: gone" (buffer-string)))
-      (should (string-match-p "3 forwarded · \\? listening only" (buffer-string)))
+      (should (string-match-p "3 forwarded · 0 to the host · \\? listening only" (buffer-string)))
       (should-not (string-match-p "○\\|●\\|◌\\|python3" (buffer-string)))
       ;; The forwards and the request stay usable.
       (goto-char (point-min))
@@ -8054,6 +8054,63 @@ targets whose listeners were read, newest first; a read answers at once."
       (goto-char (point-min))
       (search-forward "◆ snaggle")
       (should (goblins--ports-at-point 'request)))))
+
+;; A reverse moggle holds: its goblin port 5432 leads to the host's 15432.
+(defconst goblins-test--port-reverse
+  '(:direction "reverse" :host_address "127.0.0.1" :host_port 15432 :goblin_port 5432
+    :spec "15432:5432" :source "host" :ipv4_only t))
+
+(ert-deftest goblins-ports-show-and-remove-reverses ()
+  (should (equal (goblins--port-label goblins-test--port-reverse) "15432 ← 5432 (127.0.0.1 only)"))
+  (should (equal (goblins--port-label goblins-test--port-reverse t) "15432←5432"))
+  (goblins-test--ports nil
+    (with-current-buffer source
+      (let* ((sessions (append (plist-get goblins--snapshot :sessions) nil))
+             (moggle (copy-sequence (car sessions))))
+        (setq moggle (plist-put moggle :ports (vconcat (plist-get moggle :ports)
+                                                       (list goblins-test--port-reverse))))
+        (setq goblins--snapshot (plist-put goblins--snapshot :sessions
+                                           (vconcat (list moggle) (cdr sessions)))))
+      ;; The status buffer lists it with the forwards, toward the host.
+      (goblins--render)
+      (should (string-match-p "Port mappings (5)" (buffer-string)))
+      (magit-section-show (magit-get-section '((goblins-section . forwards) (goblins-section . root))))
+      (should (string-match-p "127.0.0.1:15432 +← scope work:5432 +moggle +host +15432:5432 (127.0.0.1 only)"
+                              (buffer-string))))
+    (with-current-buffer (goblins--ports-buffer source '(session . "s1"))
+      (let ((text (buffer-string)))
+        ;; Its own socket on 5432 is not listed as unmapped.
+        (should (string-match-p "3 forwarded · 1 to the host · 1 listening only" text))
+        (should (string-match-p "← 127.0.0.1:15432 +← 5432 +reverse (127.0.0.1 only) +moggle +host" text))
+        (should-not (string-match-p "○ 5432" text)))
+      (goto-char (point-min))
+      (search-forward "← 127.0.0.1:15432")
+      ;; It has no URL to open or copy.
+      (should-error (goblins-ports-browse) :type 'user-error)
+      (should-error (goblins-ports-copy-url) :type 'user-error)
+      ;; d removes it by its goblin port, as a reverse.
+      (let (prompt)
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (p) (setq prompt p) t)))
+          (goblins-ports-remove))
+        (should (equal prompt "Remove reverse 127.0.0.1:15432 ← 5432? "))
+        (should (equal (car calls) '(ports.remove (:session "s1" :selectors ["5432"]
+                                                            :direction "reverse"))))))
+    ;; RET on its sidebar row opens the goblin's ports, not a browser.
+    (let ((sidebar (generate-new-buffer " *goblins test sidebar*")))
+      (unwind-protect
+          (with-current-buffer sidebar
+            (goblins-sidebar-mode)
+            (setq goblins--sidebar-source source goblins--directory "/tmp/goblins-test")
+            (goblins-test--show-all)
+            (goto-char (goblins--sidebar-find '(port "s1" reverse 5432)))
+            (let (shown)
+              (cl-letf (((symbol-function 'goblins--ports-buffer)
+                         (lambda (_source target) (setq shown target) (current-buffer)))
+                        ((symbol-function 'goblins--display-main) #'ignore)
+                        ((symbol-function 'browse-url) (lambda (&rest _) (error "No browser"))))
+                (goblins-sidebar-dwim))
+              (should (equal shown '(session . "s1")))))
+        (kill-buffer sidebar)))))
 
 (ert-deftest goblins-ports-reads-listeners-only-while-shown ()
   (goblins-test--ports nil

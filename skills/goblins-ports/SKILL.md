@@ -39,3 +39,12 @@ it, with the process that holds each one when it is a member's.
 endpoint (`127.0.0.1:9000`, or a bare port) or by the spec it was made with.
 Remove a forward once the human no longer needs it; that needs no approval.
 You cannot remove the scope's forwards or another member's.
+
+A line marked `<-` in `goblin port list`, such as
+`host 127.0.0.1:15432 <- goblin port 5432`, is a reverse: the human set it up
+so that `localhost:5432` here leads to a service on the host. Use it as that
+service, for example `psql -h localhost -p 5432`. Do not bind that port
+yourself; the reverse holds it. `on 127.0.0.1 only` means it listens on
+`127.0.0.1` but not `::1`, so connect to `127.0.0.1` if `localhost` fails. If
+you need a host service that no reverse leads to, ask the human; do not use
+`request-port`, which only lets the host reach this sandbox.
