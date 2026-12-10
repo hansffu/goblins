@@ -1,4 +1,5 @@
-//! `goblins port ...`: port forwards between the host and goblins (ADR 0023).
+//! `goblins port ...`: port forwards and reverses between the host and
+//! goblins (ADR 0023).
 //! Each is a call on the host endpoint.
 use crate::STOP;
 use crate::cli::PortCommand;
@@ -11,6 +12,11 @@ pub fn run(state: PathBuf, command: PortCommand) -> Result<i32> {
     let mut client = Client::connect(&state)?;
     if !client.features.iter().any(|f| f == "ports") {
         return Err("this daemon has no port forwards; restart it".into());
+    }
+    if matches!(command, PortCommand::Reverse { .. })
+        && !client.features.iter().any(|f| f == "port-reverses")
+    {
+        return Err("this daemon has no port reverses; restart it".into());
     }
     match command {
         PortCommand::Open { goblin, port } => {
@@ -112,11 +118,16 @@ fn source(source: &str) -> &str {
     }
 }
 
-/// What a listener column shows for a goblin port.
-fn listener(port: u16, listeners: Option<&Vec<contract::PortListener>>) -> String {
-    let Some(listeners) = listeners else {
+/// What a listener column shows for a mapping: a forward's goblin-side
+/// server. A reverse's own sockets are the only listeners on its port.
+fn listener(
+    m: &contract::PortListEntryReply,
+    listeners: Option<&Vec<contract::PortListener>>,
+) -> String {
+    let (Some(listeners), "forward") = (listeners, m.direction.as_str()) else {
         return "-".into();
     };
+    let port = m.goblin_port;
     // The relay connects to 127.0.0.1, then ::1; wildcards include them.
     let loopback = |a: &str| matches!(a, "127.0.0.1" | "::1" | "0.0.0.0" | "::");
     match listeners
@@ -152,11 +163,16 @@ pub fn table(list: &contract::PortsListReply) -> Result<String> {
     for m in &list.mappings {
         rows.push([
             endpoint(&m.host_address, m.host_port),
-            plain_text(&m.direction),
+            // A reverse without ::1 in its network listens on 127.0.0.1 alone.
+            if m.ipv4_only == Some(true) {
+                format!("{} (127.0.0.1 only)", plain_text(&m.direction))
+            } else {
+                plain_text(&m.direction)
+            },
             plain_text(&holder(m)),
             m.goblin_port.to_string(),
             plain_text(source(&m.source)),
-            listener(m.goblin_port, list.listeners.as_ref()),
+            listener(m, list.listeners.as_ref()),
         ]);
     }
     let widths: Vec<usize> = (0..6)
@@ -198,18 +214,62 @@ pub fn table(list: &contract::PortsListReply) -> Result<String> {
     Ok(out)
 }
 
+/// A reverse as a goblin's program sees it.
+fn reverse(m: &contract::PortListEntryReply) -> String {
+    format!(
+        "localhost:{} -> host {}",
+        m.goblin_port,
+        endpoint(&m.host_address, m.host_port)
+    )
+}
+
 fn changed(out: &mut String, result: &contract::PortsChangeReply, verb: &str) -> Result<()> {
     for m in &result.mappings {
+        let mapping = if m.direction == "reverse" {
+            reverse(m)
+        } else {
+            format!(
+                "{} -> {}",
+                endpoint(&m.host_address, m.host_port),
+                m.goblin_port
+            )
+        };
         writeln!(
             out,
-            "{verb} {} -> {} ({}, {})",
-            endpoint(&m.host_address, m.host_port),
-            m.goblin_port,
+            "{verb} {mapping} ({}, {})",
             plain_text(&holder(m)),
             plain_text(&m.spec)
         )?;
     }
     Ok(())
+}
+
+/// What `reverse` prints for the reverses it made.
+fn made_reverses(result: &contract::PortsChangeReply) -> Result<String> {
+    let mut out = String::new();
+    for m in &result.mappings {
+        writeln!(out, "{}", reverse(m))?;
+        if m.ipv4_only == Some(true) {
+            writeln!(
+                out,
+                "  on 127.0.0.1 only: the goblin's network has no ::1, so localhost:{} works only where it resolves to 127.0.0.1",
+                m.goblin_port
+            )?;
+        }
+    }
+    if let Some(m) = result.mappings.first() {
+        writeln!(
+            out,
+            "Every process in {}'s network, its whole scope if it has one, can now reach {}.",
+            plain_text(&holder(m)),
+            if result.mappings.len() == 1 {
+                "this host service"
+            } else {
+                "these host services"
+            }
+        )?;
+    }
+    Ok(out)
 }
 
 /// Make the host call a port command (other than `open`) stands for.
@@ -235,6 +295,19 @@ fn call(client: &mut Client, command: PortCommand) -> Result<String> {
                     m.goblin_port
                 )?;
             }
+        }
+        PortCommand::Reverse { goblin, specs } => {
+            for spec in &specs {
+                goblins_protocol::ports::Spec::parse(spec)?.reverse()?;
+            }
+            let made = client.call_patient_typed::<contract::host::PortsReverse>(
+                contract::HostPortsReverseParams {
+                    session: goblin,
+                    specs,
+                },
+                &STOP,
+            )?;
+            out.push_str(&made_reverses(&made)?);
         }
         PortCommand::Remove {
             scope,
@@ -323,11 +396,14 @@ mod tests {
             "mappings": [
                 {"direction":"forward","host_address":"127.0.0.1","host_port":1234,"goblin_port":3000,"spec":"0:3000","source":"host","session":"s1","agent_name":"snikk","scope":null},
                 {"direction":"forward","host_address":"127.0.0.1","host_port":5173,"goblin_port":5173,"spec":"5173","source":"configuration","session":null,"agent_name":null,"scope":"work"},
-                {"direction":"forward","host_address":"127.0.0.1","host_port":8080,"goblin_port":3001,"spec":"8080:3001","source":"configuration","session":null,"agent_name":null,"scope":"work"}
+                {"direction":"forward","host_address":"127.0.0.1","host_port":8080,"goblin_port":3001,"spec":"8080:3001","source":"configuration","session":null,"agent_name":null,"scope":"work"},
+                {"direction":"reverse","host_address":"127.0.0.1","host_port":15432,"goblin_port":6432,"spec":"15432:6432","source":"host","session":"s1","agent_name":"snikk","scope":null},
+                {"direction":"reverse","host_address":"127.0.0.1","host_port":6379,"goblin_port":6379,"spec":"6379","source":"configuration","ipv4_only":true,"session":null,"agent_name":null,"scope":"work"}
             ],
             "listeners": [
                 {"address":"127.0.0.1","port":3000,"pid":41,"program":"node","agent_name":"snikk"},
                 {"address":"0.0.0.0","port":5173,"pid":null,"program":null,"agent_name":null},
+                {"address":"127.0.0.1","port":6432,"pid":null,"program":null,"agent_name":null},
                 {"address":"127.0.0.1","port":5432,"pid":7,"program":"postgres","agent_name":"grub"}
             ],
             "omitted": 2
@@ -336,10 +412,12 @@ mod tests {
         assert_eq!(
             table(&list).unwrap(),
             "\
-HOST            DIRECTION  HELD BY     GOBLIN PORT  SOURCE  LISTENER
-127.0.0.1:1234  forward    snikk       3000         host    node (pid 41, snikk)
-127.0.0.1:5173  forward    scope work  5173         config  unattributed
-127.0.0.1:8080  forward    scope work  3001         config  none
+HOST             DIRECTION                 HELD BY     GOBLIN PORT  SOURCE  LISTENER
+127.0.0.1:1234   forward                   snikk       3000         host    node (pid 41, snikk)
+127.0.0.1:5173   forward                   scope work  5173         config  unattributed
+127.0.0.1:8080   forward                   scope work  3001         config  none
+127.0.0.1:15432  reverse                   snikk       6432         host    -
+127.0.0.1:6379   reverse (127.0.0.1 only)  scope work  6379         config  -
 
 Listening, not forwarded:
   127.0.0.1:5432  postgres (pid 7, grub)
@@ -350,6 +428,31 @@ Listening, not forwarded:
             serde_json::from_value(json!({"mappings": [], "listeners": null, "omitted": 0}))
                 .unwrap();
         assert_eq!(table(&all).unwrap(), "No port mappings.\n");
+    }
+
+    #[test]
+    fn made_reverses_are_shown_as_the_goblin_reaches_them() {
+        let made: contract::PortsChangeReply = serde_json::from_value(json!({
+            "mappings": [
+                {"direction":"reverse","host_address":"127.0.0.1","host_port":15432,"goblin_port":5432,"spec":"15432:5432","source":"host","session":"s1","agent_name":"snikk","scope":null},
+                {"direction":"reverse","host_address":"127.0.0.1","host_port":6379,"goblin_port":6379,"spec":"6379","source":"host","ipv4_only":true,"session":"s1","agent_name":"snikk","scope":null}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            made_reverses(&made).unwrap(),
+            "\
+localhost:5432 -> host 127.0.0.1:15432
+localhost:6379 -> host 127.0.0.1:6379
+  on 127.0.0.1 only: the goblin's network has no ::1, so localhost:6379 works only where it resolves to 127.0.0.1
+Every process in snikk's network, its whole scope if it has one, can now reach these host services.
+"
+        );
+        let mut out = String::new();
+        changed(&mut out, &made, "removed").unwrap();
+        assert!(
+            out.starts_with("removed localhost:5432 -> host 127.0.0.1:15432 (snikk, 15432:5432)\n")
+        );
     }
 
     #[test]

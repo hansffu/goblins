@@ -15712,6 +15712,27 @@
       ],
       "additionalProperties": false
     },
+    "HostPortsReverseParams": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "specs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 64
+        }
+      },
+      "required": [
+        "session",
+        "specs"
+      ],
+      "additionalProperties": false
+    },
     "HostPortsRemoveParams": {
       "type": "object",
       "description": "Exactly one of session and scope names the holder.",
@@ -17307,6 +17328,24 @@
       "maxItems": 3
     },
     "HostPortsForwardParams": {
+      "type": "array",
+      "items": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 64
+        }
+      ],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "HostPortsReverseParams": {
       "type": "array",
       "items": [
         {

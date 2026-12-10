@@ -52,13 +52,19 @@ fn table(list: &contract::PortsListReply) -> String {
             _ => "-".into(),
         };
         out.push_str(&format!(
-            "host {} {} goblin port {} (held by {}, {}, made as {})\n",
+            "host {} {} goblin port {} (held by {}, {}, made as {}{})\n",
             endpoint(&m.host_address, m.host_port),
             if m.direction == "forward" { "->" } else { "<-" },
             m.goblin_port,
             plain_text(&holder),
             plain_text(&m.source),
             plain_text(&m.spec),
+            // No ::1 in this network: only 127.0.0.1 leads to the host.
+            if m.ipv4_only == Some(true) {
+                ", on 127.0.0.1 only"
+            } else {
+                ""
+            },
         ));
     }
     for l in list.listeners.iter().flatten() {
@@ -92,7 +98,8 @@ mod tests {
         let list: contract::PortsListReply = serde_json::from_value(json!({
             "mappings": [
                 {"direction":"forward","host_address":"127.0.0.1","host_port":9000,"goblin_port":3000,"spec":"9000:3000","source":"approved","session":"s","agent_name":"snikk","scope":null},
-                {"direction":"forward","host_address":"0.0.0.0","host_port":5173,"goblin_port":5173,"spec":"0.0.0.0:5173:5173","source":"configuration","session":null,"agent_name":null,"scope":"work"}
+                {"direction":"forward","host_address":"0.0.0.0","host_port":5173,"goblin_port":5173,"spec":"0.0.0.0:5173:5173","source":"configuration","session":null,"agent_name":null,"scope":"work"},
+                {"direction":"reverse","host_address":"127.0.0.1","host_port":15432,"goblin_port":5432,"spec":"15432:5432","source":"host","ipv4_only":true,"session":"s","agent_name":"snikk","scope":null}
             ],
             "listeners": [{"address":"127.0.0.1","port":3000,"pid":12,"program":"node","agent_name":"snikk"}],
             "omitted": 0
@@ -100,7 +107,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             table(&list),
-            "host 127.0.0.1:9000 -> goblin port 3000 (held by snikk, approved, made as 9000:3000)\nhost 0.0.0.0:5173 -> goblin port 5173 (held by scope work, configuration, made as 0.0.0.0:5173:5173)\nlistening 127.0.0.1:3000 node (pid 12, snikk)\n"
+            "host 127.0.0.1:9000 -> goblin port 3000 (held by snikk, approved, made as 9000:3000)\nhost 0.0.0.0:5173 -> goblin port 5173 (held by scope work, configuration, made as 0.0.0.0:5173:5173)\nhost 127.0.0.1:15432 <- goblin port 5432 (held by snikk, host, made as 15432:5432, on 127.0.0.1 only)\nlistening 127.0.0.1:3000 node (pid 12, snikk)\n"
         );
     }
 }

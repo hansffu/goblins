@@ -3429,6 +3429,7 @@ impl Controller {
                             "recreate",
                             "terminals",
                             "ports",
+                            "port-reverses",
                         ]
                     } else {
                         match &c.role {

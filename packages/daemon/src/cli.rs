@@ -180,7 +180,8 @@ pub enum Command {
         #[command(subcommand)]
         command: TerminalCommand,
     },
-    /// Forward host ports to goblins and see what Goblins holds (ADR 0023)
+    /// Forward host ports to goblins, lead goblin ports to the host, and see
+    /// what Goblins holds (ADR 0023)
     Port {
         #[command(subcommand)]
         command: PortCommand,
@@ -230,6 +231,15 @@ pub enum PortCommand {
         #[arg(required = true, value_name = "SPEC")]
         specs: Vec<String>,
     },
+    /// Lead ports on a goblin's localhost to the host's 127.0.0.1:
+    /// [HOST:]GOBLIN; every process in the goblin (or its scope) can reach
+    /// that host service
+    Reverse {
+        /// Agent name or session ID
+        goblin: String,
+        #[arg(required = true, value_name = "SPEC")]
+        specs: Vec<String>,
+    },
     /// Forward PORT and open http://127.0.0.1:PORT; if that host port is
     /// taken, offer any free one
     Open {
@@ -237,8 +247,9 @@ pub enum PortCommand {
         goblin: String,
         port: u16,
     },
-    /// Remove mappings a goblin or a scope holds, by host endpoint [ADDR:]PORT
-    /// or by the spec they were made with
+    /// Remove mappings a goblin or a scope holds: a forward by host endpoint
+    /// [ADDR:]PORT, a reverse by its goblin port, or either by the spec it
+    /// was made with
     Remove {
         /// The scope's own mappings (mkScope ports) instead of a goblin's
         #[arg(long, value_name = "NAME")]
@@ -267,7 +278,7 @@ pub enum PortCommand {
         /// A scope's network
         #[arg(long, value_name = "NAME", conflicts_with = "goblin")]
         scope: Option<String>,
-        /// Only the mapping at this host endpoint
+        /// Only the forwards at this host endpoint and the reverses to it
         #[arg(long, value_name = "[ADDR:]PORT")]
         port: Option<String>,
         /// Print the listing as JSON
