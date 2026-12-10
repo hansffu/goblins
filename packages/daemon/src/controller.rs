@@ -69,6 +69,10 @@ pub struct SessionRecord {
     #[serde(default)]
     pub description: String,
     pub configuration: String,
+    /// The configuration's agent integration, such as `claude`, once the
+    /// supervisor has reported its policy.
+    #[serde(default)]
+    pub integration: Option<String>,
     #[serde(default)]
     pub agent_state: goblins_protocol::AgentState,
     /// When `agent_state` last changed, in Unix milliseconds.
@@ -153,6 +157,7 @@ impl From<&SessionRecord> for contract::HostSession {
             name: r.name.clone(),
             description: r.description.clone(),
             configuration: r.configuration.clone(),
+            integration: r.integration.clone(),
             terminal: r.terminal.clone(),
             attach: r.attach.clone(),
             docker_enabled: r.docker_enabled.clone(),
@@ -230,6 +235,7 @@ impl TryFrom<contract::HostSessionReply> for SessionRecord {
             name: r.name,
             description: r.description,
             configuration: r.configuration,
+            integration: r.integration,
             terminal: r.terminal,
             attach: r.attach,
             docker_enabled: r.docker_enabled,
@@ -2577,6 +2583,7 @@ impl Controller {
             name: p.name.clone(),
             description: String::new(),
             configuration,
+            integration: None,
             state: "starting".into(),
             identity: None,
             initial_packages: vec![],
@@ -4154,6 +4161,7 @@ impl Controller {
                         a.dev_identity = dev_shell.as_ref().map(|d| d.identity.clone());
                         a.dev_shell = dev_shell;
                         a.record.description = policy.description.clone();
+                        a.record.integration = policy.integration.clone();
                         if let Some(handlers) = policy.handlers.clone() {
                             a.serve(handlers);
                         }
@@ -4809,6 +4817,7 @@ mod tests {
                     name: "shell".into(),
                     description: "Test shell running in a Goblins sandbox".into(),
                     configuration: "test".into(),
+                    integration: None,
                     state: "running".into(),
                     identity: None,
                     initial_packages: vec![],
@@ -6659,6 +6668,38 @@ mod tests {
         assert_eq!(d.sessions["a"].record.state, "running");
         assert!(!d.sessions["a"].init);
         assert_eq!(d.kill_execs("a").unwrap_err(), conflict());
+        drop(d);
+        fs::remove_dir_all(path).unwrap();
+    }
+    #[test]
+    fn a_started_goblin_reports_its_integration() {
+        let mut d = daemon();
+        let path = d.state.clone();
+        let events = live(&mut d, "a");
+        d.sessions.get_mut("a").unwrap().record.state = "starting".into();
+        let mut policy = policy_fixture("shell", &[]);
+        policy.integration = Some("claude".into());
+        events
+            .send(Event::Started {
+                docker_enabled: false,
+                policy: Box::new(policy),
+                support: Support::linux(),
+                dev_shell: None,
+                identity: Identity {
+                    pid: 1,
+                    helper_userns: 0,
+                    mount_owner: 0,
+                    source_mountns: 0,
+                    mountns: 0,
+                },
+                recreated: None,
+                auto: Box::default(),
+                worktrees: Box::default(),
+            })
+            .unwrap();
+        d.tick().unwrap();
+        let session = contract::HostSession::from(&d.sessions["a"].record);
+        assert_eq!(session.integration.as_deref(), Some("claude"));
         drop(d);
         fs::remove_dir_all(path).unwrap();
     }

@@ -1546,6 +1546,16 @@
         "configuration": {
           "type": "string"
         },
+        "integration": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "terminal": {
           "type": "string"
         },
@@ -1805,6 +1815,7 @@
         "name",
         "description",
         "configuration",
+        "integration",
         "terminal",
         "attach",
         "docker_enabled",
@@ -1860,6 +1871,17 @@
         },
         "configuration": {
           "type": "string"
+        },
+        "integration": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "terminal": {
           "type": "string"

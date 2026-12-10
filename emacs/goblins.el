@@ -874,25 +874,29 @@ The symbol `unread' when FILE cannot be read or is no manifest."
 (defun goblins--session-integration (session)
   "The integration of SESSION's configuration, such as \"claude\", or nil.
 SESSION belongs to the daemon of the current buffer's `goblins--directory'.
-It is read from the configuration's manifest once per Emacs session: a
-configuration lives in the Nix store and never changes.  This runs while
-rendering, so the manifest of a daemon on another machine is read only once
-TRAMP has a connection there, and is unknown until then."
-  (let ((file (plist-get session :configuration))
+The daemon reports it once the goblin's sandbox has started.  Before that,
+and from a daemon too old to report it, it is read from the configuration's
+manifest once per Emacs session: a configuration lives in the Nix store and
+never changes.  This runs while rendering, so the manifest of a daemon on
+another machine is read only once TRAMP has a connection there."
+  (let ((integration (plist-get session :integration))
+        (file (plist-get session :configuration))
         (name (plist-get session :name)))
-    (when (and (stringp file) (stringp name) (file-name-absolute-p file)
-               (not (file-remote-p file)))
-      (let* ((daemon goblins--directory)
-             (path (goblins--host-file daemon file))
-             (key (list daemon file name))
-             (known (gethash key goblins--integrations 'unread)))
-        (cond ((not (eq known 'unread)) known)
-              ((and (file-remote-p path) (not (file-remote-p path nil t))) nil)
-              (t (let* ((non-essential t)
-                        (read (goblins--read-integration path name)))
-                   ;; A failed read is tried again: the link may be back.
-                   (unless (eq read 'unread)
-                     (puthash key read goblins--integrations)))))))))
+    (if (stringp integration)
+        integration
+      (when (and (stringp file) (stringp name) (file-name-absolute-p file)
+                 (not (file-remote-p file)))
+        (let* ((daemon goblins--directory)
+               (path (goblins--host-file daemon file))
+               (key (list daemon file name))
+               (known (gethash key goblins--integrations 'unread)))
+          (cond ((not (eq known 'unread)) known)
+                ((and (file-remote-p path) (not (file-remote-p path nil t))) nil)
+                (t (let* ((non-essential t)
+                          (read (goblins--read-integration path name)))
+                     ;; A failed read is tried again: the link may be back.
+                     (unless (eq read 'unread)
+                       (puthash key read goblins--integrations))))))))))
 
 (defvar goblins--icon-images (make-hash-table :test #'equal)
   "Icon images by file, colour and the pixel sizes they were made for.")
