@@ -173,7 +173,7 @@ fn a_refused_admission_aborts_the_batch_and_names_the_holder() {
     assert!(
         d.ports
             .live()
-            .all(|(h, _, _)| h == &ports::Holder::Session("a".into()))
+            .all(|(h, _, _, _)| h == &ports::Holder::Session("a".into()))
     );
     assert!(d.sessions["b"].record.ports.is_empty());
 }
@@ -1024,7 +1024,7 @@ fn a_reaped_scope_process_takes_its_port_work_along_even_when_replaced_at_once()
         .admit(
             &holder,
             "work",
-            &[bound("5173", 5173, 5173)],
+            &[(ports::Direction::Forward, bound("5173", 5173, 5173))],
             goblins_runtime::ports::Source::Configuration,
             CONFIGURED,
             |_| String::new(),

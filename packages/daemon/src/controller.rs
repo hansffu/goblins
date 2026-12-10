@@ -1735,7 +1735,8 @@ impl Controller {
                 .into_iter()
                 .filter_map(|holder| match &holder {
                     ports::Holder::Scope(name) => {
-                        let live = self.ports.of(&holder);
+                        let live: Vec<_> =
+                            self.ports.of(&holder).into_iter().map(|(_, m)| m).collect();
                         (!live.is_empty()).then(|| (name.clone(), live))
                     }
                     ports::Holder::Session(_) => None,
@@ -1807,10 +1808,14 @@ impl Controller {
                 let admitted = if stopping {
                     Err("the goblin is stopping".to_string())
                 } else {
+                    let mappings: Vec<_> = forwards
+                        .into_iter()
+                        .map(|bound| (ports::Direction::Forward, bound))
+                        .collect();
                     self.ports.admit(
                         holder,
                         network,
-                        &forwards,
+                        &mappings,
                         Source::Configuration,
                         CONFIGURED,
                         |h| names.get(h).cloned().unwrap_or_else(|| self_name(h)),
@@ -1927,7 +1932,12 @@ impl Controller {
             }
         }
         for (id, a) in &mut self.sessions {
-            let live = self.ports.of(&ports::Holder::Session(id.clone()));
+            let live: Vec<_> = self
+                .ports
+                .of(&ports::Holder::Session(id.clone()))
+                .into_iter()
+                .map(|(_, m)| m)
+                .collect();
             if serde_json::to_value(&a.record.ports).ok() != serde_json::to_value(&live).ok() {
                 a.record.ports = live;
                 self.dirty = true;
@@ -11038,13 +11048,16 @@ mod tests {
         let path = d.state.clone();
         // The longest mapping: a full IPv6 address and a spec at its limit.
         let address: std::net::IpAddr = "ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffe".parse().unwrap();
-        let forwards = |base: u16| -> Vec<Bound> {
+        let forwards = |base: u16| -> Vec<(ports::Direction, Bound)> {
             (0..goblins_runtime::config::MAX_PORT_MAPPINGS as u16)
-                .map(|i| Bound {
-                    spec: format!("[{address}]:{}:65535/tcp", base + i),
-                    host_address: address,
-                    host_port: base + i,
-                    goblin_port: 65535,
+                .map(|i| {
+                    let bound = Bound {
+                        spec: format!("[{address}]:{}:65535/tcp", base + i),
+                        host_address: address,
+                        host_port: base + i,
+                        goblin_port: 65535,
+                    };
+                    (ports::Direction::Forward, bound)
                 })
                 .collect()
         };
