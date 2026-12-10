@@ -296,7 +296,7 @@ pub struct Session {
     pub control: Option<OwnedFd>,
     helper: Option<Child>,
     network: Option<crate::network::Network>,
-    /// Configured port forwards, listening once the daemon admitted them;
+    /// Configured port mappings, listening once the daemon admitted them;
     /// taken by the event pump when the goblin started (ADR 0023).
     pub(crate) ports: Option<crate::ports::Forwarder>,
     scope: Option<Arc<crate::scope_client::Client>>,
@@ -946,8 +946,8 @@ impl Session {
         ]
         .map(String::from)
         .to_vec();
-        if !self.launch.ports.forward.is_empty() {
-            self.ports = Some(self.configured_forwards()?);
+        if !self.launch.ports.forward.is_empty() || !self.launch.ports.reverse.is_empty() {
+            self.ports = Some(self.configured_mappings()?);
         }
         // The helper joins the scope's network namespace, or the one held
         // for this goblin, and the scope's PID namespace when shared;
@@ -958,7 +958,16 @@ impl Session {
         if !shared_pid {
             namespace_args.push("--unshare-pid".into());
         }
-        let mut args = Vec::new();
+        // So `localhost` resolves without DNS, as offline goblins have none.
+        fs::write(
+            self.directory.join("hosts"),
+            "127.0.0.1 localhost\n::1 localhost\n",
+        )?;
+        let mut args = vec![
+            "--ro-bind".into(),
+            self.directory.join("hosts").display().to_string(),
+            "/etc/hosts".into(),
+        ];
         if self.launch.pasta.is_some() {
             args.extend([
                 "--ro-bind".into(),
@@ -1623,18 +1632,19 @@ impl Session {
             directory: self.directory.clone(),
         }))
     }
-    /// Bind the configured forwards, have the daemon admit them, then
-    /// listen, all before the goblin's program starts (ADR 0023). A taken
-    /// endpoint or a refusal fails the launch and names the endpoint.
-    fn configured_forwards(&self) -> Result<crate::ports::Forwarder> {
-        use goblins_runtime::ports::{Bound, Call};
+    /// Bind the configured forwards, then reverses, as one batch, have the
+    /// daemon admit it, then listen, all before the goblin's program starts
+    /// (ADR 0023), so no goblin process can take a reverse's port first. A
+    /// taken endpoint or a refusal fails the launch and names it.
+    fn configured_mappings(&self) -> Result<crate::ports::Forwarder> {
+        use goblins_runtime::ports::{Call, Direction};
         let (user, net) = match (&self.network, &self.scope) {
             (Some(network), _) => {
                 let [user, net] = network.fds();
                 (user, net)
             }
             (None, Some(scope)) => (scope.fds().0, scope.fds().1),
-            (None, None) => return Err("port forwards need a network namespace".into()),
+            (None, None) => return Err("port mappings need a network namespace".into()),
         };
         let keeper = crate::ports::Keeper::start(&self.launch.helper, user, net)?;
         let directory = self.directory.clone();
@@ -1644,28 +1654,36 @@ impl Session {
         )?;
         let mut ids = vec![];
         let mut staged = vec![];
-        for text in &self.launch.ports.forward {
-            let spec = goblins_protocol::ports::Spec::parse(text)
-                .map_err(|e| format!("invalid port forward: {e}"))?;
-            let (id, endpoint) = forwarder
-                .bind(&spec)
-                .map_err(|e| format!("port forward {text}: {e}"))?;
+        let ports = &self.launch.ports;
+        let configured = (ports.forward.iter().map(|text| (Direction::Forward, text)))
+            .chain(ports.reverse.iter().map(|text| (Direction::Reverse, text)));
+        // A failure drops the forwarder, which closes what was staged.
+        for (direction, text) in configured {
+            let (id, bound) = crate::ports::bind(&mut forwarder, direction, text).map_err(|e| {
+                let kind = match direction {
+                    Direction::Forward => "forward",
+                    Direction::Reverse => "reverse",
+                };
+                format!("port {kind} {e}")
+            })?;
+            if bound.ipv4_only {
+                crate::logging::log_event(
+                    &self.directory,
+                    "port-reverse-ipv4-only",
+                    serde_json::json!({"spec": text, "goblin_port": bound.goblin_port}),
+                );
+            }
             ids.push(id);
-            staged.push(Bound {
-                spec: text.clone(),
-                host_address: endpoint.ip(),
-                host_port: endpoint.port(),
-                goblin_port: spec.goblin,
-            });
+            staged.push(bound);
         }
         let broker = self
             .scope_broker
             .as_ref()
-            .ok_or("port forward admission unavailable")?;
+            .ok_or("port mapping admission unavailable")?;
         match broker.admit_ports(staged, &self.cancel)? {
             Call::Listen => {}
-            Call::Abort { reason } => return Err(format!("port forwards refused: {reason}").into()),
-            _ => return Err("invalid port forward admission".into()),
+            Call::Abort { reason } => return Err(format!("port mappings refused: {reason}").into()),
+            _ => return Err("invalid port mapping admission".into()),
         }
         // Ready, then relaying only once the daemon committed them.
         // A failure is reported, never waited on: the launch ends with it.
@@ -1683,8 +1701,8 @@ impl Session {
                 }
                 Ok(forwarder)
             }
-            Call::Abort { reason } => Err(format!("port forwards refused: {reason}").into()),
-            _ => Err("invalid port forward commit".into()),
+            Call::Abort { reason } => Err(format!("port mappings refused: {reason}").into()),
+            _ => Err("invalid port mapping commit".into()),
         }
     }
     /// Evaluation-time network for a refresh: the goblin's own.

@@ -2269,7 +2269,7 @@
     },
     {
       "name": "ports.list",
-      "description": "Every port mapping, or those of one goblin (session) or scope, or the one at a host endpoint; with session or scope, also the listening TCP sockets in that network, at most 512, with omitted counting the rest. The whole table fits one response: at most 64 mappings per goblin or scope, and at most 16 goblins with their scopes are live.",
+      "description": "Every port mapping, or those of one goblin (session) or scope, or the forwards at a host endpoint and the reverses to it; with session or scope, also the listening TCP sockets in that network, at most 512, with omitted counting the rest. The whole table fits one response: at most 64 mappings per goblin or scope, and at most 16 goblins with their scopes are live.",
       "paramStructure": "either",
       "params": [
         {
@@ -2377,8 +2377,59 @@
       }
     },
     {
+      "name": "ports.reverse",
+      "description": "Make reverses in a running goblin's network, as one batch: each listens on the goblin's 127.0.0.1:GOBLIN and [::1]:GOBLIN and connects to the host's 127.0.0.1:HOST. Specs are [HOST:]GOBLIN, with no address and no host port 0. The daemon checks the relay rules first, then the supervisor binds every goblin port, the daemon admits them, the supervisor listens on all of them, and only then are they committed and relayed. Answers once relaying; a refusal names the spec or address that failed and nothing is made.",
+      "paramStructure": "either",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/HostPortsReverseParams/properties/session"
+          }
+        },
+        {
+          "name": "specs",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/HostPortsReverseParams/properties/specs"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "common.json#/definitions/PortsChangeResult"
+        }
+      },
+      "errors": [
+        {
+          "$ref": "common.json#/components/errors/InvalidParameters"
+        },
+        {
+          "$ref": "common.json#/components/errors/RecordAbsent"
+        },
+        {
+          "$ref": "common.json#/components/errors/StaleOrConflictingOperation"
+        },
+        {
+          "$ref": "common.json#/components/errors/ResourceLimitOrInitUnavailable"
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/HostPortsReverseParams"
+      },
+      "x-rust-name": "PortsReverse",
+      "x-positional-schema": {
+        "$ref": "common.json#/x-positional-schemas/HostPortsReverseParams"
+      },
+      "x-client-result-schema": {
+        "$ref": "common.json#/definitions/PortsChangeReply"
+      }
+    },
+    {
       "name": "ports.remove",
-      "description": "Remove mappings a goblin's supervisor (session) or a scope's process (scope) holds, by host endpoint [ADDR:]PORT or by the spec they were made with, as one batch. A selector matching nothing, or more than one mapping, removes nothing; the refusal lists the matches. Answers once their listeners and connections are closed.",
+      "description": "Remove mappings a goblin's supervisor (session) or a scope's process (scope) holds, as one batch: a forward by host endpoint [ADDR:]PORT, a reverse by its goblin port, or either by the spec it was made with; direction limits the selectors to forwards or reverses. A selector matching nothing, or more than one mapping, removes nothing; the refusal lists the matches, each with a selector that names it alone. Answers once their listeners and connections are closed.",
       "paramStructure": "either",
       "params": [
         {

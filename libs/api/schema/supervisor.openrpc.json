@@ -2009,7 +2009,7 @@
       "x-rust-name": "CommandPorts",
       "direction": "daemon-to-supervisor",
       "paramStructure": "by-name",
-      "description": "A step of a port forward's activation, or a removal (ADR 0023). Call remains an opaque String encoding goblins_runtime::ports::Call; parse request then inner JSON before unknown-root rejection. Request 0 answers the configured forwards a starting supervisor staged.",
+      "description": "A step of a port mapping's activation, or a removal (ADR 0023). Call remains an opaque String encoding goblins_runtime::ports::Call; parse request then inner JSON before unknown-root rejection. Request 0 answers the configured forwards and reverses a starting supervisor staged.",
       "params": [
         {
           "name": "request",
@@ -2041,7 +2041,7 @@
       "x-rust-name": "EventPorts",
       "direction": "supervisor-to-daemon",
       "paramStructure": "by-name",
-      "description": "The answer to Command.Ports under the same request, or, under request 0 while the sandbox starts, its configured forwards bound but not listening. Result remains an opaque String encoding standard Result<goblins_runtime::ports::Reply,String>.",
+      "description": "The answer to Command.Ports under the same request, or, under request 0 while the sandbox starts, its configured forwards and reverses bound but not listening. Result remains an opaque String encoding standard Result<goblins_runtime::ports::Reply,String>.",
       "params": [
         {
           "name": "request",

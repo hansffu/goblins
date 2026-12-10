@@ -150,7 +150,7 @@ To try Goblins from a checkout without configuring anything, =nix shell .#dev-go
 | =scope=, =allowedScopes=, =docker=     | See [[*Scopes][Scopes]] and [[*Docker][Docker]]                                                            |
 | =allowNix=, =hostCommands=           | Ordinary =nix= commands; approved commands on the host. See [[file:docs/USAGE.org::*Nix in a goblin][Nix in a goblin]] and [[file:docs/USAGE.org::*Host commands][Host commands]] |
 | =allowedRunTargets=                | See [[*Raids][Raids]]                                                                         |
-| =ports=                            | =forward=: host ports forwarded to the goblin while it runs; =requests = false= refuses its port requests. See [[*Ports][Ports]] |
+| =ports=                            | =forward=: host ports forwarded to the goblin while it runs; =reverse=: goblin ports that lead to the host's =127.0.0.1=; =requests = false= refuses its port requests. See [[*Ports][Ports]] |
 | =launchOptions=                    | Choices a raid owner picks when it runs this configuration, such as the model. See [[*Raids][Raids]] |
 
 =commonTools= holds the tools an agent working in a source repository expects on =PATH=: coreutils, findutils, diffutils, GNU grep, sed, awk and tar, gzip, less, which, curl, Git, jq, ripgrep and fd. =bash= is always on =PATH=, whatever =allowedPackages= holds.
@@ -285,17 +285,28 @@ mkGoblins {
 }
 #+end_src
 
+A reverse goes the other way: a goblin program that connects to =localhost:GOBLIN= reaches a service on the host's =127.0.0.1:HOST=, such as a database you run. Specs are =[HOST:]GOBLIN=, with no address: the host side is always =127.0.0.1=. Only you make reverses, from the configuration or the host; a goblin cannot ask for one. The reverse holds the goblin port, so no goblin process can listen there instead. An offline goblin reaches exactly the host ports its reverses name.
+
+#+begin_src nix
+mkGoblin {
+  # localhost:5432 in the goblin leads to the host's 127.0.0.1:15432.
+  ports.reverse = [ "15432:5432" ];
+}
+#+end_src
+
 From the host, at runtime:
 
 #+begin_src sh
 goblins port forward NAME 3000 0:9229   # prints the host endpoint each got
+goblins port reverse NAME 15432:5432    # the goblin's localhost:5432 to the host's 127.0.0.1:15432
 goblins port open NAME 5173             # forward and open http://127.0.0.1:5173
 goblins port list [NAME | --scope S]    # every mapping, and what listens in that network
 goblins port remove NAME 127.0.0.1:9000 # by host endpoint, or by the spec it was made with
+goblins port remove NAME --reverse 5432 # a reverse, by its goblin port
 goblins port free 9000                  # the forward on that host port, whoever holds it
 #+end_src
 
-A goblin asks with =goblin request-port 5173 --reason TEXT=; you approve it like a package, and can give it another host port (the TUI's =h=, =approve TOKEN 9000= in =--plain=). Its reply names the endpoint it got. =ports.requests = false= refuses its requests. Forwards end when removed or when their goblin or scope stops; =goblins resume= makes configured ones again. Each goblin or scope holds at most 64. See [[file:docs/USAGE.org::*Ports][Ports]].
+A goblin asks with =goblin request-port 5173 --reason TEXT=; you approve it like a package, and can give it another host port (the TUI's =h=, =approve TOKEN 9000= in =--plain=). Its reply names the endpoint it got. =ports.requests = false= refuses its requests. Inside a goblin, =goblin port list= marks a reverse with =<-=. Mappings end when removed or when their goblin or scope stops; =goblins resume= makes configured ones again. Each goblin or scope holds at most 64, forwards and reverses together. See [[file:docs/USAGE.org::*Ports][Ports]].
 
 * Flake dev shells
 
@@ -391,7 +402,7 @@ goblins detach NAME                  # detach it, leave the goblin running
 goblins exec -t NAME                 # an extra shell inside the goblin
 goblins exec NAME -- git status      # run a command inside it
 goblins terminal create|list|read|send|run|wait|close|attach|detach NAME ...  # long-lived terminals in it
-goblins port forward|open|remove|free|list ...  # port forwards to goblins (see Ports)
+goblins port forward|reverse|open|remove|free|list ...  # port mappings (see Ports)
 goblins kill NAME                    # stop a goblin
 
 goblins send NAME --message TEXT     # message a goblin
@@ -416,7 +427,7 @@ goblin status                         # name, configuration, scope, raid
 goblin request-package NAME --reason TEXT
 goblin enable-docker --reason TEXT
 goblin request-port [HOST:]PORT --reason TEXT  # a forward from the host's 127.0.0.1
-goblin port list | remove SELECTOR    # the mappings in this goblin's network
+goblin port list | remove SELECTOR    # the mappings in this goblin's network; removes forwards only
 goblin devshell refresh | diff | restore-lock
 goblin flake run [#APP] [-- ARGS]
 goblin raid create NAME               # create a raid and own it
@@ -515,6 +526,7 @@ See [[file:emacs/README.org][the Emacs guide]] for all keys, the workspace layou
 - =allowNix= gives a goblin the whole host Nix store, read-only, and the host Nix daemon. It reaches no files directly, but the daemon acts for your user: if you are in Nix's =trusted-users=, which Nix documents as essentially equivalent to root, the goblin can import unsigned store paths and set daemon options, such as hooks the daemon runs as root, without any approval. The daemon's own downloads also ignore the goblin's network policy. Give =allowNix= only to goblins you would give that, or keep your user out of =trusted-users=.
 - A host command (=hostCommands.enable=) runs as you, outside the sandbox, once you approve it, with your files, services, credentials and the server's environment. It runs whatever the files it reads say, such as scripts, build files and tests the goblin can change, also after you approved. Approve each one as you would let the goblin run anything as you.
 - A port forward makes a goblin's server reachable from every program on the host that can reach the host side, and from the network when you configure an address such as =0.0.0.0=. A goblin can only ask for forwards on =127.0.0.1=, each needing your approval; servers it starts are reachable only through the ports you forwarded.
+- A reverse exposes that host service to every process in the goblin, or in its whole scope, including an offline one. A service that does not authenticate local connections, such as many databases, dev servers and debugging ports, is then fully exposed to the goblin. Reverse only what you would let the goblin use as you.
 - A raid owner runs only the configurations its =allowedRunTargets= lists, by default none; a goblin it runs has its own configuration's access, not the owner's. One with host commands or =allowNix= has them whatever its owner has.
 - Goblins do not survive a server restart; a resumed one starts afresh apart from its packages, Docker and agent conversation. There are no live file or network grants yet, and no domain allowlist.
 - At most 16 goblins run at once.

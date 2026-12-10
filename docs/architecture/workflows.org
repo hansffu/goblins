@@ -253,7 +253,7 @@ sequenceDiagram
 #+RESULTS:
 [[file:diagrams/workflows-request-a-port.svg]]
 
-The approval is answered only at the commit, so a denial, a withdrawal or the goblin stopping meanwhile wins: the controller aborts the attempt, the supervisor closes what it staged, and nothing reaches the goblin. Forwards made from the host (=ports.forward=) and configured ones follow the same bind, admit, listen, commit sequence; configured ones run it before the program starts, or for a scope before its first member joins. The socket keeper is a =goblins-mount-helper --socket-keeper= process that joined the goblin's user and network namespaces and only creates sockets. See [[file:../../libs/supervisor/src/ports.rs][ports.rs]] and [[file:../../packages/daemon/src/controller/ports.rs][controller/ports.rs]].
+The approval is answered only at the commit, so a denial, a withdrawal or the goblin stopping meanwhile wins: the controller aborts the attempt, the supervisor closes what it staged, and nothing reaches the goblin. Forwards made from the host (=ports.forward=), reverses (=ports.reverse=) and configured mappings follow the same bind, admit, listen, commit sequence; a reverse binds its goblin port through the socket keeper instead of a host endpoint, and the controller checks a runtime reverse against the relay rules before it is bound; configured ones run it before the program starts, or for a scope before its first member joins. The socket keeper is a =goblins-mount-helper --socket-keeper= process that joined the goblin's user and network namespaces and only creates sockets. See [[file:../../libs/supervisor/src/ports.rs][ports.rs]] and [[file:../../packages/daemon/src/controller/ports.rs][controller/ports.rs]].
 
 * Refresh a dev shell
 

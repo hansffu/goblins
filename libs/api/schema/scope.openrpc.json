@@ -513,7 +513,7 @@
       "x-rust-name": "Ports",
       "direction": "daemon-to-scope",
       "paramStructure": "by-name",
-      "description": "A step of a scope forward's activation, or a removal (ADR 0023): the opaque JSON of goblins_runtime::ports::Call. Request 0 answers the forwards the scope staged when its first member joined.",
+      "description": "A step of a scope mapping's activation, or a removal (ADR 0023): the opaque JSON of goblins_runtime::ports::Call. Request 0 answers the forwards and reverses the scope staged when its first member joined.",
       "params": [
         {
           "name": "request",
@@ -545,7 +545,7 @@
       "x-rust-name": "PortsResult",
       "direction": "scope-to-daemon",
       "paramStructure": "by-name",
-      "description": "The answer to Ports under the same request, or, under request 0, the scope's configured forwards bound but not listening, staged when its first member joined: the opaque JSON of Result<goblins_runtime::ports::Reply,String>.",
+      "description": "The answer to Ports under the same request, or, under request 0, the scope's configured forwards and reverses bound but not listening, staged when its first member joined: the opaque JSON of Result<goblins_runtime::ports::Reply,String>.",
       "params": [
         {
           "name": "request",

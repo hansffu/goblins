@@ -20,7 +20,8 @@ pub struct Spec {
     pub text: String,
 }
 
-/// What `remove` and `free` take: a host endpoint `[ADDR:]PORT`, or a spec.
+/// What `remove` and `free` take: a host endpoint `[ADDR:]PORT` (for a
+/// reverse, a bare port is its goblin port), or a spec.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Selector {
     Endpoint { address: Option<IpAddr>, port: u16 },
@@ -123,6 +124,20 @@ impl Spec {
             .is_none_or(|a| a == IpAddr::V4(Ipv4Addr::LOCALHOST))
     }
 
+    /// The rules a reverse adds to the grammar, which every reader of a
+    /// reverse applies.
+    pub fn reverse(&self) -> Result<(), String> {
+        if self.address.is_some() {
+            return Err(format!(
+                "{self}: a reverse's host side is always the host's 127.0.0.1"
+            ));
+        }
+        if self.host == 0 {
+            return Err(format!("{self}: a reverse must name its host port"));
+        }
+        Ok(())
+    }
+
     /// The same mapping, ignoring how it was written.
     pub fn same(&self, other: &Spec) -> bool {
         self.bind_address() == other.bind_address()
@@ -177,6 +192,27 @@ impl Selector {
                 port: wanted_port,
             } => *wanted_port == port && wanted.is_none_or(|a| a == address),
             Self::Spec(selector) => selector.same(spec),
+        }
+    }
+
+    /// Whether a reverse from goblin port `goblin_port` to host port
+    /// `host_port` matches: a bare port names its goblin port, and a spec
+    /// matches only as a reverse is written, without an address (`same`
+    /// would read none as `127.0.0.1` and so match `127.0.0.1:H:G`).
+    pub fn matches_reverse(&self, goblin_port: u16, host_port: u16) -> bool {
+        match self {
+            Self::Endpoint {
+                address: None,
+                port,
+            } => *port == goblin_port,
+            Self::Endpoint {
+                address: Some(_), ..
+            } => false,
+            Self::Spec(selector) => {
+                selector.address.is_none()
+                    && selector.host == host_port
+                    && selector.goblin == goblin_port
+            }
         }
     }
 }
@@ -317,5 +353,48 @@ mod tests {
         assert!(by_spec.matches_forward(local, 41000, &made));
         assert!(!by_spec.matches_forward(local, 41000, &Spec::parse("0:9230").unwrap()));
         assert_eq!(endpoint(any, 8080), "0.0.0.0:8080");
+    }
+
+    #[test]
+    fn a_reverse_names_its_host_port_and_no_address() {
+        for text in ["5432", "15432:5432", "15432:5432/tcp"] {
+            Spec::parse(text).unwrap().reverse().unwrap();
+        }
+        for (text, reason) in [
+            ("127.0.0.1:15432:5432", "always the host's 127.0.0.1"),
+            ("0.0.0.0:15432:5432", "always the host's 127.0.0.1"),
+            ("[::1]:15432:5432", "always the host's 127.0.0.1"),
+            ("0:5432", "must name its host port"),
+        ] {
+            let error = Spec::parse(text).unwrap().reverse().unwrap_err();
+            assert!(error.starts_with(text) && error.contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn selectors_match_reverses_by_goblin_port_or_by_spec() {
+        let matches = |text: &str| Selector::parse(text).unwrap().matches_reverse(5432, 15432);
+        assert!(matches("5432"));
+        assert!(!matches("15432"), "a bare port is the goblin port");
+        assert!(
+            !matches("127.0.0.1:5432"),
+            "an endpoint with an address is a forward's"
+        );
+        assert!(!matches("127.0.0.1:15432"));
+        assert!(matches("15432:5432"));
+        assert!(matches("15432:5432/tcp"));
+        assert!(
+            !matches("127.0.0.1:15432:5432"),
+            "a reverse is written without one"
+        );
+        assert!(!matches("15433:5432"));
+        assert!(!matches("15432:5433"));
+        assert!(!matches("0:5432"));
+        assert!(!matches("5432/tcp"), "the spec 5432 is 5432:5432");
+        assert!(
+            Selector::parse("5432/tcp")
+                .unwrap()
+                .matches_reverse(5432, 5432)
+        );
     }
 }

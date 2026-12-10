@@ -811,7 +811,7 @@ history store."
                       (lambda (m) (goblins--port-loopback-p (plist-get m :host_address)))
                       forwards)))
         (magit-insert-heading
-          (concat (goblins--face (format "Forwards (%d)" (length forwards)) 'goblins-status-group)
+          (concat (goblins--face (format "Port mappings (%d)" (length forwards)) 'goblins-status-group)
                   (if (> exposed 0)
                       (concat "  " (goblins--face (format "⚠ %d exposed" exposed)
                                                   'goblins-port-exposed))

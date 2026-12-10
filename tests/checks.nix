@@ -195,6 +195,17 @@ let
         { storage.cache.mode = "ro"; }
         { storage."../bad" = { }; }
         { docker.unknown = true; }
+        { ports.reverse = "5432"; }
+        { ports.reverse = [ "0:5432" ]; }
+        { ports.reverse = [ "5432:0" ]; }
+        { ports.reverse = [ "127.0.0.1:15432:5432" ]; }
+        { ports.reverse = [ "5432/udp" ]; }
+        {
+          ports = {
+            forward = map (i: toString (10000 + i)) (pkgs.lib.range 1 32);
+            reverse = map (i: toString (20000 + i)) (pkgs.lib.range 1 33);
+          };
+        }
         { defaults.args = [ ]; }
         { defaults.allowedDomains = [ ]; }
       ]
@@ -213,7 +224,6 @@ let
     { docker.enable = "yes"; }
     { hostCommands.enable = "yes"; }
     { hostCommands.unknown = true; }
-    { ports.reverse = [ "5432" ]; }
     { ports.forward = "3000"; }
     { ports.forward = [ "3000/udp" ]; }
     { ports.forward = [ "0" ]; }
@@ -223,6 +233,19 @@ let
     { ports.forward = [ "[1:2:3]:80:3000" ]; }
     { ports.forward = [ "[192.0.2.1::]:8080:3000" ]; }
     { ports.requests = "no"; }
+    { ports.reverse = "5432"; }
+    { ports.reverse = [ "0:5432" ]; }
+    { ports.reverse = [ "5432:0" ]; }
+    { ports.reverse = [ "0" ]; }
+    { ports.reverse = [ "127.0.0.1:15432:5432" ]; }
+    { ports.reverse = [ "5432/udp" ]; }
+    # At most 64 mappings, forwards and reverses together.
+    {
+      ports = {
+        forward = map (i: toString (10000 + i)) (pkgs.lib.range 1 32);
+        reverse = map (i: toString (20000 + i)) (pkgs.lib.range 1 33);
+      };
+    }
     { docker.unknown = true; }
     { docker.defaultScope = "work"; }
     { docker.allowedScopes = [ "work" ]; }
@@ -1065,10 +1088,12 @@ in
     in
     mkGoblins {
       scopes = {
-        # Its own forward reaches a port its containers publish (ADR 0023).
+        # Its own forward reaches a port its containers publish, and a
+        # container on the scope's network reaches its reverse (ADR 0023).
         work = mkScope {
           docker.enable = true;
           ports.forward = [ "0:18082" ];
+          ports.reverse = [ "18083:18084" ];
         };
         other = docker;
         online = temporary;
@@ -1366,8 +1391,8 @@ in
       };
     };
   };
-  # Port forwards (ADR 0023): a configured forward on an offline goblin,
-  # whose network the supervisor holds, and a scope's own forward.
+  # Port mappings (ADR 0023): configured forwards and reverses on offline
+  # goblins, whose network the supervisor holds, and a scope's own.
   ports-goblins =
     let
       shell = options: mkGoblin (
@@ -1391,10 +1416,31 @@ in
       scopes.work = mkScope {
         persistent = false;
         ports.forward = [ "0:8001" ];
+        ports.reverse = [ "18432:6432" ];
       };
       goblins = {
         shop = shell { ports.forward = [ "0:8000" ]; };
         member = shell { scope = "work"; };
+        desk = shell { ports.reverse = [ "18431:5432" ]; };
+        # Refused at launch: a forward and a reverse on one goblin port, and
+        # a reverse to a host port a forward holds.
+        clash = shell {
+          ports.forward = [ "0:7000" ];
+          ports.reverse = [ "17000:7000" ];
+        };
+        borrower = shell { ports.reverse = [ "18433:5432" ]; };
+        # Members whose reverse fails at the bind: the scope's reverse
+        # holds 6432, and the first member's server 6000.
+        intruder = shell {
+          scope = "work";
+          ports.forward = [ "18434:8003" ];
+          ports.reverse = [ "26432:6432" ];
+        };
+        squatter = shell {
+          scope = "work";
+          ports.forward = [ "18435:8004" ];
+          ports.reverse = [ "16000:6000" ];
+        };
       };
     };
   network-goblins = mkGoblins {
@@ -1607,7 +1653,7 @@ in
     pkgs.runCommand "goblins-run-targets-manifest" { nativeBuildInputs = [ pkgs.jq ]; } ''
       # Resolved on top-level configurations (omitted means none) and never
       # carried by scope variants.
-      jq -e '.api == 4 and .helper_api == 6
+      jq -e '.api == 5 and .helper_api == 6
         and .goblins.claude.allowed_run_targets == ["claude", "codex"]
         and .goblins.codex.allowed_run_targets == []
         and .goblins.shell.allowed_run_targets == []
@@ -1932,12 +1978,20 @@ in
     assert
       (mkGoblin (base // { ports.forward = [ "0:9229" ]; })).goblin.ports == {
         forward = [ "0:9229" ];
+        reverse = [ ];
         requests = true;
       };
     assert
       (mkGoblin (base // { ports.requests = false; })).goblin.ports == {
         forward = [ ];
+        reverse = [ ];
         requests = false;
+      };
+    assert
+      (mkGoblin (base // { ports.reverse = [ "6379" "15432:5432/tcp" ]; })).goblin.ports == {
+        forward = [ ];
+        reverse = [ "6379" "15432:5432/tcp" ];
+        requests = true;
       };
     assert (mkGoblin (base // { scope = "work"; })).goblin.scope == "work";
     assert (mkCodexGoblin { allowedScopes = [ "work" ]; }).goblin.allowed_scopes == [ "work" ];

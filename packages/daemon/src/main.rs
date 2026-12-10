@@ -678,7 +678,7 @@ mod tests {
         };
         std::fs::write(
             &path,
-            json!({"api": 4, "helper_api": 6, "scopes": {}, "goblins": {
+            json!({"api": 5, "helper_api": 6, "scopes": {}, "goblins": {
                 "claude": record(json!({
                     "description": "Claude", "scope": "work", "allowed_scopes": ["other"],
                     "launch_options": {"model": {"description": "Model", "choices": {

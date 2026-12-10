@@ -137,8 +137,29 @@ let
     && port (at 5)
     && port (at 6)
     && lib.toIntBase10 (at 6) > 0;
-  forwardSpecs =
-    specs: builtins.isList specs && builtins.length specs <= 64 && builtins.all portSpec specs;
+  # A reverse's spec, [HOST:]GOBLIN[/tcp]: no address, as its host side is
+  # always the host's 127.0.0.1, and both ports 1-65535.
+  reverseSpec =
+    spec:
+    let
+      parts =
+        if builtins.isString spec then builtins.match "(([0-9]{1,5}):)?([0-9]{1,5})(/tcp)?" spec else null;
+      port =
+        text: text == null || lib.toIntBase10 text > 0 && lib.toIntBase10 text <= 65535;
+    in
+    parts != null && port (builtins.elemAt parts 1) && port (builtins.elemAt parts 2);
+  # Forwards and reverses of one goblin or scope, at most 64 together.
+  portMappings =
+    ports:
+    let
+      forward = ports.forward or [ ];
+      reverse = ports.reverse or [ ];
+    in
+    builtins.isList forward
+    && builtins.isList reverse
+    && builtins.length forward + builtins.length reverse <= 64
+    && builtins.all portSpec forward
+    && builtins.all reverseSpec reverse;
   defaultKeys = [
     "allowedPackages"
     "env"
@@ -155,7 +176,7 @@ in
     scopes
     validName
     storageMounts
-    forwardSpecs
+    portMappings
     ;
   # Absolute, or beneath the sandbox home like file grants, and outside the
   # paths no mount may cover.
@@ -241,12 +262,12 @@ in
     else if
       !(
         builtins.isAttrs ports
-        && onlyKeys [ "forward" "requests" ] ports
-        && forwardSpecs (ports.forward or [ ])
+        && onlyKeys [ "forward" "reverse" "requests" ] ports
+        && portMappings ports
         && builtins.isBool (ports.requests or true)
       )
     then
-      fail "ports accepts only forward (at most 64 specs [[ADDR:]HOST:]GOBLIN[/tcp], goblin port 1-65535) and requests (boolean)"
+      fail "ports accepts only forward (specs [[ADDR:]HOST:]GOBLIN[/tcp], goblin port 1-65535), reverse (specs [HOST:]GOBLIN[/tcp], ports 1-65535), at most 64 together, and requests (boolean)"
     else if !builtins.isBool bypassPermissions then
       fail "bypassPermissions must be a boolean"
     # Only an agent has permission prompts to bypass.

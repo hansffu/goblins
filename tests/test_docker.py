@@ -34,12 +34,14 @@ SOCKET = "/run/goblins/docker-socket/docker.sock"
 
 
 class HostServer:
-    """An HTTP server on the host's own address, which only online goblins reach."""
+    """An HTTP server on the host's own address, which only online goblins
+    reach, or on the given address and port."""
 
-    def __init__(self, test):
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-            probe.connect(("192.0.2.1", 9))  # Route lookup only; sends no packet.
-            address = probe.getsockname()[0]
+    def __init__(self, test, address=None, port=0):
+        if address is None:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.connect(("192.0.2.1", 9))  # Route lookup only; sends no packet.
+                address = probe.getsockname()[0]
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
@@ -50,7 +52,7 @@ class HostServer:
             def log_message(self, *_):
                 pass
 
-        server = http.server.ThreadingHTTPServer((address, 0), Handler)
+        server = http.server.ThreadingHTTPServer((address, port), Handler)
         test.addCleanup(server.server_close)
         test.addCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -382,10 +384,16 @@ class DockerSharedScopeWorkflow(DockerWorkflow):
             # Members share the scope network: published ports need no forwarding.
             self.ok(shell_b, "curl --retry 10 --retry-connrefused --retry-delay 1 --fail http://127.0.0.1:18082/sh -o /dev/null")
             # The scope's own forward reaches the published port from the host.
-            [forward] = json.loads(self.d.cli("port", "list", "--scope", "work", "--json").stdout)["mappings"]
+            mappings = json.loads(self.d.cli("port", "list", "--scope", "work", "--json").stdout)["mappings"]
+            [forward] = [m for m in mappings if m["direction"] == "forward"]
             self.assertEqual((forward["scope"], forward["goblin_port"]), ("work", 18082))
             with urllib.request.urlopen(f"http://127.0.0.1:{forward['host_port']}/sh", timeout=10) as reply:
                 self.assertEqual(reply.status, 200)
+            # A container on the scope's network (--network host) reaches the
+            # scope's reverse to the host's 127.0.0.1:18083.
+            HostServer(self, "127.0.0.1", 18083)
+            self.ok(shell_b, "test \"$(docker run --rm --network host goblins-test wget -q -O - -T 5 "
+                             "http://127.0.0.1:18084/)\" = network-ok")
             self.ok(shell_b, 'test "$(ulimit -n)" = 128')
 
         with step("a goblin working inside a writable grant joins, and containers write its directory there"):

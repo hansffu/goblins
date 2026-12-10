@@ -2,7 +2,7 @@
 
 Date: 2026-11-24
 
-Status: Accepted. Forwards are implemented (step 1, complete). Reverses (step 2) are not implemented yet; they will use the same mechanism and are tracked in [TODO.org](../specs/TODO.org). The plan is [PORT-FORWARDING.org](../specs/PORT-FORWARDING.org).
+Status: Accepted. Both steps are implemented: forwards (step 1) and reverses (step 2). The plan is [PORT-FORWARDING.org](../specs/PORT-FORWARDING.org).
 
 ## Context
 
@@ -115,7 +115,7 @@ HOST             DIRECTION  HELD BY     GOBLIN PORT  SOURCE   LISTENER
 ```
 
 - Listening sockets are read on demand from `/proc/PID/net/tcp` and `tcp6` of a process in the namespace, which lists every listener in the network, whoever holds it. Nothing polls.
-- Programs are found best-effort, by matching socket inodes against the descriptors of the processes the daemon knows in that network: the goblin's or every member's. A listener whose holder is not found, such as one in a Docker container or one whose process exited during the scan, is *unattributed*, which is distinct from *none*, no listener at all. A reverse's own sockets are never shown as listeners. A PID is shown together with the member that owns the process, as that member sees it: in the scope's PID namespace when shared, otherwise in the member's own. A PID that cannot be placed in any member's namespace is left out, and the listener is still shown.
+- Programs are found best-effort, by matching socket inodes against the descriptors of the processes the daemon knows in that network: the goblin's or every member's. A listener whose holder is not found, such as one in a Docker container or one whose process exited during the scan, is *unattributed*, which is distinct from *none*, no listener at all. A reverse's own sockets are listeners in the network like any other, held by Goblins rather than a goblin process, so they are shown as unattributed on the reverse's goblin port. A PID is shown together with the member that owns the process, as that member sees it: in the scope's PID namespace when shared, otherwise in the member's own. A PID that cannot be placed in any member's namespace is left out, and the listener is still shown.
 - Listeners of the agent's own integration can be marked as such.
 - Listings are bounded. A goblin or a scope holds at most 64 mappings, and a mapping beyond that is refused, which also bounds `Session.ports` in state snapshots. `ports.list` returns pages within the RPC response limit, and a listing of listening sockets that does not fit is cut off with a count of what was left out.
 - A host endpoint held by something outside Goblins is reported as not held by Goblins; Goblins does not look for or stop host processes.

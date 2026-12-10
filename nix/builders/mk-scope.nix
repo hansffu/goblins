@@ -9,7 +9,7 @@ in
   storage ? { },
   docker ? { },
   defaults ? { },
-  # Port forwards held by the scope while it runs (ADR 0023).
+  # Port forwards and reverses held by the scope while it runs (ADR 0023).
   ports ? { },
 }:
 let
@@ -46,9 +46,9 @@ assert lib.assertMsg (
 assert validate.scopeDefaults defaults;
 assert lib.assertMsg (
   builtins.isAttrs ports
-  && builtins.all (name: name == "forward") (builtins.attrNames ports)
-  && validate.forwardSpecs (ports.forward or [ ])
-) "mkScope: ports accepts only forward (at most 64 specs [[ADDR:]HOST:]GOBLIN[/tcp], goblin port 1-65535)";
+  && builtins.all (name: name == "forward" || name == "reverse") (builtins.attrNames ports)
+  && validate.portMappings ports
+) "mkScope: ports accepts only forward (specs [[ADDR:]HOST:]GOBLIN[/tcp], goblin port 1-65535) and reverse (specs [HOST:]GOBLIN[/tcp], ports 1-65535), at most 64 together";
 {
   _type = "goblinsScope";
   inherit persistent pid;
@@ -58,4 +58,5 @@ assert lib.assertMsg (
   storage = builtins.attrNames storage;
   docker = docker.enable or false;
   forward = ports.forward or [ ];
+  reverse = ports.reverse or [ ];
 }

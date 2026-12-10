@@ -184,7 +184,9 @@ import ../../packages/daemon/wrapper.nix {
         docker
         ;
     }
-    # Omitted without forwards, so the definition stays as it was.
-    // lib.optionalAttrs (scope.forward != [ ]) { ports.forward = scope.forward; }
+    # Omitted without mappings, so the definition stays as it was.
+    // lib.optionalAttrs (scope.forward != [ ] || scope.reverse != [ ]) {
+      ports = { inherit (scope) forward reverse; };
+    }
   ) scopes;
 }

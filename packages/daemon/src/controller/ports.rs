@@ -7,9 +7,9 @@ use goblins_jsonrpc as rpc;
 use goblins_protocol::contract;
 use goblins_protocol::contract::Method;
 use goblins_protocol::ports::{Selector, Spec};
-use goblins_runtime::config::MAX_PORT_MAPPINGS;
-use goblins_runtime::ports::{Bound, Call, Endpoint, Reply, Source};
 use goblins_runtime::Command;
+use goblins_runtime::config::MAX_PORT_MAPPINGS;
+use goblins_runtime::ports::{Bound, Call, Direction, Endpoint, Key, Reply, Source};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -36,10 +36,10 @@ enum State {
 struct Mapping {
     holder: Holder,
     /// The network the goblin port is in: a scope's name, or the session ID
-    /// of an unscoped goblin. Step 2's relay rules compare goblin ports
-    /// within a network.
-    #[allow(dead_code)]
+    /// of an unscoped goblin. The relay rules compare goblin ports within a
+    /// network.
     network: String,
+    /// What the owner bound, with the mapping's direction.
     bound: Bound,
     source: Source,
     state: State,
@@ -66,54 +66,97 @@ pub(crate) fn endpoint_text(address: IpAddr, port: u16) -> String {
     goblins_protocol::ports::endpoint(address, port)
 }
 
+/// A mapping as the relay rules see it.
+struct Side<'a> {
+    holder: &'a Holder,
+    network: &'a str,
+    bound: &'a Bound,
+}
+
+/// Why `new` may not exist beside `old` under the relay rules (ADR 0023),
+/// naming `old`: in one network, a goblin port is not both a forward's
+/// target and a reverse's listening port, nor two reverses' listening port;
+/// in any network, a reverse's host port is not a forward's, on any address.
+fn relay_clash(new: &Side, old: &Side, name: &impl Fn(&Holder) -> String) -> Option<String> {
+    use Direction::{Forward, Reverse};
+    let what = |side: &Side| {
+        let kind = match side.bound.direction {
+            Forward => "forward",
+            Reverse => "reverse",
+        };
+        format!("{kind} {} held by {}", side.bound.spec, name(side.holder))
+    };
+    let port = new.bound.goblin_port;
+    if (new.bound.direction, old.bound.direction) != (Forward, Forward)
+        && new.network == old.network
+        && port == old.bound.goblin_port
+    {
+        // An unscoped goblin's network is named after the goblin.
+        let network = match old.holder {
+            Holder::Session(id) if id == old.network => {
+                format!("the network of {}", name(old.holder))
+            }
+            _ => name(&Holder::Scope(old.network.to_string())),
+        };
+        let role = match old.bound.direction {
+            Forward => "the target of",
+            Reverse => "the listening port of",
+        };
+        return Some(format!(
+            "goblin port {port} in {network} is {role} {}",
+            what(old)
+        ));
+    }
+    let host = new.bound.host_port;
+    if host != old.bound.host_port {
+        return None;
+    }
+    match (new.bound.direction, old.bound.direction) {
+        (Forward, Reverse) => {
+            // A forward made as `0:GOBLIN` was given this port by the kernel.
+            let any = Spec::parse(&new.bound.spec).is_ok_and(|s| s.host == 0);
+            Some(if any {
+                format!(
+                    "forward {} was given host port {host}, the target of {}; try again",
+                    new.bound.spec,
+                    what(old)
+                )
+            } else {
+                format!("host port {host} is the target of {}", what(old))
+            })
+        }
+        (Reverse, Forward) => Some(format!(
+            "host port {host} is bound by {} on {}",
+            what(old),
+            endpoint_text(old.bound.host_address, host)
+        )),
+        _ => None,
+    }
+}
+
 impl Ports {
-    /// Admit and reserve `forwards` for `holder` as one batch, or refuse
-    /// the whole batch naming the first forward that cannot be admitted.
+    /// Admit and reserve `mappings` for `holder` as one batch, or refuse
+    /// the whole batch naming the first mapping that cannot be admitted.
     /// `name` describes a holder in a refusal.
     pub fn admit(
         &mut self,
         holder: &Holder,
         network: &str,
-        forwards: &[Bound],
+        mappings: &[Bound],
         source: Source,
         attempt: u64,
         name: impl Fn(&Holder) -> String,
     ) -> Result<(), String> {
         let held = self.mappings.iter().filter(|m| &m.holder == holder).count();
-        if held + forwards.len() > MAX_PORT_MAPPINGS {
+        if held + mappings.len() > MAX_PORT_MAPPINGS {
             return Err(format!(
                 "{} would hold {} port mappings; at most {MAX_PORT_MAPPINGS} are allowed",
                 name(holder),
-                held + forwards.len()
+                held + mappings.len()
             ));
         }
-        for (index, forward) in forwards.iter().enumerate() {
-            let endpoint = forward.endpoint();
-            let text = endpoint_text(endpoint.host_address, endpoint.host_port);
-            if goblins_protocol::ports::Spec::parse(&forward.spec).is_err()
-                || forward.goblin_port == 0
-                || forward.host_port == 0
-            {
-                return Err(format!("invalid forward {} ({text})", forward.spec));
-            }
-            if let Some(other) = self
-                .mappings
-                .iter()
-                .find(|m| overlap(&m.bound.endpoint(), &endpoint))
-            {
-                return Err(format!(
-                    "host endpoint {text} is already forwarded by {}",
-                    name(&other.holder)
-                ));
-            }
-            if forwards[..index]
-                .iter()
-                .any(|f| overlap(&f.endpoint(), &endpoint))
-            {
-                return Err(format!("host endpoint {text} is forwarded twice"));
-            }
-        }
-        self.mappings.extend(forwards.iter().map(|bound| Mapping {
+        self.check(holder, network, mappings, &name)?;
+        self.mappings.extend(mappings.iter().map(|bound| Mapping {
             holder: holder.clone(),
             network: network.to_string(),
             bound: bound.clone(),
@@ -121,6 +164,94 @@ impl Ports {
             state: State::Pending { attempt },
             attempt,
         }));
+        Ok(())
+    }
+
+    /// Refuse reverse `specs` for `holder` that `admit` would refuse under
+    /// the relay rules, before they are bound, without reserving anything.
+    pub fn check_reverses(
+        &self,
+        holder: &Holder,
+        network: &str,
+        specs: &[String],
+        name: impl Fn(&Holder) -> String,
+    ) -> Result<(), String> {
+        let mappings = specs
+            .iter()
+            .map(|text| {
+                let spec = Spec::parse(text).map_err(|e| format!("invalid reverse {text}: {e}"))?;
+                Ok(Bound {
+                    direction: Direction::Reverse,
+                    spec: text.clone(),
+                    host_address: IpAddr::from([127, 0, 0, 1]),
+                    host_port: spec.host,
+                    goblin_port: spec.goblin,
+                    ipv4_only: false,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        self.check(holder, network, &mappings, &name)
+    }
+
+    /// Whether `mappings` may join the table: host endpoint overlap among
+    /// forwards and the relay rules, against every recorded mapping, pending
+    /// or live, and the earlier items of the batch.
+    fn check(
+        &self,
+        holder: &Holder,
+        network: &str,
+        mappings: &[Bound],
+        name: &impl Fn(&Holder) -> String,
+    ) -> Result<(), String> {
+        for (index, bound) in mappings.iter().enumerate() {
+            let forward = bound.direction == Direction::Forward;
+            let endpoint = bound.endpoint();
+            let text = endpoint_text(endpoint.host_address, endpoint.host_port);
+            if Spec::parse(&bound.spec).is_err() || bound.goblin_port == 0 || bound.host_port == 0 {
+                let kind = if forward { "forward" } else { "reverse" };
+                return Err(format!("invalid {kind} {} ({text})", bound.spec));
+            }
+            let new = Side {
+                holder,
+                network,
+                bound,
+            };
+            for m in &self.mappings {
+                if forward
+                    && m.bound.direction == Direction::Forward
+                    && overlap(&m.bound.endpoint(), &endpoint)
+                {
+                    return Err(format!(
+                        "host endpoint {text} is already forwarded by {}",
+                        name(&m.holder)
+                    ));
+                }
+                let old = Side {
+                    holder: &m.holder,
+                    network: &m.network,
+                    bound: &m.bound,
+                };
+                if let Some(reason) = relay_clash(&new, &old, name) {
+                    return Err(reason);
+                }
+            }
+            for earlier in &mappings[..index] {
+                if forward
+                    && earlier.direction == Direction::Forward
+                    && overlap(&earlier.endpoint(), &endpoint)
+                {
+                    return Err(format!("host endpoint {text} is forwarded twice"));
+                }
+                let earlier = Side {
+                    holder,
+                    network,
+                    bound: earlier,
+                };
+                if let Some(reason) = relay_clash(&new, &earlier, name) {
+                    return Err(reason);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -146,12 +277,10 @@ impl Ports {
         before != self.mappings.len()
     }
 
-    /// Release the live mappings of `holder` at these endpoints.
-    pub fn remove(&mut self, holder: &Holder, endpoints: &[Endpoint]) {
+    /// Release the live mappings of `holder` with these keys.
+    pub fn remove(&mut self, holder: &Holder, keys: &[Key]) {
         self.mappings.retain(|m| {
-            !(&m.holder == holder
-                && m.state == State::Live
-                && endpoints.contains(&m.bound.endpoint()))
+            !(&m.holder == holder && m.state == State::Live && keys.contains(&m.bound.key()))
         });
     }
 
@@ -178,7 +307,8 @@ impl Ports {
             .collect()
     }
 
-    /// The live mappings, with their holders and what they were made as.
+    /// The live mappings, with their holders and what they were bound as,
+    /// direction included.
     pub fn live(&self) -> impl Iterator<Item = (&Holder, &Bound, contract::PortMapping)> {
         self.mappings
             .iter()
@@ -207,11 +337,11 @@ enum Phase {
 }
 
 enum Step {
-    /// A forward from the host. `source` is what the mappings are recorded
-    /// as.
-    Forward { source: Source, phase: Phase },
-    /// The answer waits for the owner to close these forwards.
+    /// Mappings of `direction` made from the host.
+    Activate { direction: Direction, phase: Phase },
+    /// The answer waits for the owner to close these mappings.
     Remove {
+        keys: Vec<Key>,
         removed: Vec<contract::PortListEntry>,
     },
     /// An approval of port request `permission`, answered to the approver
@@ -247,6 +377,28 @@ pub(super) fn preview(spec: &str) -> Option<Value> {
     }))
 }
 
+/// Whether `selector` names `bound` for removal: a forward by its host
+/// endpoint or spec, a reverse by its goblin port or spec.
+fn selects(selector: &Selector, bound: &Bound) -> bool {
+    match bound.direction {
+        Direction::Forward => Spec::parse(&bound.spec)
+            .is_ok_and(|spec| selector.matches_forward(bound.host_address, bound.host_port, &spec)),
+        Direction::Reverse => selector.matches_reverse(bound.goblin_port, bound.host_port),
+    }
+}
+
+/// Whether host endpoint `selector` lists `bound`: a forward bound there,
+/// or a reverse to that host port, whose host side is always `127.0.0.1`.
+fn targets(selector: &Selector, bound: &Bound) -> bool {
+    match (bound.direction, selector) {
+        (Direction::Forward, _) => selects(selector, bound),
+        (Direction::Reverse, Selector::Endpoint { address, port }) => {
+            *port == bound.host_port && address.is_none_or(|a| a == IpAddr::from([127, 0, 0, 1]))
+        }
+        (Direction::Reverse, Selector::Spec(_)) => false,
+    }
+}
+
 fn invalid(message: impl Into<String>) -> Fault {
     (-32602, message.into())
 }
@@ -278,6 +430,7 @@ impl Controller {
             goblin_port: mapping.goblin_port,
             spec: mapping.spec,
             source: mapping.source,
+            ipv4_only: mapping.ipv4_only,
             session,
             agent_name,
             scope,
@@ -407,12 +560,7 @@ impl Controller {
                     .ports
                     .live()
                     .filter(|(h, bound, _)| {
-                        in_network(h)
-                            && selector.as_ref().is_none_or(|s| {
-                                Spec::parse(&bound.spec).is_ok_and(|spec| {
-                                    s.matches_forward(bound.host_address, bound.host_port, &spec)
-                                })
-                            })
+                        in_network(h) && selector.as_ref().is_none_or(|s| targets(s, bound))
                     })
                     .map(|(h, _, m)| (h.clone(), m))
                     .collect::<Vec<_>>()
@@ -451,17 +599,20 @@ impl Controller {
             contract::host::PortsForward::NAME => {
                 let p = contract_params::<contract::host::PortsForward>(value)?;
                 let holder = self.port_holder(Some(&p.session), None)?;
-                self.port_forward(c, rpc_id, holder, p.specs, Source::Host)
+                self.port_activate(c, rpc_id, holder, Direction::Forward, p.specs)
+            }
+            contract::host::PortsReverse::NAME => {
+                let p = contract_params::<contract::host::PortsReverse>(value)?;
+                let holder = self.port_holder(Some(&p.session), None)?;
+                self.port_activate(c, rpc_id, holder, Direction::Reverse, p.specs)
             }
             contract::host::PortsRemove::NAME => {
                 let p = contract_params::<contract::host::PortsRemove>(value)?;
                 let holder = self.port_holder(p.session.as_deref(), p.scope.as_deref())?;
-                if matches!(
-                    p.direction,
-                    Some(contract::HostPortsRemoveParamsDirection::Reverse)
-                ) {
-                    return Err((-32004, "reverse port mappings do not exist yet".into()));
-                }
+                let direction = p.direction.map(|d| match d {
+                    contract::HostPortsRemoveParamsDirection::Forward => Direction::Forward,
+                    contract::HostPortsRemoveParamsDirection::Reverse => Direction::Reverse,
+                });
                 let selectors = p
                     .selectors
                     .iter()
@@ -470,7 +621,9 @@ impl Controller {
                 let held: Vec<_> = self
                     .ports
                     .live()
-                    .filter(|(h, _, _)| *h == &holder)
+                    .filter(|(h, bound, _)| {
+                        *h == &holder && direction.is_none_or(|d| bound.direction == d)
+                    })
                     .map(|(_, bound, m)| (bound.clone(), m))
                     .collect();
                 self.port_remove(c, rpc_id, holder, &p.selectors, &selectors, held)
@@ -478,13 +631,15 @@ impl Controller {
             contract::host::PortsFree::NAME => {
                 let p = contract_params::<contract::host::PortsFree>(value)?;
                 let selector = endpoint_selector(&p.endpoint)?;
+                // A reverse holds no host endpoint to free.
                 let matches: Vec<_> = self
                     .ports
                     .live()
                     .filter(|(_, bound, _)| {
-                        Spec::parse(&bound.spec).is_ok_and(|spec| {
-                            selector.matches_forward(bound.host_address, bound.host_port, &spec)
-                        })
+                        bound.direction == Direction::Forward
+                            && Spec::parse(&bound.spec).is_ok_and(|spec| {
+                                selector.matches_forward(bound.host_address, bound.host_port, &spec)
+                            })
                     })
                     .map(|(h, bound, m)| (h.clone(), bound.clone(), m))
                     .collect();
@@ -533,21 +688,29 @@ impl Controller {
                     ),
                     Holder::Scope(name) => format!("scope {name}"),
                 };
-                format!(
-                    "{} ({} -> {}, {holder})",
-                    endpoint_text(
-                        m.host_address.parse().unwrap_or(IpAddr::from([0, 0, 0, 0])),
-                        m.host_port
+                // Each with a selector that names it alone: no host
+                // endpoint selects a reverse.
+                match m.direction {
+                    Direction::Forward => format!(
+                        "{} (forward {} -> {}, {holder})",
+                        endpoint_text(
+                            m.host_address.parse().unwrap_or(IpAddr::from([0, 0, 0, 0])),
+                            m.host_port
+                        ),
+                        m.spec,
+                        m.goblin_port
                     ),
-                    m.spec,
-                    m.goblin_port
-                )
+                    Direction::Reverse => format!(
+                        "--reverse {} (reverse {} to host port {}, {holder})",
+                        m.goblin_port, m.spec, m.host_port
+                    ),
+                }
             })
             .collect();
         (
             -32009,
             format!(
-                "{selector} matches several mappings: {}; name one by its host endpoint",
+                "{selector} matches several mappings: {}; name one by the selector before it",
                 listed.join(", ")
             ),
         )
@@ -639,6 +802,7 @@ impl Controller {
             &holder,
             request,
             Call::Bind {
+                direction: Direction::Forward,
                 specs: vec![spec.clone()],
             },
         )?;
@@ -714,29 +878,43 @@ impl Controller {
         self.dirty = true;
     }
 
-    /// Start forwarding `specs` for `holder`: the first step of the
-    /// activation sequence.
-    pub(super) fn port_forward(
+    /// Start making `specs` of `direction` for `holder`: the first step of
+    /// the activation sequence. Reverses are checked against the relay
+    /// rules before they are bound, so a refusal names the Goblins holder
+    /// of a port rather than the kernel's error.
+    fn port_activate(
         &mut self,
         c: &mut Connection,
         rpc_id: Value,
         holder: Holder,
+        direction: Direction,
         specs: Vec<String>,
-        source: Source,
     ) -> Result<Option<Value>, Fault> {
-        for spec in &specs {
-            Spec::parse(spec).map_err(invalid)?;
+        for text in &specs {
+            let spec = Spec::parse(text).map_err(invalid)?;
+            if direction == Direction::Reverse {
+                spec.reverse().map_err(invalid)?;
+            }
+        }
+        if direction == Direction::Reverse {
+            let network = self.network_of(&holder);
+            let names = self.holder_names();
+            self.ports
+                .check_reverses(&holder, &network, &specs, |h| {
+                    names.get(h).cloned().unwrap_or_else(|| super::self_name(h))
+                })
+                .map_err(|reason| (-32009, reason))?;
         }
         let request = self.number();
-        self.port_send(&holder, request, Call::Bind { specs })?;
+        self.port_send(&holder, request, Call::Bind { direction, specs })?;
         self.port_calls.insert(
             request,
             Pending {
                 holder,
                 connection: c.id,
                 rpc: rpc_id.clone(),
-                step: Step::Forward {
-                    source,
+                step: Step::Activate {
+                    direction,
                     phase: Phase::Binding,
                 },
             },
@@ -758,16 +936,12 @@ impl Controller {
         for (text, selector) in texts.iter().zip(selectors) {
             let matches: Vec<_> = held
                 .iter()
-                .filter(|(bound, _)| {
-                    Spec::parse(&bound.spec).is_ok_and(|spec| {
-                        selector.matches_forward(bound.host_address, bound.host_port, &spec)
-                    })
-                })
+                .filter(|(bound, _)| selects(selector, bound))
                 .collect();
             match matches.as_slice() {
                 [] => return Err((-32004, format!("no port mapping matches {text}"))),
                 [one] => {
-                    if !chosen.iter().any(|(b, _)| b.endpoint() == one.0.endpoint()) {
+                    if !chosen.iter().any(|(b, _)| b.key() == one.0.key()) {
                         chosen.push((*one).clone());
                     }
                 }
@@ -779,9 +953,10 @@ impl Controller {
                 }
             }
         }
-        let endpoints = chosen.iter().map(|(b, _)| b.endpoint()).collect();
+        let keys: Vec<Key> = chosen.iter().map(|(b, _)| b.key()).collect();
         let request = self.number();
-        self.port_send(&holder, request, Call::Remove { endpoints })?;
+        let call = Call::Remove { keys: keys.clone() };
+        self.port_send(&holder, request, call)?;
         let removed = chosen
             .into_iter()
             .map(|(_, m)| self.entry(&holder, m))
@@ -792,7 +967,7 @@ impl Controller {
                 holder,
                 connection: c.id,
                 rpc: rpc_id.clone(),
-                step: Step::Remove { removed },
+                step: Step::Remove { keys, removed },
             },
         );
         c.waiting = Some((format!("ports-{request}"), rpc_id));
@@ -856,18 +1031,9 @@ impl Controller {
         }
     }
 
-    /// Admit a bound batch and ask its owner to listen; an error ends the
-    /// attempt, with what was staged closed.
-    fn admit_bound(
-        &mut self,
-        holder: &Holder,
-        request: u64,
-        forwards: &[Bound],
-        source: Source,
-    ) -> Result<(), Fault> {
-        let network = self.network_of(holder);
-        let names: BTreeMap<_, _> = self
-            .ports
+    /// How refusals name each holder in the table.
+    fn holder_names(&self) -> BTreeMap<Holder, String> {
+        self.ports
             .holders()
             .into_iter()
             .map(|h| {
@@ -880,10 +1046,23 @@ impl Controller {
                 };
                 (h, name)
             })
-            .collect();
+            .collect()
+    }
+
+    /// Admit a bound batch and ask its owner to listen; an error ends the
+    /// attempt, with what was staged closed.
+    fn admit_bound(
+        &mut self,
+        holder: &Holder,
+        request: u64,
+        mappings: &[Bound],
+        source: Source,
+    ) -> Result<(), Fault> {
+        let network = self.network_of(holder);
+        let names = self.holder_names();
         if let Err(reason) = self
             .ports
-            .admit(holder, &network, forwards, source, request, |h| {
+            .admit(holder, &network, mappings, source, request, |h| {
                 names.get(h).cloned().unwrap_or_else(|| super::self_name(h))
             })
         {
@@ -947,14 +1126,16 @@ impl Controller {
         let answer: Option<Result<Value, Fault>> = match (&mut pending.step, result) {
             // A goblin that stopped in the same batch gets no new forward,
             // whatever its supervisor answered before the stop.
-            (Step::Forward { .. }, _) if !self.holder_active(&holder) => {
+            (Step::Activate { .. }, _) if !self.holder_active(&holder) => {
                 self.port_abort(&holder, request, "the goblin has stopped");
                 self.sync_ports();
                 Some(Err((-32009, "the goblin has stopped".into())))
             }
-            (Step::Forward { source, phase }, result) => match (*phase, result) {
-                (Phase::Binding, Ok(Reply::Bound { forwards })) => {
-                    match self.admit_bound(&holder, request, &forwards, *source) {
+            (Step::Activate { direction, phase }, result) => match (*phase, result) {
+                (Phase::Binding, Ok(Reply::Bound { mappings }))
+                    if mappings.iter().all(|m| m.direction == *direction) =>
+                {
+                    match self.admit_bound(&holder, request, &mappings, Source::Host) {
                         Ok(()) => {
                             *phase = Phase::Listening;
                             None
@@ -1002,8 +1183,8 @@ impl Controller {
                         self.port_abort(&holder, request, "the request is no longer pending");
                         Some(Err((-32009, "the request is no longer pending".into())))
                     }
-                    (Phase::Binding, Ok(Reply::Bound { forwards })) => {
-                        match self.admit_bound(&holder, request, &forwards, Source::Approved) {
+                    (Phase::Binding, Ok(Reply::Bound { mappings })) => {
+                        match self.admit_bound(&holder, request, &mappings, Source::Approved) {
                             Ok(()) => {
                                 *phase = Phase::Listening;
                                 None
@@ -1076,17 +1257,8 @@ impl Controller {
                     }
                 }
             }
-            (Step::Remove { removed }, Ok(Reply::Removed)) => {
-                let endpoints: Vec<Endpoint> = removed
-                    .iter()
-                    .filter_map(|m| {
-                        Some(Endpoint {
-                            host_address: m.host_address.parse().ok()?,
-                            host_port: m.host_port,
-                        })
-                    })
-                    .collect();
-                self.ports.remove(&holder, &endpoints);
+            (Step::Remove { keys, removed }, Ok(Reply::Removed)) => {
+                self.ports.remove(&holder, keys);
                 self.sync_ports();
                 self.dirty = true;
                 Some(Ok(json!(contract::PortsChangeResult {
@@ -1152,7 +1324,13 @@ impl Controller {
                         omitted,
                         failure,
                         ..
-                    } = std::mem::replace(&mut pending.step, Step::Remove { removed: vec![] })
+                    } = std::mem::replace(
+                        &mut pending.step,
+                        Step::Remove {
+                            keys: vec![],
+                            removed: vec![],
+                        },
+                    )
                     else {
                         unreachable!()
                     };
@@ -1345,7 +1523,7 @@ impl Controller {
 
 fn record(m: &Mapping) -> contract::PortMapping {
     contract::PortMapping {
-        direction: contract::PortDirection::Forward,
+        direction: m.bound.direction,
         host_address: m.bound.host_address.to_string(),
         host_port: m.bound.host_port,
         goblin_port: m.bound.goblin_port,
@@ -1355,6 +1533,8 @@ fn record(m: &Mapping) -> contract::PortMapping {
             Source::Approved => contract::PortSource::Approved,
             Source::Host => contract::PortSource::Host,
         },
+        // Present only when true, so listings can say so.
+        ipv4_only: m.bound.ipv4_only.then_some(true),
     }
 }
 
@@ -1362,12 +1542,27 @@ fn record(m: &Mapping) -> contract::PortMapping {
 mod tests {
     use super::*;
 
+    /// A forward bound at `address:port` to `goblin`.
     fn bound(spec: &str, address: &str, port: u16, goblin: u16) -> Bound {
         Bound {
+            direction: Direction::Forward,
             spec: spec.into(),
             host_address: address.parse().unwrap(),
             host_port: port,
             goblin_port: goblin,
+            ipv4_only: false,
+        }
+    }
+
+    /// A reverse from goblin port `goblin` to host port `host`.
+    fn reverse(spec: &str, host: u16, goblin: u16) -> Bound {
+        Bound {
+            direction: Direction::Reverse,
+            spec: spec.into(),
+            host_address: "127.0.0.1".parse().unwrap(),
+            host_port: host,
+            goblin_port: goblin,
+            ipv4_only: false,
         }
     }
 
@@ -1513,15 +1708,10 @@ mod tests {
         ports.commit(&a, 0);
         let live = ports.of(&a);
         assert_eq!(live.len(), 1);
+        assert_eq!(live[0].direction, Direction::Forward);
         assert_eq!((live[0].host_port, live[0].goblin_port), (3000, 3000));
         assert_eq!(live[0].source, contract::PortSource::Configuration);
-        ports.remove(
-            &a,
-            &[Endpoint {
-                host_address: "127.0.0.1".parse().unwrap(),
-                host_port: 3000,
-            }],
-        );
+        ports.remove(&a, &[bound("3000", "127.0.0.1", 3000, 3000).key()]);
         assert!(ports.of(&a).is_empty());
         ports
             .admit(
@@ -1563,5 +1753,239 @@ mod tests {
         );
         assert!(ports.release(&a));
         assert!(ports.holders().is_empty());
+    }
+
+    #[test]
+    fn relay_rules_refuse_the_second_in_either_order() {
+        let a = (Holder::Session("a".into()), "work");
+        let b = (Holder::Session("b".into()), "work");
+        let scope = (Holder::Scope("work".into()), "work");
+        let c = (Holder::Session("c".into()), "c");
+        let d = (Holder::Session("d".into()), "d");
+        let cases = [
+            // A forward's target and a reverse's listening port, in one
+            // network: two goblins in a scope, a goblin and its scope.
+            (
+                &a,
+                bound("25432:5432", "127.0.0.1", 25432, 5432),
+                &b,
+                reverse("15432:5432", 15432, 5432),
+                true,
+            ),
+            (
+                &a,
+                bound("25432:5432", "127.0.0.1", 25432, 5432),
+                &scope,
+                reverse("15432:5432", 15432, 5432),
+                true,
+            ),
+            (
+                &a,
+                bound("25432:5432", "127.0.0.1", 25432, 5432),
+                &c,
+                reverse("15432:5432", 15432, 5432),
+                false,
+            ),
+            // Two reverses on one goblin port.
+            (
+                &a,
+                reverse("15432:5432", 15432, 5432),
+                &scope,
+                reverse("16432:5432", 16432, 5432),
+                true,
+            ),
+            (
+                &a,
+                reverse("15432:5432", 15432, 5432),
+                &c,
+                reverse("16432:5432", 16432, 5432),
+                false,
+            ),
+            // A reverse's host port and a forward's, on any address and in
+            // any network.
+            (
+                &a,
+                reverse("8080:5432", 8080, 5432),
+                &c,
+                bound("0.0.0.0:8080:3000", "0.0.0.0", 8080, 3000),
+                true,
+            ),
+            (
+                &a,
+                reverse("8080:5432", 8080, 5432),
+                &c,
+                bound("[::1]:8080:3000", "::1", 8080, 3000),
+                true,
+            ),
+            (
+                &a,
+                reverse("8080:5432", 8080, 5432),
+                &b,
+                bound("8081:5433", "127.0.0.1", 8081, 5433),
+                false,
+            ),
+            // Reverses may share a host port.
+            (
+                &c,
+                reverse("15432:5432", 15432, 5432),
+                &d,
+                reverse("15432:5432", 15432, 5432),
+                false,
+            ),
+        ];
+        for (first, one, second, two, refused) in &cases {
+            for ((h1, m1), (h2, m2)) in
+                [((first, one), (second, two)), ((second, two), (first, one))]
+            {
+                for pending in [true, false] {
+                    let mut ports = Ports::default();
+                    ports
+                        .admit(&h1.0, h1.1, std::slice::from_ref(m1), Source::Host, 1, name)
+                        .unwrap();
+                    if !pending {
+                        ports.commit(&h1.0, 1);
+                    }
+                    if m2.direction == Direction::Reverse {
+                        let checked =
+                            ports.check_reverses(&h2.0, h2.1, std::slice::from_ref(&m2.spec), name);
+                        assert_eq!(
+                            checked.is_err(),
+                            *refused,
+                            "{m1:?} then {m2:?}: {checked:?}"
+                        );
+                    }
+                    let result =
+                        ports.admit(&h2.0, h2.1, std::slice::from_ref(m2), Source::Host, 2, name);
+                    assert_eq!(result.is_err(), *refused, "{m1:?} then {m2:?}: {result:?}");
+                    assert_eq!(ports.mappings.len(), if *refused { 1 } else { 2 });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn relay_refusals_name_the_first_mapping() {
+        let refusal = |first: (Holder, &str, Bound), second: (Holder, &str, Bound)| {
+            let mut ports = Ports::default();
+            ports
+                .admit(&first.0, first.1, &[first.2], Source::Host, 1, name)
+                .unwrap();
+            ports
+                .admit(&second.0, second.1, &[second.2], Source::Host, 2, name)
+                .unwrap_err()
+        };
+        let a = || Holder::Session("a".into());
+        let c = || Holder::Session("c".into());
+        let scope = || Holder::Scope("work".into());
+        assert_eq!(
+            refusal(
+                (scope(), "work", reverse("15432:5432", 15432, 5432)),
+                (a(), "work", bound("25432:5432", "127.0.0.1", 25432, 5432)),
+            ),
+            "goblin port 5432 in scope work is the listening port of reverse 15432:5432 held by scope work"
+        );
+        assert_eq!(
+            refusal(
+                (a(), "work", bound("25432:5432", "127.0.0.1", 25432, 5432)),
+                (scope(), "work", reverse("15432:5432", 15432, 5432)),
+            ),
+            "goblin port 5432 in scope work is the target of forward 25432:5432 held by goblin a"
+        );
+        assert_eq!(
+            refusal(
+                (c(), "c", reverse("5432", 5432, 5432)),
+                (c(), "c", reverse("15432:5432", 15432, 5432)),
+            ),
+            "goblin port 5432 in the network of goblin c is the listening port of reverse 5432 held by goblin c"
+        );
+        assert_eq!(
+            refusal(
+                (a(), "work", reverse("8080:5432", 8080, 5432)),
+                (c(), "c", bound("0.0.0.0:8080:3000", "0.0.0.0", 8080, 3000)),
+            ),
+            "host port 8080 is the target of reverse 8080:5432 held by goblin a"
+        );
+        assert_eq!(
+            refusal(
+                (c(), "c", bound("0.0.0.0:8080:3000", "0.0.0.0", 8080, 3000)),
+                (a(), "work", reverse("8080:5432", 8080, 5432)),
+            ),
+            "host port 8080 is bound by forward 0.0.0.0:8080:3000 held by goblin c on 0.0.0.0:8080"
+        );
+        // A forward made as `0:GOBLIN` is checked with the port it got.
+        assert_eq!(
+            refusal(
+                (a(), "work", reverse("8080:5432", 8080, 5432)),
+                (c(), "c", bound("0:3000", "127.0.0.1", 8080, 3000)),
+            ),
+            "forward 0:3000 was given host port 8080, the target of reverse 8080:5432 held by goblin a; try again"
+        );
+    }
+
+    #[test]
+    fn relay_rules_hold_within_one_batch() {
+        let a = Holder::Session("a".into());
+        let mut ports = Ports::default();
+        for batch in [
+            [
+                bound("25432:5432", "127.0.0.1", 25432, 5432),
+                reverse("15432:5432", 15432, 5432),
+            ],
+            [
+                reverse("5432", 5432, 5432),
+                reverse("15432:5432", 15432, 5432),
+            ],
+            [
+                reverse("8080:5432", 8080, 5432),
+                bound("8080:3000", "127.0.0.1", 8080, 3000),
+            ],
+        ] {
+            let error = ports
+                .admit(&a, "work", &batch, Source::Configuration, 0, name)
+                .unwrap_err();
+            assert!(error.contains("held by goblin a"), "{error}");
+            let specs = [batch[0].spec.clone(), batch[1].spec.clone()];
+            if batch.iter().all(|b| b.direction == Direction::Reverse) {
+                assert!(ports.check_reverses(&a, "work", &specs, name).is_err());
+            }
+            assert!(ports.mappings.is_empty());
+        }
+    }
+
+    #[test]
+    fn reverses_count_toward_the_limit_and_are_removed_by_goblin_port() {
+        let mut ports = Ports::default();
+        let a = Holder::Scope("work".into());
+        let mut many: Vec<_> = (1..=32)
+            .map(|p| bound(&format!("{}", 10000 + p), "127.0.0.1", 10000 + p, 10000 + p))
+            .collect();
+        many.extend((1..=32).map(|p| reverse(&format!("{}", 20000 + p), 20000 + p, 20000 + p)));
+        ports
+            .admit(&a, "work", &many, Source::Configuration, 0, name)
+            .unwrap();
+        let error = ports
+            .admit(&a, "work", &[reverse("1", 1, 1)], Source::Host, 1, name)
+            .unwrap_err();
+        assert_eq!(
+            error,
+            "scope work would hold 65 port mappings; at most 64 are allowed"
+        );
+        ports.commit(&a, 0);
+        let reverses = ports
+            .live()
+            .filter(|(_, bound, _)| bound.direction == Direction::Reverse)
+            .count();
+        assert_eq!(reverses, 32);
+        // A reverse key selects a reverse by its goblin port, never a forward.
+        ports.remove(&a, &[Key::Reverse { goblin_port: 20001 }]);
+        let live = ports.of(&a);
+        assert_eq!(live.len(), 63);
+        assert!(
+            !live
+                .iter()
+                .any(|m| m.direction == Direction::Reverse && m.goblin_port == 20001)
+        );
+        ports.remove(&a, &[Key::Reverse { goblin_port: 10001 }]);
+        assert_eq!(ports.of(&a).len(), 63);
     }
 }

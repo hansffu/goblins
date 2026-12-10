@@ -80,8 +80,9 @@ let
       # { description ? null; args; }; }; }. A choice's args follow `args`.
       # Not a scope default. See docs/specs/LAUNCH-OPTIONS.org.
       launchOptions ? { },
-      # Port forwards (ADR 0023): forward lists specs [[ADDR:]HOST:]GOBLIN made
-      # while this goblin runs; requests: false refuses `goblin request-port`.
+      # Port mappings (ADR 0023): forward lists specs [[ADDR:]HOST:]GOBLIN and
+      # reverse specs [HOST:]GOBLIN made while this goblin runs; requests:
+      # false refuses `goblin request-port`.
       ports ? { },
     }@options:
     let
@@ -99,6 +100,7 @@ let
       // hostCommands;
       portOptions = {
         forward = [ ];
+        reverse = [ ];
         requests = true;
       }
       // ports;
@@ -248,9 +250,11 @@ let
       # a daemon that predates them.
       // lib.optionalAttrs (launchOptions != { }) { launch_options = launchManifest; }
       # Omitted at the defaults, as launch_options is.
-      // lib.optionalAttrs (portOptions.forward != [ ] || !portOptions.requests) {
+      // lib.optionalAttrs (
+        portOptions.forward != [ ] || portOptions.reverse != [ ] || !portOptions.requests
+      ) {
         ports = {
-          inherit (portOptions) forward requests;
+          inherit (portOptions) forward reverse requests;
         };
       };
     };

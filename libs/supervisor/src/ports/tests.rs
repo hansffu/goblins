@@ -236,6 +236,132 @@ fn dropping_the_forwarder_closes_everything() {
     assert!(TcpStream::connect(endpoint).is_err());
 }
 
+// Reverses here listen in the test's own network, which stands in for the
+// goblin's; the namespace tests are in `host`.
+
+#[test]
+fn a_reverse_reaches_its_host_server_again_after_it_restarts() {
+    let host = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = host.local_addr().unwrap().port();
+    let goblin = free_port();
+    let mut mappings = forwarder();
+    let (id, _) = mappings
+        .reverse(&spec(&format!("{port}:{goblin}")))
+        .unwrap();
+    let inside: SocketAddr = (Ipv4Addr::LOCALHOST, goblin).into();
+    let mut stream = client(inside);
+    let (mut served, _) = host.accept().unwrap();
+    stream.write_all(b"up").unwrap();
+    let mut received = [0u8; 2];
+    served.read_exact(&mut received).unwrap();
+    assert_eq!(&received, b"up");
+    // The server stops: its connection ends, and new ones are closed at once.
+    drop((host, served));
+    ended(&mut stream);
+    ended(&mut client(inside));
+    // The first connection is half closed until its client closes too.
+    drop(stream);
+    settle(&mappings, 0);
+    assert_eq!(mappings.connections(Some(id)).unwrap(), 0);
+    echo(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap());
+    roundtrip(&mut client(inside), b"again");
+}
+
+#[test]
+fn a_reverse_fails_on_a_taken_goblin_address_and_names_it() {
+    let error = forwarder().bind_reverse(&spec("0:5432")).unwrap_err();
+    assert!(
+        error.to_string().contains("must name its host port"),
+        "{error}"
+    );
+    let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let goblin = taken.local_addr().unwrap().port();
+    let error = forwarder()
+        .bind_reverse(&spec(&format!("1:{goblin}")))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains(&format!("cannot bind goblin 127.0.0.1:{goblin}")),
+        "{error}"
+    );
+    // `::1` alone taken: the reverse fails and leaves `127.0.0.1` free.
+    let Ok(taken) = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)) else {
+        eprintln!("no IPv6 loopback here");
+        return;
+    };
+    let goblin = taken.local_addr().unwrap().port();
+    let error = forwarder()
+        .bind_reverse(&spec(&format!("1:{goblin}")))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains(&format!("cannot bind goblin [::1]:{goblin}")),
+        "{error}"
+    );
+    TcpListener::bind((Ipv4Addr::LOCALHOST, goblin)).expect("127.0.0.1 is released too");
+}
+
+/// Wait until the forwarder carries `count` connections.
+fn settle(mappings: &Forwarder, count: usize) {
+    for _ in 0..500 {
+        if mappings.connections(None).unwrap() == count {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the forwarder never carried {count} connections");
+}
+
+#[test]
+fn the_limits_count_forwards_and_reverses_together() {
+    let server = echo(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
+    let logged = Arc::new(Mutex::new(vec![]));
+    let log = logged.clone();
+    let mut mappings = Forwarder::with_limits(
+        Box::new(Local),
+        Box::new(move |event, fields| {
+            assert_eq!(event, "port-forward-full");
+            log.lock()
+                .unwrap()
+                .push((fields["direction"].clone(), fields["goblin_port"].clone()));
+        }),
+        1,
+        2,
+    )
+    .unwrap();
+    let (_, forward) = mappings.forward(&spec(&format!("0:{server}"))).unwrap();
+    let (one, two) = (free_port(), free_port());
+    mappings.reverse(&spec(&format!("{server}:{one}"))).unwrap();
+    mappings.reverse(&spec(&format!("{server}:{two}"))).unwrap();
+    let (one, two): (SocketAddr, SocketAddr) = (
+        (Ipv4Addr::LOCALHOST, one).into(),
+        (Ipv4Addr::LOCALHOST, two).into(),
+    );
+    let mut forwarded = client(forward);
+    roundtrip(&mut forwarded, b"forward");
+    let mut kept = client(one);
+    roundtrip(&mut kept, b"reverse");
+    // The total counts the forward's connection: the second reverse, with
+    // none of its own, gets none.
+    ended(&mut client(two));
+    ended(&mut client(forward));
+    drop(forwarded);
+    settle(&mappings, 1);
+    // Room in the total, but the first reverse carries its one.
+    ended(&mut client(one));
+    roundtrip(&mut client(two), b"room");
+    roundtrip(&mut kept, b"kept");
+    use serde_json::json;
+    assert_eq!(
+        *logged.lock().unwrap(),
+        [
+            (json!("reverse"), json!(two.port())),
+            (json!("forward"), json!(server)),
+            (json!("reverse"), json!(one.port())),
+        ]
+    );
+}
+
 #[test]
 fn proc_net_addresses_read_as_the_kernel_writes_them() {
     assert_eq!(
@@ -285,12 +411,13 @@ fn this_process_listeners_are_listed_and_attributed_to_its_own_mount_namespace()
 
 #[test]
 fn a_holder_binds_listens_commits_and_removes_in_the_daemons_order() {
-    use goblins_runtime::ports::{Call, Endpoint, Reply};
+    use goblins_runtime::ports::{Call, Endpoint, Key, Reply};
     let goblin = echo(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
     let mut holder = Holder::new(Some(forwarder()), None);
-    let Some(Ok(Reply::Bound { forwards })) = holder.call(
+    let Some(Ok(Reply::Bound { mappings: forwards })) = holder.call(
         7,
         Call::Bind {
+            direction: goblins_runtime::ports::Direction::Forward,
             specs: vec![format!("0:{goblin}")],
         },
     ) else {
@@ -306,17 +433,18 @@ fn a_holder_binds_listens_commits_and_removes_in_the_daemons_order() {
     let mut stream = client(endpoint);
     roundtrip(&mut stream, b"runtime");
     let remove = Call::Remove {
-        endpoints: vec![Endpoint {
+        keys: vec![Key::Forward(Endpoint {
             host_address: endpoint.ip(),
             host_port: endpoint.port(),
-        }],
+        })],
     };
     assert_eq!(holder.call(8, remove), Some(Ok(Reply::Removed)));
     ended(&mut stream);
     // An aborted batch frees its endpoints and answers nothing.
-    let Some(Ok(Reply::Bound { forwards })) = holder.call(
+    let Some(Ok(Reply::Bound { mappings: forwards })) = holder.call(
         9,
         Call::Bind {
+            direction: goblins_runtime::ports::Direction::Forward,
             specs: vec![format!("0:{goblin}"), "0:2".into()],
         },
     ) else {
@@ -341,6 +469,7 @@ fn a_holder_binds_listens_commits_and_removes_in_the_daemons_order() {
     let Some(Err(error)) = holder.call(
         10,
         Call::Bind {
+            direction: goblins_runtime::ports::Direction::Forward,
             specs: vec![format!("0:{goblin}"), format!("{taken}:1")],
         },
     ) else {
@@ -358,7 +487,7 @@ fn staged_listeners_close_even_while_a_copy_of_them_lives() {
         let mut forwards = forwarder();
         let (id, endpoint) = forwards.bind(&spec("0:3000")).unwrap();
         forwards.listen(&[id]).unwrap();
-        let copy = forwards.staged[&id].socket.try_clone().unwrap();
+        let copy = forwards.staged[&id].sockets[0].0.try_clone().unwrap();
         match how {
             "drop" => drop(forwards),
             "remove" => forwards.remove(id).unwrap(),
@@ -374,9 +503,10 @@ fn staged_listeners_close_even_while_a_copy_of_them_lives() {
 fn a_commit_that_fails_closes_the_whole_batch() {
     use goblins_runtime::ports::{Call, Reply};
     let mut holder = Holder::new(Some(forwarder()), None);
-    let Some(Ok(Reply::Bound { forwards })) = holder.call(
+    let Some(Ok(Reply::Bound { mappings: forwards })) = holder.call(
         5,
         Call::Bind {
+            direction: goblins_runtime::ports::Direction::Forward,
             specs: vec!["0:3000".into(), "0:3001".into()],
         },
     ) else {

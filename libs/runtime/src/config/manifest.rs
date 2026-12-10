@@ -4,7 +4,7 @@ use crate::Result;
 use std::{collections::BTreeMap, path::Path};
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 /// The manifest API this daemon reads, and the mount helper API it speaks.
-const API: u32 = 4;
+const API: u32 = 5;
 const HELPER_API: u32 = 6;
 fn bytes(path: &Path) -> Result<Vec<u8>> {
     goblins_unix::read_regular(path, MAX_MANIFEST_BYTES, "configuration")
@@ -120,8 +120,8 @@ fn check(manifest: &Manifest) -> Result<()> {
             return Err("invalid scope catalog".into());
         }
         if let Some(ports) = &definition.ports {
-            crate::config::check_forwards(&ports.forward)
-                .map_err(|e| format!("invalid ports.forward for scope '{scope}': {e}"))?;
+            crate::config::check_mappings(&ports.forward, &ports.reverse)
+                .map_err(|e| format!("invalid ports for scope '{scope}': {e}"))?;
         }
     }
     for (name, config) in &manifest.goblins {
@@ -136,8 +136,8 @@ fn check(manifest: &Manifest) -> Result<()> {
             }
         }
         for config in std::iter::once(config).chain(config.scopes.values()) {
-            crate::config::check_forwards(&config.ports.forward)
-                .map_err(|e| format!("invalid ports.forward for '{name}': {e}"))?;
+            crate::config::check_mappings(&config.ports.forward, &config.ports.reverse)
+                .map_err(|e| format!("invalid ports for '{name}': {e}"))?;
         }
         check_launch_options(name, config)?;
         let targets = &config.allowed_run_targets;
@@ -310,7 +310,7 @@ mod tests {
     }
     fn manifest(goblins: Value) -> Value {
         json!({
-            "api": 4, "helper_api": 6, "goblins": goblins,
+            "api": 5, "helper_api": 6, "goblins": goblins,
             "scopes": {
                 "work": {"persistent": false, "pid": true},
                 "other": {"persistent": false, "pid": true},
@@ -364,7 +364,7 @@ mod tests {
                 .to_string(),
             "incompatible manifest/helper API"
         );
-        old["api"] = json!(4);
+        old["api"] = json!(5);
         std::fs::write(&path, old.to_string()).unwrap();
         let data = read(&path).unwrap();
         assert_eq!(
@@ -411,8 +411,15 @@ mod tests {
             validate(&path).err().unwrap().to_string(),
             "incompatible manifest/helper API"
         );
-        let v4 = manifest(json!({"shell": goblin(json!({}))}));
-        std::fs::write(&path, v4.to_string()).unwrap();
+        // API 4 predates reverses, which a daemon must not ignore either.
+        v3["api"] = json!(4);
+        std::fs::write(&path, v3.to_string()).unwrap();
+        assert_eq!(
+            validate(&path).err().unwrap().to_string(),
+            "incompatible manifest/helper API"
+        );
+        let v5 = manifest(json!({"shell": goblin(json!({}))}));
+        std::fs::write(&path, v5.to_string()).unwrap();
         assert!(validate(&path).is_ok());
         std::fs::remove_dir_all(dir).unwrap();
     }

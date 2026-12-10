@@ -616,20 +616,34 @@ interface for a wildcard, else that one address."
         ((goblins--port-wildcard-p address) "every interface")
         (t (format "%s only" (goblins--safe address)))))
 
+(defun goblins--port-reverse-p (mapping)
+  "Whether MAPPING is a reverse: a goblin port that leads to the host."
+  (equal (plist-get mapping :direction) "reverse"))
+
+(defun goblins--port-ipv4-note (mapping)
+  "\" (127.0.0.1 only)\" for a reverse that listens on the goblin's 127.0.0.1
+alone, else the empty string."
+  (if (plist-get mapping :ipv4_only) " (127.0.0.1 only)" ""))
+
 (defun goblins--port-label (mapping &optional compact)
   "MAPPING as its host side, then where it leads when the port differs:
 \"5173\", \"41873 → 9229\", \"0.0.0.0:8080 → 3000 ⚠\".  The address shows only
-when it is not 127.0.0.1, and a bind beyond loopback ends in ⚠.  COMPACT
-leaves out the spaces around the arrow."
+when it is not 127.0.0.1, and a bind beyond loopback ends in ⚠.  A reverse
+always shows its goblin port, after an arrow toward the host: \"15432 ← 5432\",
+then \" (127.0.0.1 only)\" unless COMPACT.  COMPACT leaves out the spaces
+around the arrow."
   (let* ((address (plist-get mapping :host_address))
          (host (plist-get mapping :host_port))
          (goblin (plist-get mapping :goblin_port))
          (exposed (not (goblins--port-loopback-p address))))
-    (concat (if (equal address "127.0.0.1") (format "%s" host) (goblins--port-endpoint address host))
-            (if (eql host goblin) "" (format (if compact "→%s" " → %s") goblin))
-            (if exposed (propertize (if compact "⚠" " ⚠") 'face 'goblins-port-exposed
-                                    'font-lock-face 'goblins-port-exposed)
-              ""))))
+    (if (goblins--port-reverse-p mapping)
+        (concat (format (if compact "%s←%s" "%s ← %s") host goblin)
+                (if compact "" (goblins--port-ipv4-note mapping)))
+      (concat (if (equal address "127.0.0.1") (format "%s" host) (goblins--port-endpoint address host))
+              (if (eql host goblin) "" (format (if compact "→%s" " → %s") goblin))
+              (if exposed (propertize (if compact "⚠" " ⚠") 'face 'goblins-port-exposed
+                                      'font-lock-face 'goblins-port-exposed)
+                "")))))
 
 (defun goblins--port-reach-address (mapping)
   "The address that reaches MAPPING on the daemon's machine: its bind
@@ -648,9 +662,15 @@ A killed SOURCE is a user error: which machine it named is not known."
     (user-error "The Goblins status buffer of this forward is gone; open the ports again"))
   (goblins--daemon-destination (buffer-local-value 'goblins--directory source)))
 
+(defun goblins--port-check-forward (mapping)
+  "Refuse MAPPING unless it is a forward: a reverse has no URL to open."
+  (when (goblins--port-reverse-p mapping)
+    (user-error "A reverse leads from the goblin to the host; it has no URL to open")))
+
 (defun goblins--browse-forward (source mapping)
   "Open MAPPING, a forward of SOURCE's daemon, in the browser.  A forward on
 another machine opens nothing here: its host side is on that machine."
+  (goblins--port-check-forward mapping)
   (let ((url (goblins--port-url mapping)))
     (if-let* ((host (goblins--port-remote-host source)))
         (user-error "%s is on %s, not this machine; reach it with ssh -L %s:%s %s"
@@ -663,6 +683,7 @@ another machine opens nothing here: its host side is on that machine."
 (defun goblins--copy-forward-url (source mapping)
   "Copy the URL of MAPPING, a forward of SOURCE's daemon, saying which
 machine it is on when that is not this one."
+  (goblins--port-check-forward mapping)
   (let ((url (goblins--port-url mapping))
         ;; Before the kill ring changes: a gone source is an error.
         (host (goblins--port-remote-host source)))
@@ -695,7 +716,8 @@ machine it is on when that is not this one."
               (< (or pa 0) (or pb 0)))))))
 
 (defun goblins--session-forwards (session)
-  "The forwards SESSION's supervisor holds, as `ports.list' entries, by host port."
+  "The forwards and reverses SESSION's supervisor holds, as `ports.list'
+entries, by host port."
   (goblins--port-sort
    (mapcar (lambda (m) (append (list :session (plist-get session :id)
                                      :agent_name (plist-get session :agent_name)
@@ -704,7 +726,8 @@ machine it is on when that is not this one."
            (append (plist-get session :ports) nil))))
 
 (defun goblins--scope-forwards (snapshot scope)
-  "The forwards SCOPE's process holds in SNAPSHOT, as `ports.list' entries."
+  "The forwards and reverses SCOPE's process holds in SNAPSHOT, as
+`ports.list' entries."
   (when scope
     (goblins--port-sort
      (mapcar (lambda (m) (append (list :session nil :agent_name nil :scope scope) m))
@@ -714,7 +737,9 @@ machine it is on when that is not this one."
                      nil)))))
 
 (defun goblins--snapshot-forwards (snapshot)
-  "Every forward of SNAPSHOT: each running goblin's, then each scope's."
+  "Every forward and reverse of SNAPSHOT: each running goblin's, then each
+scope's.  A reverse's host port is never a forward's, so a reverse holds its
+host port for `goblins--port-holding' too."
   (append (cl-mapcan (lambda (s)
                        (unless (member (plist-get s :state) '("stopped" "failed"))
                          (goblins--session-forwards s)))
@@ -1052,7 +1077,8 @@ it and a free port to approve instead; else the empty string."
                     (append (plist-get goblins--snapshot :permissions) nil)))
 
 (defun goblins--insert-forwards (forwards)
-  "Insert FORWARDS, every forward the server holds, one line each by host port."
+  "Insert FORWARDS, every forward and reverse the server holds, one line each
+by host port."
   (dolist (m (goblins--port-sort forwards))
     (let ((exposed (not (goblins--port-loopback-p (plist-get m :host_address)))))
       (insert "  "
@@ -1060,7 +1086,7 @@ it and a free port to approve instead; else the empty string."
               (goblins--face (format "%-22s" (goblins--port-endpoint (plist-get m :host_address)
                                                                      (plist-get m :host_port)))
                              (if exposed 'goblins-port-exposed 'default))
-              (format " → %-24s %-14s %-6s "
+              (format (if (goblins--port-reverse-p m) " ← %-24s %-14s %-6s " " → %-24s %-14s %-6s ")
                       ;; The network it leads into: a member's forward
                       ;; reaches its scope's.
                       (format "%s:%s" (if (plist-get m :scope)
@@ -1068,7 +1094,7 @@ it and a free port to approve instead; else the empty string."
                                         (goblins--safe (plist-get m :agent_name)))
                               (plist-get m :goblin_port))
                       (goblins--port-holder m) (goblins--port-tag m))
-              (goblins--face (plist-get m :spec) 'goblins-dim)
+              (goblins--face (concat (plist-get m :spec) (goblins--port-ipv4-note m)) 'goblins-dim)
               "\n"))))
 
 (defun goblins-toggle-section ()

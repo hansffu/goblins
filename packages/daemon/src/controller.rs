@@ -339,6 +339,7 @@ fn port_mapping(
             .source
             .parse()
             .map_err(|_| "invalid snapshot port source")?,
+        ipv4_only: r.ipv4_only,
     })
 }
 impl SessionRecord {
@@ -1801,7 +1802,7 @@ impl Controller {
     ) -> Option<goblins_runtime::ports::Call> {
         use goblins_runtime::ports::{CONFIGURED, Call, Reply, Source};
         match result {
-            Ok(Reply::Staged { forwards }) => {
+            Ok(Reply::Staged { mappings }) => {
                 // A holder starts over: nothing of an earlier batch is left.
                 self.ports.release_request(holder, CONFIGURED);
                 let admitted = if stopping {
@@ -1810,7 +1811,7 @@ impl Controller {
                     self.ports.admit(
                         holder,
                         network,
-                        &forwards,
+                        &mappings,
                         Source::Configuration,
                         CONFIGURED,
                         |h| names.get(h).cloned().unwrap_or_else(|| self_name(h)),
@@ -3428,6 +3429,7 @@ impl Controller {
                             "recreate",
                             "terminals",
                             "ports",
+                            "port-reverses",
                         ]
                     } else {
                         match &c.role {
@@ -5681,7 +5683,7 @@ mod tests {
             value
         };
         let requested = json!({
-            "api": 4, "helper_api": 6,
+            "api": 5, "helper_api": 6,
             "scopes": {"work": {"persistent": false, "pid": true},
                        "other": {"persistent": false, "pid": true}},
             "goblins": {"shell": record(json!({
@@ -11041,10 +11043,12 @@ mod tests {
         let forwards = |base: u16| -> Vec<Bound> {
             (0..goblins_runtime::config::MAX_PORT_MAPPINGS as u16)
                 .map(|i| Bound {
+                    direction: goblins_runtime::ports::Direction::Forward,
                     spec: format!("[{address}]:{}:65535/tcp", base + i),
                     host_address: address,
                     host_port: base + i,
                     goblin_port: 65535,
+                    ipv4_only: false,
                 })
                 .collect()
         };
