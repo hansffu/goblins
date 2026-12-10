@@ -958,7 +958,16 @@ impl Session {
         if !shared_pid {
             namespace_args.push("--unshare-pid".into());
         }
-        let mut args = Vec::new();
+        // So `localhost` resolves without DNS, as offline goblins have none.
+        fs::write(
+            self.directory.join("hosts"),
+            "127.0.0.1 localhost\n::1 localhost\n",
+        )?;
+        let mut args = vec![
+            "--ro-bind".into(),
+            self.directory.join("hosts").display().to_string(),
+            "/etc/hosts".into(),
+        ];
         if self.launch.pasta.is_some() {
             args.extend([
                 "--ro-bind".into(),

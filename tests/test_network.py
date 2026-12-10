@@ -69,6 +69,11 @@ class NetworkWorkflow(unittest.TestCase):
             terminal.expect("PROXY=unset")
             terminal.expect("network-test>")
 
+        with step("an online goblin resolves localhost: curl is refused (7), not unresolved (6)"):
+            terminal.send("curl -sS --max-time 5 http://localhost:1/; printf 'LOCALHOST=%s\\n' \"$?\"\n")
+            terminal.expect(r"(?:^|\n)LOCALHOST=7\n")
+            terminal.expect("network-test>")
+
         with step("Ctrl-C at the prompt leaves the network working"):
             terminal.send("\x03")
             terminal.expect("network-test>")

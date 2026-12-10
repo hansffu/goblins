@@ -17,15 +17,14 @@ from build_support import fixture_app
 from daemon_support import RPC, Daemon, receive
 from support import step
 
-# Run in a goblin: reach a reversed port on 127.0.0.1 and ::1, and as a
-# Node-like client does, ::1 first; try to bind it on both addresses; and try
-# a host port no reverse leads to. Prints what each got. (A goblin has no
-# /etc/hosts yet, so `localhost` does not resolve offline.)
+# Run in a goblin: reach a reversed port on 127.0.0.1, ::1 and localhost, and
+# as a Node-like client does, ::1 first; try to bind it on both addresses; and
+# try a host port no reverse leads to. Prints what each got.
 PROBE = r"""
 import errno, json, socket, sys, urllib.request
 port, other = int(sys.argv[1]), int(sys.argv[2])
 out = {}
-for name in ("127.0.0.1", "[::1]"):
+for name in ("127.0.0.1", "[::1]", "localhost"):
     try:
         with urllib.request.urlopen(f"http://{name}:{port}/", timeout=10) as reply:
             out[name] = reply.read().decode()
@@ -212,13 +211,14 @@ class PortsWorkflow(unittest.TestCase):
     def test_a_configured_reverse_leads_an_offline_goblin_to_one_host_port(self):
         host_server(self, 18431, "reverse-ok")
         session = self.d.start("desk", agent_name="desk")["session"]
-        with step("the reverse is recorded and reached on 127.0.0.1 and ::1, ::1 first by a Node-like client"):
+        with step("the reverse is recorded and reached on 127.0.0.1, ::1 and localhost, ::1 first by a Node-like client"):
             [reverse] = self.d.get(session)["ports"]
             self.assertEqual(reverse, {"direction": "reverse", "host_address": "127.0.0.1", "host_port": 18431,
                                        "goblin_port": 5432, "spec": "18431:5432", "source": "configuration"})
             got = self.probe("desk", 5432, 18431)
-            self.assertEqual({k: got[k] for k in ("127.0.0.1", "[::1]", "node")},
-                             {"127.0.0.1": "reverse-ok", "[::1]": "reverse-ok", "node": ["::1", "reverse-ok"]})
+            self.assertEqual({k: got[k] for k in ("127.0.0.1", "[::1]", "localhost", "node")},
+                             {"127.0.0.1": "reverse-ok", "[::1]": "reverse-ok", "localhost": "reverse-ok",
+                              "node": ["::1", "reverse-ok"]})
         with step("the goblin's programs cannot bind the reversed port, nor reach the host port itself"):
             self.assertEqual((got["bind 127.0.0.1"], got["bind ::1"]), ("EADDRINUSE", "EADDRINUSE"))
             self.assertEqual(got["other"], "ECONNREFUSED")
