@@ -7887,6 +7887,11 @@ targets whose listeners were read, newest first; a read answers at once."
                                  (vector (list :direction "forward" :host_address "127.0.0.1"
                                                :host_port 8000 :goblin_port 8000 :spec "8000"
                                                :source "host"))))
+                          ('ports.reverse
+                           (list :mappings
+                                 (vector (list :direction "reverse" :host_address "127.0.0.1"
+                                               :host_port 15432 :goblin_port 5432 :spec "15432:5432"
+                                               :source "host" :ipv4_only t))))
                           (_ (list :mappings []))))))
              ,@body))
        (dolist (b (buffer-list))
@@ -8141,6 +8146,7 @@ targets whose listeners were read, newest first; a read answers at once."
         (progn
           (should (eq evil-state 'motion))
           (dolist (binding '(("RET" . goblins-ports-dwim) ("f" . goblins-ports-forward)
+                             ("r" . goblins-ports-reverse)
                              ("a" . goblins-ports-approve) ("h" . goblins-ports-host-side)
                              ("d" . goblins-ports-remove) ("w" . goblins-ports-copy-url)
                              ("o" . goblins-ports-browse) ("gr" . goblins-ports-refresh)
@@ -8369,6 +8375,17 @@ targets whose listeners were read, newest first; a read answers at once."
         (let ((err (should-error (goblins-ports-dwim) :type 'user-error)))
           (should (string-match-p "would not reach 192.168.1.5:5173" (cadr err))))
         (should-not calls)))))
+
+(ert-deftest goblins-ports-reverse-sends-the-spec-for-a-member ()
+  (goblins-test--ports nil
+    (with-current-buffer (goblins--ports-buffer source '(scope . "work"))
+      (let (shown)
+        (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "15432:5432"))
+                  ((symbol-function 'goblins--read-goblin) (lambda (&rest _) (cons source "s1")))
+                  ((symbol-function 'message) (lambda (&rest args) (setq shown (apply #'format args)))))
+          (call-interactively (key-binding "r")))
+        (should (equal (car calls) '(ports.reverse (:session "s1" :specs ["15432:5432"]))))
+        (should (equal shown "localhost:5432 -> host 127.0.0.1:15432 (127.0.0.1 only)"))))))
 
 (ert-deftest goblins-ports-forward-only-for-a-goblin-of-the-network ()
   (goblins-test--ports nil

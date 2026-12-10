@@ -1759,6 +1759,7 @@ none was read or the last read failed.")
     (set-keymap-parent map magit-section-mode-map)
     (define-key map (kbd "RET") #'goblins-ports-dwim)
     (define-key map "f" #'goblins-ports-forward)
+    (define-key map "r" #'goblins-ports-reverse)
     (define-key map "a" #'goblins-ports-approve)
     (define-key map "h" #'goblins-ports-host-side)
     (define-key map "d" #'goblins-ports-remove)
@@ -1774,7 +1775,7 @@ none was read or the last read failed.")
     (kbd "RET") #'goblins-ports-dwim
     "j" #'magit-section-forward "k" #'magit-section-backward
     (kbd "TAB") #'magit-section-toggle (kbd "<tab>") #'magit-section-toggle
-    "f" #'goblins-ports-forward "a" #'goblins-ports-approve
+    "f" #'goblins-ports-forward "r" #'goblins-ports-reverse "a" #'goblins-ports-approve
     "h" #'goblins-ports-host-side "d" #'goblins-ports-remove
     "w" #'goblins-ports-copy-url "o" #'goblins-ports-browse
     "gr" #'goblins-ports-refresh "q" #'quit-window)
@@ -1786,7 +1787,8 @@ none was read or the last read failed.")
   "The forwards of a goblin's or scope's network, the goblins asking for one,
 and what listens in it without one.
 \\<goblins-ports-mode-map>\\[goblins-ports-dwim] opens a forward in the browser, forwards a listener's port or
-approves a request.  \\[goblins-ports-forward] forwards with a spec you type, \\[goblins-ports-approve] approves and
+approves a request.  \\[goblins-ports-forward] forwards with a spec you type, \\[goblins-ports-reverse] makes a reverse to the host
+with one, \\[goblins-ports-approve] approves and
 \\[goblins-ports-host-side] approves with another host side, \\[goblins-ports-remove] removes a forward or reverse or denies a request,
 \\[goblins-ports-copy-url] copies a forward's URL, \\[goblins-ports-refresh] reads the listeners again."
   (setq-local revert-buffer-function (lambda (&rest _) (goblins-ports-refresh)))
@@ -2163,21 +2165,22 @@ cancels its timer."
       (setq section (oref section parent)))
     (and section (memq (oref section kind) kinds) (oref section item))))
 
-(defun goblins--ports-member (listener)
-  "The running goblin of this network to hold a forward to LISTENER: the
-member that holds it, else the only member, else one you choose.  Never a
-goblin of another network."
+(defun goblins--ports-member (listener &optional what)
+  "The running goblin of this network to hold a forward to LISTENER, or WHAT
+it names instead of \"forward\": the member that holds LISTENER, else the only
+member, else one you choose.  Never a goblin of another network."
   ;; Only a running goblin can hold one: not one starting or stopping.
   (let ((members (cl-remove-if-not
                   (lambda (s) (equal (plist-get s :state) "running"))
                   (cdr (goblins--ports-network (goblins--ports-snapshot) goblins--ports-target)))))
-    (unless members (user-error "No goblin runs in this network to hold a forward"))
+    (unless members (user-error "No goblin runs in this network to hold a %s" (or what "forward")))
     (or (and (plist-get listener :agent_name)
              (plist-get (cl-find (plist-get listener :agent_name) members
                                  :key (lambda (s) (plist-get s :agent_name)) :test #'equal)
                         :id))
         (and (null (cdr members)) (plist-get (car members) :id))
-        (cdr (goblins--read-goblin "Forward to goblin: " goblins--ports-source members)))))
+        (cdr (goblins--read-goblin (format "%s for goblin: " (capitalize (or what "forward")))
+                                   goblins--ports-source members)))))
 
 (defun goblins--ports-forward-spec (session spec)
   "Forward SPEC for SESSION and report the endpoint it got."
@@ -2209,6 +2212,20 @@ forward holds that port on the host already."
                                          (and port (format (if taken "0:%s" "%s") port))))))
     (when (string-empty-p spec) (user-error "Give a spec, such as 3000 or 0:3000"))
     (goblins--ports-forward-spec (goblins--ports-member listener) spec)))
+
+(defun goblins-ports-reverse ()
+  "Make a reverse with a spec you type, [HOST:]GOBLIN: a goblin program that
+connects to localhost:GOBLIN reaches the host's 127.0.0.1:HOST."
+  (interactive)
+  (let ((spec (string-trim (read-string "Reverse [HOST:]GOBLIN: "))))
+    (when (string-empty-p spec) (user-error "Give a spec, such as 5432 or 15432:5432"))
+    (let* ((result (goblins--host-call goblins--ports-source 'ports.reverse
+                                       (list :session (goblins--ports-member nil "reverse")
+                                             :specs (vector spec))))
+           (made (aref (plist-get result :mappings) 0)))
+      (message "localhost:%s -> host 127.0.0.1:%s%s" (plist-get made :goblin_port)
+               (plist-get made :host_port) (goblins--port-ipv4-note made))
+      (goblins-ports-refresh))))
 
 (defun goblins--ports-decide (record approved &optional side)
   "Send the decision on RECORD from the status buffer, with host SIDE."

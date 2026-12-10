@@ -441,6 +441,7 @@ Every view marks a forward the same way.  =●= is a forward something in the go
 |-----+--------|
 | =RET= | Open the forward in the browser; forward the listener's port as the same port; approve the request as asked |
 | =f= | Forward with a spec you type, =[[ADDR:]HOST:]GOBLIN=; on a listener it offers its port, or =0:PORT= when a forward holds that port on the host |
+| =r= | Make a reverse to the host with a spec you type, =[HOST:]GOBLIN= |
 | =a= | Approve the request; when its host side is taken, ask for another, offering a free one |
 | =h= | Approve the request with a host side you type, =0= for any free port |
 | =d= | Remove the forward or reverse after confirming, or deny the request |
@@ -456,7 +457,7 @@ The request popup shows a port request whole: what it wants, the reason, what li
 
 In the sidebar an unfolded goblin lists the forwards that reach it, between its messages and its terminals: its own, then its scope's, each by host port, as the port icon (=goblins-sidebar-port-icon=: an Ethernet port in grey, =↦= where Emacs cannot draw SVG), the forward and its source at the right edge, which goes first when the line is too narrow: =↦ 41873 → 9229   host=.  Scope forwards show on every unfolded member, since whichever member listens receives the connections.  Past =goblins-sidebar-port-lines= (4), the last line counts the rest, =+ 3 more ports=.  The sidebar shows no =●= or =◌=: the snapshot carries no listeners, so the ports buffer is where to see them.  Point stops on a forward: =RET= opens it in the browser (on the counting line, the ports buffer), =w= copies its URL, =K= removes it after confirming and =P= shows the ports buffer.
 
-A reverse (=ports.reverse=, made from the configuration or with =goblins port reverse=) leads from a goblin port to a service on the host's =127.0.0.1=.  Every view shows it host side first with the arrow toward the host, =15432 ← 5432=, and =(127.0.0.1 only)= when its network has no =::1=; the ports buffer lists reverses under =To the host=, and never lists a reverse's goblin port as listening without a forward, since that socket is the reverse's own.  =d= and =K= remove a reverse by its goblin port; it has no URL, so =RET=, =o= and =w= open and copy nothing.  Emacs cannot make a reverse yet.
+A reverse (=ports.reverse=, made from the configuration or with =goblins port reverse=) leads from a goblin port to a service on the host's =127.0.0.1=.  Every view shows it host side first with the arrow toward the host, =15432 ← 5432=, and =(127.0.0.1 only)= when its network has no =::1=; the ports buffer lists reverses under =To the host=, and never lists a reverse's goblin port as listening without a forward, since that socket is the reverse's own.  =r= in the ports buffer makes a reverse for a running goblin of that network with a spec you type, =[HOST:]GOBLIN=, such as =15432:5432=.  =d= and =K= remove a reverse by its goblin port; it has no URL, so =RET=, =o= and =w= open and copy nothing.
 
 * Inside goblins: TRAMP, shells and the editor
 
