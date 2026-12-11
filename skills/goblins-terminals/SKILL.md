@@ -52,8 +52,10 @@ has at most 16 terminals.
   go away with it.
 - Use `send` for anything that is not a command line: `--text` types text first
   (as a paste when the program asked for bracketed paste), then `--keys` presses
-  keys. Text cannot press keys: control characters in it other than tab and
-  newline become spaces, and a newline is enter unless the text is a paste. Keys are `enter`, `tab`, `esc`, `backspace`, `space`, `up`, `down`,
+  keys. Text is typed as a paste: ESC and control keys such as ctrl+c become
+  spaces, and a newline or carriage return is enter unless the program asked
+  for bracketed paste. Press keys with `--keys`, not control characters in
+  text. Keys are `enter`, `tab`, `esc`, `backspace`, `space`, `up`, `down`,
   `left`, `right`, `home`, `end`, `pageup`, `pagedown`, `insert`, `delete`,
   `f1` to `f12`, and any single character that is not a control character
   (`g`, `A`, `:`, `/`), which is typed as that keystroke and never as a paste.
