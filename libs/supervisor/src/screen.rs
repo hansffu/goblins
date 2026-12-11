@@ -103,10 +103,16 @@ fn key_event(key: terminal::Key) -> key::Event<'static> {
             } else {
                 character
             };
+            // Shift is used up only where it makes the text: a capital.
+            let consumed = if character.is_ascii_alphabetic() {
+                mods & key::Mods::SHIFT
+            } else {
+                key::Mods::empty()
+            };
             event
                 .set_utf8(Some(text.to_string()))
                 .set_unshifted_codepoint(character.to_ascii_lowercase())
-                .set_consumed_mods(mods & key::Mods::SHIFT);
+                .set_consumed_mods(consumed);
             key::Key::Unidentified
         }
         Base::Enter => key::Key::Enter,
@@ -650,6 +656,7 @@ mod tests {
             ("alt+shift+x", b"\x1bX"),
             ("X", b"X"),
             ("shift+a", b"A"),
+            ("shift+space", b" "),
             ("\u{e9}", "\u{e9}".as_bytes()),
             ("ctrl+left", b"\x1b[1;5D"),
             ("alt+up", b"\x1b[1;3A"),
@@ -665,6 +672,7 @@ mod tests {
         assert_eq!(keys(&s, &["esc"]), b"\x1b[27u");
         assert_eq!(keys(&s, &["ctrl+c"]), b"\x1b[99;5u");
         assert_eq!(keys(&s, &["shift+enter"]), b"\x1b[13;2u");
+        assert_eq!(keys(&s, &["shift+space"]), b"\x1b[32;2u");
         assert_eq!(keys(&s, &["g", "A", ":"]), b"gA:");
         // Until it pops the flags again.
         s.feed(b"\x1b[<u\x1b[?1l");
