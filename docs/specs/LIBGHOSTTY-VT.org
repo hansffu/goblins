@@ -37,11 +37,11 @@ Do not reopen these; ask the user if one turns out to be impossible.
 
 * Before you start
 
-1. Use the approved Git pin =483ea3d= for =libghostty-vt=. It includes the snapshot encoder and decoder. Keep the Git source hash in =cargoLock.outputHashes= in =nix/builders/rust.nix= and the Ghostty flake revision aligned with the sys crate.
+1. Use the =libghostty-vt= pin in =libs/supervisor/Cargo.toml= and the Ghostty flake revision in =flake.nix= (planning used =483ea3d= and =vt-1.0.1=). Keep the Git source hash in =cargoLock.outputHashes= in =nix/builders/rust.nix= in step with the Cargo pin, and the Ghostty revision at a libghostty-vt release whose ABI covers the sys crate's bindings.
 2. Check the crate's minimum Rust version against =nix develop --command rustc --version=. At planning time the crate needed Rust 1.96 and the shell had 1.95.0. If the toolchain is too old, bumping the pinned =nixpkgs= in =flake.nix= is its own change, with its own review, full test gate and commit, before step 0.
 3. Create a worktree or continue on the branch =libghostty-vt=, which holds this document.
 
-The API names below were read from the binding at commit =483ea3d=. It was still changing weekly then, so check each name against the released version's documentation and adjust; the behaviour asked for here is what counts, not the names.
+The API names below were read from the binding at commit =483ea3d=; the code now uses =0d92d01=, where query replies come from an effect handler (see =Replies= in =libs/supervisor/src/screen.rs=). The binding was still changing weekly then, so check each name against the released version's documentation and adjust; the behaviour asked for here is what counts, not the names.
 
 * Reference: the binding (as of =483ea3d=)
 
@@ -49,7 +49,7 @@ The API names below were read from the binding at commit =483ea3d=. It was still
 use libghostty_vt::{Terminal, fmt::{Formatter, Format, Extras}, mode::Mode, point::{Point, Coordinate}};
 
 let mut t = Terminal::new(cols, rows)?;          // NOTE: cols first. Goblins passes (rows, cols) everywhere.
-t.on_pty_write(|_term, bytes: &[u8]| { /* query replies for the PTY */ })?;
+t.on_pty_write(|_term, bytes: &[u8]| { /* query replies for the PTY */ })?;  // since 0d92d01: register_effects(handler)?.with_on_pty_write()?
 t.vt_write(bytes);                               // feed program output
 t.resize(cols, rows, cell_width_px, cell_height_px)?;   // reflows the primary screen
 t.set_scrollback_max_lines(Some(n))?;
