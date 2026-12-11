@@ -9,6 +9,7 @@ use goblins_jsonrpc as rpc;
 use goblins_protocol::contract;
 use goblins_runtime::Command;
 use goblins_runtime::Event;
+use goblins_runtime::Replay;
 use goblins_runtime::SpawnKind;
 use goblins_runtime::Stdio;
 use goblins_runtime::config;
@@ -35,6 +36,8 @@ const HELLOS: usize = 8;
 const NOTICE: Duration = Duration::from_secs(1);
 /// What `onDetach` may take before the client is cancelled.
 const ON_DETACH: Duration = Duration::from_secs(5);
+/// The refusal of a hello whose size is out of range.
+pub(super) const ATTACH_SIZE: &str = "attach size must be 1-1000 rows and columns";
 struct Hello {
     stream: UnixStream,
     decoder: rpc::Decoder,
@@ -42,6 +45,8 @@ struct Hello {
     size: Option<(u16, u16)>,
     /// The terminal it asked for, once its hello arrived.
     terminal: Option<String>,
+    /// How it wants the screen, from its hello.
+    replay: Replay,
     notice: Instant,
 }
 
@@ -58,6 +63,7 @@ enum Client {
     Waiting {
         stream: UnixStream,
         size: (u16, u16),
+        replay: Replay,
         deadline: Instant,
         notice: Instant,
     },
@@ -65,6 +71,7 @@ enum Client {
     Starting {
         stream: UnixStream,
         size: (u16, u16),
+        replay: Replay,
         exec: u64,
     },
     Running(Box<Running>),
@@ -183,6 +190,7 @@ impl Attach {
                             decoder: rpc::Decoder::new(4096, Some(now)),
                             size: None,
                             terminal: None,
+                            replay: Replay::Vt,
                             notice: now,
                         });
                     }
@@ -226,14 +234,21 @@ impl Attach {
                 }
             };
             match parsed {
-                Ok(p) if p.version == contract::ATTACH_VERSION && p.rows > 0 && p.cols > 0 => {
-                    hello.size = Some((p.rows, p.cols));
-                    hello.terminal = p.terminal;
-                    true
-                }
-                Ok(_) => {
+                Ok(p) if p.version != contract::ATTACH_VERSION => {
                     refuse(&mut hello.stream, "unsupported attach.hello version");
                     false
+                }
+                // The size of sessions.start and sessions.resize: the
+                // supervisor's emulator allocates a screen of it.
+                Ok(p) if !super::dimensions(p.rows, p.cols) => {
+                    refuse(&mut hello.stream, ATTACH_SIZE);
+                    false
+                }
+                Ok(p) => {
+                    hello.size = Some((p.rows, p.cols));
+                    hello.terminal = p.terminal;
+                    hello.replay = p.replay.unwrap_or(Replay::Vt);
+                    true
                 }
                 Err(message) => {
                     refuse(&mut hello.stream, message);
@@ -391,7 +406,7 @@ impl Controller {
         a.attach.hellos = own;
         for hello in terminal {
             let size = hello.size.unwrap();
-            a.attach_terminal(hello.stream, &hello.terminal.unwrap(), size);
+            a.attach_terminal(hello.stream, &hello.terminal.unwrap(), size, hello.replay);
             self.dirty = true;
         }
         let now = Instant::now();
@@ -487,6 +502,7 @@ impl Controller {
                                     stream: OwnedFd::from(hello.stream).into(),
                                     rows: size.0,
                                     cols: size.1,
+                                    replay: hello.replay,
                                 })
                             {
                                 let mut stream =
@@ -507,6 +523,7 @@ impl Controller {
                         a.attach.client = Some(Client::Waiting {
                             stream: hello.stream,
                             size,
+                            replay: hello.replay,
                             deadline: now + timeout,
                             notice: now,
                         });
@@ -534,6 +551,7 @@ impl Controller {
             Some(Client::Waiting {
                 mut stream,
                 size,
+                replay,
                 deadline,
                 notice,
             }) => {
@@ -549,7 +567,14 @@ impl Controller {
                 if missing.is_empty() {
                     let exec = self.number();
                     match a.start_client(exec, size) {
-                        Ok(()) => a.attach.client = Some(Client::Starting { stream, size, exec }),
+                        Ok(()) => {
+                            a.attach.client = Some(Client::Starting {
+                                stream,
+                                size,
+                                replay,
+                                exec,
+                            })
+                        }
                         Err(message) => refuse(
                             &mut stream,
                             &format!("cannot start the attach client: {message}"),
@@ -568,6 +593,7 @@ impl Controller {
                     a.attach.client = Some(Client::Waiting {
                         stream,
                         size,
+                        replay,
                         deadline,
                         notice: if now < notice { notice } else { now + NOTICE },
                     });
@@ -608,9 +634,15 @@ impl Controller {
             return Some(event);
         };
         let unconsumed = match (a.attach.client.take(), event) {
-            (Some(Client::Starting { stream, size, exec }), Event::Spawned { id, pid })
-                if id == exec =>
-            {
+            (
+                Some(Client::Starting {
+                    stream,
+                    size,
+                    replay,
+                    exec,
+                }),
+                Event::Spawned { id, pid },
+            ) if id == exec => {
                 // Reserve the client and its physical stream before Attach.
                 // An authoritative runtime status clears a failed reservation.
                 a.attach.client = Some(Client::Running(Box::new(Running {
@@ -632,6 +664,7 @@ impl Controller {
                             stream: OwnedFd::from(stream).into(),
                             rows: size.0,
                             cols: size.1,
+                            replay,
                         })
                         .is_ok()
                 });

@@ -1,58 +1,33 @@
 //! The emulated screen of one terminal: what `terminals.read` returns,
 //! what `terminals.wait` matches, how keys are encoded for the modes the
 //! program set, and the redraw an attaching frontend gets.
-//! It parses untrusted sandbox output with the `vt100` crate.
+//! It parses sandbox output with libghostty-vt.
 use goblins_protocol::contract;
-use goblins_runtime::terminal::{self, LINE_CAP, SCROLLBACK, Source, TEXT_CAP};
+use goblins_runtime::terminal::{self, Base, LINE_CAP, SCROLLBACK, Source, TEXT_CAP};
+use libghostty_vt::{
+    Error, Terminal,
+    effect::OnPtyWrite,
+    fmt::{Extras, Format, Formatter},
+    key,
+    mode::Mode,
+    paste,
+    point::{Coordinate, Point},
+    render::RenderState,
+    screen::{CellWide, Screen as ActiveScreen},
+    terminal::CursorStyle,
+};
 use serde_json::{Value, json};
 
 pub struct Screen {
-    parser: vt100::Parser<Queries>,
+    terminal: Terminal<'static>,
 }
 
-/// The queries the emulator answers for a program nobody is attached to:
-/// device attributes, the status report and the cursor position. They are
-/// the ones a shell asks at startup and waits on; the answers are queued
-/// here for the caller to send.
+/// The terminal's answers to queries, until they are taken.
 #[derive(Default)]
-struct Queries {
-    replies: Vec<u8>,
-}
-/// What the emulator says it is when asked for its device attributes: a
-/// plain VT220-class terminal with colour (`62`) and nothing else.
-const DEVICE_ATTRIBUTES: &[u8] = b"\x1b[?62;22c";
-impl vt100::Callbacks for Queries {
-    fn unhandled_csi(
-        &mut self,
-        screen: &mut vt100::Screen,
-        i1: Option<u8>,
-        i2: Option<u8>,
-        params: &[&[u16]],
-        c: char,
-    ) {
-        // Only the plain forms: `CSI > c`, `CSI ? 6 n`, `CSI 0:1 c` and the
-        // rest are not ours.
-        if i1.is_some() || i2.is_some() || params.len() > 1 || params.iter().any(|p| p.len() > 1) {
-            return;
-        }
-        let parameter = params
-            .first()
-            .map_or(0, |p| p.first().copied().unwrap_or(0));
-        match (c, parameter) {
-            ('c', 0) => self.replies.extend_from_slice(DEVICE_ATTRIBUTES),
-            ('n', 5) => self.replies.extend_from_slice(b"\x1b[0n"),
-            ('n', 6) => {
-                // After a character in the last column the emulator waits to
-                // wrap with the cursor one past it; a terminal reports the
-                // last column, where the cursor is drawn.
-                let (row, col) = screen.cursor_position();
-                let (_, cols) = screen.size();
-                let col = col.min(cols.saturating_sub(1));
-                self.replies
-                    .extend_from_slice(format!("\x1b[{};{}R", row + 1, col + 1).as_bytes());
-            }
-            _ => (),
-        }
+struct Replies(Vec<u8>);
+impl OnPtyWrite for Replies {
+    fn on_pty_write(&mut self, _: &Terminal<'_>, data: &[u8]) {
+        self.0.extend_from_slice(data);
     }
 }
 
@@ -110,6 +85,62 @@ fn clip(line: &str, limit: usize) -> (String, bool) {
     (line[..end].to_string(), true)
 }
 
+/// Pressing `key` on a US keyboard.
+fn key_event(key: terminal::Key) -> key::Event<'static> {
+    let mut mods = key::Mods::empty();
+    mods.set(key::Mods::CTRL, key.ctrl);
+    mods.set(key::Mods::ALT, key.alt);
+    mods.set(key::Mods::SHIFT, key.shift);
+    let mut event = key::Event::new().expect("create Ghostty key event");
+    let physical = match key.base {
+        Base::Char(character) => {
+            // A capital letter is typed with shift, which makes the text.
+            if character.is_ascii_uppercase() {
+                mods |= key::Mods::SHIFT;
+            }
+            let text = if mods.contains(key::Mods::SHIFT) {
+                character.to_ascii_uppercase()
+            } else {
+                character
+            };
+            // Shift is used up only where it makes the text: a capital.
+            let consumed = if character.is_ascii_alphabetic() {
+                mods & key::Mods::SHIFT
+            } else {
+                key::Mods::empty()
+            };
+            event
+                .set_utf8(Some(text.to_string()))
+                .set_unshifted_codepoint(character.to_ascii_lowercase())
+                .set_consumed_mods(consumed);
+            key::Key::Unidentified
+        }
+        Base::Enter => key::Key::Enter,
+        Base::Tab => key::Key::Tab,
+        Base::Escape => key::Key::Escape,
+        Base::Backspace => key::Key::Backspace,
+        Base::Up => key::Key::ArrowUp,
+        Base::Down => key::Key::ArrowDown,
+        Base::Left => key::Key::ArrowLeft,
+        Base::Right => key::Key::ArrowRight,
+        Base::Home => key::Key::Home,
+        Base::End => key::Key::End,
+        Base::PageUp => key::Key::PageUp,
+        Base::PageDown => key::Key::PageDown,
+        Base::Insert => key::Key::Insert,
+        Base::Delete => key::Key::Delete,
+        Base::F(n) => {
+            use key::Key::*;
+            [F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12][usize::from(n - 1)]
+        }
+    };
+    event
+        .set_action(key::Action::Press)
+        .set_key(physical)
+        .set_mods(mods);
+    event
+}
+
 fn drop_blank(lines: &mut Vec<String>) {
     while lines.last().is_some_and(|l| l.trim().is_empty()) {
         lines.pop();
@@ -118,128 +149,144 @@ fn drop_blank(lines: &mut Vec<String>) {
 
 impl Screen {
     pub fn new(rows: u16, cols: u16) -> Self {
-        Self {
-            parser: vt100::Parser::new_with_callbacks(rows, cols, SCROLLBACK, Queries::default()),
-        }
+        let mut terminal = Terminal::new(cols, rows).expect("create Ghostty terminal");
+        terminal
+            .set_scrollback_max_lines(Some(SCROLLBACK))
+            .expect("set Ghostty scrollback limit");
+        // Use the line limit for retention instead of Ghostty's default byte limit.
+        terminal
+            .set_scrollback_max_bytes(Some(usize::MAX))
+            .expect("use Ghostty scrollback line limit");
+        terminal
+            .set_continuation_max_bytes(65536)
+            .expect("set Ghostty continuation limit");
+        terminal
+            .register_effects(Replies::default())
+            .and_then(|effects| effects.with_on_pty_write())
+            .expect("register Ghostty PTY reply callback");
+        Self { terminal }
     }
+
     pub fn feed(&mut self, bytes: &[u8]) {
-        self.parser.process(bytes);
+        self.terminal.vt_write(bytes);
     }
+
     /// The answers to the queries fed since this was last called.
     pub fn take_replies(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.parser.callbacks_mut().replies)
+        let replies = self
+            .terminal
+            .effect_handler_mut::<Replies>()
+            .expect("read Ghostty replies");
+        std::mem::take(&mut replies.0)
     }
+
     pub fn resize(&mut self, rows: u16, cols: u16) {
-        let (old_rows, old_cols) = self.size();
-        if (rows, cols) == (old_rows, old_cols) {
-            return;
+        if (rows, cols) != self.size() {
+            self.terminal
+                .resize(cols, rows, 0, 0)
+                .expect("resize Ghostty terminal");
         }
-        if rows < old_rows && !self.alternate() {
-            // The emulator drops the bottom rows. Keep the newest output:
-            // scroll what would not fit into the scrollback first, and the
-            // cursor with the text it was on.
-            let screen = self.parser.screen();
-            let (cursor_row, _) = screen.cursor_position();
-            let used = screen
-                .rows(0, old_cols)
-                .enumerate()
-                .filter(|(_, text)| !text.trim().is_empty())
-                .map(|(i, _)| i)
-                .last()
-                .unwrap_or(0)
-                .max(usize::from(cursor_row));
-            let hidden = (used + 1).saturating_sub(usize::from(rows));
-            if hidden > 0 {
-                // Scroll the screen with a parser of its own, so a sequence
-                // the program's output left open in this one stays open.
-                let mut scratch = vt100::Parser::new(old_rows, old_cols, SCROLLBACK);
-                std::mem::swap(self.parser.screen_mut(), scratch.screen_mut());
-                scratch.process(format!("\x1b[{hidden}S\x1b[{hidden}A").as_bytes());
-                std::mem::swap(self.parser.screen_mut(), scratch.screen_mut());
+    }
+
+    pub fn alternate(&self) -> bool {
+        self.terminal.active_screen().expect("read Ghostty screen") == ActiveScreen::Alternate
+    }
+
+    pub fn size(&self) -> (u16, u16) {
+        (
+            self.terminal.rows().expect("read Ghostty rows"),
+            self.terminal.cols().expect("read Ghostty columns"),
+        )
+    }
+
+    /// One physical row in either the active area or the entire screen,
+    /// with its trailing blanks: a soft-wrapped row's are part of its line.
+    fn row(&self, point: fn(Coordinate) -> Point, y: u32, cols: u16) -> (String, bool) {
+        let first = self
+            .terminal
+            .grid_ref(point(Coordinate { x: 0, y }))
+            .expect("read Ghostty row");
+        let row = first.row().expect("read Ghostty row attributes");
+        let wrapped = row.is_wrapped().expect("read Ghostty wrap");
+        let mut text = String::new();
+        let mut graphemes = ['\0'; 16];
+        for x in 0..cols {
+            let grid = self
+                .terminal
+                .grid_ref(point(Coordinate { x, y }))
+                .expect("read Ghostty cell");
+            let cell = grid.cell().expect("read Ghostty cell attributes");
+            if matches!(
+                cell.wide().expect("read Ghostty cell width"),
+                CellWide::SpacerHead | CellWide::SpacerTail
+            ) {
+                continue;
+            }
+            match grid.graphemes(&mut graphemes) {
+                Ok(0) => text.push(' '),
+                Ok(len) => text.extend(&graphemes[..len]),
+                Err(Error::OutOfSpace { required }) => {
+                    let mut cluster = vec!['\0'; required];
+                    let len = grid
+                        .graphemes(&mut cluster)
+                        .expect("read Ghostty grapheme cluster");
+                    text.extend(&cluster[..len]);
+                }
+                Err(error) => panic!("read Ghostty graphemes: {error}"),
             }
         }
-        self.parser.screen_mut().set_size(rows, cols);
+        (text, wrapped)
     }
-    pub fn alternate(&self) -> bool {
-        self.parser.screen().alternate_screen()
+
+    /// The active area's rows, each on its own.
+    fn rows(&self) -> impl DoubleEndedIterator<Item = String> + '_ {
+        let (rows, cols) = self.size();
+        (0..u32::from(rows)).map(move |y| {
+            let (text, _) = self.row(Point::Active, y, cols);
+            text.trim_end_matches(' ').to_string()
+        })
     }
-    pub fn size(&self) -> (u16, u16) {
-        self.parser.screen().size()
-    }
-    /// The rows of the screen in use, top to bottom.
-    fn rows(&self) -> Vec<(String, bool)> {
-        let screen = self.parser.screen();
-        let (_, cols) = screen.size();
-        screen
-            .rows(0, cols)
-            .enumerate()
-            .map(|(i, row)| (row, screen.row_wrapped(i as u16)))
-            .collect()
-    }
+
     /// The screen's lines without trailing blank ones.
     pub fn visible(&self) -> Vec<String> {
-        let mut lines: Vec<_> = self.rows().into_iter().map(|(text, _)| text).collect();
+        let mut lines: Vec<_> = self.rows().collect();
         drop_blank(&mut lines);
         lines
     }
-    /// The last `want` lines of scrollback and screen, soft-wrapped rows
-    /// joined, without trailing blank lines. On the alternate screen, which
-    /// has no scrollback, the screen.
+
+    /// The last `want` lines of scrollback and screen, with soft wraps joined.
     pub fn recent(&mut self, want: usize) -> Vec<String> {
-        let screen = self.parser.screen_mut();
-        let (height, _) = screen.size();
-        let height = usize::from(height);
-        screen.set_scrollback(usize::MAX);
-        let scrollback = screen.scrollback();
-        // Rows from the bottom up, a page at a time, until `want` lines end
-        // in them and the first of those is known to be whole.
-        let mut upward: Vec<(String, bool)> = vec![];
+        let (_, cols) = self.size();
+        let total = self
+            .terminal
+            .total_rows()
+            .expect("count Ghostty screen rows") as u32;
+        let mut upward = Vec::new();
         let mut ends = 0;
-        let mut text = false;
-        let mut offset = 0;
-        let mut held = 0;
-        loop {
-            let screen = self.parser.screen_mut();
-            screen.set_scrollback(offset);
-            let (_, cols) = screen.size();
-            let page: Vec<_> = screen
-                .rows(0, cols)
-                .enumerate()
-                .map(|(i, row)| (row, screen.row_wrapped(i as u16)))
-                .collect();
-            // The page shows combined rows [scrollback - offset, ..); the
-            // ones not seen on the earlier page are its first `fresh`.
-            let fresh = if offset == 0 {
-                page.len()
-            } else {
-                page.len().min(offset - held)
-            };
-            held = offset;
-            for row in page[..fresh].iter().rev() {
-                // Blank rows below the last text are dropped, so they end
-                // no line.
-                text = text || !row.0.trim().is_empty();
-                ends += usize::from(!row.1 && text);
-                upward.push(row.clone());
+        let mut seen_text = false;
+        for y in (0..total).rev() {
+            let (text, wrapped) = self.row(Point::Screen, y, cols);
+            seen_text |= !text.trim().is_empty();
+            if !wrapped && seen_text {
+                if ends == want {
+                    break;
+                }
+                ends += 1;
             }
-            if ends > want || offset >= scrollback {
-                break;
-            }
-            offset = (offset + height).min(scrollback);
+            upward.push((text, wrapped));
         }
-        self.parser.screen_mut().set_scrollback(0);
-        let mut lines = vec![];
+
+        let mut lines = Vec::new();
         let mut line = String::new();
-        let mut open = false;
         for (text, wrapped) in upward.into_iter().rev() {
             line.push_str(&text);
-            open = wrapped;
             if !wrapped {
-                lines.push(std::mem::take(&mut line));
+                lines.push(line.trim_end_matches(' ').to_string());
+                line.clear();
             }
         }
-        if open {
-            lines.push(line);
+        if !line.is_empty() {
+            lines.push(line.trim_end_matches(' ').to_string());
         }
         drop_blank(&mut lines);
         let skip = lines.len().saturating_sub(want);
@@ -266,124 +313,145 @@ impl Screen {
     /// The newest line `matcher` matches among the screen's rows and the
     /// last `lines` recent lines, cut to the line limit.
     pub fn find(&mut self, matcher: &Matcher, lines: usize) -> Option<(String, bool)> {
-        let screen = self.rows();
-        let recent = self.recent(lines);
-        screen
-            .iter()
-            .map(|(text, _)| text)
-            .rev()
-            .chain(recent.iter().rev())
-            .find(|line| matcher.matches(line))
-            .map(|line| clip(line, LINE_CAP))
+        let on_screen = self.rows().rev().find(|line| matcher.matches(line));
+        on_screen
+            .or_else(|| {
+                self.recent(lines)
+                    .into_iter()
+                    .rev()
+                    .find(|line| matcher.matches(line))
+            })
+            .map(|line| clip(&line, LINE_CAP))
     }
     /// The text a terminal that exited leaves: its last `lines` lines.
     pub fn last_lines(&mut self, lines: usize) -> (String, bool) {
         cap(&self.recent(lines), TEXT_CAP)
     }
-    /// The bytes to write to the program for `text`, then `keys`, in the
-    /// input modes it set.
+    /// The bytes to write to the program for `text`, encoded as Ghostty
+    /// pastes it, then `keys`, in the input modes it set.
     pub fn input(&self, text: Option<&str>, keys: &[String]) -> Vec<u8> {
-        let screen = self.parser.screen();
         let mut bytes = vec![];
         if let Some(text) = text {
-            let paste = screen.bracketed_paste();
-            if paste {
-                bytes.extend_from_slice(b"\x1b[200~");
-            }
-            bytes.extend_from_slice(text.as_bytes());
-            if paste {
-                bytes.extend_from_slice(b"\x1b[201~");
-            }
+            let bracketed = self
+                .terminal
+                .mode(Mode::BRACKETED_PASTE)
+                .expect("read Ghostty paste mode");
+            let mut data = text.as_bytes().to_vec();
+            // The bracketed paste markers add 12 bytes.
+            bytes.resize(data.len() + 12, 0);
+            let len = paste::encode(&mut data, bracketed, &mut bytes).expect("encode paste");
+            bytes.truncate(len);
         }
-        for key in keys {
-            if let Some(key) = terminal::key_bytes(key, screen.application_cursor()) {
-                bytes.extend_from_slice(&key);
-            }
+        let mut encoder = key::Encoder::new().expect("create Ghostty key encoder");
+        encoder.set_options_from_terminal(&self.terminal);
+        for key in keys.iter().filter_map(|name| terminal::parse_key(name)) {
+            encoder
+                .encode_to_vec(&key_event(key), &mut bytes)
+                .expect("encode key");
         }
         bytes
     }
-    /// What brings a frontend to this screen. On the normal screen it is
-    /// the scrollback as lines and then the screen's lines down to the
-    /// cursor, so the frontend keeps the history above the screen; on the
-    /// alternate screen it is that screen alone. Both end with the input
-    /// modes the program set. Best effort: the program is made to repaint
-    /// after it, and a frontend narrower than the screen wraps its lines.
+    /// Replay the active screen, plus the history on the primary screen.
     pub fn redraw(&mut self) -> Vec<u8> {
+        let mut bytes = Vec::new();
         if self.alternate() {
-            let mut bytes = b"\x1b[?1049h".to_vec();
-            bytes.extend_from_slice(&self.parser.screen().state_formatted());
-            return bytes;
+            bytes.extend_from_slice(b"\x1b[?1049h");
         }
-        let mut bytes = vec![];
-        for row in self.scrollback_formatted() {
-            bytes.extend_from_slice(&row);
-            bytes.extend_from_slice(b"\x1b[m\r\n");
+        // History needs the trailing blank rows to scroll into place before
+        // the cursor moves. Trimming keeps replays without history compact.
+        let trim = self
+            .terminal
+            .scrollback_rows()
+            .expect("count Ghostty scrollback rows")
+            == 0;
+        bytes.extend_from_slice(
+            &Formatter::new(&self.terminal)
+                .and_then(|mut formatter| {
+                    formatter
+                        .set_format(Format::Vt)?
+                        .set_trim(trim)?
+                        .set_unwrap(true)?
+                        .set_extras(
+                            Extras::ALL - Extras::PALETTE - Extras::PWD - Extras::TABSTOPS,
+                        )?;
+                    formatter.format_alloc(None)
+                })
+                .expect("format Ghostty redraw"),
+        );
+
+        // The VT formatter omits the window title and cursor shape.
+        let title = self.terminal.title().expect("read Ghostty window title");
+        if !title.is_empty() {
+            let title: String = String::from_utf8_lossy(title)
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .collect();
+            bytes.extend_from_slice(format!("\x1b]2;{title}\x1b\\").as_bytes());
         }
-        let screen = self.parser.screen();
-        let (_, cols) = screen.size();
-        let (cursor_row, cursor_column) = screen.cursor_position();
-        let rows: Vec<_> = screen.rows_formatted(0, cols).collect();
-        let last = screen
-            .rows(0, cols)
-            .enumerate()
-            .filter(|(_, text)| !text.trim().is_empty())
-            .map(|(i, _)| i)
-            .last()
-            .unwrap_or(0)
-            .max(usize::from(cursor_row));
-        for (i, row) in rows.iter().enumerate().take(last + 1) {
-            bytes.extend_from_slice(row);
-            if i < last {
-                bytes.extend_from_slice(b"\x1b[m\r\n");
-            }
+        let mut render = RenderState::new().expect("create Ghostty render state");
+        let state = render
+            .update(&self.terminal)
+            .expect("read Ghostty render state");
+        let shape = match state
+            .cursor_visual_style()
+            .expect("read Ghostty cursor shape")
+        {
+            CursorStyle::Underline => 3,
+            CursorStyle::Bar => 5,
+            _ => 1,
+        };
+        let steady = u8::from(!state.cursor_blinking().expect("read Ghostty cursor blink"));
+        bytes.extend_from_slice(format!("\x1b[{} q", shape + steady).as_bytes());
+
+        // Release a frame that was open when the frontend attached.
+        if self
+            .terminal
+            .mode(Mode::SYNC_OUTPUT)
+            .expect("read Ghostty synchronized output")
+        {
+            bytes.extend_from_slice(b"\x1b[?2026l");
         }
-        bytes.extend_from_slice(b"\x1b[m");
-        if last > usize::from(cursor_row) {
-            bytes.extend_from_slice(format!("\x1b[{}A", last - usize::from(cursor_row)).as_bytes());
-        }
-        bytes.push(b'\r');
-        if cursor_column >= cols {
-            // The last column was written and the line has not wrapped yet:
-            // draw its last cell again, which leaves the frontend there too.
-            // A wide character ends in a continuation cell: draw both.
-            let wide = cols > 1
-                && screen
-                    .cell(cursor_row, cols - 1)
-                    .is_some_and(vt100::Cell::is_wide_continuation);
-            let (start, width) = if wide { (cols - 2, 2) } else { (cols - 1, 1) };
-            if start > 0 {
-                bytes.extend_from_slice(format!("\x1b[{start}C").as_bytes());
-            }
-            if let Some(cell) = screen.rows_formatted(start, width).nth(usize::from(cursor_row)) {
-                bytes.extend_from_slice(&cell);
-                bytes.extend_from_slice(b"\x1b[m");
-            }
-        } else if cursor_column > 0 {
-            bytes.extend_from_slice(format!("\x1b[{cursor_column}C").as_bytes());
-        }
-        bytes.extend_from_slice(&screen.input_mode_formatted());
-        if screen.hide_cursor() {
-            bytes.extend_from_slice(b"\x1b[?25l");
-        }
-        bytes.extend_from_slice(&screen.attributes_formatted());
         bytes
     }
-    /// The scrollback rows, oldest first, with their colours.
-    fn scrollback_formatted(&mut self) -> Vec<Vec<u8>> {
-        let screen = self.parser.screen_mut();
-        let (height, cols) = screen.size();
-        let height = usize::from(height);
-        screen.set_scrollback(usize::MAX);
-        let mut left = screen.scrollback();
-        let mut pages = vec![];
-        while left > 0 {
-            screen.set_scrollback(left);
-            let take = left.min(height);
-            pages.push(screen.rows_formatted(0, cols).take(take).collect::<Vec<_>>());
-            left -= take;
+
+    /// The whole terminal state as a libghostty-vt binary snapshot, for a
+    /// frontend that restores it itself instead of parsing a redraw. It
+    /// fails while an escape sequence longer than the continuation limit is
+    /// unfinished, until the program ends it.
+    pub fn snapshot(&mut self) -> Result<Vec<u8>, String> {
+        let mut bytes = Vec::new();
+        match self.terminal.encode_snapshot(&mut bytes) {
+            Ok(()) => Ok(bytes),
+            Err(Error::InvalidValue) => Err(
+                "the terminal is in the middle of a long escape sequence; attach again".into(),
+            ),
+            Err(error) => Err(format!("cannot take the terminal's snapshot: {error}")),
         }
-        screen.set_scrollback(0);
-        pages.into_iter().flatten().collect()
+    }
+}
+
+#[cfg(test)]
+impl Screen {
+    /// The screen a frontend restores from `snapshot`.
+    pub fn restore(snapshot: &[u8]) -> Self {
+        let terminal = libghostty_vt::snapshot::Decoder::new_buf(snapshot)
+            .and_then(|decoder| decoder.decode())
+            .expect("decode Ghostty snapshot");
+        Self { terminal }
+    }
+    /// What a restored frontend must agree on: the text with its history,
+    /// the size, the cursor, the active screen and the input modes.
+    pub fn state(&mut self) -> (Vec<String>, (u16, u16), (u16, u16), bool, [bool; 2]) {
+        (
+            self.recent(SCROLLBACK),
+            self.size(),
+            (
+                self.terminal.cursor_y().unwrap(),
+                self.terminal.cursor_x().unwrap(),
+            ),
+            self.alternate(),
+            [Mode::BRACKETED_PASTE, Mode::DECCKM].map(|mode| self.terminal.mode(mode).unwrap()),
+        )
     }
 }
 
@@ -408,6 +476,13 @@ mod tests {
         screen
     }
 
+    fn cursor(screen: &Screen) -> (u16, u16) {
+        (
+            screen.terminal.cursor_y().unwrap(),
+            screen.terminal.cursor_x().unwrap(),
+        )
+    }
+
     #[test]
     fn visible_is_the_screen_without_trailing_blank_lines() {
         let mut s = screen(4, 20, "one\r\ntwo\r\n");
@@ -430,6 +505,19 @@ mod tests {
         assert_eq!(s.visible(), ["d", "e"]);
         let read = s.read(Source::Recent, Some(3));
         assert_eq!(read["text"], "c\nd\ne");
+
+        // Erasing the last row of a wrapped line still leaves one recent line.
+        let mut erased = screen(3, 5, "older\r\nABCDEf\x1b[2K");
+        assert_eq!(erased.recent(1), ["ABCDE"]);
+
+        // A space in the last column stays when the rows are joined.
+        let mut spaced = screen(3, 5, "abcd ef");
+        assert_eq!(spaced.recent(1), ["abcd ef"]);
+        assert_eq!(spaced.visible(), ["abcd", "ef"]);
+        assert_eq!(
+            spaced.find(&Matcher::Text("abcd ef".into()), 10),
+            Some(("abcd ef".into(), false))
+        );
     }
 
     #[test]
@@ -441,12 +529,32 @@ mod tests {
         assert_eq!(recent[0], "line 80");
         assert_eq!(recent[119], "line 199");
         assert_eq!(s.recent(5000).len(), 200);
-        assert_eq!(s.parser.screen().scrollback(), 0, "the view is restored");
+        assert_eq!(
+            s.row(Point::Viewport, 0, 20),
+            s.row(Point::Active, 0, 20),
+            "the viewport stays at the active area"
+        );
+    }
+
+    #[test]
+    fn recent_retains_dense_scrollback_up_to_the_line_limit() {
+        let mut s = Screen::new(10, 120);
+        let fill = "x".repeat(114);
+        let last = SCROLLBACK + 99;
+        for i in 0..=last {
+            s.feed(format!("{i:04} {fill}\r\n").as_bytes());
+        }
+        let recent = s.recent(SCROLLBACK);
+        // Ghostty evicts complete pages and can fall short of the line limit.
+        // The default byte cap would retain only about 500 of these lines.
+        assert!((SCROLLBACK * 9 / 10..=SCROLLBACK).contains(&recent.len()));
+        assert_eq!(recent[0], format!("{:04} {fill}", last + 1 - recent.len()));
+        assert_eq!(recent.last().unwrap(), &format!("{last:04} {fill}"));
     }
 
     #[test]
     fn the_alternate_screen_is_read_like_the_visible_one() {
-        let mut s = screen(3, 20, "history\r\n\x1b[?1049hfull\x1b[2;1Hscreen");
+        let mut s = screen(3, 20, "history\r\n\x1b[?1049h\x1b[Hfull\x1b[2;1Hscreen");
         assert!(s.alternate());
         assert_eq!(s.recent(100), ["full", "screen"]);
         let read = s.read(Source::Recent, None);
@@ -508,25 +616,102 @@ mod tests {
     }
 
     #[test]
+    fn text_is_encoded_as_ghostty_pastes_it() {
+        let mut s = screen(3, 20, "");
+        let text = Some("a\tb\nc\x1b[201~d\x03e");
+        // Tabs stay, newlines become the carriage returns enter sends, and
+        // control bytes such as ESC and ctrl+c become spaces.
+        assert_eq!(s.input(text, &[]), b"a\tb\rc [201~d e");
+        // In a bracketed paste newlines stay, and text cannot end the paste.
+        s.feed(b"\x1b[?2004h");
+        assert_eq!(s.input(text, &[]), b"\x1b[200~a\tb\nc [201~d e\x1b[201~");
+    }
+
+    fn keys(s: &Screen, names: &[&str]) -> Vec<u8> {
+        let names: Vec<String> = names.iter().map(|k| k.to_string()).collect();
+        s.input(None, &names)
+    }
+
+    #[test]
+    fn keys_are_encoded_as_ghostty_encodes_them() {
+        let mut s = screen(3, 20, "");
+        for (name, bytes) in [
+            ("up", &b"\x1b[A"[..]),
+            ("end", b"\x1b[F"),
+            ("enter", b"\r"),
+            ("tab", b"\t"),
+            ("esc", b"\x1b"),
+            ("backspace", b"\x7f"),
+            ("space", b" "),
+            ("pagedown", b"\x1b[6~"),
+            ("delete", b"\x1b[3~"),
+            ("f1", b"\x1bOP"),
+            ("f12", b"\x1b[24~"),
+            ("shift+tab", b"\x1b[Z"),
+            ("ctrl+c", b"\x03"),
+            ("ctrl+Z", b"\x1a"),
+            ("ctrl+space", b"\0"),
+            ("alt+x", b"\x1bx"),
+            ("AlT+X", b"\x1bx"),
+            ("alt+shift+x", b"\x1bX"),
+            ("X", b"X"),
+            ("shift+a", b"A"),
+            ("shift+space", b" "),
+            ("\u{e9}", "\u{e9}".as_bytes()),
+            ("ctrl+left", b"\x1b[1;5D"),
+            ("alt+up", b"\x1b[1;3A"),
+            ("shift+enter", b"\x1b[27;2;13~"),
+        ] {
+            assert_eq!(keys(&s, &[name]), bytes, "{name:?}");
+        }
+        s.feed(b"\x1b[?1h");
+        assert_eq!(keys(&s, &["up", "Home", "enter"]), b"\x1bOA\x1bOH\r");
+        // The program asks for the Kitty keyboard protocol: keys are
+        // disambiguated and text stays text.
+        s.feed(b"\x1b[>1u");
+        assert_eq!(keys(&s, &["esc"]), b"\x1b[27u");
+        assert_eq!(keys(&s, &["ctrl+c"]), b"\x1b[99;5u");
+        assert_eq!(keys(&s, &["shift+enter"]), b"\x1b[13;2u");
+        assert_eq!(keys(&s, &["shift+space"]), b"\x1b[32;2u");
+        assert_eq!(keys(&s, &["g", "A", ":"]), b"gA:");
+        // Until it pops the flags again.
+        s.feed(b"\x1b[<u\x1b[?1l");
+        assert_eq!(keys(&s, &["esc", "ctrl+c", "up"]), b"\x1b\x03\x1b[A");
+        // xterm's modifyOtherKeys too.
+        s.feed(b"\x1b[>4;2m");
+        assert_eq!(keys(&s, &["ctrl+c"]), b"\x1b[27;5;99~");
+    }
+
+    #[test]
     fn the_redraw_reproduces_the_screen_and_the_modes() {
-        let output: String = (0..20).map(|i| format!("\x1b[3{}mline {i}\x1b[m\r\n", i % 8)).collect();
+        let output: String = (0..20)
+            .map(|i| format!("\x1b[3{}mline {i}\x1b[m\r\n", i % 8))
+            .collect();
         let mut source = screen(5, 20, &format!("{output}\x1b[?2004h\x1b[?1h"));
         let redraw = source.redraw();
         let mut frontend = Screen::new(5, 20);
         frontend.feed(&redraw);
         assert_eq!(frontend.visible(), source.visible());
-        assert_eq!(
-            frontend.parser.screen().cursor_position(),
-            source.parser.screen().cursor_position()
-        );
-        assert!(frontend.parser.screen().bracketed_paste());
-        assert!(frontend.parser.screen().application_cursor());
+        assert_eq!(cursor(&frontend), cursor(&source));
+        assert!(frontend.terminal.mode(Mode::BRACKETED_PASTE).unwrap());
+        assert!(frontend.terminal.mode(Mode::DECCKM).unwrap());
         // The scrollback is in the frontend's, with colour, above the screen.
         let history = frontend.recent(1000);
         assert_eq!(history[0], "line 0");
         assert_eq!(history[19], "line 19");
-        let colour = frontend.parser.screen().cell(0, 0).map(|c| c.fgcolor());
-        assert!(colour.is_some());
+        let cell_style = |screen: &Screen| {
+            screen
+                .terminal
+                .grid_ref(Point::Screen(Coordinate { x: 0, y: 0 }))
+                .unwrap()
+                .style()
+                .unwrap()
+        };
+        assert_ne!(
+            cell_style(&source).fg_color,
+            libghostty_vt::style::StyleColor::None
+        );
+        assert_eq!(cell_style(&frontend).fg_color, cell_style(&source).fg_color);
     }
 
     #[test]
@@ -539,7 +724,7 @@ mod tests {
         assert_eq!(s.visible().last().unwrap(), "READY");
         assert_eq!(s.recent(100).first().unwrap(), "line 0");
         assert_eq!(s.recent(100).last().unwrap(), "READY");
-        assert_eq!(s.parser.screen().cursor_position(), (23, 5));
+        assert_eq!(cursor(&s), (23, 5));
         // Output that follows lands after it.
         s.feed(b"!\r\nnext");
         assert_eq!(&s.recent(2), &["READY!", "next"]);
@@ -569,7 +754,8 @@ mod tests {
         frontend.feed(&source.redraw());
         source.feed(b"Z");
         frontend.feed(b"Z");
-        // The frontend shows history above, so rows sit lower; the text is the same.
+        // Scrollback replays above the active area and the cursor stays on
+        // the same line.
         assert_eq!(frontend.recent(100), source.recent(100));
         assert_eq!(frontend.recent(100), ["x", "y   Z", "ABCDE"]);
     }
@@ -633,9 +819,23 @@ mod tests {
         frontend.feed(&redraw);
         assert!(frontend.alternate());
         assert_eq!(frontend.visible(), source.visible());
-        assert!(frontend.parser.screen().hide_cursor());
+        assert!(!frontend.terminal.mode(Mode::CURSOR_VISIBLE).unwrap());
         frontend.feed(b"\x1b[?1049l");
-        assert_eq!(frontend.visible(), Vec::<String>::new(), "no normal-screen history");
+        assert_eq!(
+            frontend.visible(),
+            Vec::<String>::new(),
+            "no normal-screen history"
+        );
+    }
+
+    #[test]
+    fn alternate_screen_redraw_keeps_content_in_a_shorter_frontend() {
+        let mut source = screen(40, 120, "\x1b[?1049h\x1b[2J\x1b[3;5HFULLSCREEN");
+        let mut frontend = Screen::new(16, 80);
+        frontend.feed(&source.redraw());
+        assert!(frontend.alternate());
+        assert_eq!(frontend.visible(), ["", "", "    FULLSCREEN"]);
+        assert_eq!(cursor(&frontend), cursor(&source));
     }
     #[test]
     fn it_answers_the_device_attributes_status_and_cursor_position_queries() {
@@ -667,31 +867,43 @@ mod tests {
     }
 
     #[test]
-    fn it_answers_nothing_else() {
+    fn it_reports_the_current_bracketed_paste_mode() {
         let mut screen = Screen::new(24, 80);
-        for query in [
-            &b"\x1b[>c"[..],
-            b"\x1b[=c",
-            b"\x1b[1c",
-            b"\x1b[0;1c",
-            b"\x1b[>0q",
-            b"\x1b[?6n",
-            b"\x1b[?5n",
-            b"\x1b[7n",
-            b"\x1b[5;6n",
-            b"\x1b[0:1c",
-            b"\x1b[6:1n",
-            b"\x1b[5:0n",
-            b"\x1b[?u",
-            b"\x1b[?1$p",
-            b"\x1b[18t",
-            b"\x1b]10;?\x07",
-            b"\x1b]11;?\x1b\\",
-            b"\x1bP+q544e\x1b\\",
-        ] {
-            screen.feed(query);
-            assert!(screen.take_replies().is_empty(), "{query:?}");
-        }
+        screen.feed(b"\x1b[?2004$p");
+        assert_eq!(screen.take_replies(), b"\x1b[?2004;2$y");
+        screen.feed(b"\x1b[?2004h\x1b[?2004$p");
+        assert_eq!(screen.take_replies(), b"\x1b[?2004;1$y");
+    }
+
+    #[test]
+    fn redraw_replays_scrollback_with_soft_wrapped_lines() {
+        let mut source = screen(
+            4,
+            8,
+            "long line in history\r\nsecond\r\nthird\r\nfourth\r\nfifth",
+        );
+        let mut frontend = Screen::new(4, 8);
+        frontend.feed(&source.redraw());
+        assert_eq!(frontend.recent(100), source.recent(100));
+        assert_eq!(
+            frontend.recent(100),
+            ["long line in history", "second", "third", "fourth", "fifth"]
+        );
+    }
+
+    #[test]
+    fn redraw_restores_the_title_and_cursor_shape_and_releases_synchronized_output() {
+        let mut source = screen(3, 20, "\x1b]2;terminal title\x07\x1b[6 q\x1b[?2026h");
+        let redraw = source.redraw();
+        let mut frontend = Screen::new(3, 20);
+        frontend.feed(&redraw);
+        assert_eq!(frontend.terminal.title().unwrap(), b"terminal title");
+        let mut render = RenderState::new().unwrap();
+        let state = render.update(&frontend.terminal).unwrap();
+        assert_eq!(state.cursor_visual_style().unwrap(), CursorStyle::Bar);
+        assert!(!state.cursor_blinking().unwrap());
+        assert!(!frontend.terminal.mode(Mode::SYNC_OUTPUT).unwrap());
+        assert!(source.terminal.mode(Mode::SYNC_OUTPUT).unwrap());
     }
 
     #[test]
@@ -700,7 +912,10 @@ mod tests {
         let mut screen = Screen::new(6, 40);
         screen.feed(text.as_bytes());
         assert_eq!(screen.visible()[0], "* EXPERIMENTAL \u{b7} AI-GENERATED");
-        assert_eq!(screen.visible()[1], "\u{65e5}\u{672c}\u{8a9e} \u{e9} \u{273b} \u{1f41f} red \u{b7} end");
+        assert_eq!(
+            screen.visible()[1],
+            "\u{65e5}\u{672c}\u{8a9e} \u{e9} \u{273b} \u{1f41f} red \u{b7} end"
+        );
         // What a frontend that attaches sees is the same text, bytes and all.
         let mut frontend = Screen::new(6, 40);
         frontend.feed(&screen.redraw());
@@ -726,9 +941,11 @@ mod tests {
             b"\x1b[200~ START\x1b[201~\x1b:wq\r"
         );
         // Keys follow the text in the order given, and a letter keeps its case.
-        assert_eq!(screen.input(Some("x"), &keys(&["Y", "z"])), b"\x1b[200~x\x1b[201~Yz");
+        assert_eq!(
+            screen.input(Some("x"), &keys(&["Y", "z"])),
+            b"\x1b[200~x\x1b[201~Yz"
+        );
         // A multi-character entry that is no key is not typed.
         assert_eq!(screen.input(None, &keys(&["gg", "g"])), b"g");
     }
-
 }

@@ -1,0 +1,284 @@
+#+title: Terminal emulation with libghostty-vt
+
+The implementation was built on the approved Git dependency =Uzaaft/libghostty-rs= at =483ea3d5247b214060da58ef6037a95f30ae89fb= and its pinned libghostty-vt 1.0.1. It now uses =libghostty-rs= at =0d92d01ea5da465961d82f33a3eacbdb40b38a56= and links libghostty-vt 1.1.0 from the Ghostty flake at =vt-1.1.0=; that binding's =libghostty-vt-sys= is generated from the 1.0.2 headers, a subset of the stable 1.x ABI. The step history below names the versions of its time. The first two steps cover build validation and named terminals. The main terminal, snapshot transport and Ghostel bridge are subsequent steps.
+
+This is a handoff document. It is written so that an implementer who was not part of the planning can carry it out step by step. Read it whole before starting, and follow =AGENTS.md= for testing, review and commits.
+
+* Context
+
+Terminal emulation lives in the per-goblin supervisor (crate =libs/supervisor=, binary =goblins-supervisor-bwrap=), not in the daemon. =libs/supervisor/src/screen.rs= wraps the =vt100= crate and serves only the named terminals of [[file:SANDBOX-TERMINALS.org][SANDBOX-TERMINALS.org]] (=goblin terminal create=), which the code calls panes. The main agent terminal (=libs/supervisor/src/terminal.rs=) has no emulator: while detached it keeps the newest 64 KiB of raw PTY bytes (=CAP=), cut at an arbitrary byte, and replays them on attach without restoring modes, the alternate screen or the cursor.
+
+libghostty-vt reached a stable 1.0 on 2026-11-06. It is the engine ghostel renders with. It answers terminal queries itself, formats a screen as VT text, and encodes the whole terminal state as a binary snapshot. Ghostel 0.65 can restore such a snapshot into a terminal that has no process. The Rex multiplexer works this way (snapshot on attach, then raw PTY bytes), and [[https://github.com/dakra/rexel][rexel]], by ghostel's author, is an Emacs client for it.
+
+* Outcome
+
+One emulator, libghostty-vt, behind both the named terminals and the main agent terminal, with two ways to bring a frontend up to date on attach.
+
+- VT replay, the default. The supervisor writes VT text that redraws the screen, then raw bytes. It works in any terminal, and the Python suites that drive the CLI in a pty keep working unchanged.
+- Snapshot replay, with =--snapshot= on the attach commands. The supervisor writes a binary snapshot, then raw bytes. It is for ghostel, which decodes the snapshot itself. A plain terminal, the Ghostty application included, cannot take one.
+
+* Decisions already made
+
+Do not reopen these; ask the user if one turns out to be impossible.
+
+- The Rust binding is [[https://github.com/Uzaaft/libghostty-rs/][Uzaaft/libghostty-rs]] (crates =libghostty-vt= and =libghostty-vt-sys=), the one Ghostty's author promotes. No other crate, no in-repo binding.
+- Named terminals and the main agent terminal both move to the new emulator, as separate steps and commits.
+- VT replay stays the default; snapshot replay is opt-in per attach command.
+- While a frontend is attached it answers the program's terminal queries, in both replays. The supervisor answers only while nobody is attached. This is today's rule and it stays.
+- No backward compatibility is needed: the project is experimental. Old wire forms and their tests may be dropped when they are in the way.
+- Keep it simple. Fix real defects; do not add machinery because a reviewer suggests it.
+
+* Out of scope
+
+- =goblins exec -t= shells (=packages/daemon/src/exec.rs=), the server-mode log (=libs/supervisor/src/server_log.rs=) and the terminals of onAttach clients (=Terminal::client=) stay unemulated.
+- No =read=, =send= or =wait= for the main agent terminal.
+- No in-band control messages, no reconnect or resume, no several frontends on one terminal. Rexel has all three; we need none.
+- Replacing =key_bytes= (=libs/runtime/src/terminal.rs=) with libghostty's key encoder.
+
+* Before you start
+
+1. Use the =libghostty-vt= pin in =libs/supervisor/Cargo.toml= and the Ghostty flake revision in =flake.nix= (planning used =483ea3d= and =vt-1.0.1=). Keep the Git source hash in =cargoLock.outputHashes= in =nix/builders/rust.nix= in step with the Cargo pin, and the Ghostty revision at a libghostty-vt release whose ABI covers the sys crate's bindings.
+2. Check the crate's minimum Rust version against =nix develop --command rustc --version=. At planning time the crate needed Rust 1.96 and the shell had 1.95.0. If the toolchain is too old, bumping the pinned =nixpkgs= in =flake.nix= is its own change, with its own review, full test gate and commit, before step 0.
+3. Create a worktree or continue on the branch =libghostty-vt=, which holds this document.
+
+The API names below were read from the binding at commit =483ea3d=; the code now uses =0d92d01=, where query replies come from an effect handler (see =Replies= in =libs/supervisor/src/screen.rs=). The binding was still changing weekly then, so check each name against the released version's documentation and adjust; the behaviour asked for here is what counts, not the names.
+
+* Reference: the binding (as of =483ea3d=)
+
+#+begin_src rust
+use libghostty_vt::{Terminal, fmt::{Formatter, Format, Extras}, mode::Mode, point::{Point, Coordinate}};
+
+let mut t = Terminal::new(cols, rows)?;          // NOTE: cols first. Goblins passes (rows, cols) everywhere.
+t.on_pty_write(|_term, bytes: &[u8]| { /* query replies for the PTY */ })?;  // since 0d92d01: register_effects(handler)?.with_on_pty_write()?
+t.vt_write(bytes);                               // feed program output
+t.resize(cols, rows, cell_width_px, cell_height_px)?;   // reflows the primary screen
+t.set_scrollback_max_lines(Some(n))?;
+t.set_continuation_max_bytes(n)?;                // needed before input, for snapshots taken mid-sequence
+t.rows()?; t.cols()?; t.cursor_x()?; t.cursor_y()?; t.is_cursor_pending_wrap()?;
+t.active_screen()?;                              // screen::Screen::{Primary, Alternate}
+t.mode(Mode::BRACKETED_PASTE)?; t.mode(Mode::DECCKM)?;
+t.total_rows()?; t.scrollback_rows()?;
+t.grid_ref(Point::Screen(Coordinate { x, y }))?; // .row()?.is_wrapped()?, .cell()?, .graphemes(&mut buf)?
+t.encode_snapshot(&mut writer)?;                 // binary snapshot, starts with b"GHOSTSNP"
+
+let mut f = Formatter::new(&t)?;                 // "a terminal's active screen"
+f.set_format(Format::Vt)?.set_extras(extras)?;   // also Format::Plain, set_unwrap, set_trim
+let bytes = f.format_alloc(None)?;
+
+let restored = libghostty_vt::snapshot::Decoder::new_buf(&snapshot)?.decode()?;
+#+end_src
+
+- Other callbacks exist (=on_device_attributes=, =on_xtversion=, =on_title_changed=, =on_clipboard_write= and more). Register only what a step asks for.
+- =Terminal= is neither =Send= nor =Sync=. Store it as =Terminal<'static>=. Since =0d92d01= the binding registers effects as one handler value that owns its state (=register_effects= and =with_on_pty_write=); read it back with =effect_handler_mut=.
+- Building: without the =vendored= feature, the crate links an installed =libghostty-vt= found by =pkg-config= (static unless =link-dynamic=) instead of compiling Ghostty with Zig in the build script. Before =0d92d01= this was the =pkg-config= feature. Do not enable =vendored=: a Nix build has no network.
+- The snapshot format is versioned separately from the library's ABI: a snapshot starts with =GHOSTSNP= and a format version, 1 for libghostty-vt 1.0 and 1.1, and a decoder refuses any other. The decoder must read the encoder's format; the library versions may differ (see step 4).
+
+* Reference: ghostel's bridged terminal (0.65.0)
+
+#+begin_src elisp
+(ghostel-make-terminal BUFFER-OR-NAME :size '(COLS . ROWS) :send FN :resize FN)
+;; Makes a terminal without a process and returns its buffer.
+;; SEND gets outbound bytes (typed input and query replies) as one unibyte string.
+;; RESIZE gets (COLS . ROWS) fitting the buffer's windows, also when unchanged.
+;; After creation only `ghostel-set-size' resizes the terminal.
+(ghostel-restore-snapshot DATA)   ; unibyte string; call before the terminal has seen any output
+(ghostel-write-output BYTES)      ; unibyte program output; replies go to SEND
+(ghostel-set-size '(COLS . ROWS))
+(ghostel-end-terminal)            ; the other side is gone; the buffer stays as a read-only snapshot
+#+end_src
+
+=lisp/rexel.el= in rexel shows all of these in use (=rexel--attach-block-buffer=, =rexel--restore-snapshot=, =rexel--on-live-bytes=). Rexel passes a second argument to =ghostel-write-output= to drop replies because its server answers queries; we do not pass it.
+
+* DONE Step 0: build spike
+
+Goal: the supervisor crate links libghostty-vt and one test proves the APIs this plan depends on. No behaviour changes.
+
+1. =flake.nix=: add the Ghostty flake as an input, pinned to the commit the chosen =libghostty-vt-sys= release builds against (=GHOSTTY_COMMIT= in its =build.rs=; =108cacb17ed8990840cd14abfce43d8ed8503ca1= for =vt-1.0.1=). Take its =libghostty-vt= package for =x86_64-linux=. Check the attribute name with =nix flake show=; the planning research found =libghostty-vt= but did not build it. nixpkgs' own =libghostty-vt= was a pre-1.0 commit at planning time; use it only if it has caught up to the same version.
+2. =nix/builders/rust.nix=: add optional =nativeBuildInputs ? [ ]= and =buildInputs ? [ ]= arguments and pass them to =buildRustPackage=. In =libs/supervisor/default.nix= and =packages/supervisor-bwrap/default.nix= pass =pkgs.pkg-config= and the library. Find any other derivation that compiles =libs/supervisor= (search the =.nix= files for =libs/supervisor= and =testPackages=) and give it the same inputs.
+3. Development shell in =flake.nix=: add =pkgs.pkg-config= and the library, so =cargo build= works inside =nix develop=.
+4. =libs/supervisor/Cargo.toml=: add =libghostty-vt= with =default-features = false= and =features = ["pkg-config"]= (add back any default feature the build turns out to need). Keep =vt100= for now. Update =Cargo.lock=.
+5. Add =libs/supervisor/src/ghostty_spike.rs= as a =#[cfg(test)]= module with tests that settle the questions below. The file is deleted again in step 1; its findings go into the commit message and, where they change this plan, into this document.
+
+Questions the spike must answer, each with a test:
+
+- Query replies: feed =\x1b[c= (device attributes), =\x1b[5n= and =\x1b[6n=. Which of them reach =on_pty_write= with no other callback registered? A shell (fish in particular) waits at startup for the device attributes reply, so that one must be answered: if it needs =on_device_attributes=, note the callback and what to return (today's answer is =\x1b[?62;22c=).
+- Scrollback text: write 200 numbered lines into a 10-row terminal. Can they all be read back, oldest first, through =grid_ref(Point::Screen(..))= and =Row::is_wrapped=? Does a =Formatter= with =Format::Plain= include the scrollback or only the active area?
+- VT replay: does =Format::Vt= output include the scrollback? Feed its output into a second terminal and compare the plain text, the cursor position and the =BRACKETED_PASTE= and =DECCKM= modes. Try it on the alternate screen as well. Note whether the title, the cursor shape (DECSCUSR) and synchronized output (mode 2026) need handling; zmx found the first two missing and turns the third off by hand.
+- Resize: does =resize= accept =0= for the cell size in pixels? If not, use a constant such as 8 by 16.
+- Snapshot: =encode_snapshot=, decode into a second terminal, compare as above. Then take a snapshot in the middle of an escape sequence (feed =\x1b[3= first) with =set_continuation_max_bytes= set, decode it, feed =1mX= to both, compare.
+- Threads: does the crate compile into the supervisor as is? If the compiler says a type must be =Send=, find where =Terminals= or =Terminal= crosses a thread (=libs/supervisor/src/worker.rs= spawns one) and report to the user before working around it.
+
+Verification: =nix develop --command cargo test -p goblins-supervisor ghostty_spike=, then =git add= every new file and run =nix flake check= (the flake builds from Git and ignores untracked files). =flake.nix=, =flake.lock= and =Cargo.lock= are broad paths, so the feature run is =full=.
+
+If a question has no workable answer, stop and report to the user with what you found.
+
+** Build spike results
+
+The pinned bindings compiled with Rust 1.99.0 and linked the Ghostty flake's =libghostty-vt= package using =pkg-config=. With only the PTY write callback installed, the device attributes, status and cursor queries all returned replies, including the existing =CSI ? 62 ; 22 c= device attributes. Grid references enumerate scrollback oldest first. Both plain and VT formatting include primary scrollback. VT formatting restores cursor position, pending wrap and modes. The replay supplies the title and cursor shape separately and releases synchronized output. Resize accepts zero pixel dimensions.
+
+The supervisor engine owns the emulator on its event-loop thread. The worker thread owns session operations and exchanges messages with the engine through channels. The shared Rust runtime trait permits single-threaded implementations, and the daemon keeps the =Send= bound on its own runtime objects.
+
+Both the Rust decoder and Ghostel 0.65.0 restored a 1.0.1 snapshot captured in the middle of =CSI 31 m=. After feeding the rest of the sequence, the next character appeared red. Ghostel 0.65.0 bundles libghostty-vt 1.0.0. This verifies the tested continuation across those patch releases. The exact failed check in upstream CI run 43535091846 was unavailable from the public log. The pinned Linux x86_64 package built locally.
+
+* DONE Step 1: named terminals on libghostty-vt
+
+Goal: =Screen= uses libghostty-vt instead of =vt100=. Only =libs/supervisor/src/screen.rs= and =Cargo.toml= change in substance; =terminal.rs= and =terminals.rs= keep calling the same methods. No wire format changes.
+
+Keep this public API exactly (callers: =terminal.rs= lines around 176 to 267 and 437 to 442, =terminals.rs=):
+
+#+begin_src rust
+pub fn new(rows: u16, cols: u16) -> Self
+pub fn feed(&mut self, bytes: &[u8])
+pub fn take_replies(&mut self) -> Vec<u8>
+pub fn resize(&mut self, rows: u16, cols: u16)
+pub fn alternate(&self) -> bool
+pub fn size(&self) -> (u16, u16)                       // (rows, cols)
+pub fn visible(&self) -> Vec<String>
+pub fn recent(&mut self, want: usize) -> Vec<String>
+pub fn read(&mut self, source: Source, lines: Option<usize>) -> Value
+pub fn find(&mut self, matcher: &Matcher, lines: usize) -> Option<(String, bool)>
+pub fn last_lines(&mut self, lines: usize) -> (String, bool)
+pub fn input(&self, text: Option<&str>, keys: &[String]) -> Vec<u8>
+pub fn redraw(&mut self) -> Vec<u8>
+#+end_src
+
+Implementation, method by method:
+
+- =new=: create the terminal (mind the argument order), set the scrollback limit to =SCROLLBACK= lines (=libs/runtime/src/terminal.rs=, 5000), set =set_continuation_max_bytes= to 65536 (used in step 3), and register =on_pty_write= to append to a shared reply buffer. Register the device-attributes callback only if the spike showed it is needed. Constructors that can fail: the public =new= stays infallible, so =expect= with a message; allocation failure at this size is not a case to handle.
+- =feed= is =vt_write=. =take_replies= drains the reply buffer. Do not change the rule in =Terminal::tick= (=terminal.rs= around line 439) that replies reach the PTY only when no frontend is attached and the queue has room.
+- =resize=: return early when the size is unchanged, else call the library's =resize=. Delete the scratch-parser code. The primary screen now reflows; that is an intended behaviour change.
+- =alternate=: the active screen is the alternate one. =size=: =(rows, cols)= from the terminal.
+- Text reading: write one private helper that returns a row's text and whether it is soft-wrapped, from grid references. A wide character's spacer cell adds nothing; an empty cell is a space; trailing spaces are trimmed as =vt100= did (the existing tests pin the exact text).
+  - =visible=: the rows of the active area, one string per row, trailing blank rows dropped (=drop_blank=).
+  - =recent=: walk rows upwards from the last row of the whole screen (=Point::Screen=) until =want= logical lines are complete or the top is reached, joining soft-wrapped rows; on the alternate screen that is the screen alone. Do not format the entire scrollback on every call: =find= runs after every chunk of output while a =wait= is pending.
+  - =read=, =find=, =last_lines=, =cap=, =clip=, =drop_blank= and =Matcher= stay as they are.
+- =input=: read =Mode::BRACKETED_PASTE= and =Mode::DECCKM= from the terminal; keep the manual =\x1b[200~= and =\x1b[201~= wrapping and =terminal::key_bytes=.
+- =redraw=: =Formatter= with =Format::Vt=. On the alternate screen the output starts with =\x1b[?1049h=. On the primary screen the scrollback comes first, then the active area, in whatever way the spike found to work. Extras: modes, scrolling region, keyboard, Kitty keyboard, cursor, style, hyperlink, protection and character sets. Leave out =PALETTE= (it would overwrite the frontend's theme colours with the supervisor's defaults), =PWD= and =TABSTOPS=. Add by hand what the spike found missing. Delete =scrollback_formatted= and the hand-written cursor and pending-wrap code.
+- Remove =vt100= from =libs/supervisor/Cargo.toml= and the mention of it in the module comment. Delete =ghostty_spike.rs=.
+
+Tests in =screen.rs= (line 390 onwards):
+
+- Must pass unchanged, because they pin text behaviour: =generated_read_results_preserve_public_dimension_boundaries=, =visible_is_the_screen_without_trailing_blank_lines=, =recent_includes_scrollback_and_joins_wrapped_rows=, =recent_pages_through_more_scrollback_than_the_screen_holds=, =the_alternate_screen_is_read_like_the_visible_one=, =long_text_keeps_the_newest_lines_and_says_so=, =find_sees_the_newest_match_on_screen_and_in_scrollback=, =input_follows_the_modes_the_program_set=, =multibyte_text_reads_and_redraws_unchanged=, =single_characters_are_typed_after_the_text_and_never_pasted=. If one fails on a difference that is correct terminal behaviour, change the expectation and say so in the report; never delete an assertion to get a pass.
+- Keep the intent, adapt the expectation: =the_redraw_reproduces_the_screen_and_the_modes=, =the_redraw_keeps_a_pending_wrap=, =the_redraw_keeps_a_pending_wrap_after_a_wide_character=, =the_alternate_screen_redraw_enters_it_first= (all round-trip a redraw through a second =Screen=), =shrinking_keeps_the_newest_output_and_its_cursor= (now reflow: the newest output and the cursor's line stay visible, older lines are in =recent=), =a_resize_in_the_middle_of_a_sequence_does_not_cut_into_it=, =it_answers_the_device_attributes_status_and_cursor_position_queries= (the exact device-attributes bytes may change; the three queries must still be answered).
+- Replace =it_answers_nothing_else= with a test of what is answered now, for example a mode query (=\x1b[?2004$p=), so a later library upgrade that changes it is noticed.
+- Add: a redraw fed to a second =Screen= gives the same =recent(100)= as the original with scrollback present.
+- The tests in =terminals.rs= (from line 567) and =terminal.rs= (from line 502) must pass; some compare redraw bytes literally and need their expectations rewritten against a second =Screen=.
+
+Also update: =docs/specs/SANDBOX-TERMINALS.org= (the engine, reflow on resize, what a redraw now restores; today it lists scroll margins, origin mode and the saved cursor as not restored) and the pyte-side helpers in =tests/terminal_support.py= only if a Python suite fails on a legitimate difference.
+
+Verification: =just test-plan --changed master=; expect =full=. Run the Rust tier first (=just test-rust=), then the rest. By hand: =goblin terminal create=, run =htop= or =vim= in it, detach, reattach, resize the window.
+
+* DONE Step 2: the main agent terminal
+
+Goal: the main PTY terminal has a =Screen= and behaves like a named terminal on attach and while detached.
+
+Where:
+
+- =libs/supervisor/src/terminal.rs=: add a method that gives an existing terminal a screen (the main terminal is built by =Terminal::new= or =from_listener= before its PTY exists, unlike =emulated=). Size: the screen must have the size the PTY was opened with, or it parses output laid out for another size. =Engine::with_listener= (=libs/supervisor/src/engine.rs= around line 108) gets the launch dimensions and gives them to =Worker::start=, which opens the PTY with them (=worker.rs= around line 123); =Terminals::new= and =with_listener= do not get them today. Pass them on to =Terminals= and use them for the screen, unless a resize arrived before the PTY (the stored =dimensions=), which wins. Do not fall back to =DEFAULT_SIZE=.
+- =libs/supervisor/src/terminals.rs=, =Terminals::started= (around line 342): in the branch that is not server mode, give the main terminal its screen before =main.io.master(master)=. The server branch (=ServerLog=) and =Terminals::process= (onAttach clients) stay as they are.
+- Move the redraw into =Terminal::attach= itself (queue =screen.redraw()= into =to_peer= when a screen exists) and drop the explicit =entry.io.redraw()= in =Terminals::attach= (around line 411). That also covers the legacy listener path inside =Terminal::tick=. Keep the named-terminal order for VT replay: resize to the accepted frontend, queue the redraw, then call =winch()=. Change the two =if entry.pane.is_some()= conditions there to "the terminal has a screen", so the main terminal's program is made to repaint as well.
+
+The screen changes what the main terminal reads and replays, and nothing about its lifecycle. =terminal.rs= branches on =self.screen.is_some()= in two kinds of places today, and they must be told apart:
+
+- Reading and replaying, in =tick= (around lines 404 and 436 to 453): with a screen the terminal reads its PTY whenever no frontend is attached, feeds the screen, answers queries, and queues output only for an attached frontend. The main terminal takes this branch. The lossless backpressure before the first attachment and the 64 KiB tail are gone for it.
+- Lifecycle, in =refresh_peer= (around lines 352 to 358): when a pane's frontend closes, =detached= is cleared and =interrupted= is not set, because a pane lives on and is removed by its own rule in =Terminals::tick=. The main terminal must not take this branch. For it, a clean detach must leave =detached= set and an abrupt close must set =interrupted=, exactly as today. Otherwise =Terminal::can_evict= (around line 289) never becomes true after the payload exits, =Terminals::tick= (around lines 525 to 532) keeps the exposed main entry, and =Engine::ended= (=engine.rs= around line 964) waits for =terminals.drained()= for ever.
+
+So add a field that says the terminal has a pane's lifecycle, set only by =Terminal::emulated=, and make the =refresh_peer= branch depend on it and not on the screen. The write-failure path later in =tick= (around line 473) sets =interrupted= for every terminal and stays as it is.
+
+The daemon-visible behaviour of the main terminal does not change in this step: who may attach, when a stopped goblin refuses, what =wait_outcome= reports. In particular =packages/daemon/src/controller/attach.rs= (around lines 398 to 434) refuses an attachment once the goblin is no longer starting or running, and the main entry is removed when the payload has ended and nobody holds it. That stays: there is no attaching to a goblin that has exited to see its last screen.
+
+Tests:
+
+- =terminal.rs=: =detached_output_is_bounded_and_connection_loss_allows_reattachment= and =detached_launch_drains_output_before_first_attachment= pin the tail. Keep them for an unemulated terminal if they still describe one (onAttach clients use that path); add the main-terminal versions: output while detached is on the screen after reattaching, a full-screen program's alternate screen and modes come back, a frontend attached when the program exits gets the rest of the output and then completion, and a goblin launched detached at a size other than the default reads its output at that size before the first attachment.
+- Eviction, in =terminals.rs= or the engine tests: after a clean detach and the frontend closing, the payload exits, and the main entry is removed and =Terminals::drained()= becomes true; the same after a frontend that closes abruptly. These two are the regressions for the lifecycle rule above and must exist before the step is called done.
+- =terminals.rs=: the main terminal answers a device-attributes query while detached and not while attached.
+- The Python suites =test_attachment=, =test_crashes=, =test_server= and both agent setup suites exercise this path; expect to adjust expectations that match raw replayed bytes.
+
+Also update =docs/specs/SANDBOX-TERMINALS.org= or the document that describes the agent terminal's detach behaviour (search =docs/= for "64 KiB" and "tail"), and =docs/API.org= where it describes what an attachment replays.
+
+Verification: =full=. By hand: start a goblin detached with Claude or Codex, wait for its interface, attach, detach, attach again, resize.
+
+** Main terminal results
+
+The redraw stays in =Terminals::attach=, after the resize to the accepted frontend, because =Terminal::attach= runs before that resize and would format at the old size. The legacy listener path in =Terminal::tick= queues the redraw itself after accepting. A frontend reading a stopped payload's output now gets that screen, so a NUL the program wrote is not replayed.
+
+* DONE Step 3: snapshot replay on the wire and the CLI
+
+Goal: =goblins attach --snapshot= and =goblins terminal attach --snapshot= get a binary snapshot before the raw bytes.
+
+Wire, frontend to daemon (=attach.sock=):
+
+- =attach.hello= gains an optional fifth parameter =replay=, a string, ="vt"= (default) or ="snapshot"=. Edit =libs/api/schema/attach.openrpc.json= and the three =AttachHelloParams= entries in =libs/api/schema/common.json= (the object form, the positional form with =maxItems=, and the request constraints). Rust types are generated by =libs/api/build.rs=; run =just api-generate= for the Emacs readers and =just api-check=.
+- After the ={"attached":true}= reply frame, a snapshot attachment gets a 4-byte big-endian length and that many bytes of snapshot, then raw output as today. For a terminal without a screen (an onAttach client's) the length is 0 and the frontend restores nothing. A VT attachment is unchanged.
+
+Daemon to supervisor:
+
+- =Command::Attach= in =libs/runtime/src/lib.rs= (around line 208) gains =replay=, a two-variant enum defined beside it. It crosses the supervisor protocol: =SupervisorCommandAttachParams= in =common.json= and =supervisor.openrpc.json=, the encoder in =libs/runtime/src/supervisor.rs= (around line 513), the decoder in =libs/supervisor/src/supervisor_process.rs= (around line 216), and the queue logic in =libs/runtime/src/supervisor/outbound.rs=. The compiler finds the remaining match arms.
+- Daemon: =packages/daemon/src/controller/attach.rs= reads the hello (around line 229); carry =replay= in =Hello= beside =size= and =terminal= to all three places that send =Command::Attach=: the main attachment in =attach.rs=, the named terminal in =packages/daemon/src/controller/terminals.rs= (around line 204), and the onAttach client's PTY in =attach.rs= (around line 630). The third does not have the =Hello= any more: it became =Client::Waiting= (around line 507) and then =Client::Starting= (around line 553), which keep only the stream and the size. Add =replay= to both states and carry it through to the =Command::Attach=; do not fill the field with VT there. An onAttach client's terminal has no screen, so a snapshot attachment to it gets the zero length.
+- Supervisor: =Terminals::attach= and =Terminal::attach= take the replay. =Terminal::attach= queues either =screen.redraw()= or the length and =screen.snapshot()=; the legacy listener path always uses VT. Add =Screen::snapshot(&mut self) -> Vec<u8>= on =encode_snapshot=. Keep the resize before VT formatting. Capture the snapshot before resizing so the frontend can resize after restoring it. Send =winch()= after queuing the replay in both cases.
+
+CLI (=packages/daemon/src/cli.rs=, =attachment.rs=, =terminal.rs=, and =relay_with= in =libs/api/src/terminal.rs=):
+
+- =--snapshot= on =Attach= and on =terminal attach=, with =--size ROWSxCOLS=, which it requires. Rows come first, as for =terminal create --size=: reuse =parse_size= (=cli.rs= around line 297). Ghostel's sizes are =(COLS . ROWS)=, so the Emacs side swaps them. Add both to the help text, the fish completions in =cli.rs= and =docs/USAGE.org=.
+- With =--snapshot= the command is a byte bridge for a program, not for a person at a terminal: it does not require a tty, sends =replay: "snapshot"= and the given size in the hello instead of asking the tty, does not put the tty in raw mode, does not react to SIGWINCH and does not request the initial resize (=RESIZE.store(true)=). It copies the socket to standard output unchanged, so the first bytes it prints are the length and the snapshot, and standard input to the socket.
+- The two ways it ends are different. When the socket reaches its end (the terminal completed or was detached), it does what the command does today: the outcome lookup and its exit status. When standard input ends, it closes the socket and exits with status 0 at once, without the outcome lookup, which would wait for a payload that is still running; the terminal goes on. =relay_with= reads standard input only on =POLLIN= (around line 161), and a closed empty pipe reports =POLLHUP= alone, so handle =POLLHUP= on it in this mode or the command spins. Today's tty path, where lost input is an error, stays as it is.
+- Messages for people, such as "Starting…", already go to standard error; make sure nothing else is written to standard output in this mode.
+- The frontend resizes with =sessions.resize= or =terminals.resize=, which exist.
+
+Tests:
+
+- =libs/supervisor/src/terminals.rs=: attach a pane with the snapshot replay over a =UnixStream::pair=, read the reply frame, the length and the snapshot, decode it with =snapshot::Decoder= into a second terminal and compare text, cursor and modes with the pane's screen. Then let the program print more, feed the raw bytes that follow into the decoded terminal, and compare again. The same for the main terminal. A terminal without a screen gives length 0.
+- =libs/runtime= and =libs/supervisor=: the =Command.Attach= wire tests (=libs/runtime/src/supervisor/tests.rs= around lines 113, 3209 and 3513) cover the new field in both values.
+- =packages/daemon=: a hello with =replay= is accepted and carried, also through the waiting and starting states of an onAttach client; an unknown value is refused as an invalid hello.
+- One workflow in =tests/test_attach_handlers.py=: a snapshot attachment to a goblin with onAttach handlers gets four zero bytes and then the client's raw output.
+- One Python workflow in =tests/test_terminals.py=: create a terminal, print a marker, run =goblins terminal attach --snapshot --size 24x80= with pipes, check that standard output starts with a 4-byte length followed by =GHOSTSNP=, send a command on standard input and see its output after the snapshot, then close standard input while the program is still running and check that the command exits promptly with status 0 and that the terminal can be attached again. Decoding is covered in Rust; Python only checks the workflow and the framing.
+- =packages/daemon/src/cli.rs=: =--size 24x80= with =--snapshot= puts 24 rows and 80 columns in the hello.
+
+Documentation in the same commit: =docs/API.org= (the hello parameter, the frame, which terminals give an empty snapshot, the supervisor command) and =docs/specs/SANDBOX-TERMINALS.org=. Keep =tests/features.toml= current (=just test-feature-check=).
+
+Verification: =full=.
+
+* TODO Step 4: ghostel bridge in Emacs
+
+Goal: with an option set, agent and named-terminal buffers are ghostel bridged terminals fed by =goblins … --snapshot=.
+
+1. Ghostel 0.65 or later in the flake's test Emacs (=testEmacs= in =flake.nix=, from the flake's =nixpkgs=, which follows =nixos-unstable=). Update that input if its ghostel is older; if nixpkgs has not caught up, override the package's source. Ghostel comes from the user's own configuration, so its libghostty-vt cannot be pinned to the supervisor's. What must match is the snapshot format (=GHOSTSNP= and a format version, 1 for libghostty-vt 1.0; a decoder refuses any other). The user decided: when Ghostel cannot restore a snapshot, that attachment falls back to a redraw and says so in a message (see the filter below).
+2. =emacs/goblins.el=: =defcustom goblins-terminal-snapshot= (boolean, default nil), and one function that both attach sites call instead of =ghostel-exec=: =goblins--open-terminal= (around line 1577) and =goblins-tramp--attach-terminal= (=emacs/goblins-tramp.el= around line 701). The =exec -t= shell at =goblins-tramp.el= line 678 keeps =ghostel-exec=. With the option off the function calls =ghostel-exec= exactly as today.
+3. With the option on:
+   - Make the terminal: =(ghostel-make-terminal buffer :size SIZE :send SEND :resize RESIZE)=, with =SIZE= from the window that shows the buffer.
+   - Start the CLI with =make-process=: the same arguments as today plus =--snapshot --size ROWSxCOLS=, =:connection-type 'pipe=, =:coding 'binary=, =:noquery t=, a =:stderr= buffer of its own, a filter and a sentinel.
+   - Filter: collect bytes until the 4-byte length and the snapshot are complete; call =ghostel-restore-snapshot= when the length is not 0; then =ghostel-set-size= with the current size, since a restored terminal keeps the snapshot's size; then pass everything after it, and all later output, to =ghostel-write-output=. All strings are unibyte. When the restore fails, print a message saying why, end the CLI (which detaches), wait without blocking until the daemon no longer reports the terminal attached (at most 10 seconds), then attach again in the same buffer with =ghostel-exec= (VT replay) from a local directory. The fallback applies to that attachment only.
+   - =SEND=: =process-send-string= to the CLI.
+   - =RESIZE=: call =sessions.resize= or =terminals.resize= through =goblins--host-call= (see =goblins-tramp--create-terminal= for a call), then =ghostel-set-size=. Skip the call when the size is unchanged.
+   - Sentinel: =ghostel-end-terminal=, show what the CLI wrote to standard error (a refused attachment's message must stay readable in the buffer, as it does today), and run what =ghostel-exit-functions= ran for this buffer before.
+4. The rest of the Emacs code assumes a ghostel process. Search =emacs/= for =ghostel--process=, =ghostel-exit-functions=, =ghostel-identity= and =ghostel-kill-buffer-on-exit= and make each place work for a bridged buffer: set =ghostel-identity= buffer-locally yourself (ghostel-exec did that), and where liveness or killing uses =ghostel--process=, go through one helper that returns the bridge's CLI process instead. Killing the buffer must end the CLI process, which detaches.
+5. =goblins--require-ghostel= checks =ghostel-make-terminal= and =ghostel-restore-snapshot= when the option is on and says which ghostel version is needed.
+
+Tests: unit tests in =emacs/goblins-tests.el= for the filter's framing (length split across chunks, zero length, output following in the same chunk) with the ghostel functions stubbed, as the existing tests stub them; one test with the real module, guarded like the one at line 3957, that restores a snapshot produced by the CLI and checks the buffer text. Then check the real launch by hand, which ERT does not cover: open a goblin through the =just emacs= setup in =emacs -nw= inside a pty (never a graphical Emacs), with the option on and off, attach, type, resize, detach by killing the buffer, reattach.
+
+Documentation: =emacs/README.org= (the option, the ghostel version it needs).
+
+Verification: the =emacs= checks plus what =just test-plan= lists.
+
+* Working rules for the implementer
+
+These are in =AGENTS.md= or were learned in this repository; they are repeated because they are easy to miss.
+
+- Work inside =nix develop= from the Git-backed flake. New files must be staged before a Nix build sees them.
+- One test runner at a time per checkout. Run suites serially and send output to a log file.
+- Python suites that start sessions cannot run inside a goblin sandbox (Operation not permitted); run them on the host with =goblin host run=.
+- Order tests by cost: fast Rust tests first, slow host suites only when those pass. When a slow suite finds a defect, add a fast Rust regression test for it.
+- Each step: make the change, run its feature tasks, send the uncommitted diff to the reviewer of the other model with the intent and this document, fix until nothing remains, then commit. One commit per step, no amending, no pushing.
+- Before merge, =just test-merge= on the final candidate.
+- Documentation prose is one line per paragraph. =docs/API.org= changes in the same commit as any RPC change.
+- Never fake a pass: no removed assertions, disabled cases or added retries.
+- Do not edit the user's own Emacs or Nix configuration; say what needs changing there (ghostel 0.65 for the option in step 4).
+- Stop and ask the user when a decision above cannot be kept, when the spike answers a question with "no", or when step 2 cannot be done without changing the daemon-visible behaviour of the main terminal.
+
+* Sources read during planning
+
+- This repository at =9c380b1=.
+- =Uzaaft/libghostty-rs= at =483ea3d= (2026-11-14): =crates/libghostty-vt/src/{terminal,fmt,snapshot,effect,mode,point,grid_ref}.rs=, =README.md=.
+- =dakra/ghostel= at =98be9d9= (0.65.0): =lisp/ghostel.el=.
+- =dakra/rexel= as of 2026-11-15: =lisp/rexel.el=.
+- Not run or built: nothing above was compiled against this repository. Rex itself is closed source; its design is known from rexel and its documentation.

@@ -142,6 +142,12 @@ pub enum Command {
         /// Require this daemon instance and an exact session ID (for editors)
         #[arg(long)]
         instance: Option<String>,
+        /// For a program, not a person: print a binary screen snapshot, then raw output (needs --size)
+        #[arg(long, requires = "size")]
+        snapshot: bool,
+        /// The program's terminal size, with --snapshot
+        #[arg(long, value_name = "ROWSxCOLS", value_parser = parse_attach_size, requires = "snapshot")]
+        size: Option<(u16, u16)>,
     },
     /// Run a command inside a running goblin's sandbox (its own $SHELL by default)
     Exec {
@@ -330,7 +336,7 @@ pub enum TerminalCommand {
         /// Text to type first
         #[arg(long)]
         text: Option<String>,
-        /// Keys to press then: enter, tab, esc, up, ctrl+c, f1, … or one character such as g, A or :
+        /// Keys to press then: enter, tab, esc, up, f1, … or one character such as g, A or :, after any of ctrl+, alt+ and shift+ (ctrl+c, shift+enter)
         #[arg(long, num_args = 1.., value_name = "KEY")]
         keys: Vec<String>,
     },
@@ -364,7 +370,16 @@ pub enum TerminalCommand {
     /// End a terminal's program
     Close { goblin: String, terminal: String },
     /// Connect this terminal to one; leaving it detaches
-    Attach { goblin: String, terminal: String },
+    Attach {
+        goblin: String,
+        terminal: String,
+        /// For a program, not a person: print a binary screen snapshot, then raw output (needs --size)
+        #[arg(long, requires = "size")]
+        snapshot: bool,
+        /// The program's terminal size, with --snapshot
+        #[arg(long, value_name = "ROWSxCOLS", value_parser = parse_size, requires = "snapshot")]
+        size: Option<(u16, u16)>,
+    },
     /// Disconnect whoever is attached to a terminal; it keeps running
     Detach { goblin: String, terminal: String },
 }
@@ -383,7 +398,15 @@ impl TerminalCommand {
         }
     }
 }
+/// A named terminal's size.
 fn parse_size(text: &str) -> std::result::Result<(u16, u16), String> {
+    size_up_to(text, goblins_runtime::terminal::MAX_SIZE)
+}
+/// A goblin's own terminal size: the attach hello's range.
+fn parse_attach_size(text: &str) -> std::result::Result<(u16, u16), String> {
+    size_up_to(text, 1000)
+}
+fn size_up_to(text: &str, max: u16) -> std::result::Result<(u16, u16), String> {
     let (rows, cols) = text
         .split_once('x')
         .ok_or("a size is ROWSxCOLS, such as 40x120")?;
@@ -391,13 +414,10 @@ fn parse_size(text: &str) -> std::result::Result<(u16, u16), String> {
         rows.parse::<u16>().map_err(|e| e.to_string())?,
         cols.parse::<u16>().map_err(|e| e.to_string())?,
     );
-    if goblins_runtime::terminal::valid_size(size.0, size.1) {
+    if (1..=max).contains(&size.0) && (1..=max).contains(&size.1) {
         Ok(size)
     } else {
-        Err(format!(
-            "rows and columns are 1 to {}",
-            goblins_runtime::terminal::MAX_SIZE
-        ))
+        Err(format!("rows and columns are 1 to {max}"))
     }
 }
 
@@ -616,6 +636,7 @@ fn completion_target(words: Vec<String>) -> Option<(Option<PathBuf>, Slot)> {
         Command::Attach {
             session,
             instance: None,
+            ..
         } if session == TARGET => Slot::Goblin,
         Command::Exec {
             goblin,
@@ -1013,8 +1034,84 @@ mod tests {
     fn terminal_lifecycle_host_commands() {
         assert!(
             matches!(Cli::try_parse_from(["goblins", "attach", "snikk"]).unwrap().command,
-            Some(Command::Attach { session, instance: None }) if session == "snikk")
+            Some(Command::Attach { session, instance: None, snapshot: false, size: None }) if session == "snikk")
         );
+        assert!(matches!(
+            Cli::try_parse_from([
+                "goblins",
+                "attach",
+                "snikk",
+                "--snapshot",
+                "--size",
+                "24x80"
+            ])
+            .unwrap()
+            .command,
+            Some(Command::Attach {
+                snapshot: true,
+                size: Some((24, 80)),
+                ..
+            })
+        ));
+        // Each needs the other.
+        for words in [
+            &["goblins", "attach", "snikk", "--snapshot"][..],
+            &["goblins", "attach", "snikk", "--size", "24x80"],
+            &[
+                "goblins",
+                "terminal",
+                "attach",
+                "snikk",
+                "app",
+                "--snapshot",
+            ],
+            &[
+                "goblins", "terminal", "attach", "snikk", "app", "--size", "24x80",
+            ],
+        ] {
+            assert!(Cli::try_parse_from(words).is_err(), "{words:?}");
+        }
+        // A goblin's own terminal takes the attach hello's range; a named
+        // terminal keeps its own.
+        let attach = |size: &str| {
+            Cli::try_parse_from(["goblins", "attach", "snikk", "--snapshot", "--size", size])
+        };
+        assert!(attach("40x1000").is_ok());
+        assert!(attach("40x1001").is_err());
+        assert!(
+            Cli::try_parse_from([
+                "goblins",
+                "terminal",
+                "attach",
+                "snikk",
+                "app",
+                "--snapshot",
+                "--size",
+                "40x600"
+            ])
+            .is_err()
+        );
+        assert!(matches!(
+            Cli::try_parse_from([
+                "goblins",
+                "terminal",
+                "attach",
+                "snikk",
+                "app",
+                "--snapshot",
+                "--size",
+                "30x100"
+            ])
+            .unwrap()
+            .command,
+            Some(Command::Terminal {
+                command: TerminalCommand::Attach {
+                    snapshot: true,
+                    size: Some((30, 100)),
+                    ..
+                }
+            })
+        ));
         assert!(
             matches!(Cli::try_parse_from(["goblins", "kill", "snikk"]).unwrap().command,
             Some(Command::Kill { id_or_name, .. }) if id_or_name == "snikk")
