@@ -77,7 +77,7 @@ pub fn validate(call: &Call) -> Result<(), String> {
             if text.is_none() && keys.is_empty() {
                 return Err("nothing to send".into());
             }
-            match keys.iter().find(|key| key_bytes(key, false).is_none()) {
+            match keys.iter().find(|key| parse_key(key).is_none()) {
                 Some(key) => Err(format!("unknown key {key:?}")),
                 None => Ok(()),
             }
@@ -107,69 +107,88 @@ fn lines_ok(lines: Option<usize>) -> Result<(), String> {
     }
 }
 
-/// The bytes a terminal program reads for key `name`; `application` is the
-/// cursor mode the program set. A name is a key's name, or exactly one
-/// character that is not a control character, which is that keystroke as
-/// typed (never a paste, and not case folded). None for anything else.
-pub fn key_bytes(name: &str, application: bool) -> Option<Vec<u8>> {
-    let mut characters = name.chars();
-    if let (Some(character), None) = (characters.next(), characters.next()) {
-        return (!character.is_control()).then(|| character.to_string().into_bytes());
+/// A key `send` presses, with the modifiers held down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Key {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub base: Base,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Base {
+    Enter,
+    Tab,
+    Escape,
+    Backspace,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Insert,
+    Delete,
+    /// F1 to F12.
+    F(u8),
+    /// The key that types this character, which is not a control
+    /// character.
+    Char(char),
+}
+
+/// The key `name` stands for, or None. A name is exactly one character
+/// that is not a control character, which is that keystroke as typed (never
+/// a paste, and not case folded); or a key's name or one such character
+/// after any of `ctrl+`, `alt+` and `shift+`. Names and modifiers ignore
+/// case, and so does a letter after a modifier.
+pub fn parse_key(name: &str) -> Option<Key> {
+    let (mut ctrl, mut alt, mut shift) = (false, false, false);
+    let mut rest = name;
+    while let Some((modifier, after)) = rest.split_once('+').filter(|(_, after)| !after.is_empty())
+    {
+        match modifier.to_ascii_lowercase().as_str() {
+            "ctrl" => ctrl = true,
+            "alt" => alt = true,
+            "shift" => shift = true,
+            _ => break,
+        }
+        rest = after;
     }
-    let name = name.to_ascii_lowercase();
-    let cursor = |letter: u8| {
-        if application {
-            vec![0x1b, b'O', letter]
-        } else {
-            vec![0x1b, b'[', letter]
+    let mut characters = rest.chars();
+    let base = match (characters.next(), characters.next()) {
+        (Some(character), None) if character.is_control() => return None,
+        (Some(character), None) if rest.len() < name.len() => {
+            Base::Char(character.to_ascii_lowercase())
         }
+        (Some(character), None) => Base::Char(character),
+        _ => match rest.to_ascii_lowercase().as_str() {
+            "enter" => Base::Enter,
+            "tab" => Base::Tab,
+            "esc" => Base::Escape,
+            "backspace" => Base::Backspace,
+            "space" => Base::Char(' '),
+            "up" => Base::Up,
+            "down" => Base::Down,
+            "left" => Base::Left,
+            "right" => Base::Right,
+            "home" => Base::Home,
+            "end" => Base::End,
+            "pageup" => Base::PageUp,
+            "pagedown" => Base::PageDown,
+            "insert" => Base::Insert,
+            "delete" => Base::Delete,
+            other => Base::F((1..=12).find(|n| other == format!("f{n}"))?),
+        },
     };
-    let fixed: &[u8] = match name.as_str() {
-        "enter" => b"\r",
-        "tab" => b"\t",
-        "esc" => b"\x1b",
-        "backspace" => b"\x7f",
-        "space" => b" ",
-        "up" => return Some(cursor(b'A')),
-        "down" => return Some(cursor(b'B')),
-        "right" => return Some(cursor(b'C')),
-        "left" => return Some(cursor(b'D')),
-        "home" => return Some(cursor(b'H')),
-        "end" => return Some(cursor(b'F')),
-        "pageup" => b"\x1b[5~",
-        "pagedown" => b"\x1b[6~",
-        "insert" => b"\x1b[2~",
-        "delete" => b"\x1b[3~",
-        "shift+tab" => b"\x1b[Z",
-        "f1" => b"\x1bOP",
-        "f2" => b"\x1bOQ",
-        "f3" => b"\x1bOR",
-        "f4" => b"\x1bOS",
-        "f5" => b"\x1b[15~",
-        "f6" => b"\x1b[17~",
-        "f7" => b"\x1b[18~",
-        "f8" => b"\x1b[19~",
-        "f9" => b"\x1b[20~",
-        "f10" => b"\x1b[21~",
-        "f11" => b"\x1b[23~",
-        "f12" => b"\x1b[24~",
-        _ => {
-            if let Some(letter) = name.strip_prefix("ctrl+") {
-                return match letter.as_bytes() {
-                    [b @ b'a'..=b'z'] => Some(vec![b & 0x1f]),
-                    _ => None,
-                };
-            }
-            if let Some(character) = name.strip_prefix("alt+") {
-                return match character.as_bytes() {
-                    [b] if b.is_ascii_graphic() => Some(vec![0x1b, *b]),
-                    _ => None,
-                };
-            }
-            return None;
-        }
-    };
-    Some(fixed.to_vec())
+    Some(Key {
+        ctrl,
+        alt,
+        shift,
+        base,
+    })
 }
 #[cfg(test)]
 mod tests {
@@ -193,47 +212,81 @@ mod tests {
         assert!(!valid_size(24, 501));
     }
 
+    fn key(ctrl: bool, alt: bool, shift: bool, base: Base) -> Option<Key> {
+        Some(Key {
+            ctrl,
+            alt,
+            shift,
+            base,
+        })
+    }
+
     #[test]
-    fn keys_follow_the_cursor_mode() {
-        assert_eq!(key_bytes("up", false).unwrap(), b"\x1b[A");
-        assert_eq!(key_bytes("up", true).unwrap(), b"\x1bOA");
-        assert_eq!(key_bytes("Home", true).unwrap(), b"\x1bOH");
-        assert_eq!(key_bytes("end", false).unwrap(), b"\x1b[F");
-        assert_eq!(key_bytes("enter", true).unwrap(), b"\r");
-        assert_eq!(key_bytes("ctrl+c", false).unwrap(), b"\x03");
-        assert_eq!(key_bytes("ctrl+Z", false).unwrap(), b"\x1a");
-        assert_eq!(key_bytes("alt+x", false).unwrap(), b"\x1bx");
-        assert_eq!(key_bytes("AlT+X", false).unwrap(), b"\x1bx");
-        assert_eq!(key_bytes("X", false).unwrap(), b"X");
-        assert_eq!(key_bytes("shift+tab", false).unwrap(), b"\x1b[Z");
-        assert_eq!(key_bytes("f1", false).unwrap(), b"\x1bOP");
-        assert_eq!(key_bytes("f12", false).unwrap(), b"\x1b[24~");
-        for bad in ["f13", "ctrl+1", "ctrl+ab", "alt+", "alt+é", "ctrl", "nothing"] {
-            assert!(key_bytes(bad, false).is_none(), "{bad}");
+    fn key_names_take_modifiers() {
+        assert_eq!(parse_key("up"), key(false, false, false, Base::Up));
+        assert_eq!(parse_key("Home"), key(false, false, false, Base::Home));
+        assert_eq!(
+            parse_key("space"),
+            key(false, false, false, Base::Char(' '))
+        );
+        assert_eq!(parse_key("f12"), key(false, false, false, Base::F(12)));
+        assert_eq!(parse_key("shift+tab"), key(false, false, true, Base::Tab));
+        assert_eq!(
+            parse_key("ctrl+c"),
+            key(true, false, false, Base::Char('c'))
+        );
+        // A letter after a modifier ignores case, like the names.
+        assert_eq!(
+            parse_key("ctrl+Z"),
+            key(true, false, false, Base::Char('z'))
+        );
+        assert_eq!(parse_key("AlT+X"), key(false, true, false, Base::Char('x')));
+        assert_eq!(parse_key("alt++"), key(false, true, false, Base::Char('+')));
+        assert_eq!(
+            parse_key("alt+\u{e9}"),
+            key(false, true, false, Base::Char('\u{e9}'))
+        );
+        assert_eq!(
+            parse_key("Ctrl+Shift+Left"),
+            key(true, false, true, Base::Left)
+        );
+        assert_eq!(
+            parse_key("shift+alt+enter"),
+            key(false, true, true, Base::Enter)
+        );
+        for bad in [
+            "f13",
+            "f0",
+            "f01",
+            "f+1",
+            "ctrl+ab",
+            "alt+",
+            "ctrl",
+            "ctrl+shift",
+            "super+a",
+            "a+b",
+            "ctrl+\n",
+            "nothing",
+        ] {
+            assert_eq!(parse_key(bad), None, "{bad:?}");
         }
     }
 
     #[test]
     fn one_printable_character_is_a_plain_keystroke() {
-        for (key, bytes) in [
-            ("g", &b"g"[..]),
-            ("A", b"A"),
-            (":", b":"),
-            ("/", b"/"),
-            (" ", b" "),
-            ("1", b"1"),
-            ("$", b"$"),
-            ("\u{e9}", "\u{e9}".as_bytes()),
-        ] {
-            assert_eq!(key_bytes(key, false).unwrap(), bytes, "{key:?}");
-            assert_eq!(key_bytes(key, true).unwrap(), bytes, "{key:?} in application mode");
+        for character in ['g', 'A', ':', '/', ' ', '1', '$', '+', '\u{e9}'] {
+            let name = character.to_string();
+            assert_eq!(
+                parse_key(&name),
+                key(false, false, false, Base::Char(character)),
+                "{name:?}"
+            );
         }
-        // Not folded to lower case, unlike key names.
-        assert_ne!(key_bytes("A", false), key_bytes("a", false));
-        assert_eq!(key_bytes("Enter", false).unwrap(), b"\r");
         // Several characters that are not a key's name stay an error; so does a control character.
-        for bad in ["gg", "g g", "AA", ":w", "", "\n", "\r", "\t", "\u{1b}", "\u{7f}", "\0"] {
-            assert!(key_bytes(bad, false).is_none(), "{bad:?}");
+        for bad in [
+            "gg", "g g", "AA", ":w", "", "\n", "\r", "\t", "\u{1b}", "\u{7f}", "\0",
+        ] {
+            assert_eq!(parse_key(bad), None, "{bad:?}");
         }
     }
 

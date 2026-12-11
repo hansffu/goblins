@@ -3,11 +3,12 @@
 //! program set, and the redraw an attaching frontend gets.
 //! It parses sandbox output with libghostty-vt.
 use goblins_protocol::contract;
-use goblins_runtime::terminal::{self, LINE_CAP, SCROLLBACK, Source, TEXT_CAP};
+use goblins_runtime::terminal::{self, Base, LINE_CAP, SCROLLBACK, Source, TEXT_CAP};
 use libghostty_vt::{
     Error, Terminal,
     effect::OnPtyWrite,
     fmt::{Extras, Format, Formatter},
+    key,
     mode::Mode,
     point::{Coordinate, Point},
     render::RenderState,
@@ -81,6 +82,56 @@ fn clip(line: &str, limit: usize) -> (String, bool) {
         end -= 1;
     }
     (line[..end].to_string(), true)
+}
+
+/// Pressing `key` on a US keyboard.
+fn key_event(key: terminal::Key) -> key::Event<'static> {
+    let mut mods = key::Mods::empty();
+    mods.set(key::Mods::CTRL, key.ctrl);
+    mods.set(key::Mods::ALT, key.alt);
+    mods.set(key::Mods::SHIFT, key.shift);
+    let mut event = key::Event::new().expect("create Ghostty key event");
+    let physical = match key.base {
+        Base::Char(character) => {
+            // A capital letter is typed with shift, which makes the text.
+            if character.is_ascii_uppercase() {
+                mods |= key::Mods::SHIFT;
+            }
+            let text = if mods.contains(key::Mods::SHIFT) {
+                character.to_ascii_uppercase()
+            } else {
+                character
+            };
+            event
+                .set_utf8(Some(text.to_string()))
+                .set_unshifted_codepoint(character.to_ascii_lowercase())
+                .set_consumed_mods(mods & key::Mods::SHIFT);
+            key::Key::Unidentified
+        }
+        Base::Enter => key::Key::Enter,
+        Base::Tab => key::Key::Tab,
+        Base::Escape => key::Key::Escape,
+        Base::Backspace => key::Key::Backspace,
+        Base::Up => key::Key::ArrowUp,
+        Base::Down => key::Key::ArrowDown,
+        Base::Left => key::Key::ArrowLeft,
+        Base::Right => key::Key::ArrowRight,
+        Base::Home => key::Key::Home,
+        Base::End => key::Key::End,
+        Base::PageUp => key::Key::PageUp,
+        Base::PageDown => key::Key::PageDown,
+        Base::Insert => key::Key::Insert,
+        Base::Delete => key::Key::Delete,
+        Base::F(n) => {
+            use key::Key::*;
+            [F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12][usize::from(n - 1)]
+        }
+    };
+    event
+        .set_action(key::Action::Press)
+        .set_key(physical)
+        .set_mods(mods);
+    event
 }
 
 fn drop_blank(lines: &mut Vec<String>) {
@@ -286,14 +337,12 @@ impl Screen {
                 bytes.extend_from_slice(b"\x1b[201~");
             }
         }
-        let application_cursor = self
-            .terminal
-            .mode(Mode::DECCKM)
-            .expect("read Ghostty cursor mode");
-        for key in keys {
-            if let Some(key) = terminal::key_bytes(key, application_cursor) {
-                bytes.extend_from_slice(&key);
-            }
+        let mut encoder = key::Encoder::new().expect("create Ghostty key encoder");
+        encoder.set_options_from_terminal(&self.terminal);
+        for key in keys.iter().filter_map(|name| terminal::parse_key(name)) {
+            encoder
+                .encode_to_vec(&key_event(key), &mut bytes)
+                .expect("encode key");
         }
         bytes
     }
@@ -559,6 +608,59 @@ mod tests {
         );
         s.feed(b"\x1b[?1l\x1b[?2004l");
         assert_eq!(s.input(None, &keys), b"\x1b[A\r");
+    }
+
+    fn keys(s: &Screen, names: &[&str]) -> Vec<u8> {
+        let names: Vec<String> = names.iter().map(|k| k.to_string()).collect();
+        s.input(None, &names)
+    }
+
+    #[test]
+    fn keys_are_encoded_as_ghostty_encodes_them() {
+        let mut s = screen(3, 20, "");
+        for (name, bytes) in [
+            ("up", &b"\x1b[A"[..]),
+            ("end", b"\x1b[F"),
+            ("enter", b"\r"),
+            ("tab", b"\t"),
+            ("esc", b"\x1b"),
+            ("backspace", b"\x7f"),
+            ("space", b" "),
+            ("pagedown", b"\x1b[6~"),
+            ("delete", b"\x1b[3~"),
+            ("f1", b"\x1bOP"),
+            ("f12", b"\x1b[24~"),
+            ("shift+tab", b"\x1b[Z"),
+            ("ctrl+c", b"\x03"),
+            ("ctrl+Z", b"\x1a"),
+            ("ctrl+space", b"\0"),
+            ("alt+x", b"\x1bx"),
+            ("AlT+X", b"\x1bx"),
+            ("alt+shift+x", b"\x1bX"),
+            ("X", b"X"),
+            ("shift+a", b"A"),
+            ("\u{e9}", "\u{e9}".as_bytes()),
+            ("ctrl+left", b"\x1b[1;5D"),
+            ("alt+up", b"\x1b[1;3A"),
+            ("shift+enter", b"\x1b[27;2;13~"),
+        ] {
+            assert_eq!(keys(&s, &[name]), bytes, "{name:?}");
+        }
+        s.feed(b"\x1b[?1h");
+        assert_eq!(keys(&s, &["up", "Home", "enter"]), b"\x1bOA\x1bOH\r");
+        // The program asks for the Kitty keyboard protocol: keys are
+        // disambiguated and text stays text.
+        s.feed(b"\x1b[>1u");
+        assert_eq!(keys(&s, &["esc"]), b"\x1b[27u");
+        assert_eq!(keys(&s, &["ctrl+c"]), b"\x1b[99;5u");
+        assert_eq!(keys(&s, &["shift+enter"]), b"\x1b[13;2u");
+        assert_eq!(keys(&s, &["g", "A", ":"]), b"gA:");
+        // Until it pops the flags again.
+        s.feed(b"\x1b[<u\x1b[?1l");
+        assert_eq!(keys(&s, &["esc", "ctrl+c", "up"]), b"\x1b\x03\x1b[A");
+        // xterm's modifyOtherKeys too.
+        s.feed(b"\x1b[>4;2m");
+        assert_eq!(keys(&s, &["ctrl+c"]), b"\x1b[27;5;99~");
     }
 
     #[test]

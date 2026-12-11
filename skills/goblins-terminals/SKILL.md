@@ -54,9 +54,10 @@ has at most 16 terminals.
   (as a paste when the program asked for bracketed paste), then `--keys` presses
   keys. Keys are `enter`, `tab`, `esc`, `backspace`, `space`, `up`, `down`,
   `left`, `right`, `home`, `end`, `pageup`, `pagedown`, `insert`, `delete`,
-  `f1` to `f12`, `shift+tab`, `ctrl+LETTER`, `alt+CHARACTER`, and any single
-  character that is not a control character (`g`, `A`, `:`, `/`), which is
-  typed as that keystroke and never as a paste. For example, `send t1 --keys
+  `f1` to `f12`, and any single character that is not a control character
+  (`g`, `A`, `:`, `/`), which is typed as that keystroke and never as a paste.
+  Put `ctrl+`, `alt+` or `shift+` in front to hold modifiers: `ctrl+c`,
+  `shift+tab`, `shift+enter`, `ctrl+left`, `alt+x`. For example, `send t1 --keys
   ctrl+c` interrupts a program, and `send t1 --text y --keys enter` answers a
   prompt. An entry that is not a key name and not one character, like `gg`,
   refuses the whole call.

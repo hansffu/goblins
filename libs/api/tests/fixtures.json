@@ -1246,7 +1246,7 @@
       "params": {
         "session": "a",
         "terminal": "t1",
-        "keys": ["g", "A", "enter", "Ctrl+C", "ALT+X", "alt+!", " ", "é", "Home", "SHIFT+TAB"]
+        "keys": ["g", "A", "enter", "Ctrl+C", "ALT+X", "alt+!", " ", "é", "Home", "SHIFT+TAB", "shift+enter", "Ctrl+Shift+Left", "alt+é", "ctrl++"]
       },
       "valid": true,
       "decoded": true,
@@ -1264,6 +1264,14 @@
       "endpoint": "host",
       "method": "terminals.send",
       "params": {"session": "a", "terminal": "t1"},
+      "valid": false,
+      "decoded": true,
+      "runtime": false
+    },
+    {
+      "endpoint": "host",
+      "method": "terminals.send",
+      "params": {"session": "a", "terminal": "t1", "keys": ["ctrl+shift"]},
       "valid": false,
       "decoded": true,
       "runtime": false
@@ -1439,7 +1447,7 @@
     {
       "endpoint": "sandbox",
       "method": "terminals.send",
-      "params": {"terminal": "t1", "keys": ["g", "A", "enter", "Ctrl+C", "ALT+X", "alt+!", " ", "é", "Home", "SHIFT+TAB"]},
+      "params": {"terminal": "t1", "keys": ["g", "A", "enter", "Ctrl+C", "ALT+X", "alt+!", " ", "é", "Home", "SHIFT+TAB", "shift+enter", "Ctrl+Shift+Left", "alt+é", "ctrl++"]},
       "valid": true,
       "decoded": true,
       "runtime": true
