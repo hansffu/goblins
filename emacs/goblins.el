@@ -2771,7 +2771,7 @@ subscription shows it running, stopped or failed rather than starting."
   "Whether BUFFER is a terminal whose attach client still runs."
   (and (bufferp buffer) (buffer-live-p buffer)
        (with-current-buffer buffer
-         (process-live-p (bound-and-true-p ghostel--process)))))
+         (process-live-p (goblins--terminal-process)))))
 (add-hook 'goblins-snapshot-hook #'goblins--run-launch-waiters)
 
 (defun goblins--launch-key ()

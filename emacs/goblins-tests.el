@@ -5388,6 +5388,14 @@ whose bridge is `process', a live process, waiting for its snapshot frame."
                    '((restore "SNAP") (size (80 . 24)) (write "live1") (write "live2"))))
     (should-not (buffer-local-value 'goblins--bridge-header buffer))))
 
+(ert-deftest goblins-a-bridged-terminal-is-live-while-its-attach-command-runs ()
+  ;; A bridged terminal has no Ghostel process: presets must still see it
+  ;; running.
+  (goblins-test--with-bridge
+    (should (goblins--terminal-live-p buffer))
+    (delete-process process)
+    (should-not (goblins--terminal-live-p buffer))))
+
 (ert-deftest goblins-bridge-restores-nothing-for-an-empty-snapshot ()
   (goblins-test--with-bridge
     (goblins--bridge-filter process "\0\0\0\0hello")
