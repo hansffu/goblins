@@ -10,6 +10,7 @@ use libghostty_vt::{
     fmt::{Extras, Format, Formatter},
     key,
     mode::Mode,
+    paste,
     point::{Coordinate, Point},
     render::RenderState,
     screen::{CellWide, Screen as ActiveScreen},
@@ -320,22 +321,20 @@ impl Screen {
     pub fn last_lines(&mut self, lines: usize) -> (String, bool) {
         cap(&self.recent(lines), TEXT_CAP)
     }
-    /// The bytes to write to the program for `text`, then `keys`, in the
-    /// input modes it set.
+    /// The bytes to write to the program for `text`, encoded as Ghostty
+    /// pastes it, then `keys`, in the input modes it set.
     pub fn input(&self, text: Option<&str>, keys: &[String]) -> Vec<u8> {
         let mut bytes = vec![];
         if let Some(text) = text {
-            let paste = self
+            let bracketed = self
                 .terminal
                 .mode(Mode::BRACKETED_PASTE)
                 .expect("read Ghostty paste mode");
-            if paste {
-                bytes.extend_from_slice(b"\x1b[200~");
-            }
-            bytes.extend_from_slice(text.as_bytes());
-            if paste {
-                bytes.extend_from_slice(b"\x1b[201~");
-            }
+            let mut data = text.as_bytes().to_vec();
+            // The bracketed paste markers add 12 bytes.
+            bytes.resize(data.len() + 12, 0);
+            let len = paste::encode(&mut data, bracketed, &mut bytes).expect("encode paste");
+            bytes.truncate(len);
         }
         let mut encoder = key::Encoder::new().expect("create Ghostty key encoder");
         encoder.set_options_from_terminal(&self.terminal);
@@ -608,6 +607,18 @@ mod tests {
         );
         s.feed(b"\x1b[?1l\x1b[?2004l");
         assert_eq!(s.input(None, &keys), b"\x1b[A\r");
+    }
+
+    #[test]
+    fn text_is_encoded_as_ghostty_pastes_it() {
+        let mut s = screen(3, 20, "");
+        let text = Some("a\tb\nc\x1b[201~d\x03e");
+        // Tabs stay, newlines become the carriage returns enter sends, and
+        // control bytes such as ESC and ctrl+c become spaces.
+        assert_eq!(s.input(text, &[]), b"a\tb\rc [201~d e");
+        // In a bracketed paste newlines stay, and text cannot end the paste.
+        s.feed(b"\x1b[?2004h");
+        assert_eq!(s.input(text, &[]), b"\x1b[200~a\tb\nc [201~d e\x1b[201~");
     }
 
     fn keys(s: &Screen, names: &[&str]) -> Vec<u8> {
