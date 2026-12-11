@@ -1,6 +1,6 @@
 #+title: Terminal emulation with libghostty-vt
 
-The implementation uses the approved Git dependency =Uzaaft/libghostty-rs= at =483ea3d5247b214060da58ef6037a95f30ae89fb= and its pinned libghostty-vt 1.0.1. The first two steps cover build validation and named terminals. The main terminal, snapshot transport and Ghostel bridge are subsequent steps.
+The implementation was built on the approved Git dependency =Uzaaft/libghostty-rs= at =483ea3d5247b214060da58ef6037a95f30ae89fb= and its pinned libghostty-vt 1.0.1. It now uses =libghostty-rs= at =0d92d01ea5da465961d82f33a3eacbdb40b38a56= and links libghostty-vt 1.1.0 from the Ghostty flake at =vt-1.1.0=; that binding's =libghostty-vt-sys= is generated from the 1.0.2 headers, a subset of the stable 1.x ABI. The step history below names the versions of its time. The first two steps cover build validation and named terminals. The main terminal, snapshot transport and Ghostel bridge are subsequent steps.
 
 This is a handoff document. It is written so that an implementer who was not part of the planning can carry it out step by step. Read it whole before starting, and follow =AGENTS.md= for testing, review and commits.
 
@@ -69,9 +69,9 @@ let restored = libghostty_vt::snapshot::Decoder::new_buf(&snapshot)?.decode()?;
 #+end_src
 
 - Other callbacks exist (=on_device_attributes=, =on_xtversion=, =on_title_changed=, =on_clipboard_write= and more). Register only what a step asks for.
-- =Terminal= carries two lifetimes and is neither =Send= nor =Sync=. Store it as =Terminal<'static, 'static>= with callbacks that own their state (for example an =Rc<RefCell<Vec<u8>>>= for replies).
-- Building: the crate's =pkg-config= feature links an installed =libghostty-vt= (static by default) instead of compiling Ghostty with Zig in the build script. Use that feature; a Nix build has no network for the default path.
-- The snapshot format is versioned separately from the library's ABI: a snapshot starts with =GHOSTSNP= and a format version, 1 for libghostty-vt 1.0, and a decoder refuses any other. The decoder must read the encoder's format; the library versions may differ (see step 4).
+- =Terminal= is neither =Send= nor =Sync=. Store it as =Terminal<'static>=. Since =0d92d01= the binding registers effects as one handler value that owns its state (=register_effects= and =with_on_pty_write=); read it back with =effect_handler_mut=.
+- Building: without the =vendored= feature, the crate links an installed =libghostty-vt= found by =pkg-config= (static unless =link-dynamic=) instead of compiling Ghostty with Zig in the build script. Before =0d92d01= this was the =pkg-config= feature. Do not enable =vendored=: a Nix build has no network.
+- The snapshot format is versioned separately from the library's ABI: a snapshot starts with =GHOSTSNP= and a format version, 1 for libghostty-vt 1.0 and 1.1, and a decoder refuses any other. The decoder must read the encoder's format; the library versions may differ (see step 4).
 
 * Reference: ghostel's bridged terminal (0.65.0)
 

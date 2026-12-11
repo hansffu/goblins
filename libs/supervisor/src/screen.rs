@@ -6,18 +6,27 @@ use goblins_protocol::contract;
 use goblins_runtime::terminal::{self, LINE_CAP, SCROLLBACK, Source, TEXT_CAP};
 use libghostty_vt::{
     Error, Terminal,
+    effect::OnPtyWrite,
     fmt::{Extras, Format, Formatter},
     mode::Mode,
     point::{Coordinate, Point},
-    render::{CursorVisualStyle, RenderState},
+    render::RenderState,
     screen::{CellWide, Screen as ActiveScreen},
+    terminal::CursorStyle,
 };
 use serde_json::{Value, json};
-use std::{cell::RefCell, rc::Rc};
 
 pub struct Screen {
-    terminal: Terminal<'static, 'static>,
-    replies: Rc<RefCell<Vec<u8>>>,
+    terminal: Terminal<'static>,
+}
+
+/// The terminal's answers to queries, until they are taken.
+#[derive(Default)]
+struct Replies(Vec<u8>);
+impl OnPtyWrite for Replies {
+    fn on_pty_write(&mut self, _: &Terminal<'_>, data: &[u8]) {
+        self.0.extend_from_slice(data);
+    }
 }
 
 /// What `wait` looks for in a line.
@@ -82,7 +91,6 @@ fn drop_blank(lines: &mut Vec<String>) {
 
 impl Screen {
     pub fn new(rows: u16, cols: u16) -> Self {
-        let replies = Rc::new(RefCell::new(Vec::new()));
         let mut terminal = Terminal::new(cols, rows).expect("create Ghostty terminal");
         terminal
             .set_scrollback_max_lines(Some(SCROLLBACK))
@@ -94,11 +102,11 @@ impl Screen {
         terminal
             .set_continuation_max_bytes(65536)
             .expect("set Ghostty continuation limit");
-        let reply_sink = Rc::clone(&replies);
         terminal
-            .on_pty_write(move |_, bytes| reply_sink.borrow_mut().extend_from_slice(bytes))
+            .register_effects(Replies::default())
+            .and_then(|effects| effects.with_on_pty_write())
             .expect("register Ghostty PTY reply callback");
-        Self { terminal, replies }
+        Self { terminal }
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
@@ -107,7 +115,11 @@ impl Screen {
 
     /// The answers to the queries fed since this was last called.
     pub fn take_replies(&mut self) -> Vec<u8> {
-        self.replies.take()
+        let replies = self
+            .terminal
+            .effect_handler_mut::<Replies>()
+            .expect("read Ghostty replies");
+        std::mem::take(&mut replies.0)
     }
 
     pub fn resize(&mut self, rows: u16, cols: u16) {
@@ -330,8 +342,8 @@ impl Screen {
             .cursor_visual_style()
             .expect("read Ghostty cursor shape")
         {
-            CursorVisualStyle::Underline => 3,
-            CursorVisualStyle::Bar => 5,
+            CursorStyle::Underline => 3,
+            CursorStyle::Bar => 5,
             _ => 1,
         };
         let steady = u8::from(!state.cursor_blinking().expect("read Ghostty cursor blink"));
@@ -371,10 +383,7 @@ impl Screen {
         let terminal = libghostty_vt::snapshot::Decoder::new_buf(snapshot)
             .and_then(|decoder| decoder.decode())
             .expect("decode Ghostty snapshot");
-        Self {
-            terminal,
-            replies: Rc::default(),
-        }
+        Self { terminal }
     }
     /// What a restored frontend must agree on: the text with its history,
     /// the size, the cursor, the active screen and the input modes.
@@ -770,7 +779,7 @@ mod tests {
         assert_eq!(frontend.terminal.title().unwrap(), b"terminal title");
         let mut render = RenderState::new().unwrap();
         let state = render.update(&frontend.terminal).unwrap();
-        assert_eq!(state.cursor_visual_style().unwrap(), CursorVisualStyle::Bar);
+        assert_eq!(state.cursor_visual_style().unwrap(), CursorStyle::Bar);
         assert!(!state.cursor_blinking().unwrap());
         assert!(!frontend.terminal.mode(Mode::SYNC_OUTPUT).unwrap());
         assert!(source.terminal.mode(Mode::SYNC_OUTPUT).unwrap());

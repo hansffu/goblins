@@ -55,7 +55,7 @@ pkgs.rustPlatform.buildRustPackage {
   cargoLock.lockFile = ../../Cargo.lock;
   # Cargo vendors the workspace lockfile even for packages that do not link Ghostty.
   cargoLock.outputHashes."libghostty-vt-0.2.1" =
-    "sha256-e5YkGJxvKF6kNaFlRC9M1VCftcKrk3YgnirkW/EXlCQ=";
+    "sha256-0Rapq4yJTsntPhsX1h+Wyqv28sRow1KPbuIjl1/PxNA=";
   cargoBuildFlags = [
     "-p"
     package

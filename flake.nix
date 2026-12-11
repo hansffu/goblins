@@ -3,8 +3,10 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    # Keep this at the revision pinned by libghostty-vt-sys.
-    ghostty.url = "github:ghostty-org/ghostty/108cacb17ed8990840cd14abfce43d8ed8503ca1";
+    # libghostty-vt 1.1.0 (tag vt-1.1.0). libghostty-vt-sys links it as
+    # installed; its bindings, from the 1.0.2 headers, are a subset of the
+    # stable 1.x ABI.
+    ghostty.url = "github:ghostty-org/ghostty/58deb5fb92503433c9da25047f9e7932b0ef1a2c";
     # Agent packages for the demo goblins, updated daily. Not following
     # nixpkgs: this is the combination numtide builds and caches.
     llm-agents.url = "github:numtide/llm-agents.nix";
@@ -85,23 +87,23 @@
         let
           # Bridged terminals and snapshot restore need Ghostel 0.65 or
           # later, newer than nixpkgs' package. It bundles libghostty-vt
-          # 1.0.0, whose snapshot format is that of the supervisor's 1.0.1.
+          # 1.0.2, whose snapshot format is that of the supervisor's 1.1.0.
           ghostel =
             e:
             e.ghostel.overrideAttrs (
               final: _: {
-                version = "0.66.0";
+                version = "0.68.0";
                 src = pkgs.fetchFromGitHub {
                   owner = "dakra";
                   repo = "ghostel";
                   tag = "v${final.version}";
-                  hash = "sha256-0uYcK7qij6gOANQEPt3PQlCFwTFLnm4QENPa+JhxU3E=";
+                  hash = "sha256-HkvBuLGQIayE97UHECIAlcyXiCeR46DegN45wsnWieo=";
                 };
                 zig = pkgs.zig_0_17;
                 zigDeps = final.zig.fetchDeps {
                   inherit (final) src pname version;
                   fetchAll = true;
-                  hash = "sha256-X16YfBc8i84G2/Dd7/qPhm0lRMDJDLfWCcLeXymb4yg=";
+                  hash = "sha256-3pDE8/KCzHR08VqAHJR6rdMOGARCyH0tc5UTOeCvs14=";
                 };
               }
             );
