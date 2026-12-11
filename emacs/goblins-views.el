@@ -328,15 +328,23 @@ off below everything, are never used, saved or deleted for a goblin."
   "The `delete-window' parameter of the agent window."
   (user-error "The agent window stays; select another goblin to change it"))
 
+(defun goblins--split-agent-window-aside (window size side)
+  "The `split-window' parameter of the agent window WINDOW.
+Split it like `split-window', but with the new window right of or below it:
+the agent window stays on the left, whichever command splits it."
+  (let ((ignore-window-parameters t))
+    (split-window window size (pcase side ('left 'right) ('above 'below) (_ side)))))
+
 (defun goblins--release-agent-window (window)
   "Make WINDOW an ordinary window again."
   (set-window-dedicated-p window nil)
-  (dolist (parameter '(goblins-agent no-delete-other-windows delete-window))
+  (dolist (parameter '(goblins-agent no-delete-other-windows delete-window split-window))
     (set-window-parameter window parameter nil)))
 
 (defun goblins--set-agent-buffer (window buffer)
   "Show BUFFER in WINDOW and dedicate WINDOW to the agent.
-Deleting the other windows keeps it, and deleting it is refused.  WINDOW also
+Deleting the other windows keeps it, deleting it is refused, and splitting it
+puts the new window right of or below it.  WINDOW also
 marks the frame as the workspace, while the sidebar is hidden too."
   (goblins--release-agent-window window)
   (set-window-buffer window buffer)
@@ -344,7 +352,8 @@ marks the frame as the workspace, while the sidebar is hidden too."
   (set-window-parameter window 'goblins-workspace t)
   (set-window-parameter window 'goblins-agent t)
   (set-window-parameter window 'no-delete-other-windows t)
-  (set-window-parameter window 'delete-window #'goblins--refuse-agent-window-delete))
+  (set-window-parameter window 'delete-window #'goblins--refuse-agent-window-delete)
+  (set-window-parameter window 'split-window #'goblins--split-agent-window-aside))
 
 (defun goblins--agent-buffer-killed ()
   "Keep an agent window whose buffer dies, showing the status buffer instead.

@@ -1710,6 +1710,30 @@ keeps the parameters of windows that live on."
         (mapc (lambda (b) (when (buffer-live-p b) (kill-buffer b)))
               (list dired-a notes scratch view))))))
 
+(ert-deftest goblins-workspace-splits-the-agent-window-to-the-right ()
+  "Splitting the agent window off to the left, as Evil's `:vsplit' does, or
+above puts the new window right of or below it; outside the workspace a
+split goes where asked."
+  (goblins-test--workspace (list (goblins-test--session "session-a"))
+    (let ((file (generate-new-buffer " *file*")))
+      (unwind-protect
+          (let ((agent (progn (goblins--display-new-agent (terminal "session-a"))
+                              (goblins--agent-window))))
+            ;; Like `evil-window-vsplit': split off to the left and select it.
+            (select-window (split-window agent nil 'left))
+            (should (> (window-left-column (selected-window)) (window-left-column agent)))
+            (switch-to-buffer file)
+            (should (equal (goblins-test--layout) (list (terminal "session-a") file)))
+            (delete-window)
+            (should (> (window-top-line (split-window agent nil 'above))
+                       (window-top-line agent)))
+            (goblins--only-agent-window)
+            (let ((goblins-workspace-quit-function #'ignore))
+              (goblins-workspace-quit))
+            (should (< (window-left-column (split-window agent nil 'left))
+                       (window-left-column agent))))
+        (kill-buffer file)))))
+
 (ert-deftest goblins-workspace-leaves-other-packages-windows-alone ()
   "A window split off below everything (as shackle or popper do for
 *Messages*) is neither used, saved nor deleted for a goblin."
