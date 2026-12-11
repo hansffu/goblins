@@ -212,6 +212,49 @@ sequenceDiagram
 
 This shows approval's successful branch; denial follows the ordinary permission path. The daemon coordinates the scope process; the supervisor joins it through a membership capability, and Docker uses a separate engine lease. Availability is a scope configuration property. Attachment is a session permission. A scope has at most one active engine; approved filesystem grants are combined and conflicting mappings are rejected. Goblins a raid owner runs start attached when it is. Startup =docker.enable= activates Docker as part of the host-chosen launch. See [[file:../../libs/supervisor/src/scope_process.rs][scope process]], [[file:../../libs/supervisor/src/docker.rs][docker.rs]] and [[file:../../libs/supervisor/src/session.rs][Session::enable_docker]].
 
+* Request and grant a port forward
+
+#+begin_src mermaid :file diagrams/workflows-request-a-port.svg :background-color "'#282c34'"
+sequenceDiagram
+    participant CLI as Sandbox client
+    participant C as Controller
+    participant UI as Host approver
+    participant W as Supervisor
+    participant K as Socket keeper
+    CLI->>W: permissions.request(kind=port, package=SPEC, reason)
+    W->>W: Check framing, ports.requests, loopback host side and Support
+    W->>C: SandboxCall(connection, request)
+    C-->>UI: Pending permission with the forward asked for
+    UI->>C: permissions.decide(approved, port?)
+    C->>W: Command.Ports bind [SPEC or the changed host side]
+    W->>W: Bind host endpoint, no listen
+    W-->>C: Event.Ports bound [endpoint got]
+    C->>C: Admit and reserve against every mapping
+    alt Refused or failed
+        C->>W: abort
+        C-->>UI: Error, the request stays pending
+    else Admitted
+        C->>W: listen
+        W-->>C: listening
+        C->>C: Publish the mapping, record the decision
+        C->>W: commit
+        W->>W: Start relaying
+        W-->>C: committed
+        C-->>UI: Decision accepted
+        C-->>W: SandboxSend(ready, message=endpoint)
+        W-->>CLI: Granted endpoint
+    end
+    Note over W,K: Per accepted host connection
+    W->>K: A socket in the goblin's network
+    K-->>W: Socket (SCM_RIGHTS)
+    W->>W: Connect it to 127.0.0.1:GOBLIN (or ::1) and copy both ways
+#+end_src
+
+#+RESULTS:
+[[file:diagrams/workflows-request-a-port.svg]]
+
+The approval is answered only at the commit, so a denial, a withdrawal or the goblin stopping meanwhile wins: the controller aborts the attempt, the supervisor closes what it staged, and nothing reaches the goblin. Forwards made from the host (=ports.forward=), reverses (=ports.reverse=) and configured mappings follow the same bind, admit, listen, commit sequence; a reverse binds its goblin port through the socket keeper instead of a host endpoint, and the controller checks a runtime reverse against the relay rules before it is bound; configured ones run it before the program starts, or for a scope before its first member joins. The socket keeper is a =goblins-mount-helper --socket-keeper= process that joined the goblin's user and network namespaces and only creates sockets. See [[file:../../libs/supervisor/src/ports.rs][ports.rs]] and [[file:../../packages/daemon/src/controller/ports.rs][controller/ports.rs]].
+
 * Refresh a dev shell
 
 #+begin_src mermaid :file diagrams/workflows-refresh-a-dev-shell.svg :background-color "'#282c34'"

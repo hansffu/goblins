@@ -38,7 +38,6 @@ in
 {
   pkg ? pkgs.codex,
   binName ? "codex",
-  outName ? "goblin-codex",
   description ? "Codex running in a Goblins sandbox",
   codexConfigDir ? "$HOME/.codex",
   codexSettings ? { },
@@ -57,6 +56,9 @@ in
   env ? { },
   injectedFiles ? { },
   devShellInjectedFiles ? { },
+  # Your own skills: a folder of skill folders, an attribute set of skills or
+  # a list of those; see "Your own skills" in docs/USAGE.org.
+  skills ? { },
   # model and effort take a list of names; see agent-launch-options.nix.
   launchOptions ? { },
   ...
@@ -83,6 +85,7 @@ let
   # filterUnavailableMcp probes `codex mcp list` with the raw arguments, and
   # Codex refuses a repeated --profile: the profile stays in args.
   selectsProfile = arg: builtins.match "-p.*|--profile(=.*)?" arg != null;
+  userSkills = codex.mkUserSkills skills;
 in
 assert lib.assertMsg (builtins.all (choice: serverOptions (choice.args or [ ])) choices)
   "mkCodexGoblin: launchOptions choices add App Server options only: -c, --enable and --disable, each with its value";
@@ -96,6 +99,7 @@ assert codex.validate {
     injectedFiles
     devShellInjectedFiles
     ;
+  userSkillFiles = userSkills;
 };
 let
   launcher = codex.mkLauncher {
@@ -112,7 +116,6 @@ mkGoblin (
   codex.goblinOptions options
   // {
     inherit
-      outName
       description
       args
       resumeCommand
@@ -134,6 +137,7 @@ mkGoblin (
     rwDirs = pkgs.lib.unique (rwDirs ++ [ codexConfigDir ]);
     injectedFiles =
       injectedFiles
+      // userSkills
       // codex.mkInjectedFiles {
         settings = codexSettings;
         nix = options.allowNix or false;

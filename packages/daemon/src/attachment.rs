@@ -23,6 +23,8 @@ pub struct Start {
     pub dev_shell: Option<String>,
     /// Omitted from the request when unset.
     pub raid: Option<String>,
+    /// Launch options as NAME to CHOICE; omitted when empty.
+    pub options: std::collections::BTreeMap<String, String>,
 }
 
 pub fn run(state: PathBuf, start: Start, detatched: bool) -> Result<i32> {
@@ -57,7 +59,7 @@ pub fn run(state: PathBuf, start: Start, detatched: bool) -> Result<i32> {
         cols: dimensions.ws_col.max(1),
         detached: detatched,
         recreate: None,
-        options: Default::default(),
+        options: start.options,
     };
     let (launch, wire) = control.call_typed_with_wire::<contract::host::SessionsStart>(params)?;
     if detatched {
@@ -702,6 +704,7 @@ mod tests {
                     scope: None,
                     dev_shell: None,
                     raid: None,
+                    options: Default::default(),
                 },
                 true,
             )
@@ -713,6 +716,27 @@ mod tests {
         });
         expected["key"] = params["key"].clone();
         assert_eq!(params, expected);
+    }
+
+    #[test]
+    fn run_sends_chosen_launch_options() {
+        let params = launch(|state| {
+            run(
+                state,
+                Start {
+                    name: "shell".into(),
+                    configuration: "/manifest.json".into(),
+                    agent_name: None,
+                    scope: None,
+                    dev_shell: None,
+                    raid: None,
+                    options: [("effort".into(), "high".into()), ("model".into(), "opus".into())]
+                        .into(),
+                },
+                true,
+            )
+        });
+        assert_eq!(params["options"], json!({"effort":"high","model":"opus"}));
     }
 
     #[test]

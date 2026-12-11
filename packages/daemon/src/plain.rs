@@ -53,6 +53,13 @@ pub fn serve(state: PathBuf) -> Result<()> {
                         p.approval,
                         p.approval
                     )?;
+                    if p.kind == "port" {
+                        writeln!(
+                            output,
+                            "Or approve {} [ADDR:]PORT to forward another host side",
+                            p.approval
+                        )?;
+                    }
                 }
             }
             output.flush()?;
@@ -79,8 +86,8 @@ pub fn serve(state: PathBuf) -> Result<()> {
                 "quit" | ":quit" => return Ok(()),
                 "status" | ":status" => show = true,
                 _ => {
-                    if let Some((p, yes)) = decision(&command, &subscription.snapshot) {
-                        match client.decide(p, yes) {
+                    if let Some((p, yes, port)) = decision(&command, &subscription.snapshot) {
+                        match client.decide_port(p, yes, port) {
                             Ok((_, wire)) => writeln!(output, "DECISION {}", escaped_json(&wire)?)?,
                             Err(e) => writeln!(
                                 output,
@@ -91,7 +98,7 @@ pub fn serve(state: PathBuf) -> Result<()> {
                     } else {
                         writeln!(
                             output,
-                            "No matching pending approval. Use approve TOKEN or deny TOKEN."
+                            "No matching pending approval. Use approve TOKEN [HOST_SIDE] or deny TOKEN."
                         )?;
                     }
                 }

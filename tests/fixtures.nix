@@ -1,6 +1,5 @@
 {
   pkgs,
-  sandbox,
   helper,
 }:
 {
@@ -44,24 +43,4 @@
       #!${pkgs.dash}/bin/dash
       exec ${linked}/bin/symlink-target
     '';
-
-  fish-shell = sandbox.mkSandbox {
-    pkg = pkgs.fish;
-    binName = "fish";
-    outName = "goblins-fish";
-    allowedPackages = sandbox.commonTools ++ [ pkgs.fish ];
-    allowNix = false;
-    allowUnixSockets = false;
-    allowedDomains = [ ];
-    allowedHostPorts = [ ];
-  };
-  # Static agent-sandbox baseline with the intentional Unix transport adjustment.
-  agent-sandbox-baseline = sandbox.mkSandbox {
-    pkg = pkgs.bashInteractive;
-    binName = "bash";
-    outName = "goblins-agent-sandbox-baseline";
-    allowedPackages = [ pkgs.bashInteractive ];
-    allowNix = false;
-    allowUnixSockets = true;
-  };
 }

@@ -1,8 +1,8 @@
 mod manifest;
 use crate::Result;
 pub use manifest::{
-    allows_nix, build_spec, editor, read, run_targets, select, select_inherited, validate,
-    worktrees_directory,
+    digest, editor, read, run_targets, select, select_inherited, validate,
+    validate_matching, validate_with_digest, worktrees_directory,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
@@ -14,7 +14,22 @@ pub struct Configuration {
     pub description: String,
     #[serde(default)]
     pub network: bool,
-    pub build_spec: PathBuf,
+    /// mkGoblin's allowNix: the host store and Nix daemon are visible.
+    pub allow_nix: bool,
+    /// The program the goblin runs.
+    pub entry: PathBuf,
+    /// Bash, used as `/bin/sh` and `SHELL` in the sandbox and to run the
+    /// network keeper on the host.
+    pub posix_shell: PathBuf,
+    /// The initial packages' `bin` outputs, in PATH order.
+    pub initial_packages: Vec<PathBuf>,
+    /// A store output referencing exactly the initial store view.
+    pub initial_roots: PathBuf,
+    /// The bind options as given to mkGoblin.
+    pub binds: crate::binds::Declarations,
+    pub bwrap: PathBuf,
+    /// The network helper; used only when `network` is true.
+    pub pasta: PathBuf,
     pub args: Vec<String>,
     /// The agent's arguments for a recreated goblin, instead of `args`, with
     /// `{key}` placeholders for its recorded variables.
@@ -70,6 +85,9 @@ pub struct Configuration {
     /// (docs/specs/LAUNCH-OPTIONS.org).
     #[serde(default)]
     pub launch_options: BTreeMap<String, LaunchOption>,
+    /// mkGoblin's `ports` (ADR 0023); absent at the defaults.
+    #[serde(default)]
+    pub ports: Ports,
     #[serde(skip)]
     pub selected_scope: Option<Scope>,
 }
@@ -170,6 +188,91 @@ impl Catalogue {
         }
         Ok(Some(arguments))
     }
+}
+/// The complete arguments of a host launch of `name` with these choices,
+/// checked against `manifest`, the one the launch names: the effective
+/// scope is `scope`, or the configuration's default without one, and must be
+/// one the configuration may join. None without choices.
+pub fn host_arguments(
+    manifest: &Manifest,
+    name: &str,
+    scope: Option<&str>,
+    options: &BTreeMap<String, String>,
+) -> std::result::Result<Option<Vec<String>>, String> {
+    if options.is_empty() {
+        return Ok(None);
+    }
+    let config = manifest
+        .goblins
+        .get(name)
+        .ok_or_else(|| format!("unknown goblin '{name}'"))?;
+    let effective = scope.or(config.scope.as_deref());
+    if let Some(selected) = effective {
+        let permitted: Vec<&str> = config
+            .scope
+            .iter()
+            .chain(&config.allowed_scopes)
+            .map(String::as_str)
+            .collect();
+        if !permitted.contains(&selected) {
+            return Err(format!(
+                "scope '{selected}' is not allowed for '{name}'; allowed: {}",
+                match permitted.is_empty() {
+                    true => "none".to_string(),
+                    false => permitted.join(", "),
+                }
+            ));
+        }
+        // As the launch's selection refuses it, so the arguments always come
+        // from the variant that runs.
+        if !config.scopes.contains_key(selected) || !manifest.scopes.contains_key(selected) {
+            return Err("configuration references an undeclared scope".into());
+        }
+    }
+    Catalogue::new(manifest).arguments(name, effective, options)
+}
+/// mkGoblin's `ports` (ADR 0023).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ports {
+    /// Specs forwarded while the goblin runs.
+    #[serde(default)]
+    pub forward: Vec<String>,
+    /// Specs reversed while the goblin runs.
+    #[serde(default)]
+    pub reverse: Vec<String>,
+    /// False refuses the goblin's port requests.
+    #[serde(default = "enabled")]
+    pub requests: bool,
+}
+impl Default for Ports {
+    fn default() -> Self {
+        Self {
+            forward: vec![],
+            reverse: vec![],
+            requests: true,
+        }
+    }
+}
+/// Mappings, forwards and reverses together, one goblin or scope may hold at
+/// once (ADR 0023).
+pub const MAX_PORT_MAPPINGS: usize = 64;
+/// Whether `forward` and `reverse` specs parse, reverses within their rules,
+/// and stay within the per-holder limit together.
+pub fn check_mappings(forward: &[String], reverse: &[String]) -> std::result::Result<(), String> {
+    let count = forward.len() + reverse.len();
+    if count > MAX_PORT_MAPPINGS {
+        return Err(format!(
+            "at most {MAX_PORT_MAPPINGS} port mappings, not {count}"
+        ));
+    }
+    for spec in forward {
+        goblins_protocol::ports::Spec::parse(spec)?;
+    }
+    for spec in reverse {
+        goblins_protocol::ports::Spec::parse(spec)?.reverse()?;
+    }
+    Ok(())
 }
 /// mkGoblin's `worktrees.enable`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -465,12 +568,10 @@ pub struct Launch {
     pub client_package: PathBuf,
     #[serde(default)]
     pub initial_packages: Vec<PathBuf>,
+    /// A store output whose requisites are the initial store view. Rooted
+    /// once, so its requisites need no roots of their own.
     #[serde(default)]
-    pub initial_closure: Vec<PathBuf>,
-    /// Registered references of this file may retain initial paths together.
-    /// This is GC protection only; it never widens the sandbox's store view.
-    #[serde(default)]
-    pub initial_closure_file: Option<PathBuf>,
+    pub initial_roots: Option<PathBuf>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     #[serde(default)]
@@ -486,6 +587,9 @@ pub struct Launch {
     /// mkGoblin's `worktrees`.
     #[serde(default)]
     pub worktrees: WorktreeOptions,
+    /// mkGoblin's `ports`.
+    #[serde(default)]
+    pub ports: Ports,
 }
 fn default_args() -> Vec<String> {
     vec!["--noprofile".into(), "--norc".into()]

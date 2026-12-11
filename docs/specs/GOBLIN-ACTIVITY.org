@@ -1,0 +1,149 @@
+#+title: Goblin activity and eager delivery: implementation plan
+
+Status: in progress, 2026-12-07. Phase 0 is done, and its results are in ADR 0024's "Probe results"; phases 1–4 and 6 are implemented, and phase 5 is skipped. The decision is [[file:../adr/0024-goblin-activity-from-agent-events.md][ADR 0024]]; read it first. This plan says where the work goes and in which order. Where the two disagree, the ADR wins; record any change to a decision in the ADR in the same change. Terms are in [[file:../../GLOSSARY.md][GLOSSARY.md]]: *Goblin activity*, *Turn* and *Background work*.
+
+* Goal
+
+The person can trust what a goblin's activity says, and stops having to poll goblins to find out whether they are working:
+
+- =working= while the agent thinks, uses tools or has Background work that will wake it, including a background test run.
+- =waiting-input= or =waiting-approval= exactly while the agent waits on the person.
+- =idle= only when nothing will happen until the person or an inbox item starts a turn.
+- =unknown= only when activity cannot be known (the reporter went silent, the Claude mod is not loaded, or the agent has no usable status), with the reason.
+
+And an inbox item reaches the agent as soon as it can use it without interrupting it: a Claude goblin gets it at the next step of a running turn, a Codex goblin at the end of its running turn, and either at once when idle. A Claude goblin also waits while the person is typing; Codex cannot see the draft, so it delivers at once and leaves the draft alone.
+
+* How to work
+
+- This is two logical changes: first *activity* (phases 0–4), then *eager delivery* (phases 6–7), which depends on activity's turn tracking. All work happens on branch =goblin-activity= in the worktree =$GOBLINS_WORKTREES/goblin-activity=, inside the Git-backed =nix develop=; follow =AGENTS.md= for test plans and the merge gate. The team, order and review are in [[*Team and order][Team and order]].
+- Every RPC change updates =docs/API.org= and =libs/api/schema/= in the same phase, then =just api-generate=.
+- Tests assert behaviour the person or a goblin can observe: what a client or =goblin status= shows after a sequence of agent events. Do not add tests that restate the implementation (for example asserting a mapping table against a copy of itself), and do not make the suite slower: no real-agent runs, no new sleeps beyond the existing expiry overrides (=GOBLINS_ACTIVITY_EXPIRY=). Keep =tests/features.toml= current.
+- Real agents are only used in the manual probes of phase 0. Their recorded event sequences are what the fake agents replay.
+
+* Code map
+
+Line numbers drift; search for the names.
+
+| Concern | Where |
+|---|---|
+| Activity enum, =sessions.set-state= | =libs/api/schema/common.json= (=AgentState=, =SetStateParams=), =libs/api/schema/sandbox.openrpc.json=, =libs/api/src/contract.rs= |
+| Daemon record, expiry, publishing | =packages/daemon/src/controller.rs= (=SessionRecord.agent_state=, =agent_state_since=, =Active.activity=, =report_activity=, =set_activity=, =activity_expiry=, =expire_activity_within=, the =sessions.set-state= arm) |
+| Operations and notified terminals | =controller.rs= (permission requests, =Event::Granted=), =packages/daemon/src/operation.rs::notice=, =controller/terminals.rs= |
+| Claude hooks and ledger | =nix/goblins/claude/hooks.nix=, =nix/goblins/claude/hook.sh=, =packages/adapter-claude/src/lib.rs= (=Ledger::event=, =Ledger::stop=, wakeups), =packages/adapter-claude/src/main.rs= (=watch=, =report=) |
+| Claude mod | =nix/goblins/claude/mod/hooks/register.tsx= (=handOver=, =session.append=, =turn.start=, =turn.complete=), its tests =register.test.tsx=, =plugin.nix=, =monitor.sh=; the mod API reference ships with Claude Code's plugin-authoring skill (=types/claude-code.d.ts=) |
+| Codex adapter | =packages/adapter-codex/src/lib.rs= (=activity=), =packages/adapter-codex/src/app_server.rs= (=Transport::event=, =Transport::refresh=), =packages/adapter-codex/src/main.rs= (the =thread/queue/start= path, =run=, =Reporter=) |
+| Sandbox CLI | =packages/sandbox-cli/src/main.rs= (=goblin status=), =libs/api/src/lib.rs= (=raid_members_typed=, which draws =RaidDisplayReply=), the =raids.members= projection in =controller.rs= |
+| Inbox reads | =inbox.status= (count, claim, head), =inbox.list= (queued items), =messages.get= (by ID), the messaging worker in =packages/daemon/src= |
+| Host TUI | =packages/daemon/src/tui.rs= |
+| Emacs | =emacs/goblins.el= (=goblins--note-approvals=, =goblins-approval-hook=, details), =emacs/goblins-dashboard.el= (=goblins--activity=), =emacs/goblins-workspace.el= (sidebar), =emacs/goblins-views.el= |
+| Specs to correct | =docs/specs/AGENT-INTEGRATION.org= ("Provider-neutral activity"), =docs/specs/CLAUDE-INTEGRATION-IN-GOBLIN.org=, =docs/specs/EMACS-DASHBOARD.org=, the stale =integration.rs= lines in =docs/specs/TODO.org= |
+| Tests | =tests/fake_claude.py=, =tests/test_claude_config.py=, =tests/test_codex_config.py=, =tests/test_codex_native.py=, =tests/test_operation_notices.py=, Rust tests beside the code above, =emacs/goblins-tests.el= |
+
+* Change 1: activity
+
+** Phase 0: probe the real agents
+
+By hand, in a goblin, against the pinned Claude Code and Codex. For each case record the ordered events the integration sees (Claude: mod events and settings hooks; Codex: App Server notifications and requests):
+
+1. A prompt that runs a foreground tool and ends.
+2. A background command (=run_in_background=, a Monitor, a Codex background terminal) left running at the turn's end, then finishing.
+3. A background subagent outliving the turn.
+4. An inbox wake while idle, and an inbox item arriving mid-turn.
+5. Esc during a turn and during a tool call.
+6. A permission prompt approved, and one rejected.
+7. =AskUserQuestion= / Codex =requestUserInput= answered.
+8. A Codex =turn/steer= accepted just before the turn completes or is interrupted, and one whose response is lost; whether its =clientUserMessageId= then shows up in the thread's history.
+
+Confirm in particular: that =session.state= stays =idle= for a background shell and the goblins monitor and is =busy= for a background subagent; that =turn.start= and =turn.complete= fire for every main-loop turn, task-notification and aborted turns included; that the mod can pair a background command's start with its notification; what fires on a rejected permission; that =$.prompt.submit({wait: false})= lands in the running turn and how it is drawn.
+
+Phase 0a probes Claude Code, phase 0b Codex. The prober sends the results, with the agent versions, to the delegator and changes no files. A decision they contradict goes to the user before phase 1. At the start of phase 1, =zug= adds them to ADR 0024 as a "Probe results" section and updates =tests/fake_claude.py= to emit those sequences; =snag= updates the Codex fakes in phase 3.
+
+A real agent a probe starts runs in a dedicated terminal (=goblin terminal create=). Goblins share one PID namespace, so a probe cleans up only by closing the terminal it launched, or through the subprocess handle it started the agent with; never by matching process names or patterns, which can kill another goblin's agent.
+
+Done on 2026-12-07; the results are in ADR 0024. Repeat these probes, with this cleanup, whenever a pinned agent is bumped.
+
+** Phase 1: daemon and API
+
+- Add =activity_problem= to the session records that carry =agent_state= (=HostSession=, =SandboxSession=, =SelfStatus=): null, or ={code, message}= with =code= one of =mod-not-loaded=, =reporter-silent= (set by expiry) and room for more. Let =sessions.set-state= carry an optional =problem= so the integration can report one alongside =unknown=. Schema, =docs/API.org= and generated readers in the same phase.
+- Merge the daemon's own Background work into the published activity: while the goblin has an approved permission operation still running, or a terminal created with =--notify= still running, a reported =idle= publishes as =working=. Waiting states from the integration are never overridden. A Host request awaiting the person's decision changes nothing. Keep the integration's last report apart from the published value, and recompute when the daemon's own work ends, so the last notified terminal or operation finishing restores =idle= without a new report.
+- Keep the 30 s expiry, with a clock that starts when an agent goblin starts running: =Active.activity_at= starting as =None= must not count as expired, so a reporter gets 30 s to send its first report. On expiry set =activity_problem= to =reporter-silent=. A problem the live reporter sent with its last report is kept until a report without one. Goblins that are not agents, and goblins that are not running, have no =activity_problem=; stop and relaunch clear it and restart the clock.
+- Add =agent_state= and =activity_problem= to the =raids.members= member records and =RaidDisplayReply=, with their readers.
+
+** Phase 2: Claude
+
+- The mod subscribes to =session.state= and records the open background commands and Monitors it saw start through =tool.call= (the result's =backgroundTaskId= or =taskId=) until their task notification arrives, or until a successful =TaskStop= whose result names the task, since a stopped task sends no notification. It derives the activity (=busy= → =working=; =waiting= → =waiting-approval= for a permission prompt or sandbox request, =waiting-input= otherwise; =idle= with open Background work → =working=; else =idle=) and hands it to =goblins-claude watch= inside the sandbox, through the ledger or a file beside it, refreshed every few seconds. The mod never reports activity to the daemon.
+- The mod reports the open main-loop turn or its absence alongside each activity refresh. It tracks =turn.start= and =turn.complete= without =agentId=, including aborted turns. The refresh repairs a missed hand-over so the ledger can resume delivery after an interrupted turn. Background work and temporary changes to =session.state= leave the tracked turn alone.
+- =watch= is the only activity reporter, as now; the mod's read-only message helper (=goblins-claude-message=, =messages.get=) stays. =watch= reports the mod's activity; if no mod entry appears within a few seconds of =SessionStart= it reports =unknown= with =mod-not-loaded=, and if the mod's entry stops being refreshed, =unknown= with =reporter-silent=. If the plugin's monitor itself does not run, nothing reports and the daemon's expiry sets =reporter-silent=; =mod-not-loaded= is only ever reported by a running =watch=.
+- Remove the hook-derived activity (=hook_activity= and the activity side of =Ledger::event= and =Ledger::stop=) and =reportInterrupt=. Hooks keep what delivery and the rest of the integration need, including =hook.sh='s conversation-variable reporting on =SessionStart=, =UserPromptSubmit= and =Stop=.
+- Update =docs/specs/AGENT-INTEGRATION.org=, =CLAUDE-INTEGRATION-IN-GOBLIN.org= and ADR 0015's status line.
+
+** Phase 3: Codex
+
+- Remove the synthetic =active= written after a successful =thread/queue/start=; activity follows observed status only.
+- Put approval before input in =activity= (=adapter-codex/src/lib.rs=), with a behaviour case where both flags are set.
+- Consume App Server status events and send heartbeats independently of inbox, policy and ledger handling, so repeated errors there neither starve the event pump nor stop the reports, and a failed ledger or status-file write does not end the adapter. Report those failures as inbox health. Activity is =unknown= when the App Server connection is lost, and when the bound thread is missing, not loaded or in system error, with an =activity_problem= saying which.
+
+** Phase 4: clients
+
+- =goblin raid members=: an =ACTIVITY= column.
+- Host TUI: activity per goblin and the =activity_problem= warning.
+- Emacs: the sidebar and status pages show the warning; add =goblins-activity-functions=, run on every activity change with the goblin's record, its new state and its previous state. =goblins-approval-hook= stays as it is.
+- Update =docs/specs/EMACS-DASHBOARD.org= and =docs/USAGE.org=.
+
+** Phase 5: no review here
+
+The user chose one review at the end of the whole task (phase 8), so activity is not reviewed or merged on its own.
+
+* Change 2: eager delivery
+
+** Phase 6: daemon and Claude
+
+- Add a read-only, ordered listing of the goblin's queued inbox items (ID, sender, kind, first line) for its own sandbox, since =inbox.status= shows only the head and =messages.get= needs an ID. Schema and =docs/API.org= in the same phase.
+- Each item is announced to Claude at most once, by exactly one path. The ledger keeps, per item ID and apart from the reminders counted per head, whether it was announced, and by which path, under its lock, which the mod and =watch= both mark before announcing (a mid-turn line or a monitor wake), so the two never announce the same item. Codex keeps no per-item announcements (Phase 7 was dropped). An announcement whose outcome is uncertain counts as made. Items that stay unclaimed are left to the bounded per-head reminders and the =Stop= backstop. Pause and audit-failure gates apply to announcements as to wakeups.
+- =watch= tells the mod about inbox items it has not yet announced. While a main-loop turn runs, the mod announces each item once with =$.prompt.submit({wait: false})=: "Message from NAME: FIRST LINE. Claim it with =goblin inbox next=." (or the notice's kind and subject). Never into a subagent's turn. The item stays in the inbox until claimed.
+- While a permission prompt is open (=session.state= =waiting= on a permission prompt), the mod announces nothing new and announces when it closes. A submit Claude Code has already queued is Claude Code's to run or drop; after a rejection it can start a new turn.
+- When Claude Code resolves an announcement's submit as dropped before it ran (Esc can), the mod clears the item's announced mark, so the item returns to normal delivery, including the draft hold. A submit whose outcome is not known stays announced.
+- While idle, including after an interrupted turn, =watch= wakes the goblin at once through the monitor as today, unless the mod reports that the person's draft is non-empty and was edited in the last 30 seconds; it then wakes when the draft is submitted or cleared, or 30 seconds after the last edit. =watch= prints no monitor line while a turn runs.
+- =Stop= continues the turn when an item is still unclaimed, also while the monitor runs (today the monitor's presence makes =Stop= never continue). It shares the bounds =Ledger::tick= keeps for wakeups (at most three reminders per inbox head, 30 seconds apart), which =Ledger::stop= does not have yet, so an ignored item cannot loop, and it honours the draft hold: while the person's draft holds it, =Stop= lets the turn end and =watch= wakes later.
+- Without the mod, delivery is =Stop= only: =watch= reports =mod-not-loaded= and prints no wake lines, there are no mid-turn announcements and no draft hold, and =Stop= continues for any pending head within the same bounds, even while the monitor runs. Turn boundaries for =Stop= come from the hooks.
+
+** Phase 7: Codex
+
+Dropped after review: Codex keeps its earlier delivery. Phase 7 was implemented as planned below and then removed before merge, because Codex already runs a submission queued with =thread/queue/add= only at the next idle boundary: the adapter queues the generic reminder during a turn, and Codex picks it up when the turn ends. Waiting for =turn/completed= before queueing brought items no sooner and only added a turn tracker, an announcement ledger and a separate uncertainty rule, so the user dropped it (ADR 0024, "Considered options"). The plan as it stood:
+
+The user chose to wait for a safe turn boundary: Goblins never steers an inbox item into a running Codex turn (=turn/steer= preempted the streamed item in the probe; see ADR 0024).
+
+- Track the bound thread's active turn: read it at bind and reconnect (=thread/read=), and follow =turn/started= and =turn/completed= for the bound thread only. The thread's status can go =idle= before =turn/completed=, so the turn, not the status, decides.
+- While the bound thread has an active turn, hold new inbox items. When the turn completes, announce each held item once through the existing =thread/queue/add= path, as idle delivery does; idle delivery is otherwise unchanged. An announcement whose outcome is uncertain counts as made and is not repeated; if the item stays unclaimed, the bounded per-head reminders bring it back.
+- Codex cannot see the person's draft. Record that gap, and that items wait for the turn's end, in =AGENT-INTEGRATION.org=.
+
+** Phase 8: review and merge
+
+Update =docs/specs/AGENT-INTEGRATION.org= and the =goblins-messaging= skill's description of when items arrive, then review the whole branch and run the merge gate, as [[*Team and order][Team and order]] describes.
+
+* Team and order
+
+The user chose this setup; it overrides =AGENTS.md= where the two differ, as noted.
+
+| Member | Configuration | Role | Owns |
+|---|---|---|---|
+| =grimbol= (new) | =goblins-codex=, =model=gpt-6.2-sol=, =effort=medium= | =delegator=, raid owner | Order, briefs, handoffs, escalation to the user. Writes no code and runs no test runner. |
+| =probe= (new, disposable) | =goblins-codex=, =model=gpt-6.2-sol=, =effort=medium= | =prober= | Phases 0a (Claude Code) and 0b (Codex): runs the probes and sends the recorded results to the delegator. It commits nothing, and the delegator stops it once the results are in. |
+| =zug= (exists) | =goblins-claude=, opus, medium | =developer= | Recording the probe results in ADR 0024 and the Claude fakes (start of phase 1), phases 1, 2, 4 and 6, the final documentation of phase 8, review fixes in its phases, and the merge gate. |
+| =snag= (new) | =goblins-codex=, =model=gpt-6.2-sol=, =effort=medium= | =codex-developer= | Phases 3 and 7, including the Codex fakes from the probe results, and review fixes in them. |
+| =vork= (exists) | =goblins-codex=, sol, medium | =reviewer= | The single review of the whole branch in phase 8. |
+
+** Rules
+
+- *One at a time.* Exactly one member works at any moment; nobody starts a phase until the delegator hands it over. This also keeps to one test runner per checkout.
+- *Order.* 0a (Claude probes, =probe=) → 0b (Codex probes, =probe=) → 1 (=zug=) → 2 (=zug=) → 3 (=snag=) → 4 (=zug=) → 6 (=zug=) → 7 (=snag=) → 8 (=zug= documents, =vork= reviews, owners fix, =zug= runs the gate).
+- *Briefs.* For each phase the delegator sends its owner: the phase's section of this plan, the commits so far (=git log master..goblin-activity=), and anything earlier phases reported that it depends on. Members work only in =$GOBLINS_WORKTREES/goblin-activity= (=goblin worktree goblin-activity=).
+- *Finishing a phase.* The owner runs =just test-plan --changed master= and every task it names in one =just test-feature …= call, commits the phase as one commit on the branch (=Phase N: …=), and replies to the delegator with the commit, what changed, the test results (passed, failed, skipped Docker or Testcontainers checks) and anything the next phase must know. A phase with failing tests is not handed on.
+- *Commits before review.* Unlike =AGENTS.md=, each phase is committed before review, because the user chose a single review at the end. Review fixes are folded into the commit of the phase they belong to (=git commit --fixup=, then =GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash master=), so the history shows the phases, not the review rounds.
+- *Questions and decisions.* A member asks the delegator; the delegator answers from the ADR and this plan, and asks the user for anything they do not settle. The delegator checks phase 0's results against ADR 0024; if they contradict a decision, it stops the work and asks the user before phase 1 starts. If =probe= cannot run an agent (for example, no login for it in its sandbox), the delegator asks the user.
+- *Phase 8.* After phase 7, =zug= finishes the documentation. Then the delegator sends =vork= the whole branch (=git diff master...goblin-activity=, the commit list, ADR 0024 and this plan). The delegator verifies each finding with the reviewer's evidence and routes it to the owner of the phase it falls in, one fix at a time, and sends the fixes back to =vork= until it has no findings. Then =zug= runs =just test-merge= on the final branch; any later change needs a new run.
+- *Merge.* The delegator reports to the user: the commits, test and merge-gate results, the review outcome, and anything left open. The branch is merged only when the user says so.
+
+** Handover
+
+When the user approves this plan, =zoggit=, the current raid owner, runs =grimbol= and =snag= into the raid in this worktree, sends =grimbol= this plan as its brief, and leaves the raid. =grimbol=, once owner, runs =probe= (=goblin run goblins-codex --name probe --worktree goblin-activity -o model=gpt-6.2-sol -o effort=medium=) for phase 0 and stops it afterwards. Goblins has no ownership transfer, so the raid pauses until the user selects =grimbol= as its new owner in their client; =grimbol= then sets its own role with =goblin raid set-role delegator=, asks =snag= to set =codex-developer= (a goblin can only set its own role), and starts phase 0a.

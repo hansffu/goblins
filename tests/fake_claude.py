@@ -1,13 +1,26 @@
 #!/usr/bin/env python3
-"""Offline native-TUI stand-in. Receives only the fixed wakeup, then fetches."""
+"""Offline native-TUI stand-in. Receives only the fixed wakeup, then fetches.
+
+Settings hooks fire in the order the pinned Claude Code 2.1.337 fired them
+in the probes recorded in ADR 0024 ("Probe results"), with their matchers
+applied: a turn is UserPromptSubmit, then per tool PreToolUse and
+PostToolUse, then Stop. Esc and a rejected permission end a turn with
+Interrupt and no Stop. With the plugin loaded (--plugin-dir), it also does
+what the Goblins mod does with the events the probes saw: it hands
+goblins-claude the session's activity, refreshed every two seconds, and the
+main-loop turn boundaries, and submits the inbox announcements it answers
+into the running turn (recorded in /tmp/fake-claude-announced).
+"""
 import json
 import os
+import re
 import subprocess
 import sys
 import signal
 import select
 from pathlib import Path
 import termios
+import threading
 import time
 import tty
 import uuid
@@ -17,7 +30,11 @@ PROMPT = "Check your Goblins inbox and process the next item."
 COMPOSER = os.environ.get("GOBLINS_TEST_COMPOSER", "› ")
 
 def cli(*args):
-    return json.loads(subprocess.check_output([CLI, *args], stderr=subprocess.DEVNULL))
+    # The agent runs the CLI through its Bash tool.
+    hook("PreToolUse", tool_name="Bash", tool_input={"command": " ".join(["goblin", *args])})
+    result = json.loads(subprocess.check_output([CLI, *args], stderr=subprocess.DEVNULL))
+    hook("PostToolUse", tool_name="Bash", tool_input={"command": " ".join(["goblin", *args])}, tool_response={})
+    return result
 
 # The real Goblins hook, with the payload fields Claude Code sends: a
 # conversation id, kept on --resume as Claude does, and its transcript.
@@ -28,13 +45,87 @@ TRANSCRIPT = Path("/tmp/fake-claude-transcript.jsonl")
 # Every monitor line, for the tests to read back.
 WAKES = Path("/tmp/fake-claude-wakes")
 RELEASE = Path("/tmp/fake-claude-release")
+# Every line the mod announced into a running turn.
+ANNOUNCED = Path("/tmp/fake-claude-announced")
 TRANSCRIPT.write_text(json.dumps({"type": "ai-title", "aiTitle": "Resumed task" if RESUMED else "Fake task",
                                   "sessionId": SESSION}) + "\n")
 
+# What each event's matcher is matched against, as Claude Code does.
+MATCHED = {"PreToolUse": "tool_name", "PostToolUse": "tool_name", "PostToolUseFailure": "tool_name",
+           "PermissionRequest": "tool_name", "Notification": "notification_type"}
+
 def hook(event, **extra):
-    command = SETTINGS["hooks"][event][0]["hooks"][0]["command"]
+    """Run the event's configured command hooks whose matcher matches, as
+    Claude Code does, and merge their output; an unconfigured event runs
+    nothing."""
     payload = {"hook_event_name": event, "session_id": SESSION, "transcript_path": str(TRANSCRIPT), **extra}
-    return json.loads(subprocess.check_output([command], input=json.dumps(payload).encode(), stderr=subprocess.DEVNULL))
+    subject = extra.get(MATCHED.get(event, ""), "")
+    result = {}
+    for group in SETTINGS["hooks"].get(event, []):
+        matcher = group.get("matcher", "")
+        if matcher not in ("", "*") and event in MATCHED and not re.fullmatch(matcher, subject):
+            continue
+        for handler in group["hooks"]:
+            if handler.get("type") == "command":
+                out = subprocess.check_output([handler["command"]], input=json.dumps(payload).encode(),
+                                              stderr=subprocess.DEVNULL)
+                result.update(json.loads(out) if out.strip() else {})
+    return result
+
+def tool(name, **tool_input):
+    """A tool the turn runs without asking: PreToolUse, then PostToolUse."""
+    hook("PreToolUse", tool_name=name, tool_input=tool_input)
+    hook("PostToolUse", tool_name=name, tool_input=tool_input, tool_response={})
+
+def turn_ends_without_stop(reason=None):
+    """Esc, or a rejected permission: Interrupt, and no Stop."""
+    hook("Interrupt", **({"reason": reason} if reason else {}))
+
+PLUGIN = Path(sys.argv[sys.argv.index("--plugin-dir") + 1]) if "--plugin-dir" in sys.argv else None
+MOD = {"activity": "idle", "turns": 0, "turn": None}
+MOD_LOCK = threading.Lock()
+KEEP_TURN = object()
+
+def mod(activity=None, turn=KEEP_TURN):
+    """The mod's hand-over, in order: the activity as session.state and the
+    open Background work give it, the current main-loop turn, and
+    whether it may announce (no permission prompt is open). It submits each
+    line goblins-claude answers into the running turn, which reads its
+    inbox until empty anyway."""
+    if PLUGIN is None:
+        return
+    with MOD_LOCK:
+        if activity is not None:
+            MOD["activity"] = activity
+        if turn is not KEEP_TURN:
+            MOD["turn"] = turn
+        payload = {"activity": MOD["activity"], "turn": MOD["turn"],
+                   "announce": MOD["turn"] is not None and MOD["activity"] != "waiting-approval"}
+        run = subprocess.run([str(PLUGIN / "bin/goblins-claude"), "mod"], input=json.dumps(payload).encode(),
+                             capture_output=True, timeout=5)
+        try:
+            announce = json.loads(run.stdout).get("announce", []) if run.returncode == 0 else []
+        except ValueError:
+            announce = []
+        if announce:
+            with ANNOUNCED.open("a") as announced:
+                announced.writelines(item["line"] + "\n" for item in announce)
+
+def refresh():
+    while True:
+        time.sleep(2)
+        mod()
+
+def turn_starts():
+    """busy, then UserPromptSubmit, then the main loop's turn.start."""
+    MOD["turns"] += 1
+    mod("working")
+    hook("UserPromptSubmit")
+    mod(turn=f"turn-{MOD['turns']}")
+
+def turn_completes():
+    """The main loop's turn.complete, then idle."""
+    mod("idle", turn=None)
 
 def ready():
     sys.stdout.write("\x1b[2J\x1b[H" + COMPOSER + "\x1b[?25h")
@@ -45,10 +136,12 @@ tty.setraw(0)
 monitor = None
 try:
     hook("SessionStart")
-    if "--plugin-dir" in sys.argv:
+    if PLUGIN is not None:
+        # The mod loads with the session and hands over its first activity.
+        mod("idle")
+        threading.Thread(target=refresh, daemon=True).start()
         # The plugin's own monitor, as Claude Code runs it.
-        plugin = Path(sys.argv[sys.argv.index("--plugin-dir") + 1])
-        [spec] = json.loads((plugin / "monitors/monitors.json").read_text())
+        [spec] = json.loads((PLUGIN / "monitors/monitors.json").read_text())
         monitor = subprocess.Popen(
             [spec["command"]],
             stdin=subprocess.DEVNULL,
@@ -84,11 +177,14 @@ try:
             break
         if from_monitor:
             # Claude Code hands a monitor line to the turn as a task notification.
+            MOD["turns"] += 1
+            mod("working")
             hook("UserPromptSubmit", prompt=f"<task-notification>\n<task-id>monitor</task-id>\n"
                  f"<summary>Monitor event: \"{spec['description']}\"</summary>\n"
                  f"<event>{submitted}</event>\n</task-notification>")
+            mod(turn=f"turn-{MOD['turns']}")
         else:
-            hook("UserPromptSubmit")
+            turn_starts()
         sys.stdout.write("\x1b[2J\x1b[HWorking (esc to interrupt)\x1b[?25l")
         sys.stdout.flush()
         if submitted == "busy":
@@ -98,6 +194,36 @@ try:
             while not RELEASE.exists():
                 time.sleep(0.05)
             RELEASE.unlink()
+        elif submitted in ("esc", "reject"):
+            # Esc during a tool, or a rejected permission prompt: the turn
+            # ends at once, with Interrupt and without Stop; nothing is fetched.
+            command = {"command": "make test"}
+            hook("PreToolUse", tool_name="Bash", tool_input=command)
+            if submitted == "reject":
+                hook("PermissionRequest", tool_name="Bash", tool_input=command)
+            if submitted == "reject":
+                mod("waiting-approval")
+            # The turn's completion (aborted for Esc) comes before Interrupt.
+            turn_completes()
+            turn_ends_without_stop("permission_denied" if submitted == "reject" else None)
+            ready()
+            continue
+        elif submitted == "approve":
+            # A permission prompt the person approves; the tool then ends.
+            command = {"command": "make test"}
+            hook("PreToolUse", tool_name="Bash", tool_input=command)
+            hook("PermissionRequest", tool_name="Bash", tool_input=command)
+            mod("waiting-approval")
+            mod("working")
+            hook("PostToolUse", tool_name="Bash", tool_input=command, tool_response={})
+        elif submitted == "ask":
+            # AskUserQuestion waits for input like a permission prompt.
+            question = {"questions": [{"question": "Which?"}]}
+            hook("PreToolUse", tool_name="AskUserQuestion", tool_input=question)
+            hook("PermissionRequest", tool_name="AskUserQuestion", tool_input=question)
+            mod("waiting-input")
+            mod("working")
+            hook("PostToolUse", tool_name="AskUserQuestion", tool_input=question, tool_response={})
         elif submitted == "notifier-fail":
             for path in Path("/proc").glob("[0-9]*/cmdline"):
                 try:
@@ -117,6 +243,7 @@ try:
             if item["message"] is None:
                 if hook("Stop").get("decision") == "block":
                     continue
+                turn_completes()
                 break
             if item["message"].get("operation"):
                 # Operation notices take no reply.

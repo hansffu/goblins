@@ -22,6 +22,7 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import patch
+import urllib.request
 import uuid
 
 from build_support import fixture_app, fixture_path
@@ -33,12 +34,14 @@ SOCKET = "/run/goblins/docker-socket/docker.sock"
 
 
 class HostServer:
-    """An HTTP server on the host's own address, which only online goblins reach."""
+    """An HTTP server on the host's own address, which only online goblins
+    reach, or on the given address and port."""
 
-    def __init__(self, test):
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-            probe.connect(("192.0.2.1", 9))  # Route lookup only; sends no packet.
-            address = probe.getsockname()[0]
+    def __init__(self, test, address=None, port=0):
+        if address is None:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.connect(("192.0.2.1", 9))  # Route lookup only; sends no packet.
+                address = probe.getsockname()[0]
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
@@ -49,7 +52,7 @@ class HostServer:
             def log_message(self, *_):
                 pass
 
-        server = http.server.ThreadingHTTPServer((address, 0), Handler)
+        server = http.server.ThreadingHTTPServer((address, port), Handler)
         test.addCleanup(server.server_close)
         test.addCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -380,7 +383,30 @@ class DockerSharedScopeWorkflow(DockerWorkflow):
             self.ok(shell_b, "docker run --rm --network none -v shared:/data goblins-test sh -c 'test \"$(cat /data/value)\" = shared-value'")
             # Members share the scope network: published ports need no forwarding.
             self.ok(shell_b, "curl --retry 10 --retry-connrefused --retry-delay 1 --fail http://127.0.0.1:18082/sh -o /dev/null")
+            # The scope's own forward reaches the published port from the host.
+            mappings = json.loads(self.d.cli("port", "list", "--scope", "work", "--json").stdout)["mappings"]
+            [forward] = [m for m in mappings if m["direction"] == "forward"]
+            self.assertEqual((forward["scope"], forward["goblin_port"]), ("work", 18082))
+            with urllib.request.urlopen(f"http://127.0.0.1:{forward['host_port']}/sh", timeout=10) as reply:
+                self.assertEqual(reply.status, 200)
+            # A container on the scope's network (--network host) reaches the
+            # scope's reverse to the host's 127.0.0.1:18083.
+            HostServer(self, "127.0.0.1", 18083)
+            self.ok(shell_b, "test \"$(docker run --rm --network host goblins-test wget -q -O - -T 5 "
+                             "http://127.0.0.1:18084/)\" = network-ok")
             self.ok(shell_b, 'test "$(ulimit -n)" = 128')
+
+        with step("a goblin working inside a writable grant joins, and containers write its directory there"):
+            # Like a working directory in a worktree folder: the engine keeps
+            # the grant above, which shows the same directory.
+            project = self.rw / "project"
+            project.mkdir()
+            nested, shell_n = self.shell("scoped", cwd=project)
+            self.enable(nested, shell_n)
+            self.assertEqual(self.engines(), {engine})
+            self.ok(shell_n, f"docker run --rm --network none -v {project}:/p goblins-test sh -c 'echo nested > /p/marker'")
+            self.assertEqual((project / "marker").read_text(), "nested\n")
+            self.exit(nested, shell_n)
 
         with step("a goblin that attaches at launch brings its package and its binds, read-only kept read-only"):
             eager, shell_e = self.shell("eager-extra", cwd=self.rw)
@@ -448,8 +474,10 @@ class DockerSharedScopeWorkflow(DockerWorkflow):
             for donor in (a, helper):
                 self.d.wait(lambda donor=donor: not (self.d.state / donor / "resources").exists())
             self.assertTrue((self.storage / "scope-work").exists())
-            fresh, shell_f = self.shell("scoped", cwd=self.rw)
+            # The first member of the new engine works inside its writable grant.
+            fresh, shell_f = self.shell("scoped", cwd=self.rw / "project")
             self.enable(fresh, shell_f)
+            self.ok(shell_f, f"docker run --rm --network none -v {self.rw / 'project'}:/p goblins-test sh -c 'test \"$(cat /p/marker)\" = nested'")
             self.ok(shell_f, "docker run --rm --network none -v shared:/data goblins-test sh -c 'test \"$(cat /data/value)\" = shared-value'")
             self.ok(shell_f, "docker image inspect made-by-a >/dev/null")
 

@@ -70,6 +70,11 @@ pub struct RaidMemberRecord {
     pub name: String,
     pub role: Option<String>,
     pub state: String,
+    /// The goblin's published activity, as its session record has it.
+    #[serde(default)]
+    pub agent_state: goblins_protocol::AgentState,
+    #[serde(default)]
+    pub activity_problem: Option<contract::ActivityProblem>,
     pub owner: bool,
     /// Ran by an owner of this raid with `goblin run`, which may stop it.
     #[serde(default)]
@@ -87,6 +92,8 @@ impl From<&RaidMemberRecord> for contract::RaidMemberRecord {
             name: r.name.clone(),
             role: r.role.clone(),
             state: r.state.clone(),
+            agent_state: r.agent_state,
+            activity_problem: r.activity_problem.clone(),
             owner: r.owner,
             created_by: r.created_by.clone(),
             options: r.options.clone(),
@@ -124,6 +131,13 @@ impl From<contract::RaidRecordReply> for RaidRecord {
                     name: member.name,
                     role: member.role,
                     state: member.state,
+                    agent_state: member.agent_state.parse().unwrap_or_default(),
+                    activity_problem: member.activity_problem.and_then(|p| {
+                        Some(contract::ActivityProblem {
+                            code: p.code.parse().ok()?,
+                            message: p.message,
+                        })
+                    }),
                     owner: member.owner,
                     created_by: member.created_by,
                     options: member.options,
@@ -264,6 +278,7 @@ impl Controller {
             name: None,
             started_at: None,
             log: None,
+            created_at: crate::messaging::now() / 1000,
         });
         self.dirty = true;
     }
@@ -421,6 +436,8 @@ impl Controller {
                         name: record.name.clone(),
                         role: member.role.clone(),
                         state: record.state.clone(),
+                        agent_state: record.agent_state,
+                        activity_problem: record.activity_problem.clone(),
                         owner: raid.owner.as_ref() == Some(id),
                         created_by: member.created_by.clone(),
                         options: record.options.clone(),
@@ -781,6 +798,8 @@ mod preview_tests {
                         name: record.name.clone(),
                         role: member.role.clone(),
                         state: record.state.clone(),
+                        agent_state: record.agent_state,
+                        activity_problem: record.activity_problem.clone(),
                         owner: raid.owner.as_ref() == Some(id),
                         created_by: member.created_by.clone(),
                         options: record.options.clone(),
@@ -802,6 +821,12 @@ mod preview_tests {
         active.record.terminal = "/host/private/terminal".into();
         active.record.detail = Some("/host/private/diagnostic".into());
         active.record.options = std::collections::BTreeMap::from([("model".into(), "fast".into())]);
+        active.record.agent_state = goblins_protocol::AgentState::WaitingInput;
+        let silent = controller.sessions.get_mut("z").unwrap();
+        silent.record.activity_problem = Some(contract::ActivityProblem {
+            code: contract::ActivityProblemCode::ReporterSilent,
+            message: "quiet".into(),
+        });
         let mut raid = raid::Raid {
             id: "raid-fixed".into(),
             name: "crew".into(),
@@ -856,6 +881,14 @@ mod preview_tests {
             assert!(produced["members"][1]["role"].is_null());
             assert!(produced["members"][1]["created_by"].is_null());
             assert_eq!(produced["members"][1]["options"], json!({"model":"fast"}));
+            // Each member's published activity, for `goblin raid members`.
+            assert_eq!(produced["members"][1]["agent_state"], "waiting-input");
+            assert!(produced["members"][1]["activity_problem"].is_null());
+            assert_eq!(produced["members"][0]["agent_state"], "unknown");
+            assert_eq!(
+                produced["members"][0]["activity_problem"],
+                json!({"code":"reporter-silent","message":"quiet"})
+            );
             assert_eq!(
                 produced["owner"],
                 if paused { Value::Null } else { json!("a") }
@@ -870,7 +903,7 @@ mod preview_tests {
                     .contains("/host/private/")
             );
             for member in produced["members"].as_array().unwrap() {
-                assert_eq!(member.as_object().unwrap().len(), 8);
+                assert_eq!(member.as_object().unwrap().len(), 10);
                 for key in ["configuration", "terminal", "identity", "detail"] {
                     assert!(member.get(key).is_none());
                 }

@@ -154,7 +154,8 @@ class CodexConfigTests(unittest.TestCase):
         status = self.exec(native, "codex", "login", "status")
         self.assertEqual(status.returncode, 0, status.stderr)
         self.assertIn("skipping MCP server missing_fixture", status.stderr)
-        self.assertIn("Logged in using an API key", status.stdout + status.stderr)
+        # Codex 0.174.0 reports API-key mode with the fixture key masked.
+        self.assertIn("API key configured - goblins-***l-key", status.stdout + status.stderr)
         self.assertEqual(self.local(native, "status")["thread_id"], thread)
         self.assertEqual((self.codex / "config.toml").read_bytes(), config)
 
@@ -240,6 +241,34 @@ class CodexConfigTests(unittest.TestCase):
         import subprocess
         code = "import pathlib; print(pathlib.Path('/tmp/goblins-codex/native-status.json').read_text())"
         return json.loads(subprocess.check_output([str(self.app),"--state-dir",str(self.d.state),"exec",receiver,"--","python3","-c",code]))
+
+    def test_activity_continues_during_inbox_file_failures(self):
+        receiver = self.d.start("notifier", agent_name="receiver")["session"]
+        self.d.wait(lambda: self.d.get(receiver)["agent_state"] == "idle")
+        self.d.wait(lambda: self.adapter_status(receiver))
+
+        def runtime(code):
+            result = self.exec(receiver, "python3", "-c",
+                               "from pathlib import Path; d = Path('/tmp/goblins-codex'); " + code)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+        runtime("(d/'ledger.json').unlink(); (d/'ledger.json').mkdir()")
+        self.d.wait(lambda: "inbox ledger write failed" in
+                    (self.adapter_status(receiver)["diagnostic"] or ""))
+        runtime("(d/'status.json').unlink(); (d/'status.json').mkdir()")
+        peer = Terminal([str(self.app), "--state-dir", str(self.d.state), "attach", receiver])
+        self.addCleanup(peer.close)
+        peer.expect("› ")
+        peer.send("busy\r")
+        self.d.wait(lambda: self.d.get(receiver)["agent_state"] == "working")
+        runtime("Path('/tmp/fake-codex-release').touch()")
+        self.d.wait(lambda: self.d.get(receiver)["agent_state"] == "idle")
+        runtime("(d/'status.json').rmdir(); (d/'ledger.json').rmdir()")
+        self.d.wait(lambda: self.adapter_status(receiver))
+        peer.send("auth-failed\r")
+        self.d.wait(lambda: (self.d.get(receiver).get("activity_problem") or {}).get("code")
+                    == "codex-system-error")
+        self.assertEqual(self.d.get(receiver)["agent_state"], "unknown")
 
     def test_a_codex_goblin_handles_its_inbox_and_resumes_its_conversation(self):
         receiver = self.d.start("notifier", agent_name="receiver")["session"]

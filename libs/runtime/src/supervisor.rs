@@ -558,6 +558,13 @@ fn encode_command(command: &Command, b: &mut Builder) -> io::Result<()> {
                 call: call.clone(),
             },
         )?,
+        Command::Ports { request, call } => b
+            .notification::<contract::supervisor_notifications::CommandPorts>(
+                contract::SupervisorCommandPortsParams {
+                    request: *request,
+                    call: serde_json::to_string(call)?,
+                },
+            )?,
         Command::TerminalCancel { request } => {
             b.notification::<contract::supervisor_notifications::CommandTerminalCancel>(
                 contract::SupervisorCommandTerminalCancelParams { request: *request },
@@ -780,6 +787,18 @@ fn decode_command(method: &str, mut p: Params, d: &mut Descriptors) -> io::Resul
                 request: wire.request,
                 terminal: wire.terminal,
                 call: wire.call,
+            }
+        }
+        name if name == contract::supervisor_notifications::CommandPorts::NAME => {
+            let wire = contract::SupervisorCommandPortsParams {
+                request: p.take("request")?,
+                call: p.take("call")?,
+            };
+            // Opaque inner JSON still parses before unknown-root rejection.
+            let call = serde_json::from_str(&wire.call).map_err(other)?;
+            Command::Ports {
+                request: wire.request,
+                call,
             }
         }
         name if name == contract::supervisor_notifications::CommandTerminalCancel::NAME => {
@@ -1007,6 +1026,14 @@ fn encode_event(event: &Event, b: &mut Builder) -> io::Result<()> {
                 error: error.clone(),
             },
         )?,
+        Event::Ports { request, result } => {
+            b.notification::<contract::supervisor_notifications::EventPorts>(
+                contract::SupervisorEventPortsParams {
+                    request: *request,
+                    result: serde_json::to_string(result)?,
+                },
+            )?;
+        }
         Event::TerminalResult { request, result } => {
             let result = serde_json::to_string(result)?;
             b.notification::<contract::supervisor_notifications::EventTerminalResult>(
@@ -1254,6 +1281,17 @@ fn decode_event(method: &str, mut p: Params, _d: &mut Descriptors) -> io::Result
                 terminal: wire.terminal,
                 status: wire.status,
                 error: wire.error,
+            }
+        }
+        name if name == contract::supervisor_notifications::EventPorts::NAME => {
+            let wire = contract::SupervisorEventPortsParams {
+                request: p.take("request")?,
+                result: p.take("result")?,
+            };
+            let result = serde_json::from_str(&wire.result).map_err(other)?;
+            Event::Ports {
+                request: wire.request,
+                result,
             }
         }
         name if name == contract::supervisor_notifications::EventTerminalResult::NAME => {

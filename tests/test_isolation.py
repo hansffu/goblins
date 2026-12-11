@@ -81,21 +81,26 @@ print(json.dumps(results))
 
 class IsolationAuditWorkflow(unittest.TestCase):
     def test_an_isolation_audit(self):
-        d = Daemon(fixture_app("audit-goblins"))
-        self.addCleanup(d.close)
         temporary = tempfile.TemporaryDirectory(prefix="goblins-audit-")
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
-        # Its startup closure is listed by an output that also references jq,
-        # without listing it: GC retention must not widen what is mounted.
+        # A store-backed bind on a target that references another store path.
+        bound = fixture_path(FLAKE + "#checks.x86_64-linux.bind-reference-fixture")
+        (root / "bound").mkdir()
+        (root / "bound/link").symlink_to(bound / "target")
+        referenced = (bound / "target").read_text().strip()
+        d = Daemon(fixture_app("audit-goblins"), env={**os.environ, "GOBLINS_AUDIT_ROOT": str(root)})
+        self.addCleanup(d.close)
+        # The probe's roots: the goblin's own roots and a positive control.
+        selected = fixture_path(FLAKE + "#checks.x86_64-linux.audit-roots")
+        control = Path(selected.read_text().split()[1])
+        # An independent realised path, and the jq it references.
         reference = fixture_path(FLAKE + "#checks.x86_64-linux.root-reference-fixture")
-        unlisted = (reference / "unlisted").read_text().strip()
+        independent = (reference / "unlisted").read_text().strip()
         configuration = json.loads(Path(d.manifest).read_text())
         goblin = configuration["goblins"]["shell"]
-        spec = json.loads(Path(goblin["build_spec"]).read_text())
-        spec["closure_paths_file"] = str(reference / "paths")
-        (root / "spec.json").write_text(json.dumps(spec))
-        goblin["build_spec"] = str(root / "spec.json")
+        helper = Path(goblin["helper"]).parent.parent
+        goblin["initial_roots"] = str(selected)
         (root / "manifest.json").write_text(json.dumps(configuration))
         probe = d.start(manifest=root / "manifest.json", agent_name="probe")["session"]
         other = d.start(agent_name="other")["session"]
@@ -115,7 +120,8 @@ class IsolationAuditWorkflow(unittest.TestCase):
         nix_socket = "/nix/var/nix/daemon-socket/socket"
         arguments = {
             "hidden": [str(secret), str(root / "host.sock"), str(d.state / "host.sock"), other_socket, nix_socket,
-                       "/etc/shadow", unlisted, str(reference), str(d.state / probe), f"/proc/{d.process.pid}/root"],
+                       "/etc/shadow", independent, str(reference), str(helper), referenced,
+                       str(bound / "sibling"), str(d.state / probe), f"/proc/{d.process.pid}/root"],
             "sockets": [str(root / "host.sock"), str(d.state / "host.sock"), other_socket, nix_socket,
                         "\0goblins-audit-" + str(os.getpid())],
             "port": tcp.getsockname()[1],
@@ -129,11 +135,18 @@ class IsolationAuditWorkflow(unittest.TestCase):
         with step("host files, sockets and other goblins are hidden"):
             self.assertEqual([p for p, seen in audit["hidden"].items() if seen], [])
 
-        with step("unlisted store references that keep the goblin's closure alive are not mounted"):
-            roots = list((d.state / probe / "resources/roots").iterdir())
-            self.assertIn(reference, [p.resolve() for p in roots])
-            retained = set(command(["nix-store", "--query", "--requisites", *roots]).splitlines())
-            self.assertTrue(set((reference / "paths").read_text().split()) <= retained)
+        with step("the store holds exactly the selected roots' requisites and the bind target"):
+            requisites = set(command(["nix-store", "--query", "--requisites", str(selected)]).split())
+            self.assertEqual(set(audit["mounts"]), requisites | {str(bound / "target")})
+            for path in (selected, control):
+                self.assertIn("ro", audit["mounts"][str(path)])
+
+        with step("the session keeps its roots, the helper and the bind target's output alive"):
+            roots = {p.resolve() for p in (d.state / probe / "resources/roots").iterdir()}
+            self.assertTrue({selected, helper, bound} <= roots, roots)
+            retained = set(command(["nix-store", "--query", "--requisites", *map(str, roots)]).split())
+            # Kept alive, yet hidden: the bind target's reference.
+            self.assertIn(referenced, retained)
 
         with step("nothing on the host is reachable"):
             self.assertEqual([p for p, reached in audit["connects"].items() if reached], [])

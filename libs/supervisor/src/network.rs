@@ -1,4 +1,4 @@
-//! Open internet via agent-sandbox's pasta dependency, in a private namespace.
+//! Open internet through pasta, in a private network namespace.
 use crate::Result;
 use crate::process;
 use goblins_unix as unix;
@@ -128,6 +128,10 @@ impl Network {
             ])
             .arg(shell)
             .args(["-c", "printf 'READY\\n'; read -r _goblins_network_lifetime"])
+            // The keeper runs Bash with the daemon's environment: no startup
+            // file named for the user's host shell may run in it.
+            .env_remove("BASH_ENV")
+            .env_remove("ENV")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(File::create(directory.join("network.log"))?);
@@ -183,6 +187,78 @@ impl Network {
             }
         }
     }
+    /// An empty user and network namespace for an unscoped offline goblin,
+    /// with only its loopback device up and no `pasta`, so Goblins has a
+    /// network to put a goblin's forwards in. The keeper maps only the host
+    /// user and group, so no subordinate IDs are needed.
+    pub fn hold(shell: &Path, directory: &Path, cancel: &process::Cancellation) -> Result<Self> {
+        let uid = unsafe { libc::getuid() };
+        let gid = unsafe { libc::getgid() };
+        // Formatted before the fork: the child only makes system calls.
+        let uid_map = format!("0 {uid} 1\n");
+        let gid_map = format!("0 {gid} 1\n");
+        let mut command = Command::new(shell);
+        command
+            .args(["-c", "printf 'READY\\n'; read -r _goblins_network_lifetime"])
+            .env_remove("BASH_ENV")
+            .env_remove("ENV")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(File::create(directory.join("network.log"))?);
+        let parent = unsafe { libc::getpid() };
+        unsafe {
+            command.pre_exec(move || {
+                unix::cvt(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL))?;
+                if libc::getppid() != parent {
+                    return Err(std::io::ErrorKind::Interrupted.into());
+                }
+                unix::cvt(libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET))?;
+                write_own(c"/proc/self/setgroups", b"deny")?;
+                write_own(c"/proc/self/uid_map", uid_map.as_bytes())?;
+                write_own(c"/proc/self/gid_map", gid_map.as_bytes())?;
+                loopback_up()
+            });
+        }
+        let mut child = command.spawn()?;
+        let input = child.stdin.take();
+        let output = child.stdout.take().unwrap();
+        let mut output = File::from(std::os::fd::OwnedFd::from(output));
+        let setup = (|| -> Result<(File, File)> {
+            if process::helper_line(&mut output, Duration::from_secs(10), cancel)? != "READY" {
+                return Err("invalid network namespace readiness".into());
+            }
+            let user = File::open(format!("/proc/{}/ns/user", child.id()))?;
+            let net = File::open(format!("/proc/{}/ns/net", child.id()))?;
+            // The PID was still our unreaped child when the files were opened.
+            if child.try_wait()?.is_some() {
+                return Err("network namespace keeper exited".into());
+            }
+            Ok((user, net))
+        })();
+        match setup {
+            Ok((user, net)) => Ok(Self {
+                process: child,
+                input,
+                user,
+                net,
+            }),
+            Err(error) => {
+                drop(input);
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(format!(
+                    "network namespace setup failed: {error}: {}",
+                    process::diagnostic(&directory.join("network.log"))
+                )
+                .into())
+            }
+        }
+    }
+    /// The keeper: a process that stays in the network while it is held.
+    #[cfg(test)]
+    pub fn pid(&self) -> u32 {
+        self.process.id()
+    }
     pub fn fds(&self) -> [i32; 2] {
         [self.user.as_raw_fd(), self.net.as_raw_fd()]
     }
@@ -193,4 +269,36 @@ impl Drop for Network {
         let _ = self.process.kill();
         let _ = self.process.wait();
     }
+}
+
+/// Write a whole `/proc/self` file after fork, without allocating.
+fn write_own(path: &std::ffi::CStr, bytes: &[u8]) -> std::io::Result<()> {
+    let fd = unix::cvt(unsafe { libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC) })?;
+    let written = unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) };
+    let error = std::io::Error::last_os_error();
+    unsafe { libc::close(fd) };
+    match written {
+        n if n < 0 => Err(error),
+        n if n as usize != bytes.len() => Err(std::io::Error::other("short write")),
+        _ => Ok(()),
+    }
+}
+
+/// Bring up `lo` in the current network namespace, after fork, without
+/// allocating, as the scope keeper does.
+fn loopback_up() -> std::io::Result<()> {
+    let socket = unix::cvt(unsafe {
+        libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0)
+    })?;
+    let mut iface: libc::ifreq = unsafe { std::mem::zeroed() };
+    iface.ifr_name[0] = b'l' as _;
+    iface.ifr_name[1] = b'o' as _;
+    let result = (|| {
+        unix::cvt(unsafe { libc::ioctl(socket, libc::SIOCGIFFLAGS, &mut iface) })?;
+        unsafe { iface.ifr_ifru.ifru_flags |= libc::IFF_UP as libc::c_short };
+        unix::cvt(unsafe { libc::ioctl(socket, libc::SIOCSIFFLAGS, &iface) })?;
+        Ok(())
+    })();
+    unsafe { libc::close(socket) };
+    result
 }

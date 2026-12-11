@@ -36,6 +36,12 @@
 (defvar ghostel--process)
 (defvar ghostel-exit-functions)
 (declare-function goblins-goblin-mode "goblins-terminal" (&optional arg))
+(declare-function goblins--update-header "goblins-dashboard" ())
+(declare-function goblins--render-overview "goblins-dashboard" ())
+(declare-function goblins--fetch-server-status "goblins-dashboard" ())
+(declare-function goblins--refresh-server-status "goblins-dashboard" (before after))
+(defvar goblins--server-status)
+(defvar goblins--server-status-pending)
 
 (defgroup goblins nil "Goblins agent status and approvals." :group 'tools)
 
@@ -86,6 +92,25 @@ Set only for the exec shells of a daemon without terminals.")
   "The features, strings, of the daemon this status buffer is connected to.")
 (defvar goblins-run-history nil)
 
+(defvar goblins-project-scope nil
+  "The scope the goblins of this project join; set it in `.dir-locals.el'.
+A launch from the project sends it instead of a preset's or the
+configuration's own scope; a scope typed at a \[universal-argument] \[goblins-run] prompt
+wins over it.  It is read from the dir-locals of the launch directory, not
+from the current buffer, and is not marked safe: Emacs asks before using a
+value, so a cloned repository cannot put goblins into a trusted scope.")
+
+(defvar goblins-project-dev-shell nil
+  "Whether this project's goblins use a dev shell; set it in `.dir-locals.el'.
+t uses the launch directory's flake.nix, none no dev shell, and ask asks
+whether to use the flake.nix when there is one; nil leaves it unset.
+t, none and ask are defaults a project's dir-locals can override; always and
+never are not, nor is a PATH[#ATTR] string.  So this replaces a preset
+member's :dev-shell t, none or ask, but not its always, never or PATH[#ATTR],
+and those three are refused here.  For `goblins-run', t and none decide
+without asking.  It is read from the dir-locals of the launch directory and
+is not marked safe.  A configuration with allowNix never gets a dev shell.")
+
 (defcustom goblins-reconnect-delays '(1 2 5 10 30)
   "Seconds to wait before each attempt to reconnect a lost server connection.
 The last delay repeats until a connection succeeds.  nil disables reconnecting."
@@ -102,11 +127,25 @@ permission prompt (one without `bypassPermissions').  Functions run in the
 server's status buffer and receive the session record.  Goblins already
 waiting when Emacs first connects are not announced.")
 
+(defvar goblins-activity-functions nil
+  "Abnormal hook run whenever a goblin's activity changes.
+Functions run in the server's status buffer and receive the goblin's session
+record, its new activity and its previous activity, each an `agent_state'
+string such as \"working\", \"idle\", \"waiting-input\",
+\"waiting-approval\" or \"unknown\".  The previous activity is nil for a
+goblin the last snapshot did not hold.  The record's `activity_problem' says
+why an unknown activity cannot be known.  Activity already shown when Emacs
+first connects is not reported.  `goblins-approval-hook' runs after these
+functions for a goblin that began waiting for approval.")
+
 (defvar-local goblins--reconnect-timer nil)
 (defvar-local goblins--reconnect-attempt 0)
 (defvar-local goblins--seen-requests 'unset
   "IDs of the pending requests already announced, or `unset' before the first
 snapshot.")
+(defvar-local goblins--seen-activity 'unset
+  "Alist of (ID . ACTIVITY) of the goblins at the last snapshot, or `unset'
+before the first.")
 (defvar-local goblins--seen-approvals 'unset
   "IDs of the goblins waiting at their agent's own permission prompt at the
 last snapshot, or `unset' before the first.")
@@ -546,6 +585,244 @@ package is the raid's name, says what it waits for."
                                 ": pick a new owner" "")))
       (_ subject))))
 
+;;;; Ports (ADR 0023): what every view says about a forward
+
+(defface goblins-port-live '((t :inherit success))
+  "A forward that something in the goblin's network listens behind."
+  :group 'goblins)
+(defface goblins-port-idle '((t :inherit warning))
+  "A forward that nothing listens behind yet." :group 'goblins)
+(defface goblins-port-unforwarded '((t :inherit shadow))
+  "A port something listens on in a goblin's network that nothing forwards."
+  :group 'goblins)
+(defface goblins-port-exposed '((t :inherit error))
+  "A forward bound beyond the host's loopback, and a refused host side."
+  :group 'goblins)
+(defface goblins-port-request '((t :inherit goblins-attention))
+  "A forward a goblin asks for." :group 'goblins)
+
+(defun goblins--port-endpoint (address port)
+  "ADDRESS and PORT as one endpoint, an IPv6 address in brackets."
+  (let ((address (goblins--safe address)))
+    (if (string-search ":" address) (format "[%s]:%s" address port) (format "%s:%s" address port))))
+
+(defun goblins--port-ipv6-p (address)
+  (and (stringp address) (string-search ":" address) t))
+
+(defun goblins--port-wildcard-p (address)
+  (member address '("0.0.0.0" "::")))
+
+(defun goblins--port-loopback-p (address)
+  "Whether ADDRESS is a loopback address: 127.0.0.0/8 or ::1."
+  (and (stringp address)
+       (or (equal address "::1") (string-prefix-p "127." address))))
+
+(defun goblins--port-exposure (address)
+  "How a forward bound at ADDRESS reaches beyond this machine, or nil: every
+interface for a wildcard, else that one address."
+  (cond ((goblins--port-loopback-p address) nil)
+        ((goblins--port-wildcard-p address) "every interface")
+        (t (format "%s only" (goblins--safe address)))))
+
+(defun goblins--port-reverse-p (mapping)
+  "Whether MAPPING is a reverse: a goblin port that leads to the host."
+  (equal (plist-get mapping :direction) "reverse"))
+
+(defun goblins--port-ipv4-note (mapping)
+  "\" (127.0.0.1 only)\" for a reverse that listens on the goblin's 127.0.0.1
+alone, else the empty string."
+  (if (plist-get mapping :ipv4_only) " (127.0.0.1 only)" ""))
+
+(defun goblins--port-label (mapping &optional compact)
+  "MAPPING as its host side, then where it leads when the port differs:
+\"5173\", \"41873 → 9229\", \"0.0.0.0:8080 → 3000 ⚠\".  The address shows only
+when it is not 127.0.0.1, and a bind beyond loopback ends in ⚠.  A reverse
+always shows its goblin port, after an arrow toward the host: \"15432 ← 5432\",
+then \" (127.0.0.1 only)\" unless COMPACT.  COMPACT leaves out the spaces
+around the arrow."
+  (let* ((address (plist-get mapping :host_address))
+         (host (plist-get mapping :host_port))
+         (goblin (plist-get mapping :goblin_port))
+         (exposed (not (goblins--port-loopback-p address))))
+    (if (goblins--port-reverse-p mapping)
+        (concat (format (if compact "%s←%s" "%s ← %s") host goblin)
+                (if compact "" (goblins--port-ipv4-note mapping)))
+      (concat (if (equal address "127.0.0.1") (format "%s" host) (goblins--port-endpoint address host))
+              (if (eql host goblin) "" (format (if compact "→%s" " → %s") goblin))
+              (if exposed (propertize (if compact "⚠" " ⚠") 'face 'goblins-port-exposed
+                                      'font-lock-face 'goblins-port-exposed)
+                "")))))
+
+(defun goblins--port-reach-address (mapping)
+  "The address that reaches MAPPING on the daemon's machine: its bind
+address, a wildcard as loopback of its family."
+  (pcase (plist-get mapping :host_address) ("0.0.0.0" "127.0.0.1") ("::" "::1") (a a)))
+
+(defun goblins--port-url (mapping)
+  "The URL that opens MAPPING on the daemon's machine."
+  (format "http://%s/" (goblins--port-endpoint (goblins--port-reach-address mapping)
+                                               (plist-get mapping :host_port))))
+
+(defun goblins--port-remote-host (source)
+  "The ssh destination of SOURCE's daemon, or nil for one on this machine.
+A killed SOURCE is a user error: which machine it named is not known."
+  (unless (buffer-live-p source)
+    (user-error "The Goblins status buffer of this forward is gone; open the ports again"))
+  (goblins--daemon-destination (buffer-local-value 'goblins--directory source)))
+
+(defun goblins--port-check-forward (mapping)
+  "Refuse MAPPING unless it is a forward: a reverse has no URL to open."
+  (when (goblins--port-reverse-p mapping)
+    (user-error "A reverse leads from the goblin to the host; it has no URL to open")))
+
+(defun goblins--browse-forward (source mapping)
+  "Open MAPPING, a forward of SOURCE's daemon, in the browser.  A forward on
+another machine opens nothing here: its host side is on that machine."
+  (goblins--port-check-forward mapping)
+  (let ((url (goblins--port-url mapping)))
+    (if-let* ((host (goblins--port-remote-host source)))
+        (user-error "%s is on %s, not this machine; reach it with ssh -L %s:%s %s"
+                    url host (plist-get mapping :host_port)
+                    (goblins--port-endpoint (goblins--port-reach-address mapping)
+                                            (plist-get mapping :host_port))
+                    host)
+      (browse-url url))))
+
+(defun goblins--copy-forward-url (source mapping)
+  "Copy the URL of MAPPING, a forward of SOURCE's daemon, saying which
+machine it is on when that is not this one."
+  (goblins--port-check-forward mapping)
+  (let ((url (goblins--port-url mapping))
+        ;; Before the kill ring changes: a gone source is an error.
+        (host (goblins--port-remote-host source)))
+    (kill-new url)
+    (if host
+        (message "Copied %s (on %s)" url host)
+      (message "Copied %s" url))))
+
+(defun goblins--port-tag (mapping)
+  "Where MAPPING comes from, in short: scope, cfg, host or req."
+  (if (and (plist-get mapping :scope) (not (plist-get mapping :session)))
+      "scope"
+    (pcase (plist-get mapping :source)
+      ("configuration" "cfg") ("approved" "req") ("host" "host")
+      (other (goblins--safe (or other "?"))))))
+
+(defun goblins--port-holder (mapping)
+  "Who holds MAPPING: a goblin's name, or \"scope NAME\"."
+  (cond ((plist-get mapping :agent_name) (goblins--safe (plist-get mapping :agent_name)))
+        ((plist-get mapping :scope) (format "scope %s" (goblins--safe (plist-get mapping :scope))))
+        (t "-")))
+
+(defun goblins--port-sort (mappings)
+  "MAPPINGS sorted by host port, then address."
+  (sort (copy-sequence mappings)
+        (lambda (a b)
+          (let ((pa (plist-get a :host_port)) (pb (plist-get b :host_port)))
+            (if (eql pa pb)
+                (string< (or (plist-get a :host_address) "") (or (plist-get b :host_address) ""))
+              (< (or pa 0) (or pb 0)))))))
+
+(defun goblins--session-forwards (session)
+  "The forwards and reverses SESSION's supervisor holds, as `ports.list'
+entries, by host port."
+  (goblins--port-sort
+   (mapcar (lambda (m) (append (list :session (plist-get session :id)
+                                     :agent_name (plist-get session :agent_name)
+                                     :scope (plist-get session :scope))
+                               m))
+           (append (plist-get session :ports) nil))))
+
+(defun goblins--scope-forwards (snapshot scope)
+  "The forwards and reverses SCOPE's process holds in SNAPSHOT, as
+`ports.list' entries."
+  (when scope
+    (goblins--port-sort
+     (mapcar (lambda (m) (append (list :session nil :agent_name nil :scope scope) m))
+             (append (plist-get (cl-find scope (append (plist-get snapshot :scopes) nil)
+                                         :key (lambda (s) (plist-get s :name)) :test #'equal)
+                                :ports)
+                     nil)))))
+
+(defun goblins--snapshot-forwards (snapshot)
+  "Every forward and reverse of SNAPSHOT: each running goblin's, then each
+scope's.  A reverse's host port is never a forward's, so a reverse holds its
+host port for `goblins--port-holding' too."
+  (append (cl-mapcan (lambda (s)
+                       (unless (member (plist-get s :state) '("stopped" "failed"))
+                         (goblins--session-forwards s)))
+                     (append (plist-get snapshot :sessions) nil))
+          (cl-mapcan (lambda (scope) (goblins--scope-forwards snapshot (plist-get scope :name)))
+                     (append (plist-get snapshot :scopes) nil))))
+
+(defun goblins--port-request-sides (record)
+  "The host address, host port and goblin port RECORD, a port request, asks
+for, from its preview or else from its spec."
+  (let ((preview (plist-get record :preview)))
+    (if (and (listp preview) (integerp (plist-get preview :goblin_port)))
+        (list (plist-get preview :host_address) (plist-get preview :host_port)
+              (plist-get preview :goblin_port))
+      (let* ((spec (replace-regexp-in-string "/tcp\\'" "" (or (plist-get record :package) "")))
+             (parts (split-string spec ":"))
+             (number (lambda (s) (and s (string-match-p "\\`[0-9]+\\'" s) (string-to-number s)))))
+        (pcase (length parts)
+          (1 (list "127.0.0.1" (funcall number (nth 0 parts)) (funcall number (nth 0 parts))))
+          (2 (list "127.0.0.1" (funcall number (nth 0 parts)) (funcall number (nth 1 parts))))
+          (3 (list (nth 0 parts) (funcall number (nth 1 parts)) (funcall number (nth 2 parts)))))))))
+
+(defun goblins--port-holding (snapshot address port)
+  "The forward of SNAPSHOT that holds host PORT where ADDRESS would bind, or
+nil.  As the server decides: the same port and address family, with the same
+address or a wildcard on either side."
+  (unless (memq port '(nil 0))
+    (cl-find-if (lambda (m)
+                  (and (eql (plist-get m :host_port) port)
+                       (let ((held (plist-get m :host_address)))
+                         (and (eq (goblins--port-ipv6-p held) (goblins--port-ipv6-p address))
+                              (or (equal held address)
+                                  (goblins--port-wildcard-p held)
+                                  (goblins--port-wildcard-p address))))))
+                (goblins--snapshot-forwards snapshot))))
+
+(defun goblins--port-free-after (snapshot address port)
+  "The first host port after PORT that no forward of SNAPSHOT holds at ADDRESS."
+  (cl-loop for candidate from (1+ port) to (min 65535 (+ port 100))
+           unless (goblins--port-holding snapshot address candidate) return candidate))
+
+(defun goblins--port-conflict (snapshot record)
+  "Why RECORD, a port request, cannot be forwarded as asked, or nil: the
+forward of SNAPSHOT that holds its host side."
+  (pcase-let ((`(,address ,port ,_) (goblins--port-request-sides record)))
+    (when-let* ((held (goblins--port-holding snapshot address port)))
+      (format "%s is held by %s (%s)"
+              (goblins--port-endpoint (plist-get held :host_address) (plist-get held :host_port))
+              (goblins--port-holder held) (goblins--port-tag held)))))
+
+(defun goblins--port-badge (session)
+  "The forwards SESSION holds, in short, like \"↦ 5173 41873→9229\", or nil.
+More than three read \"↦ 5 ports\"."
+  (when-let* ((forwards (goblins--session-forwards session)))
+    (concat "↦ "
+            (if (> (length forwards) 3)
+                (format "%d ports" (length forwards))
+              (mapconcat (lambda (m) (goblins--port-label m t)) forwards " ")))))
+
+(defun goblins--read-host-side (record &optional initial)
+  "Another host side for RECORD, a port request, [ADDR:]PORT or a whole spec,
+with INITIAL as the text to edit; nil keeps the side it asked for."
+  (let ((side (string-trim
+               (read-string (format "Forward %s; host side [ADDR:]PORT, 0 for any free port: "
+                                    (goblins--safe (plist-get record :package)))
+                            initial))))
+    (unless (string-empty-p side) side)))
+
+(defun goblins--port-side-spec (record side)
+  "The forward RECORD's approval makes with host SIDE: \"0\" asks for any free
+port, as the spec 0:GOBLIN; anything else goes as typed."
+  (if (equal side "0")
+      (format "0:%s" (nth 2 (goblins--port-request-sides record)))
+    side))
+
 (defcustom goblins-messages-goblin-faces
   '(font-lock-keyword-face font-lock-warning-face font-lock-string-face
     font-lock-constant-face font-lock-function-name-face font-lock-type-face)
@@ -605,25 +882,29 @@ The symbol `unread' when FILE cannot be read or is no manifest."
 (defun goblins--session-integration (session)
   "The integration of SESSION's configuration, such as \"claude\", or nil.
 SESSION belongs to the daemon of the current buffer's `goblins--directory'.
-It is read from the configuration's manifest once per Emacs session: a
-configuration lives in the Nix store and never changes.  This runs while
-rendering, so the manifest of a daemon on another machine is read only once
-TRAMP has a connection there, and is unknown until then."
-  (let ((file (plist-get session :configuration))
+The daemon reports it once the goblin's sandbox has started.  Before that,
+and from a daemon too old to report it, it is read from the configuration's
+manifest once per Emacs session: a configuration lives in the Nix store and
+never changes.  This runs while rendering, so the manifest of a daemon on
+another machine is read only once TRAMP has a connection there."
+  (let ((integration (plist-get session :integration))
+        (file (plist-get session :configuration))
         (name (plist-get session :name)))
-    (when (and (stringp file) (stringp name) (file-name-absolute-p file)
-               (not (file-remote-p file)))
-      (let* ((daemon goblins--directory)
-             (path (goblins--host-file daemon file))
-             (key (list daemon file name))
-             (known (gethash key goblins--integrations 'unread)))
-        (cond ((not (eq known 'unread)) known)
-              ((and (file-remote-p path) (not (file-remote-p path nil t))) nil)
-              (t (let* ((non-essential t)
-                        (read (goblins--read-integration path name)))
-                   ;; A failed read is tried again: the link may be back.
-                   (unless (eq read 'unread)
-                     (puthash key read goblins--integrations)))))))))
+    (if (stringp integration)
+        integration
+      (when (and (stringp file) (stringp name) (file-name-absolute-p file)
+                 (not (file-remote-p file)))
+        (let* ((daemon goblins--directory)
+               (path (goblins--host-file daemon file))
+               (key (list daemon file name))
+               (known (gethash key goblins--integrations 'unread)))
+          (cond ((not (eq known 'unread)) known)
+                ((and (file-remote-p path) (not (file-remote-p path nil t))) nil)
+                (t (let* ((non-essential t)
+                          (read (goblins--read-integration path name)))
+                     ;; A failed read is tried again: the link may be back.
+                     (unless (eq read 'unread)
+                       (puthash key read goblins--integrations))))))))))
 
 (defvar goblins--icon-images (make-hash-table :test #'equal)
   "Icon images by file, colour and the pixel sizes they were made for.")
@@ -710,10 +991,11 @@ HIDE starts it folded and HEADING replaces the default heading text."
     (oset section details details)
     (magit-insert-heading
       (or heading
-          (format "  %s  %s  [%s]"
-                  (goblins--request-agent-label record)
-                  (goblins--request-subject record)
-                  (goblins--request-state record))))
+          (concat (format "  %s  %s  [%s]"
+                          (goblins--request-agent-label record)
+                          (goblins--request-subject record)
+                          (goblins--request-state record))
+                  (goblins--port-request-note record))))
     (when details
       (goblins--field "Reason:" (plist-get record :reason))
       (goblins--field "Session:" (plist-get record :session))
@@ -755,6 +1037,19 @@ HIDE starts it folded and HEADING replaces the default heading text."
             (goblins--insert-diff (plist-get record :id) patch))))
       (insert "\n"))))
 
+(defun goblins--port-request-note (record)
+  "For RECORD, a pending port request whose host side is taken, what holds
+it and a free port to approve instead; else the empty string."
+  (if-let* (((equal (plist-get record :kind) "port"))
+            ((equal (plist-get record :state) "pending"))
+            (conflict (goblins--port-conflict goblins--snapshot record)))
+      (concat "  " (goblins--face (concat "✕ " conflict) 'goblins-port-exposed)
+              (pcase-let ((`(,address ,port ,_) (goblins--port-request-sides record)))
+                (if-let* ((free (goblins--port-free-after goblins--snapshot address port)))
+                    (goblins--face (format " · a offers %s" free) 'goblins-dim)
+                  "")))
+    ""))
+
 (defun goblins--request-agent-label (request)
   "Name REQUEST's sandbox, from the snapshot while its session is retained."
   (let ((agent (cl-find (plist-get request :session)
@@ -769,7 +1064,13 @@ HIDE starts it folded and HEADING replaces the default heading text."
 (defun goblins--insert-agent-fields (agent)
   (goblins--field "Session:" (plist-get agent :id))
   (goblins--field "State:" (plist-get agent :state))
-  (goblins--field "Activity:" (or (plist-get agent :agent_state) "unknown"))
+  (goblins--field "Activity:"
+                  (concat (or (plist-get agent :agent_state) "unknown")
+                          (when-let* ((since (plist-get agent :agent_state_since))
+                                      ((numberp since)))
+                            (concat " for " (goblins--host-duration (/ since 1000.0))))))
+  (when-let* ((problem (goblins--activity-problem agent)))
+    (goblins--field "" problem))
   (goblins--field "Config:" (plist-get agent :name))
   (when-let* ((creator (goblins--created-by agent)))
     (goblins--field "Created by:" creator))
@@ -780,17 +1081,33 @@ HIDE starts it folded and HEADING replaces the default heading text."
   (when-let* ((detail (plist-get agent :detail)))
     (goblins--field "Detail:" detail)))
 
-(defun goblins--insert-agent (agent)
-  "Insert AGENT's line as a Magit section."
-  (magit-insert-section (goblins-agent-section (plist-get agent :id))
-    (magit-insert-heading
-      (format "  %-20s %-12s %-16s %s%s"
-              (goblins--safe (plist-get agent :agent_name))
-              (goblins--safe (plist-get agent :state))
-              (goblins--safe (or (plist-get agent :agent_state) "unknown"))
-              (goblins--safe (plist-get agent :name))
-              (if (goblins--terminal-buffer (plist-get agent :id))
-                  "  [t: terminal]" "")))))
+(defun goblins--pending-port-requests (id)
+  "The pending port requests of goblin ID in this status buffer's snapshot."
+  (cl-remove-if-not (lambda (r) (and (equal (plist-get r :session) id)
+                                     (equal (plist-get r :kind) "port")
+                                     (equal (plist-get r :state) "pending")))
+                    (append (plist-get goblins--snapshot :permissions) nil)))
+
+(defun goblins--insert-forwards (forwards)
+  "Insert FORWARDS, every forward and reverse the server holds, one line each
+by host port."
+  (dolist (m (goblins--port-sort forwards))
+    (let ((exposed (not (goblins--port-loopback-p (plist-get m :host_address)))))
+      (insert "  "
+              (if exposed (goblins--face "⚠ " 'goblins-port-exposed) "  ")
+              (goblins--face (format "%-22s" (goblins--port-endpoint (plist-get m :host_address)
+                                                                     (plist-get m :host_port)))
+                             (if exposed 'goblins-port-exposed 'default))
+              (format (if (goblins--port-reverse-p m) " ← %-24s %-14s %-6s " " → %-24s %-14s %-6s ")
+                      ;; The network it leads into: a member's forward
+                      ;; reaches its scope's.
+                      (format "%s:%s" (if (plist-get m :scope)
+                                          (format "scope %s" (goblins--safe (plist-get m :scope)))
+                                        (goblins--safe (plist-get m :agent_name)))
+                              (plist-get m :goblin_port))
+                      (goblins--port-holder m) (goblins--port-tag m))
+              (goblins--face (concat (plist-get m :spec) (goblins--port-ipv4-note m)) 'goblins-dim)
+              "\n"))))
 
 (defun goblins-toggle-section ()
   "Expand or collapse the section at point: a group of the overview, or a
@@ -802,8 +1119,12 @@ summary or diff section, which also fold in the details view."
       (magit-section-toggle section))))
 
 (defun goblins-details ()
-  "Show the selected sandbox or request in the details view."
+  "Show the selected sandbox or request in the details view, or run the
+action on the line at point, such as a configuration to run."
   (interactive)
+  (if-let* (((not goblins--details))
+            (action (get-text-property (line-beginning-position) 'goblins-action)))
+      (call-interactively action)
   (unless goblins--details
     (let* ((section (magit-current-section))
            (kind (cond ((object-of-class-p section 'goblins-agent-section) 'agent)
@@ -820,7 +1141,7 @@ summary or diff section, which also fold in the details view."
           (remember magit-root-section))
         (setq goblins--details (list kind (oref section value) goblins--instance))
         (goto-char (point-min))
-        (goblins--render)))))
+        (goblins--render))))))
 
 (defun goblins-back ()
   "Return from details to the overview, preserving selection and folds."
@@ -886,61 +1207,13 @@ Messages stop then, while goblins keep running and raids keep their owners."
     (insert (propertize warning 'font-lock-face 'goblins-attention 'face 'goblins-attention)
             "\n")))
 
-(defun goblins--update-header ()
-  (setq-local header-line-format
-              (if goblins--details
-                  " b/q back to overview   t terminal   a/d decide   r refresh"
-                (if (bound-and-true-p evil-local-mode)
-                    " R run   RET details   t terminal   a/d decide   TAB fold   j/k navigate   gr refresh   q quit"
-                  " R run   RET details   t terminal   a/d decide   TAB fold   n/p navigate   g refresh   q quit"))))
-
 (defun goblins--render ()
+  ;; Details show a live record: without a connection, the overview says so.
+  (when (and goblins--details (not goblins--subscription))
+    (setq goblins--details nil goblins--overview-position nil goblins--overview-folds nil))
   (goblins--update-header)
   (if goblins--details (goblins--render-details) (goblins--render-overview))
   (run-hooks 'goblins-snapshot-hook))
-
-(defun goblins--render-overview ()
-  "Render state, preserving section identity and folding across updates."
-  (let* ((section (magit-current-section))
-         (ident (and section (magit-section-ident section)))
-         (offset (and section (- (point) (oref section start))))
-         (inhibit-read-only t)
-         (sessions (append (plist-get goblins--snapshot :sessions) nil))
-         (active (cl-remove-if #'goblins--finished-p sessions))
-         (stopped (cl-remove-if-not #'goblins--finished-p sessions))
-         (requests (append (plist-get goblins--snapshot :permissions) nil))
-         (pending (cl-remove-if-not
-                   (lambda (r) (equal (plist-get r :state) "pending")) requests)))
-    (erase-buffer)
-    (magit-insert-section (goblins-section 'root)
-      (insert (propertize "Goblins\n" 'font-lock-face 'magit-section-heading)
-              (goblins--safe goblins--directory) "\n"
-              (goblins--safe goblins--notice) "\n")
-      (goblins--insert-messaging-warning goblins--snapshot)
-      (insert "\n")
-      (magit-insert-section (goblins-section 'agents)
-        (magit-insert-heading (format "Agents (%d)" (length active)))
-        (unless active (insert "  No active agents\n"))
-        (mapc #'goblins--insert-agent active)
-        (insert "\n"))
-      (magit-insert-section (goblins-section 'pending)
-        (magit-insert-heading (format "Pending requests (%d)" (length pending)))
-        (unless pending (insert "  No pending requests\n\n"))
-        (mapc #'goblins--insert-request pending))
-      (magit-insert-section (goblins-section 'recent t)
-        (magit-insert-heading "Recent requests")
-        (mapc #'goblins--insert-request (cl-set-difference requests pending)))
-      (magit-insert-section (goblins-section 'stopped t)
-        (magit-insert-heading (format "Stopped agents (%d)" (length stopped)))
-        (mapc #'goblins--insert-agent stopped)))
-    ;; Apply the saved hidden flags to display overlays after insertion.
-    (magit-section-show magit-root-section)
-    ;; Never fall back to the row now occupying a vanished request's position.
-    (goto-char (point-min))
-    (when-let* ((successor (and ident (magit-get-section ident))))
-      (goto-char (min (+ (oref successor start) offset)
-                      (1- (oref successor end))))))
-  (set-buffer-modified-p nil))
 
 (defun goblins--disconnect ()
   (let ((connection goblins--connection))
@@ -1060,7 +1333,38 @@ process the next snapshot meanwhile, which must not announce them again."
                           (lambda (r) (equal (plist-get r :state) "pending"))
                           (append (plist-get goblins--snapshot :permissions) nil))
                          'goblins--seen-requests 'goblins-request-hook)
+  (goblins--note-activity)
   (goblins--note-approvals))
+
+(defun goblins--note-activity ()
+  "Run `goblins-activity-functions' for each goblin whose activity changed
+since the last snapshot, or that it did not hold.  As in
+`goblins--announce-new', the baseline moves before the functions run."
+  (let ((before goblins--seen-activity)
+        (sessions (append (plist-get goblins--snapshot :sessions) nil)))
+    (setq goblins--seen-activity
+          (mapcar (lambda (s) (cons (plist-get s :id) (plist-get s :agent_state)))
+                  sessions))
+    (unless (eq before 'unset)
+      (dolist (session sessions)
+        (let ((seen (assoc (plist-get session :id) before))
+              (now (plist-get session :agent_state)))
+          (unless (and seen (equal (cdr seen) now))
+            (condition-case-unless-debug err
+                (run-hook-with-args 'goblins-activity-functions session now (cdr seen))
+              (error (message "goblins-activity-functions: %S" err)))))))))
+
+(defun goblins--activity-problem (session)
+  "Why SESSION's activity cannot be known, as a one-line warning like
+\"⚠ activity unknown: MESSAGE (CODE)\", or nil when it can."
+  (when-let* ((problem (plist-get session :activity_problem))
+              ((listp problem))
+              (code (plist-get problem :code))
+              ((stringp code)))
+    (let ((message (plist-get problem :message)))
+      (goblins--safe (if (and (stringp message) (not (equal message "")))
+                         (format "⚠ activity unknown: %s (%s)" message code)
+                       (format "⚠ activity unknown (%s)" code))))))
 
 (defun goblins--waiting-approval (snapshot)
   "The running goblins of SNAPSHOT waiting at their agent's own permission
@@ -1167,11 +1471,12 @@ reports in the echo area, so it suits init files and hooks."
              (equal (goblins-api-state-snapshot-instance
                      (goblins-api-state-snapshot (goblins-api-state-change-snapshot params)))
                     goblins--instance))
-	(progn
+	(let ((before goblins--snapshot))
           (setq goblins--sequence (goblins-api-state-change-sequence params)
 		goblins--snapshot (goblins-api-state-change-snapshot params))
           (goblins--note-requests)
-          (goblins--render))
+          (goblins--render)
+          (goblins--refresh-server-status before goblins--snapshot))
       (goblins--fail "State stream changed or lost events"))))
 
 (defun goblins--request (method params success)
@@ -1241,6 +1546,8 @@ reports in the echo area, so it suits init files and hooks."
   ;; Clear stale display before changing daemon identities.
   (setq goblins--snapshot nil goblins--instance nil goblins--sequence nil
         goblins--decisions (make-hash-table :test #'equal)
+        goblins--server-status nil
+        goblins--server-status-pending nil
         goblins--notice "Connecting…")
   (goblins--render)
   (let ((buffer (current-buffer))
@@ -1296,7 +1603,8 @@ reports in the echo area, so it suits init files and hooks."
                             goblins--notice "Connected"
                             goblins--reconnect-attempt 0)
                       (goblins--note-requests)
-                      (goblins--render)))))))))
+                      (goblins--render)
+                      (goblins--fetch-server-status)))))))))
       (error
        ;; A client that already exited may refuse the first request; its
        ;; own message says more than Emacs's.
@@ -1334,7 +1642,28 @@ with its details, and neither it nor a parent folded."
             (goblins--ensure-connected)
             (goblins--read-request (if approved "Accept request: " "Deny request: ")
                                    (current-buffer)))))
-    (goblins--decide-record record approved (and section (goblins--section-shows-p section)))))
+    (goblins--decide-record record approved (and section (goblins--section-shows-p section))
+                            (and approved (goblins--port-approval-side record current-prefix-arg)))))
+
+(defun goblins--port-approval-side (record ask)
+  "The host side to approve RECORD with, if it is a pending port request: the
+one you type when ASK is non-nil or its own is taken, offering a free port
+then; nil to forward it as asked."
+  (when (and (equal (plist-get record :kind) "port")
+             (equal (plist-get record :state) "pending"))
+    (let ((conflict (goblins--port-conflict goblins--snapshot record)))
+      (when (or ask conflict)
+        (when conflict (message "%s" conflict))
+        (pcase-let ((`(,address ,port ,_) (goblins--port-request-sides record)))
+          (let ((side (goblins--read-host-side
+                       record
+                       (when-let* ((conflict)
+                                   (free (and port (goblins--port-free-after goblins--snapshot
+                                                                             address port))))
+                         (if (equal address "127.0.0.1") (format "%s" free)
+                           (goblins--port-endpoint address free))))))
+            (cond (side (goblins--port-side-spec record side))
+                  (conflict (user-error "%s; give another host side" conflict)))))))))
 
 (defun goblins--request-candidates (records)
   "RECORDS, pending requests, as completion candidates like \"gribble: jq\",
@@ -1490,12 +1819,13 @@ name have their candidates numbered apart."
 (declare-function goblins--review-request "goblins-views" (source record))
 (declare-function goblins--popup-show "goblins-views" (source id))
 
-(defun goblins--decide-record (record approved &optional shown)
+(defun goblins--decide-record (record approved &optional shown port)
   "Send the decision APPROVED for RECORD, a pending request, from a status buffer.
 SHOWN means the caller displays the whole request.  A host command is
 accepted only then: its command, directory, variables and time limit are
 what the approval grants, and a list or completion shows only a label.
-Otherwise its details open instead."
+Otherwise its details open instead.  PORT, for an approved port request,
+is another host side to forward instead, [ADDR:]PORT."
   (let ((id (plist-get record :id)))
     (unless (and goblins--connection goblins--subscription)
       (user-error "Disconnected; use M-x goblins-refresh to reconnect"))
@@ -1518,20 +1848,27 @@ Otherwise its details open instead."
     (puthash id t goblins--decisions)
     (goblins--request
      'permissions.decide
-     (list :session (plist-get record :session) :request id
-           :approval (plist-get record :approval)
-           :approved (if approved t :json-false))
+     (append
+      (list :session (plist-get record :session) :request id
+            :approval (plist-get record :approval)
+            :approved (if approved t :json-false))
+      (and approved port (equal (plist-get record :kind) "port")
+           (list :port port)))
      (lambda (_result)
        (puthash id 'acknowledged goblins--decisions)
        (setq goblins--notice
              (format "%s %s / %s%s"
                      (if approved "Accepted" "Denied")
                      (plist-get record :agent_name) (plist-get record :package)
-                     (if approved "; provisioning continues" "")))
+                     (cond ((not approved) "")
+                           ((equal (plist-get record :kind) "port") "; forwarded")
+                           (t "; provisioning continues"))))
        (goblins--render)))))
 
 (defun goblins-accept ()
-  "Accept the request at point in status, or choose one from another buffer."
+  "Accept the request at point in status, or choose one from another buffer.
+A port request whose host side is taken asks for another, offering a free
+one; with a prefix argument, any port request asks."
   (interactive)
   (goblins--decide t))
 
@@ -1539,6 +1876,16 @@ Otherwise its details open instead."
   "Deny the request at point in status, or choose one from another buffer."
   (interactive)
   (goblins--decide nil))
+
+(declare-function goblins-ports "goblins-views" (source target))
+
+(defun goblins-status-ports ()
+  "Show the ports of the goblin at point's network, or of one you choose."
+  (interactive)
+  (let ((section (magit-current-section)))
+    (if (and section (object-of-class-p section 'goblins-agent-section))
+        (goblins-ports (current-buffer) (cons 'session (oref section value)))
+      (call-interactively #'goblins-ports))))
 
 (defun goblins-quit ()
   "Return from details, or close status without stopping agents."
@@ -1845,6 +2192,82 @@ The manifest is a path on that machine."
           (user-error "Invalid Goblins configuration list"))
         value))))
 
+(defun goblins--project-values (directory variables)
+  "The values of VARIABLES in the dir-locals of DIRECTORY, as an alist of
+\(VARIABLE . VALUE), nil for one that is not set.  The dir-locals are applied
+once, so Emacs asks at most once before applying values that are not marked
+safe, as for a file there.  A remote DIRECTORY's dir-locals are read only
+with `enable-remote-dir-locals', as for its files."
+  (with-temp-buffer
+    (setq default-directory (file-name-as-directory directory))
+    (hack-dir-local-variables-non-file-buffer)
+    (mapcar (lambda (variable)
+              (cons variable (and (local-variable-p variable) (symbol-value variable))))
+            variables)))
+
+(defun goblins--project-value (directory variable)
+  "The value of VARIABLE in the dir-locals of DIRECTORY, or nil.
+See `goblins--project-values'."
+  (alist-get variable (goblins--project-values directory (list variable))))
+
+(defun goblins--configuration-field (configs field name)
+  "The FIELD map entry of configuration NAME in CONFIGS, nil for JSON null."
+  (let ((value (plist-get (plist-get configs field) (intern (concat ":" name)))))
+    (unless (eq value :null) value)))
+
+(defun goblins--permitted-scopes (configs name)
+  "The scopes configuration NAME of CONFIGS may join: its own, then allowed."
+  (delete-dups (delq nil (cons (goblins--configuration-field configs :scopes name)
+                               (copy-sequence
+                                (goblins--configuration-field configs :allowed_scopes name))))))
+
+(defun goblins--check-scope (configs name scope)
+  "Refuse SCOPE unless configuration NAME of CONFIGS may join it."
+  (when (and scope (plist-member configs :scopes)
+             (not (member scope (goblins--permitted-scopes configs name))))
+    (user-error "Scope %s is not allowed for %s; allowed: %s" scope name
+                (if-let* ((permitted (goblins--permitted-scopes configs name)))
+                    (string-join permitted ", ")
+                  "none")))
+  scope)
+
+(defconst goblins--agent-name-regexp "\\`[a-z][a-z0-9-]\\{0,31\\}\\'"
+  "What an agent name looks like.")
+
+(defun goblins--read-launch (configs project-scope)
+  "Ask for everything a host launch from CONFIGS can set.
+Return (NAME SCOPE AGENT-NAME OPTIONS PROMPT).  No prompt shows a default,
+and empty input takes it: the first configuration, PROJECT-SCOPE or the
+configuration's own scope, an automatic name, no options and no prompt."
+  (let* ((names (plist-get configs :names))
+         (selected (completing-read "Run goblin: " names nil t nil 'goblins-run-history))
+         (name (if (string-empty-p selected) (car names) selected))
+         (scope (let ((typed (completing-read "Scope: " (goblins--permitted-scopes configs name))))
+                  (if (string-empty-p typed) project-scope typed)))
+         (agent (let ((typed (read-string "Agent name: ")))
+                  (unless (string-empty-p typed)
+                    (unless (let ((case-fold-search nil))
+                              (string-match-p goblins--agent-name-regexp typed))
+                      (user-error "An agent name is a lowercase letter, then up to 31 lowercase letters, digits or `-'"))
+                    typed)))
+         (options
+          (cl-loop for (key option) on (goblins--configuration-field configs :launch_options name)
+                   by #'cddr
+                   for option-name = (substring (symbol-name key) 1)
+                   for description = (plist-get option :description)
+                   for choices = (cl-loop for (choice _) on (plist-get option :choices) by #'cddr
+                                          collect (substring (symbol-name choice) 1))
+                   for chosen = (completing-read
+                                 (if (stringp description)
+                                     (format "%s (%s): " option-name description)
+                                   (format "%s: " option-name))
+                                 choices nil t)
+                   unless (string-empty-p chosen) collect (cons option-name chosen)))
+         (prompt (let ((typed (read-string "First prompt: ")))
+                   (unless (string-empty-p typed) typed))))
+    (goblins--check-scope configs name scope)
+    (list name scope agent options prompt)))
+
 (defun goblins--read-configuration (names)
   "Choose from NAMES, using the displayed default for empty input."
   (let* ((default (car names))
@@ -1856,21 +2279,77 @@ The manifest is a path on that machine."
     name))
 
 ;;;###autoload
-(defun goblins--launch-location (&optional nix)
+(defun goblins--launch-directory ()
+  "The directory a launch from the current buffer starts in: the root of its
+project.el project, or `default-directory' outside one."
+  (let ((project (and (require 'project nil t) (project-current))))
+    (expand-file-name (if project (project-root project) default-directory))))
+
+(defun goblins--project-dev-shell (value)
+  "Return VALUE of `goblins-project-dev-shell', refusing what it may not be."
+  (unless (memq value '(nil t none ask))
+    (user-error "goblins-project-dev-shell is t, none or ask, not %S" value))
+  value)
+
+(defun goblins--dev-shell-flake (directory path)
+  "The flake directory PATH names for a launch from DIRECTORY, as a file name
+on DIRECTORY's machine, which is the daemon's.  A relative PATH is relative
+to DIRECTORY and an absolute one is on its machine; a remote PATH on another
+machine is refused."
+  (cond ((file-remote-p path)
+         (unless (goblins--same-machine-p path directory)
+           (user-error "Dev shell %s is not on the machine of %s"
+                       path (abbreviate-file-name directory)))
+         path)
+        ((file-name-absolute-p path)
+         (expand-file-name (concat (or (file-remote-p directory) "") path)))
+        (t (expand-file-name path directory))))
+
+(defun goblins--dev-shell-parameter (directory value &optional missing)
+  "The `dev_shell' parameter of a launch from DIRECTORY with dev shell VALUE.
+VALUE is nil for none, t for DIRECTORY's flake.nix, or a PATH[#ATTR] string
+whose PATH is as for `goblins--dev-shell-flake'.  The result is a path on the daemon's
+machine, or nil for none.  When the flake's directory has no flake.nix the
+launch gets no dev shell: return nil and call MISSING, when given, with that
+directory, abbreviated."
+  (when value
+    (let* ((parts (and (stringp value) (split-string value "#")))
+           (flake (if parts (goblins--dev-shell-flake directory (car parts)) directory)))
+      (cond ((not (file-regular-p (expand-file-name "flake.nix" flake)))
+             (when missing
+               (funcall missing (abbreviate-file-name (directory-file-name flake))))
+             nil)
+            (parts (concat (directory-file-name (file-local-name flake))
+                           (if (cdr parts) (concat "#" (string-join (cdr parts) "#")) "")))
+            (t (directory-file-name (file-local-name (file-truename directory))))))))
+
+(defun goblins--ask-dev-shell (directory)
+  "Ask whether to use DIRECTORY's flake.nix as the dev shell; nil without one."
+  (let ((flake (expand-file-name "flake.nix" directory)))
+    (and (file-regular-p flake)
+         (y-or-n-p (format "Use %s as the dev shell? " (abbreviate-file-name flake))))))
+
+(defun goblins--launch-location (&optional nix project)
   "Return (CWD . DEV-SHELL) for a launch from the current buffer.
-Inside a project.el project, launch from its root and, when the root has a
-flake.nix, ask whether to use it as the dev shell.  Otherwise use
-`default-directory' and no dev shell.  NIX non-nil means the configuration
-has allowNix: its agent runs nix develop itself, so there is no question."
-  (let* ((project (and (require 'project nil t) (project-current)))
-         (cwd (expand-file-name (if project (project-root project) default-directory))))
+CWD is the root of its project.el project, or `default-directory' outside
+one, and DEV-SHELL the `dev_shell' parameter or nil.  PROJECT is the
+project's `goblins-project-dev-shell': t uses CWD's flake.nix, or launches
+without a dev shell and says so when there is none; none uses no dev shell.
+Otherwise, inside a project whose root has a flake.nix, ask whether to use
+it.  NIX non-nil means the configuration has allowNix: its agent runs nix
+develop itself, so it gets no dev shell and there is no question."
+  (let* ((in-project (and (require 'project nil t) (project-current)))
+         (cwd (goblins--launch-directory)))
     (cons cwd
-          (and project
-               (not nix)
-               (file-exists-p (expand-file-name "flake.nix" cwd))
-               (y-or-n-p (format "Use %s as the dev shell? "
-                                 (abbreviate-file-name (expand-file-name "flake.nix" cwd))))
-               (directory-file-name (file-truename cwd))))))
+          (and (not nix)
+               (pcase project
+                 ('none nil)
+                 ('t (goblins--dev-shell-parameter
+                      cwd t (lambda (flake)
+                              (message "No flake.nix in %s; launching without a dev shell"
+                                       flake))))
+                 (_ (and in-project (goblins--ask-dev-shell cwd)
+                         (goblins--dev-shell-parameter cwd t))))))))
 
 (defcustom goblins-remove-nobreak-underline t
   "Whether agent terminals draw no-break spaces without an underline.
@@ -2152,11 +2631,63 @@ From a local directory, as the first attach: the buffer may be in a goblin's
             (ghostel-exec buffer program args identity))
         (setq default-directory directory)))))
 
-(defun goblins--open-terminal (session agent-name cwd &optional display)
+(defcustom goblins-kill-buffer-on-detach t
+  "Whether a goblin's terminal buffer closes when its attachment is detached.
+A detach from this Emacs, another frontend, the CLI or the goblin itself
+closes the buffer of the agent or terminal it ended, while the goblin goes on.
+A buffer keeps its last screen when its goblin stopped, its terminal ended, its
+client failed or its connection dropped, or the daemon cannot say which."
+  :type 'boolean)
+
+(defun goblins--ask-daemon (directory instance method params function)
+  "Send METHOD with PARAMS to DIRECTORY's daemon and call FUNCTION with the result.
+Only while the daemon's status buffer is connected to INSTANCE, and only if
+that connection is still the status buffer's when the result arrives.  An
+error, a timeout or a lost connection calls nothing and leaves the connection
+alone: the caller only learns whether to close a buffer."
+  (when-let* ((status (get-buffer (format "*Goblins: %s*" directory)))
+              ((eq (buffer-local-value 'major-mode status) 'goblins-status-mode))
+              (connection (buffer-local-value 'goblins--connection status))
+              ((equal (buffer-local-value 'goblins--instance status) instance)))
+    (condition-case err
+        (jsonrpc-async-request
+         connection method params
+         :timeout (with-current-buffer status (goblins--wait-seconds))
+         :success-fn (lambda (result)
+                       (when (and (buffer-live-p status)
+                                  (eq (buffer-local-value 'goblins--connection status)
+                                      connection))
+                         (funcall function result)))
+         :error-fn #'ignore :timeout-fn #'ignore)
+      (error (message "Goblins: %s" (error-message-string err))))))
+
+(defun goblins--kill-detached (buffer)
+  "Kill BUFFER, whose client ended because it was detached, if it is live.
+Its process has ended, so only the user's own `kill-buffer-query-functions'
+can keep it."
+  (when (buffer-live-p buffer)
+    (kill-buffer buffer)))
+
+(defun goblins--terminal-exited (buffer event)
+  "Close BUFFER, an agent terminal whose client ended with EVENT, if detached.
+The client exits 0 both when detached and when the goblin stopped cleanly, so
+ask the daemon: a goblin that is still running was detached."
+  (when-let* ((goblins-kill-buffer-on-detach)
+              ((equal event "finished\n"))
+              ((buffer-live-p buffer))
+              (key (buffer-local-value 'goblins--session-key buffer)))
+    (goblins--ask-daemon (car key) (nth 1 key) 'sessions.get (list :session (nth 2 key))
+                         (lambda (record)
+                           (unless (goblins--finished-p record)
+                             (goblins--kill-detached buffer))))))
+
+(defun goblins--open-terminal (session agent-name cwd &optional display hidden)
   "Attach a new Ghostel buffer to SESSION and return it.
 Call in a connected status buffer.  AGENT-NAME names the buffer and CWD is its
 `default-directory'.  DISPLAY, default `goblins--display-new-agent', shows
-the new buffer.
+the new buffer, which becomes the selected goblin.  With HIDDEN the buffer
+is attached and registered but neither shown nor selected, so the selected
+and previous goblin stay as they were.
 On failure the buffer is killed and the error re-signalled."
   (goblins--require-ghostel t)
   (let* ((source (current-buffer))
@@ -2169,7 +2700,7 @@ On failure the buffer is killed and the error re-signalled."
           ;; Spawn from a local directory: Ghostel would otherwise run the
           ;; client itself through TRAMP.
           (with-current-buffer buffer (setq default-directory (expand-file-name "~/")))
-          (funcall (or display #'goblins--display-new-agent) buffer)
+          (unless hidden (funcall (or display #'goblins--display-new-agent) buffer))
           (let ((ghostel-kill-buffer-on-exit nil))
             (goblins--run-attach buffer executable
                              (append (goblins--daemon-arguments (car key))
@@ -2191,57 +2722,206 @@ On failure the buffer is killed and the error re-signalled."
             (when goblins-remove-nobreak-underline
               (face-remap-add-relative 'nobreak-space :underline nil))
             (goblins-goblin-mode 1)
-            (add-hook 'kill-buffer-hook #'goblins--forget-terminal nil t))
+            (add-hook 'kill-buffer-hook #'goblins--forget-terminal nil t)
+            (add-hook 'ghostel-exit-functions #'goblins--terminal-exited nil t))
           (puthash key buffer goblins--terminal-buffers)
-          (goblins--note-selected (cons (car key) session))
+          (unless hidden (goblins--note-selected (cons (car key) session)))
           (goblins--render-status-buffers)
           buffer)
       (error
        (when (buffer-live-p buffer) (kill-buffer buffer))
        (signal (car err) (cdr err))))))
 
+(defvar-local goblins--launch-waiters nil
+  "In a status buffer, (SESSION . FUNCTION) pairs watching launched sessions.")
+
+(defun goblins--try-waiter (waiter)
+  "Call WAITER's function with its session's record, if the snapshot has it.
+The waiter is done once its function returns non-nil or signals."
+  (when-let* (((memq waiter goblins--launch-waiters))
+              (record (goblins--snapshot-session goblins--snapshot (car waiter))))
+    (setq goblins--launch-waiters (delq waiter goblins--launch-waiters))
+    (unless (condition-case err
+                (funcall (cdr waiter) record)
+              (error (message "Goblins: %s" (error-message-string err)) t))
+      (push waiter goblins--launch-waiters))))
+
+(defun goblins--watch-session (session function)
+  "In a status buffer, call FUNCTION with SESSION's record from the state
+subscription, now and on each update, until FUNCTION returns non-nil."
+  (let ((waiter (cons session function)))
+    (push waiter goblins--launch-waiters)
+    (goblins--try-waiter waiter)))
+
+(defun goblins--when-started (session function)
+  "In a status buffer, call FUNCTION with SESSION's record once the state
+subscription shows it running, stopped or failed rather than starting."
+  (goblins--watch-session
+   session (lambda (record)
+             (unless (equal (plist-get record :state) "starting")
+               (funcall function record)
+               t))))
+
+(defun goblins--run-launch-waiters ()
+  "Give each watcher the current snapshot, oldest first."
+  (dolist (waiter (reverse goblins--launch-waiters))
+    (goblins--try-waiter waiter)))
+
+(defun goblins--terminal-live-p (buffer)
+  "Whether BUFFER is a terminal whose attach client still runs."
+  (and (bufferp buffer) (buffer-live-p buffer)
+       (with-current-buffer buffer
+         (process-live-p (bound-and-true-p ghostel--process)))))
+(add-hook 'goblins-snapshot-hook #'goblins--run-launch-waiters)
+
 (defun goblins--launch-key ()
   "A fresh idempotency key for `sessions.start'."
   (concat "emacs-" (md5 (format "%s%s%s" (float-time) (random) (emacs-pid)))))
 
-(defun goblins--launch (daemon name configuration cwd dev-shell display)
+(defun goblins--uncertain-p (err)
+  "Whether ERR, a `jsonrpc-error', leaves a request's outcome unknown: a
+timeout or a lost connection rather than the daemon's answer."
+  (let ((code (alist-get 'jsonrpc-error-code (cdr err))))
+    (or (null code) (eql code -1))))
+
+(defun goblins--ready-p (status)
+  "Whether STATUS is connected, its daemon identified and subscribed."
+  (with-current-buffer status
+    (and goblins--connection goblins--instance goblins--subscription t)))
+
+(defun goblins--start-attempt (status params)
+  "Send `sessions.start' with PARAMS on STATUS's connection and return the
+acceptance.  An uncertain outcome is repeated with the same key and
+parameters, but only against the daemon instance of the first attempt, which
+replays a start it accepted; otherwise this signals a `user-error' saying the
+outcome is unknown.  A refusal signals the `jsonrpc-error'."
+  (let ((instance (buffer-local-value 'goblins--instance status))
+        (attempts 0))
+    (catch 'accepted
+      (while t
+        (condition-case err
+            (with-current-buffer status
+              (unless goblins--connection
+                (signal 'jsonrpc-error '("Disconnected" (jsonrpc-error-message . "Disconnected"))))
+              (throw 'accepted (jsonrpc-request goblins--connection 'sessions.start params
+                                                :timeout 5)))
+          (jsonrpc-error
+           (unless (goblins--uncertain-p err) (signal (car err) (cdr err)))
+           (cl-incf attempts)
+           ;; A lost connection comes back on its own: wait until the new one
+           ;; has identified its daemon and subscribed.
+           (with-timeout (10 nil)
+             (while (not (goblins--ready-p status))
+               (accept-process-output nil 0.1)))
+           (unless (and (< attempts 3) (goblins--ready-p status)
+                        (equal (buffer-local-value 'goblins--instance status) instance))
+             (user-error "The outcome of its start is unknown (%s)"
+                         (alist-get 'jsonrpc-error-message (cdr err))))))))))
+
+(defun goblins--start-session (status params)
+  "Start a goblin with PARAMS, its own new key added, on STATUS's daemon.
+Return the acceptance.  See `goblins--start-attempt' for uncertain outcomes.
+A refusal because the agent name is taken is retried once with a new key and
+no name, and Emacs says so; any other refusal signals a `user-error'."
+  (condition-case err
+      (goblins--start-attempt status (append (list :key (goblins--launch-key)) params))
+    (jsonrpc-error
+     (let ((reason (or (alist-get 'jsonrpc-error-message (cdr err)) "Request failed"))
+           (name (plist-get params :agent_name)))
+       (unless (and name (string-match-p "already in use" reason))
+         (user-error "%s" reason))
+       (message "The name %s is taken; starting the goblin with an automatic name" name)
+       (condition-case err
+           (goblins--start-attempt
+            status (append (list :key (goblins--launch-key))
+                           (cl-loop for (key value) on params by #'cddr
+                                    unless (eq key :agent_name) append (list key value))))
+         (jsonrpc-error
+          (user-error "%s" (or (alist-get 'jsonrpc-error-message (cdr err))
+                               "Request failed"))))))))
+
+(defun goblins--launch-parameters (name configuration cwd dev-shell &optional settings)
+  "The `sessions.start' parameters of a launch, without its key.
+SETTINGS is a plist of :scope, :agent-name and :options (an alist of
+option names to choices); each is sent only when set."
+  (let ((scope (plist-get settings :scope))
+        (agent (plist-get settings :agent-name))
+        (options (plist-get settings :options)))
+    (append
+     (list :name name :configuration configuration :cwd cwd :rows 24 :cols 80)
+     (and dev-shell (list :dev_shell dev-shell))
+     (and scope (list :scope scope))
+     (and agent (list :agent_name agent))
+     (and options
+          (list :options (let ((table (make-hash-table :test #'equal)))
+                           (dolist (option options table)
+                             (puthash (car option) (cdr option) table))))))))
+
+(defun goblins--launch (daemon name configuration cwd dev-shell display &optional settings)
   "Start goblin NAME of manifest CONFIGURATION on DAEMON and attach a terminal.
 CWD, its working directory, and DEV-SHELL, a flake directory or nil, are
 paths on the daemon's machine.  DISPLAY shows the terminal, whose buffer is
-returned.  The goblin is stopped again if the terminal fails."
+returned.  The goblin is stopped again if the terminal fails.  SETTINGS is
+as for `goblins--launch-parameters', and its :prompt, when set, is sent to
+the goblin as its first message once it runs; a goblin that stops or fails
+before running gets none, and Emacs says so."
   (with-current-buffer (goblins--connect daemon)
-    (let* ((connection goblins--connection)
-           (launch (jsonrpc-request
-                    connection 'sessions.start
-                    (append
-                     (list :key (goblins--launch-key)
-                           :name name :configuration configuration
-                           :cwd cwd :rows 24 :cols 80)
-                     (and dev-shell (list :dev_shell dev-shell)))
-                    :timeout 3))
-           (session (plist-get launch :session)))
-      (condition-case err
-          (goblins--open-terminal session (plist-get launch :agent_name)
-                                  (file-name-as-directory (goblins--host-file daemon cwd))
-                                  display)
-        (error
-         (ignore-errors
-           (jsonrpc-request connection 'sessions.stop (list :session session) :timeout 3))
-         (signal (car err) (cdr err)))))))
+    (let* ((launch (goblins--start-session
+                    (current-buffer)
+                    (goblins--launch-parameters name configuration cwd dev-shell settings)))
+           (session (plist-get launch :session))
+           (buffer
+            (condition-case err
+                (goblins--open-terminal session (plist-get launch :agent_name)
+                                        (file-name-as-directory (goblins--host-file daemon cwd))
+                                        display)
+              (error
+               (ignore-errors
+                 (jsonrpc-request goblins--connection 'sessions.stop (list :session session) :timeout 3))
+               (signal (car err) (cdr err))))))
+      (when-let* ((prompt (plist-get settings :prompt)))
+        (goblins--when-started
+         session
+         (lambda (record)
+           (if (equal (plist-get record :state) "running")
+               (jsonrpc-request goblins--connection 'messages.send
+                                (list :key (goblins--launch-key) :to session :body prompt)
+                                :timeout 3)
+             (message "Goblin %s %s before running; its first prompt was not sent"
+                      (goblins--safe (plist-get record :agent_name))
+                      (goblins--safe (plist-get record :state)))))))
+      buffer)))
 
-(defun goblins-run (&optional directory display)
+(defun goblins--status-needs-server ()
+  "In a status buffer showing no server, refuse to launch: start it first."
+  (when (and (derived-mode-p 'goblins-status-mode)
+             (eq (bound-and-true-p goblins--dashboard-view) 'disconnected))
+    (user-error "Server not running; S starts it")))
+
+(defvar goblins--run-configuration nil
+  "When non-nil, the configuration `goblins-run' runs without asking.")
+
+(defun goblins-run (&optional directory display ask)
   "Choose a configured goblin and launch it in a new Ghostel buffer.
 Launch from the current project's root, or the current directory outside a
 project; see `goblins--launch-location' for the dev shell choice.  Use this
 status buffer's server, or outside one the server on the directory's machine:
 the first of `goblins-endpoints' there for a remote directory, else the
-default server.
+default server.  The goblin joins `goblins-project-scope', and uses
+`goblins-project-dev-shell', when the launch directory's dir-locals set
+them, except for a launch from the status buffer without DIRECTORY, which
+belongs to a server rather than a project.
+With a prefix argument ASK, also ask for its scope, agent name, launch
+options and first prompt; see `goblins--read-launch'.  Empty input at every
+prompt launches what a launch without ASK does.
 DIRECTORY, if given, replaces the current directory as the launch location,
 and DISPLAY, default `goblins--display-new-agent', shows the new terminal.
 The status buffer is never displayed.
 Only launches made here are linked by the terminal command."
-  (interactive)
-  (let ((default-directory (file-name-as-directory
+  (interactive (list nil nil current-prefix-arg))
+  (goblins--status-needs-server)
+  (let ((projectless (and (not directory) (derived-mode-p 'goblins-status-mode)))
+        (default-directory (file-name-as-directory
                             (expand-file-name (or directory default-directory)))))
     (when (string-prefix-p "/goblins:" default-directory)
       (user-error "This buffer is inside a goblin; run goblins from a directory outside it"))
@@ -2249,13 +2929,31 @@ Only launches made here are linked by the terminal command."
     (let ((daemon (goblins--resolve-directory)))
       (goblins--check-launch-directory daemon default-directory)
       (let* ((configs (goblins--configurations daemon))
-             (name (goblins--read-configuration (plist-get configs :names)))
+             ;; The status buffer belongs to a server, not a project.
+             (project (unless projectless
+                        (goblins--project-values (goblins--launch-directory)
+                                                 '(goblins-project-scope
+                                                   goblins-project-dev-shell))))
+             (project-scope (alist-get 'goblins-project-scope project))
+             (project-dev-shell (goblins--project-dev-shell
+                                 (alist-get 'goblins-project-dev-shell project)))
+             (asked (if ask
+                        (goblins--read-launch configs project-scope)
+                      (let ((name (or (car (member goblins--run-configuration
+                                                   (plist-get configs :names)))
+                                      (goblins--read-configuration (plist-get configs :names)))))
+                        (list name (goblins--check-scope configs name project-scope)))))
+             (name (car asked))
+             (settings (cl-mapcan (lambda (key value) (and value (list key value)))
+                                  '(:scope :agent-name :options :prompt)
+                                  (cdr asked)))
              (location (goblins--launch-location
-                        (member name (plist-get configs :nix)))))
-        (goblins--launch daemon name (plist-get configs :configuration)
-                         (file-local-name (car location))
-                         (and (cdr location) (file-local-name (cdr location)))
-                         display)))))
+                        (member name (plist-get configs :nix)) project-dev-shell)))
+        (apply #'goblins--launch daemon name (plist-get configs :configuration)
+               (file-local-name (car location))
+               (and (cdr location) (file-local-name (cdr location)))
+               display
+               (and settings (list settings)))))))
 
 (defconst goblins--worktree-name-regexp "\\`[A-Za-z0-9][A-Za-z0-9._-]\\{0,99\\}\\'"
   "What a worktree's name looks like: its branch and its directory name.")
@@ -2311,15 +3009,16 @@ A name that is not one of them is accepted too, for a new worktree."
     (completing-read "Worktree name: " names nil nil)))
 
 ;;;###autoload
-(cl-defun goblins-run-with-worktree (name &key prompt display)
+(cl-defun goblins-run-with-worktree (name &key prompt display ask)
   "Create worktree NAME of this repository and run a goblin in it.
 The worktree is made here, on the host, beneath the server's worktrees
 directory as DIRECTORY/REPO/NAME on a branch NAME (an existing one is checked
 out, a new one starts at HEAD); one that exists is reused.  The goblin is
-then launched there as `goblins-run' launches one.  With PROMPT, a string, it
-is sent to the new goblin as a message.  DISPLAY is as for `goblins-run'.
-Return the goblin's terminal buffer."
-  (interactive (list (goblins--read-worktree-name)))
+then launched there as `goblins-run' launches one, asking for everything a
+launch can set with ASK (interactively, a prefix argument).  With PROMPT, a
+string, it is sent to the new goblin as a message.  DISPLAY is as for
+`goblins-run'.  Return the goblin's terminal buffer."
+  (interactive (list (goblins--read-worktree-name) :ask current-prefix-arg))
   (unless (string-match-p goblins--worktree-name-regexp name)
     (user-error "A worktree name uses letters, digits, `.', `_' and `-', starting with a letter or digit"))
   (let* ((state-directory (goblins--resolve-directory))
@@ -2338,7 +3037,7 @@ Return the goblin's terminal buffer."
                                  (file-local-name path) name)
           (goblins--git-output default-directory "worktree" "add" "-b" name
                                (file-local-name path)))))
-    (let ((buffer (goblins-run path display)))
+    (let ((buffer (goblins-run path display ask)))
       (when (and prompt (buffer-live-p buffer))
         (goblins--host-call status 'messages.send
                             (list :key (goblins--launch-key)
@@ -2352,6 +3051,7 @@ Return the goblin's terminal buffer."
     (define-key map (kbd "g") #'goblins-refresh)
     (define-key map (kbd "r") #'goblins-refresh)
     (define-key map (kbd "R") #'goblins-run)
+    (define-key map (kbd "P") #'goblins-status-ports)
     (define-key map (kbd "a") #'goblins-accept)
     (define-key map (kbd "d") #'goblins-deny)
     (define-key map (kbd "q") #'goblins-quit)
@@ -2360,12 +3060,13 @@ Return the goblin's terminal buffer."
 ;; Update existing keymaps too when this file is reloaded.
 (dolist (binding '(("RET" . goblins-details) ("TAB" . goblins-toggle-section)
                    ("<tab>" . goblins-toggle-section) ("b" . goblins-back)
-                   ("t" . goblins-visit)))
+                   ("t" . goblins-visit) ("o" . goblins-choose-owner)
+                   ("L" . goblins-launch) ("H" . goblins-history) ("S" . goblins-start-server)
+                   ("?" . goblins-status-dispatch)))
   (define-key goblins-status-mode-map (kbd (car binding)) (cdr binding)))
 
 ;; Also remove the previous bindings when reloading into an existing Emacs.
 (define-key goblins-status-mode-map (kbd "s") nil)
-(define-key goblins-status-mode-map (kbd "S") nil)
 
 ;; Keep Evil optional and support either package load order.  These bindings
 ;; belong only to this mode; in particular, preserve Evil's gg/g prefixes.
@@ -2387,8 +3088,13 @@ Return the goblin's terminal buffer."
     (kbd "r") #'goblins-refresh
     (kbd "gr") #'goblins-refresh
     (kbd "s") nil
-    (kbd "S") nil
+    (kbd "S") #'goblins-start-server
+    (kbd "L") #'goblins-launch
+    (kbd "H") #'goblins-history
+    (kbd "?") #'goblins-status-dispatch
     (kbd "R") #'goblins-run
+    (kbd "P") #'goblins-status-ports
+    (kbd "o") #'goblins-choose-owner
     (kbd "q") #'goblins-quit))
 
 (define-derived-mode goblins-status-mode magit-section-mode "Goblins"
@@ -2500,4 +3206,8 @@ With a prefix argument, choose the daemon: an endpoint or a state directory."
 ;; Commands on a chosen goblin, and what Consult, Embark and Marginalia make
 ;; of goblins once they load.
 (require 'goblins-completion)
+;; Launch presets and `goblins-launch'.
+(require 'goblins-presets)
+;; The status buffer's overview.
+(require 'goblins-dashboard)
 ;;; goblins.el ends here

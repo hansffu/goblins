@@ -4,19 +4,22 @@ use goblins_runtime::config::{
     Catalogue, Configuration, Editor, Handlers, Manifest, ManifestLease, Scope,
 };
 use serde::Deserialize;
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 /// Validate and root a manifest. The construction guard precedes Nix, and
-/// outlives command cancellation/process-group cleanup on every error.
+/// outlives command cancellation/process-group cleanup on every error. With
+/// `digest`, only contents with that digest are leased.
 pub fn lease_manifest(
     path: &Path,
     directory: &Path,
     sequence: u64,
     cancel: &crate::process::Cancellation,
+    digest: Option<&str>,
 ) -> Result<(ManifestLease, Catalogue)> {
-    let catalogue = Catalogue::new(&validate(path)?);
+    let manifest = match digest {
+        Some(digest) => goblins_runtime::config::validate_matching(path, digest)?,
+        None => validate(path)?,
+    };
+    let catalogue = Catalogue::new(&manifest);
     let Some(output) = crate::session::containing_store_output(path) else {
         return Ok((ManifestLease::adopt(path.to_path_buf(), None), catalogue));
     };
@@ -48,7 +51,7 @@ fn construct_root(
     lease.finish_root()?;
     Ok(lease)
 }
-pub use goblins_runtime::config::{editor, read, run_targets, validate};
+pub use goblins_runtime::config::{editor, read, run_targets, validate, validate_matching};
 /// mkGoblins' `worktrees.directory`, expanded from the daemon's environment.
 pub fn worktrees_directory(manifest: &Manifest) -> Result<Option<PathBuf>> {
     goblins_runtime::config::worktrees_directory(manifest, |name| std::env::var(name).ok())
@@ -97,73 +100,34 @@ impl std::ops::DerefMut for Launch {
         &mut self.definition
     }
 }
+/// The launch a configuration record describes, copied as it is.
 pub fn launch(config: &Configuration) -> Result<Launch> {
-    let spec = goblins_runtime::config::build_spec(config)?;
-    if spec["platform"] != "linux"
-        || !spec["allow_nix"].is_boolean()
-        || spec["allow_unix_sockets"] != true
-    {
-        return Err("unsupported Goblin sandbox policy".into());
-    }
-    for key in ["allowed_host_ports", "published_ports"] {
-        if !spec[key].as_array().is_some_and(|v| v.is_empty()) {
-            return Err("live launcher does not support network grants".into());
-        }
-    }
-    let string = |key: &str| {
-        spec[key]
-            .as_str()
-            .ok_or_else(|| format!("missing build spec string: {key}"))
-    };
-    let mut env = BTreeMap::from([
-        ("PKG_CONFIG_PATH".into(), string("pkg_config_path")?.into()),
-        ("SSL_CERT_DIR".into(), string("cacert_dir")?.into()),
-        ("SSL_CERT_FILE".into(), string("cacert_bundle")?.into()),
-    ]);
-    env.extend(config.env.clone());
     Ok(Launch {
         definition: Definition {
             description: config.description.clone(),
-            allow_nix: spec["allow_nix"] == true,
+            allow_nix: config.allow_nix,
             host_commands: config.host_commands,
             bypass_permissions: config.bypass_permissions,
-            pasta: pasta(config.network, &spec)?,
-            shell: string("sandboxed_binary")?.into(),
+            pasta: pasta(config),
+            shell: config.entry.clone(),
             shell_args: config.args.clone(),
             resume_command: config.resume_command.clone(),
-            posix_shell: string("shell")?.into(),
+            posix_shell: config.posix_shell.clone(),
             helper: config.helper.clone(),
-            bwrap: spec["dependencies"]["bwrap"]
-                .as_str()
-                .ok_or("missing bwrap")?
-                .into(),
+            bwrap: config.bwrap.clone(),
             flake: config.flake.clone(),
             nixpkgs: config.nixpkgs.clone(),
             client_package: config.client_package.clone(),
-            initial_packages: string("sandbox_path")?
-                .split(':')
-                .filter(|p| !p.is_empty())
-                .map(|p| Path::new(p).parent().unwrap().to_path_buf())
-                .collect(),
-            initial_closure: String::from_utf8(goblins_unix::read_regular(
-                Path::new(string("closure_paths_file")?),
-                8 * 1024 * 1024,
-                "configuration",
-            )?)?
-            .lines()
-            .map(PathBuf::from)
-            .collect(),
-            initial_closure_file: Some(string("closure_paths_file")?.into()),
-            env,
+            initial_packages: config.initial_packages.clone(),
+            initial_roots: Some(config.initial_roots.clone()),
+            env: config.env.clone(),
             sandbox_etc: config.sandbox_etc.clone(),
             dev_shell_sandbox_etc: config.dev_shell_sandbox_etc.clone(),
             integration: config.integration.clone(),
             docker: config.docker.clone(),
             worktrees: config.worktrees.clone(),
-            binds: serde_json::from_value(serde_json::json!({
-                "rw_dirs": spec["rw_dirs"], "rw_files": spec["rw_files"],
-                "ro_dirs": spec["ro_dirs"], "ro_files": spec["ro_files"],
-            }))?,
+            binds: config.binds.clone(),
+            ports: config.ports.clone(),
         },
         cwd: None,
         handlers: config.on_attach.clone().map(|on_attach| Handlers {
@@ -179,16 +143,8 @@ pub fn launch(config: &Configuration) -> Result<Launch> {
 }
 /// The network helper an online goblin starts. An offline goblin (mkGoblin
 /// `allowedDomains = [ ]`) gets none, so its namespace has no route out.
-fn pasta(network: bool, spec: &serde_json::Value) -> Result<Option<PathBuf>> {
-    if !network {
-        return Ok(None);
-    }
-    Ok(Some(
-        spec["dependencies"]["pasta"]
-            .as_str()
-            .ok_or("missing pasta")?
-            .into(),
-    ))
+fn pasta(config: &Configuration) -> Option<PathBuf> {
+    config.network.then(|| config.pasta.clone())
 }
 #[cfg(test)]
 mod tests {
@@ -197,7 +153,10 @@ mod tests {
 
     fn goblin(extra: Value) -> Value {
         let mut value = json!({
-            "build_spec": "/nix/store/00000000000000000000000000000000-spec.json",
+            "allow_nix": false, "entry": "/unused/bin/bash", "posix_shell": "/unused/bin/bash",
+            "initial_packages": [], "initial_roots": "/unused",
+            "binds": {"rw_dirs": [], "rw_files": [], "ro_dirs": [], "ro_files": []},
+            "bwrap": "/unused", "pasta": "/nix/store/pasta/bin/pasta",
             "args": [], "env": {}, "client_package": "/unused", "helper": "/unused",
             "flake": "unused",
         });
@@ -209,26 +168,64 @@ mod tests {
     }
     fn manifest(goblins: Value) -> Value {
         json!({
-            "api": 2, "helper_api": 6, "goblins": goblins,
+            "api": 5, "helper_api": 6, "goblins": goblins,
             "scopes": {
                 "work": {"persistent": false, "pid": true},
                 "other": {"persistent": false, "pid": true},
             },
         })
     }
+    fn configuration(extra: Value) -> Configuration {
+        let manifest: Manifest =
+            serde_json::from_value(manifest(json!({"shell": goblin(extra)}))).unwrap();
+        manifest.goblins["shell"].clone()
+    }
     #[test]
     fn only_an_online_goblin_starts_a_network_helper() {
-        let spec = json!({"dependencies": {"pasta": "/nix/store/pasta/bin/pasta"}});
         assert_eq!(
-            pasta(true, &spec).unwrap(),
+            launch(&configuration(json!({"network": true})))
+                .unwrap()
+                .pasta,
             Some(PathBuf::from("/nix/store/pasta/bin/pasta"))
         );
-        assert_eq!(pasta(false, &spec).unwrap(), None);
-        assert_eq!(pasta(false, &json!({})).unwrap(), None);
         assert_eq!(
-            pasta(true, &json!({})).unwrap_err().to_string(),
-            "missing pasta"
+            launch(&configuration(json!({"network": false})))
+                .unwrap()
+                .pasta,
+            None
         );
+    }
+    #[test]
+    fn a_launch_copies_the_record() {
+        let config = configuration(json!({
+            "allow_nix": true, "entry": "/nix/store/a-agent/bin/agent",
+            "posix_shell": "/nix/store/b-bash/bin/bash",
+            "initial_packages": ["/nix/store/c-tools", "/nix/store/b-bash"],
+            "initial_roots": "/nix/store/d-goblin-agent-roots",
+            "binds": {"rw_dirs": ["$HOME/.agent"], "rw_files": [], "ro_dirs": ["/etc/x"], "ro_files": []},
+            "bwrap": "/nix/store/e-bubblewrap/bin/bwrap",
+            "env": {"PKG_CONFIG_PATH": "/nix/store/c-tools/lib/pkgconfig", "MINE": "1"},
+        }));
+        let launch = launch(&config).unwrap();
+        assert!(launch.allow_nix);
+        assert_eq!(launch.shell, Path::new("/nix/store/a-agent/bin/agent"));
+        assert_eq!(launch.posix_shell, Path::new("/nix/store/b-bash/bin/bash"));
+        assert_eq!(
+            launch.initial_packages,
+            [
+                Path::new("/nix/store/c-tools"),
+                Path::new("/nix/store/b-bash")
+            ]
+        );
+        assert_eq!(
+            launch.initial_roots.as_deref(),
+            Some(Path::new("/nix/store/d-goblin-agent-roots"))
+        );
+        assert_eq!(launch.bwrap, Path::new("/nix/store/e-bubblewrap/bin/bwrap"));
+        assert_eq!(launch.binds.rw_dirs, ["$HOME/.agent"]);
+        assert_eq!(launch.binds.ro_dirs, ["/etc/x"]);
+        // The environment is the record's, with nothing inserted.
+        assert_eq!(launch.env, config.env);
     }
     #[test]
     fn a_manifest_lease_roots_its_store_output_until_the_last_holder_drops_it() {
@@ -258,7 +255,7 @@ mod tests {
         let roots = directory.join("manifests");
         let cancel = crate::process::Cancellation::default();
         let lease = std::sync::Arc::new(
-            crate::config::lease_manifest(&stored, &roots, 7, &cancel).unwrap(),
+            crate::config::lease_manifest(&stored, &roots, 7, &cancel, None).unwrap(),
         );
         let link = roots.join(format!(
             "7-{}",
@@ -273,7 +270,7 @@ mod tests {
         assert!(!link.is_symlink());
         // An invalid manifest is never leased.
         std::fs::write(&file, "invalid").unwrap();
-        assert!(crate::config::lease_manifest(&file, &roots, 8, &cancel).is_err());
+        assert!(crate::config::lease_manifest(&file, &roots, 8, &cancel, None).is_err());
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

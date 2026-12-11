@@ -2,7 +2,7 @@
 
 Date: 2026-10-24
 
-Status: Accepted, experimental.
+Status: Accepted. Superseded in part by [ADR 0024](0024-goblin-activity-from-agent-events.md): the mod is no longer experimental but required, it hands the goblin's activity to `goblins-claude`, managed hooks no longer report activity, and Claude Code now fires the `Interrupt` settings hook when a person interrupts a turn.
 
 ## Context
 

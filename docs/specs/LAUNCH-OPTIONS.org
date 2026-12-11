@@ -6,7 +6,7 @@ Status: proposed, 2026-11-10.
 
 A goblin configuration declares named launch options with fixed choices, such as the model and effort of an agent. An agent launching a raid member sees which options each of its run targets has and picks choices with =goblin run CONFIG -o NAME=CHOICE=. Every argument a choice adds is fixed in Nix, so a launching goblin chooses from a menu and never passes arguments of its own.
 
-Out of scope: recreate (agents never recreate; a recreated goblin runs its =resumeCommand= without options, and Claude Code restores the model and effort of a resumed conversation by itself), defaults, free-form values, environment variables in choices, host launches with options (a host =goblins run -o= flag and Emacs launch prompts) and choices for a goblin started by the host.
+Out of scope: recreate (agents never recreate; a recreated goblin runs its =resumeCommand= without options, and Claude Code restores the model and effort of a resumed conversation by itself), defaults, free-form values, environment variables in choices and choices for a goblin started by the host. Host launches with options (=goblins run -o= and Emacs launch prompts) came later, in [[file:EMACS-LAUNCH-PRESETS.org][EMACS-LAUNCH-PRESETS.org]].
 
 * Configuration
 
@@ -90,7 +90,7 @@ mkClaudeGoblin {
 
 =sessions.start= gains =options: {NAME: CHOICE}= (optional, default ={}=).
 
-- From the host endpoint, non-empty =options= are rejected with =-32602= =launch options are only for raid members=.
+- From the host endpoint, non-empty =options= were rejected with =-32602= =launch options are only for raid members=. [[file:EMACS-LAUNCH-PRESETS.org][EMACS-LAUNCH-PRESETS.org]] replaced that refusal: a host launch's options are checked against the manifest it names, and the supervisor launches only the manifest contents they were checked against.
 - The controller keeps a catalogue of the current manifest's launch options (per configuration: description, the =args= of the configuration and of each of its scope variants, and options with their choices and arguments) next to =current_manifest=. It is built off the event pump where the manifest is already read: by the worker that publishes =Event::Manifest=, which carries the catalogue with the lease, and by =use_manifest= at startup. Neither validation nor =targets.list= reads a file in the controller.
 - For a member launch, =Controller::start= takes the current manifest lease after the retry comparison, as today, together with its catalogue, and checks the options against the target configuration before accepting. An unknown option or choice is rejected with =-32602= =unknown launch option 'NAME'; options: a, b= or =option 'NAME' has no choice 'CHOICE'; choices: a, b=, so an agent can correct itself.
 - =options= is part of the =Start= value used for the retry comparison, so a retry with different options conflicts like any other changed parameter, and an identical retry never consults a newer manifest.

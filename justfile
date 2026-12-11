@@ -1,23 +1,26 @@
-# Open the user's Emacs with this checkout's elisp on the load-path and its
-# demo goblins as the CLI. The dev-goblins package is not on the dev shell's
-# PATH, so `goblins-executable' points at it.
+# Open the user's Emacs with this checkout's elisp on the load-path. It uses
+# the goblins CLI, configuration and server you already have; nothing is built.
+# GOBLINS_STATE_DIR and GOBLINS_EXECUTABLE, when set, choose another server
+# and CLI, as `just emacs-daemon' does.
 [positional-arguments]
 emacs *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    goblins=$(nix build --no-link --print-out-paths .#dev-goblins)
     setup="(progn
       (add-to-list 'load-path \"{{justfile_directory()}}/emacs\")
       ;; Never a stale .elc beside the checkout's sources.
       (setq load-prefer-newer t)
-      (setq goblins-executable \"$goblins/bin/goblins\")
+      (let ((executable (getenv \"GOBLINS_EXECUTABLE\")))
+        (when executable (setq goblins-executable executable)))
       (let ((state (getenv \"GOBLINS_STATE_DIR\")))
         (when state (setq goblins-state-directory state)))
       (require 'goblins-workspace))"
-    exec nix develop -c emacs --eval "$setup" "$@"
+    exec emacs --eval "$setup" "$@"
 
-# Emacs exiting stops that server and removes its state directory.
-# `just emacs` with its own server beside yours, in a random GOBLINS_STATE_DIR
+# `just emacs` with the checkout's build: the dev-goblins package as the CLI,
+# with its demo configuration, and its own server beside yours in a random
+# GOBLINS_STATE_DIR. Emacs exiting stops that server and removes its state
+# directory.
 [positional-arguments]
 emacs-daemon *args:
     #!/usr/bin/env bash
@@ -25,6 +28,7 @@ emacs-daemon *args:
     base=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/goblins-dev.XXXXXX")
     export GOBLINS_STATE_DIR=$base/state
     goblins=$(nix build --no-link --print-out-paths .#dev-goblins)/bin/goblins
+    export GOBLINS_EXECUTABLE=$goblins
     # Keep the directory when the server did not stop: it is how to reach it.
     cleanup() {
       if "$goblins" --state-dir "$GOBLINS_STATE_DIR" server stop >/dev/null; then

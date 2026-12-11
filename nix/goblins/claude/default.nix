@@ -7,6 +7,7 @@ let
   hooks = import ./hooks.nix { inherit pkgs adapter; };
   plugin = import ./plugin.nix { inherit pkgs adapter; };
   skills = import ../skills.nix { inherit lib; };
+  userSkills = import ../user-skills.nix { inherit pkgs; };
   skillFile = name: "claude-code/.claude/skills/${name}/SKILL.md";
   skillFiles = lib.mapAttrs' (name: text: lib.nameValuePair (skillFile name) text);
   managedFiles = [ "claude-code/managed-settings.json" ] ++ map skillFile (skills { }).managed;
@@ -62,11 +63,17 @@ in
           );
     }
     // skillFiles selected.always;
+  # Your own skills (`skills`), as injectedFiles.
+  mkUserSkills = userSkills "mkClaudeGoblin" {
+    directory = "claude-code/.claude/skills";
+    agentsFolder = false;
+  };
   devShellInjectedFiles = nix: skillFiles (skills { inherit nix; }).devShell;
 
   goblinOptions =
     options:
     builtins.removeAttrs options [
+      "skills"
       "claudeConfigDir"
       "claudeSettings"
     ];
@@ -76,6 +83,7 @@ in
       env,
       injectedFiles,
       devShellInjectedFiles,
+      userSkillFiles,
     }:
     assert lib.assertMsg (
       !(env ? CLAUDE_CONFIG_DIR)
@@ -85,5 +93,11 @@ in
         builtins.attrNames injectedFiles ++ builtins.attrNames devShellInjectedFiles
       ) == [ ]
     ) "mkClaudeGoblin: injectedFiles cannot replace the Goblins Claude settings or skills";
+    # A skill file would silently replace an injectedFiles entry of the same name.
+    assert lib.assertMsg (
+      lib.intersectLists (builtins.attrNames userSkillFiles) (
+        builtins.attrNames injectedFiles ++ builtins.attrNames devShellInjectedFiles
+      ) == [ ]
+    ) "mkClaudeGoblin: skills and injectedFiles cannot name the same file";
     builtins.seq (runtimeDirectory claudeConfigDir) true;
 }

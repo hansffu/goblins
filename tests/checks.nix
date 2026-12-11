@@ -1,7 +1,6 @@
 {
   pkgs,
   goblinsLib,
-  sandbox,
   ghostty-vt,
   agents,
   # The demo goblins the Python tests use.
@@ -129,6 +128,14 @@ let
       };
     }
     {
+      scopes.work = mkScope { ports.requests = true; };
+      goblins.shell = mkGoblin (base // { scope = "work"; });
+    }
+    {
+      scopes.work = mkScope { ports.forward = [ "0" ]; };
+      goblins.shell = mkGoblin (base // { scope = "work"; });
+    }
+    {
       scopes.work = mkScope { docker.enable = true; };
       goblins = {
         plain = mkGoblin (base // { scope = "work"; });
@@ -189,11 +196,24 @@ let
         { storage.cache.mode = "ro"; }
         { storage."../bad" = { }; }
         { docker.unknown = true; }
+        { ports.reverse = "5432"; }
+        { ports.reverse = [ "0:5432" ]; }
+        { ports.reverse = [ "5432:0" ]; }
+        { ports.reverse = [ "127.0.0.1:15432:5432" ]; }
+        { ports.reverse = [ "5432/udp" ]; }
+        {
+          ports = {
+            forward = map (i: toString (10000 + i)) (pkgs.lib.range 1 32);
+            reverse = map (i: toString (20000 + i)) (pkgs.lib.range 1 33);
+          };
+        }
         { defaults.args = [ ]; }
         { defaults.allowedDomains = [ ]; }
       ]
   ++ map (options: { goblins.bad = mkGoblin (base // options); }) [
     { binName = "../bash"; }
+    # The supervisor's limit of 128 injected files.
+    { injectedFiles = pkgs.lib.genAttrs (map (i: "f${toString i}") (pkgs.lib.range 1 129)) (_: "x"); }
     { description = ""; }
     { description = "two\nlines"; }
     { description = 1; }
@@ -205,6 +225,28 @@ let
     { docker.enable = "yes"; }
     { hostCommands.enable = "yes"; }
     { hostCommands.unknown = true; }
+    { ports.forward = "3000"; }
+    { ports.forward = [ "3000/udp" ]; }
+    { ports.forward = [ "0" ]; }
+    { ports.forward = [ "8080:0" ]; }
+    { ports.forward = [ "70000" ]; }
+    { ports.forward = [ "999.1.1.1:80:3000" ]; }
+    { ports.forward = [ "[1:2:3]:80:3000" ]; }
+    { ports.forward = [ "[192.0.2.1::]:8080:3000" ]; }
+    { ports.requests = "no"; }
+    { ports.reverse = "5432"; }
+    { ports.reverse = [ "0:5432" ]; }
+    { ports.reverse = [ "5432:0" ]; }
+    { ports.reverse = [ "0" ]; }
+    { ports.reverse = [ "127.0.0.1:15432:5432" ]; }
+    { ports.reverse = [ "5432/udp" ]; }
+    # At most 64 mappings, forwards and reverses together.
+    {
+      ports = {
+        forward = map (i: toString (10000 + i)) (pkgs.lib.range 1 32);
+        reverse = map (i: toString (20000 + i)) (pkgs.lib.range 1 33);
+      };
+    }
     { docker.unknown = true; }
     { docker.defaultScope = "work"; }
     { docker.allowedScopes = [ "work" ]; }
@@ -224,11 +266,8 @@ let
         b = "/var/cache/x";
       };
     }
-    { allowUnixSockets = false; }
     { allowedDomains = "open"; }
     { allowedDomains = [ "example.com" ]; }
-    { allowedHostPorts = [ 80 ]; }
-    { publishedPorts = [ 80 ]; }
     { roDirs = "/etc"; }
     { rwFiles = [ 1 ]; }
     { args = "-i"; }
@@ -346,6 +385,19 @@ let
     }
     # Within every per-item bound, but over 16 KiB in the manifest.
     { launchOptions = largeLaunchOptions 16; }
+  ]
+  # Over the daemon's 1 MiB manifest limit.
+  ++ [
+    {
+      goblins.big = mkGoblin (
+        base
+        // {
+          env.BIG = builtins.concatStringsSep "" (
+            builtins.genList (_: pkgs.lib.fixedWidthString 1024 "x" "") 1025
+          );
+        }
+      );
+    }
   ];
   # COUNT options of 64 choices with a 40-byte argument each, about 3.9 KiB
   # per option in the manifest.
@@ -356,6 +408,85 @@ let
         args = [ (pkgs.lib.fixedWidthString 40 "x" "") ];
       });
     });
+  # Two packages providing the same command (tests/test_packages.py).
+  firstTool = pkgs.writeShellScriptBin "goblins-dup" "echo first";
+  secondTool = pkgs.writeShellScriptBin "goblins-dup" "echo second";
+  # A split-output package: its command in bin, its library's .pc file in dev.
+  splitTool =
+    pkgs.runCommand "goblins-split"
+      {
+        outputs = [
+          "out"
+          "bin"
+          "dev"
+        ];
+      }
+      ''
+        mkdir -p $out $bin/bin $dev/lib/pkgconfig
+        printf '#!${pkgs.bash}/bin/bash\necho split-ok\n' > $bin/bin/goblins-split
+        chmod +x $bin/bin/goblins-split
+        printf 'Name: goblins-split\nDescription: Goblins split-output fixture\nVersion: 1\n' \
+          > $dev/lib/pkgconfig/goblins-split.pc
+      '';
+  # The record mkGoblin writes, with and without allowNix and docker.enable,
+  # and with scope defaults merged.
+  recordGoblins = mkGoblins {
+    scopes.work = mkScope {
+      docker.enable = true;
+      defaults.allowedPackages = [ firstTool ];
+    };
+    goblins = {
+      plain = mkGoblin (
+        base
+        // {
+          pkg = pkgs.fish;
+          binName = "fish";
+          allowedPackages = [ ];
+        }
+      );
+      full = mkGoblin (
+        base
+        // {
+          allowedPackages = [
+            secondTool
+            pkgs.coreutils
+            secondTool
+            splitTool
+          ];
+          allowNix = true;
+          scope = "work";
+          docker.enable = true;
+          env.SSL_CERT_FILE = "/own/bundle.crt";
+        }
+      );
+    };
+  };
+  # Bash with Python, for the isolation audit's probe script.
+  auditGoblins = mkGoblins {
+    goblins.shell = mkGoblin {
+      pkg = pkgs.bashInteractive;
+      binName = "bash";
+      args = [
+        "--noprofile"
+        "--norc"
+        "-i"
+      ];
+      allowedPackages = [
+        pkgs.coreutils
+        pkgs.python3
+      ];
+      allowedDomains = [ ];
+      # Holds a link to bind-reference-fixture's target, made by the audit:
+      # the precise store target is mounted at its store path.
+      roDirs = [ "$GOBLINS_AUDIT_ROOT/bound" ];
+    };
+  };
+  removedOptions = [
+    "allowUnixSockets"
+    "allowedHostPorts"
+    "publishedPorts"
+    "outName"
+  ];
   codexFake = pkgs.writeScriptBin "codex" (
     "#!${pkgs.python3}/bin/python3\n"
     + builtins.readFile ./codex_wire.py
@@ -405,7 +536,7 @@ in
           ../libs
         ];
       };
-      api = import "${source}/nix/lib.nix" { inherit pkgs sandbox ghostty-vt; };
+      api = import "${source}/nix/lib.nix" { inherit pkgs ghostty-vt; };
     in
     api.builders.mkGoblins {
       goblins = import "${source}/nix/demo-goblins" {
@@ -484,29 +615,29 @@ in
       allowedDomains = [ ];
     };
   };
-  # Bash with Python, for the isolation audit's probe script.
-  audit-goblins = mkGoblins {
-    goblins.shell = mkGoblin {
-      pkg = pkgs.bashInteractive;
-      binName = "bash";
-      args = [
-        "--noprofile"
-        "--norc"
-        "-i"
-      ];
-      allowedPackages = [
-        pkgs.coreutils
-        pkgs.python3
-      ];
-      allowedDomains = [ ];
-    };
-  };
-  # This output references jq without listing it in the sandbox's closure.
-  # GC coverage of an output must not grant visibility to every reference.
+  audit-goblins = auditGoblins;
+  # An independent realised output and the jq it references: the isolation
+  # audit expects both hidden.
   root-reference-fixture = pkgs.runCommand "goblins-root-reference-fixture" { } ''
     mkdir $out
-    printf '%s\n' ${pkgs.coreutils} > $out/paths
     printf '%s\n' ${pkgs.jq} > $out/unlisted
+  '';
+  # The audit probe's roots: the audit goblin's own roots plus a harmless
+  # positive control, which must be visible.
+  audit-roots =
+    let
+      control = pkgs.writeText "goblins-audit-control" "visible\n";
+    in
+    pkgs.writeText "goblins-audit-roots" ''
+      ${auditGoblins.goblins.shell.goblin.initial_roots}
+      ${control}
+    '';
+  # A store-backed bind target that references another store path, which a
+  # precise bind keeps alive without showing.
+  bind-reference-fixture = pkgs.runCommand "goblins-bind-reference-fixture" { } ''
+    mkdir $out
+    printf '%s\n' ${pkgs.hello} > $out/target
+    echo unselected > $out/sibling
   '';
   # Every demo goblin may start the agents, also the dev package's shell in
   # its dev scope, and no goblin may start goblins-dev.
@@ -519,7 +650,8 @@ in
           and $g.shell.scope == "dev"
           and ($g.claude.scopes | has("dev")) and ($g.codex.scopes | has("dev"))
           and ($g.claude.host_commands | not) and ($g.codex.host_commands | not)
-          and $g["goblins-dev"].host_commands' ${devGoblins.config}
+          and $g["goblins-dev"].host_commands
+          and .worktrees.directory == "$HOME/code/goblin-worktrees"' ${devGoblins.config}
         touch $out
       '';
   # The launchers ask the agent to skip its own prompts only with
@@ -637,6 +769,7 @@ in
           "goblins-docker"
           "goblins-messaging"
           "goblins-packages"
+          "goblins-ports"
           "goblins-raids"
           "goblins-spawn"
           "goblins-terminals"
@@ -646,6 +779,7 @@ in
           "goblins-docker"
           "goblins-messaging"
           "goblins-nix"
+          "goblins-ports"
           "goblins-raids"
           "goblins-spawn"
           "goblins-terminals"
@@ -676,8 +810,8 @@ in
       }
       ''
           # Claude enables exactly the skills it mounts, dev shell skill included.
-          test "$(jq -c '.skillOverrides | keys' ${settings "claude"})" = '["goblins-devshell","goblins-docker","goblins-messaging","goblins-packages","goblins-raids","goblins-spawn","goblins-terminals","goblins-worktrees"]'
-          test "$(jq -c '.skillOverrides | keys' ${settings "claude-nix"})" = '["goblins-docker","goblins-messaging","goblins-nix","goblins-raids","goblins-spawn","goblins-terminals","goblins-worktrees"]'
+          test "$(jq -c '.skillOverrides | keys' ${settings "claude"})" = '["goblins-devshell","goblins-docker","goblins-messaging","goblins-packages","goblins-ports","goblins-raids","goblins-spawn","goblins-terminals","goblins-worktrees"]'
+          test "$(jq -c '.skillOverrides | keys' ${settings "claude-nix"})" = '["goblins-docker","goblins-messaging","goblins-nix","goblins-ports","goblins-raids","goblins-spawn","goblins-terminals","goblins-worktrees"]'
           # With Nix, no installed skill offers the package or dev shell workflows.
           if grep -nE 'request-package|devshell (refresh|diff)|flake run|no `?nix`? command' ${installed "claude-nix"} ${installed "codex-nix"}; then
             echo 'A Nix goblin skill presents a workflow it does not have' >&2
@@ -696,6 +830,202 @@ in
       '';
   # Inside a sandbox the CLI is `goblin`; `goblins` is the host CLI, named in
   # agent instructions only where a line says it is for the host.
+  # Your own skills (`skills`) become injected files in each agent's skill
+  # folder, and every malformed definition fails evaluation.
+  user-skills =
+    let
+      inherit (pkgs) lib;
+      fixtures = ./user-skills;
+      text = name: ''
+        ---
+        name: ${name}
+        description: The ${name} skill.
+        ---
+        Do ${name}.
+      '';
+      skills = [
+        "${fixtures}/team"
+        {
+          notes = fixtures + "/notes.md";
+          # Text keeps its context: the store paths it names are mounted too.
+          hello = text "hello" + "Run ${pkgs.hello}/bin/hello.\n";
+          # Text that starts like a path is still text, context and all.
+          command = {
+            text = text "command";
+            files."run.txt" = "/bin/echo ${pkgs.hello}/bin/hello\n";
+            files."cat.txt" = "/bin/cat ${fixtures}/notes.md\n";
+          };
+          # A YAML comment and quotes around the name.
+          commented = ''
+            ---
+            name: commented # the skill
+            description: d
+            ---
+          '';
+          quoted = ''
+            ---
+            name: 'quoted'   # the skill
+            description: d
+            ---
+          '';
+          deploy = {
+            text = text "deploy";
+            files."scripts/run.sh" = "echo run\n";
+            agents.openai.interface.display_name = "Deploy";
+          };
+          solo = {
+            source = fixtures + "/solo";
+            files."references/a.md" = "a\n";
+          };
+          # A derivation is a SKILL.md the evaluator does not read.
+          built = pkgs.writeText "SKILL.md" "not read while evaluating\n";
+        }
+      ];
+      claude = (mkClaudeGoblin { inherit skills; }).goblin.sandbox_etc;
+      codex = (mkCodexGoblin { inherit skills; }).goblin.sandbox_etc;
+      own =
+        directory: files:
+        lib.sort (a: b: a < b) (
+          map (lib.removePrefix "${directory}/") (
+            builtins.filter (
+              name: lib.hasPrefix "${directory}/" name && !lib.hasPrefix "${directory}/goblins-" name
+            ) (builtins.attrNames files)
+          )
+        );
+      common = [
+        "built/SKILL.md"
+        "command/SKILL.md"
+        "command/cat.txt"
+        "command/run.txt"
+        "commented/SKILL.md"
+        "deploy/SKILL.md"
+        "deploy/scripts/run.sh"
+        "hello/SKILL.md"
+        "lint/SKILL.md"
+        "notes/SKILL.md"
+        "quoted/SKILL.md"
+        "review/SKILL.md"
+        "review/scripts/check.sh"
+        "solo/SKILL.md"
+        "solo/references/a.md"
+      ];
+      rejectedBy =
+        mk: options:
+        !(builtins.tryEval (
+          builtins.deepSeq (lib.mapAttrs (_: file: "${file}") (mk options).goblin.sandbox_etc) true
+        )).success;
+      rejectedByBoth = options: rejectedBy mkClaudeGoblin options && rejectedBy mkCodexGoblin options;
+    in
+    # Claude does not read agents/; Codex gets it, given or generated.
+    assert own "claude-code/.claude/skills" claude == common;
+    assert
+      own "codex/skills" codex
+      == lib.sort (a: b: a < b) (
+        common
+        ++ [
+          "deploy/agents/openai.yaml"
+          "review/agents/openai.yaml"
+        ]
+      );
+    # The file limit counts scope defaults too.
+    assert
+      !(builtins.tryEval
+        (mkGoblins {
+          scopes.dev = mkScope {
+            defaults.injectedFiles = lib.genAttrs (map (i: "f${toString i}") (lib.range 1 120)) (_: "x");
+          };
+          goblins.agent = mkCodexGoblin {
+            scope = "dev";
+            skills.hello = text "hello";
+          };
+        }).config.drvPath
+      ).success;
+    # A flake input is an attribute set with an outPath, read like a path.
+    assert
+      own "codex/skills" (mkCodexGoblin { skills = { outPath = "${fixtures}/team"; }; }).goblin.sandbox_etc
+      == [
+        "lint/SKILL.md"
+        "review/SKILL.md"
+        "review/agents/openai.yaml"
+        "review/scripts/check.sh"
+      ];
+    # No skills, no files.
+    assert own "codex/skills" (mkCodexGoblin { }).goblin.sandbox_etc == [ ];
+    assert builtins.all rejectedByBoth [
+      # Defined twice, across the list.
+      { skills = [ "${fixtures}/team" { review = text "review"; } ]; }
+      # A Goblins skill name, or a name that is not one folder.
+      { skills.goblins-spawn = text "goblins-spawn"; }
+      { skills.".hidden" = text ".hidden"; }
+      { skills."a/b" = text "a/b"; }
+      # No SKILL.md, no frontmatter name, or a different one.
+      { skills.no-skill = fixtures + "/no-skill"; }
+      { skills.plain = "/home/someone/skills/plain"; }
+      { skills.other = text "hello"; }
+      { skills.other = fixtures + "/notes.md"; }
+      # Text with context is still read for its name.
+      { skills.other = text "hello" + "See ${fixtures}/notes.md.\n"; }
+      # A name /etc cannot mount, in a folder or in files.
+      { skills.spaced = fixtures + "/spaced"; }
+      { skills.x = { text = text "x"; files."a b.txt" = "x"; }; }
+      # A folder of skills holds only skill folders.
+      { skills = fixtures; }
+      # The full form.
+      { skills.x = { }; }
+      { skills.x = { text = text "x"; source = fixtures + "/solo"; }; }
+      { skills.x = { text = text "x"; unknown = 1; }; }
+      { skills.x = { text = text "x"; agents.claude = { }; }; }
+      { skills.x = { text = text "x"; files."../escape" = "x"; }; }
+      { skills.x = { text = text "x"; files."/absolute" = "x"; }; }
+      { skills.x = { text = text "x"; files."a//b" = "x"; }; }
+      { skills.x = { text = text "x"; files."SKILL.md" = "x"; }; }
+      { skills.x = { text = text "x"; files.folder = fixtures + "/solo"; }; }
+      # Too many files in all.
+      { skills = lib.genAttrs (map (i: "s${toString i}") (lib.range 1 130)) text; }
+      {
+        skills.review = {
+          source = "${fixtures}/team/review";
+          agents.openai = { };
+        };
+      }
+      {
+        skills.x = {
+          text = text "x";
+          files."agents/openai.yaml" = "a: 1\n";
+          agents.openai = { };
+        };
+      }
+      # Derivation outputs cannot be read as folders.
+      { skills = pkgs.hello; }
+      { skills.x = "${pkgs.hello}"; }
+      { skills.x = { source = "${pkgs.hello}/share"; }; }
+      # Not a skill value at all.
+      { skills = 1; }
+      { skills.x = 1; }
+    ];
+    # injectedFiles cannot name a skill file.
+    assert rejectedBy mkClaudeGoblin {
+      skills.hello = text "hello";
+      injectedFiles."claude-code/.claude/skills/hello/SKILL.md" = "x";
+    };
+    assert rejectedBy mkCodexGoblin {
+      skills.hello = text "hello";
+      devShellInjectedFiles."codex/skills/hello/SKILL.md" = "x";
+    };
+    pkgs.runCommand "goblins-user-skills" { } ''
+      set -eu
+      cmp ${claude."claude-code/.claude/skills/review/SKILL.md"} ${fixtures}/team/review/SKILL.md
+      # Scripts stay executable; text files are not.
+      grep -qF '${pkgs.hello}/bin/hello' ${claude."claude-code/.claude/skills/hello/SKILL.md"}
+      test -x ${claude."claude-code/.claude/skills/review/scripts/check.sh"}
+      test ! -x ${claude."claude-code/.claude/skills/notes/SKILL.md"}
+      cmp ${codex."codex/skills/review/agents/openai.yaml"} ${fixtures}/team/review/agents/openai.yaml
+      grep -q 'display_name' ${codex."codex/skills/deploy/agents/openai.yaml"}
+      grep -q 'Deploy' ${codex."codex/skills/deploy/agents/openai.yaml"}
+      test "$(cat ${codex."codex/skills/solo/references/a.md"})" = a
+      grep -qF '/bin/cat ${fixtures}/notes.md' ${codex."codex/skills/command/cat.txt"}
+      touch $out
+    '';
   sandbox-cli-name =
     pkgs.runCommand "goblins-sandbox-cli-name" { nativeBuildInputs = [ pkgs.gnugrep ]; }
       ''
@@ -759,7 +1089,13 @@ in
     in
     mkGoblins {
       scopes = {
-        work = docker;
+        # Its own forward reaches a port its containers publish, and a
+        # container on the scope's network reaches its reverse (ADR 0023).
+        work = mkScope {
+          docker.enable = true;
+          ports.forward = [ "0:18082" ];
+          ports.reverse = [ "18083:18084" ];
+        };
         other = docker;
         online = temporary;
         offline-a = temporary;
@@ -1056,6 +1392,58 @@ in
       };
     };
   };
+  # Port mappings (ADR 0023): configured forwards and reverses on offline
+  # goblins, whose network the supervisor holds, and a scope's own.
+  ports-goblins =
+    let
+      shell = options: mkGoblin (
+        base
+        // {
+          args = [
+            "--noprofile"
+            "--norc"
+            "-i"
+          ];
+          allowedDomains = [ ];
+          allowedPackages = [
+            pkgs.coreutils
+            pkgs.python3
+          ];
+        }
+        // options
+      );
+    in
+    mkGoblins {
+      scopes.work = mkScope {
+        persistent = false;
+        ports.forward = [ "0:8001" ];
+        ports.reverse = [ "18432:6432" ];
+      };
+      goblins = {
+        shop = shell { ports.forward = [ "0:8000" ]; };
+        member = shell { scope = "work"; };
+        desk = shell { ports.reverse = [ "18431:5432" ]; };
+        # Refused at launch: a forward and a reverse on one goblin port, and
+        # a reverse to a host port a forward holds.
+        clash = shell {
+          ports.forward = [ "0:7000" ];
+          ports.reverse = [ "17000:7000" ];
+        };
+        borrower = shell { ports.reverse = [ "18433:5432" ]; };
+        # Members whose reverse fails at the bind: the scope's reverse
+        # holds 6432, and the first member's server 6000.
+        intruder = shell {
+          scope = "work";
+          ports.forward = [ "18434:8003" ];
+          ports.reverse = [ "26432:6432" ];
+        };
+        squatter = shell {
+          scope = "work";
+          ports.forward = [ "18435:8004" ];
+          ports.reverse = [ "16000:6000" ];
+        };
+      };
+    };
   network-goblins = mkGoblins {
     goblins = {
       online = mkGoblin {
@@ -1085,6 +1473,7 @@ in
         allowedPackages = [
           pkgs.coreutils
           pkgs.curl
+          pkgs.python3
         ];
         env.PS1 = "network-test> ";
       };
@@ -1265,7 +1654,7 @@ in
     pkgs.runCommand "goblins-run-targets-manifest" { nativeBuildInputs = [ pkgs.jq ]; } ''
       # Resolved on top-level configurations (omitted means none) and never
       # carried by scope variants.
-      jq -e '.api == 2 and .helper_api == 6
+      jq -e '.api == 5 and .helper_api == 6
         and .goblins.claude.allowed_run_targets == ["claude", "codex"]
         and .goblins.codex.allowed_run_targets == []
         and .goblins.shell.allowed_run_targets == []
@@ -1384,8 +1773,227 @@ in
     echo 'function config_probe; echo config-function-loaded; end' > $out/functions/config_probe.fish
     echo private-sibling > $out/unselected-secret
   '';
+  # Shell startup files, provided or not (tests/test_exec.py).
+  startup-goblins =
+    let
+      bash =
+        options:
+        mkGoblin (
+          base
+          // {
+            args = [
+              "--noprofile"
+              "--norc"
+              "-i"
+            ];
+            allowedPackages = [ pkgs.coreutils ];
+            allowedDomains = [ ];
+          }
+          // options
+        );
+    in
+    mkGoblins {
+      goblins = {
+        configured = bash {
+          env.ENV = "/etc/goblins-startup.sh";
+          injectedFiles."goblins-startup.sh" = "echo ENV-READ\n";
+        };
+        plain = bash { };
+      };
+    };
+  # Fixtures for the live package checks (tests/test_packages.py).
+  package-goblins = mkGoblins {
+    scopes.work = mkScope { defaults.allowedPackages = [ firstTool ]; };
+    goblins = {
+      # The scope's firstTool comes before secondTool.
+      shell = mkGoblin (
+        base
+        // {
+          args = [
+            "--noprofile"
+            "--norc"
+            "-i"
+          ];
+          allowedPackages = [
+            pkgs.coreutils
+            secondTool
+            pkgs.pkg-config
+            splitTool
+          ];
+          allowedDomains = [ ];
+          scope = "work";
+        }
+      );
+      # Not Bash, and nothing allowed: bash still comes from the initial packages.
+      bare = mkGoblin {
+        pkg = pkgs.dash;
+        binName = "dash";
+        allowedPackages = [ ];
+        allowedDomains = [ ];
+      };
+    };
+  };
+  goblin-record =
+    let
+      lib = pkgs.lib;
+      full = recordGoblins.goblins.full.goblin;
+      closure = pkgs.closureInfo {
+        rootPaths = [
+          full.initial_roots
+          recordGoblins.goblins.plain.goblin.initial_roots
+        ];
+      };
+      client = "${import ../packages/sandbox-cli { inherit pkgs; }}";
+      expected = {
+        # allowedPackages without duplicates, the client, Docker, bash, nix.
+        full = [
+          "${secondTool}"
+          "${lib.getBin pkgs.coreutils}"
+          "${splitTool.bin}"
+          client
+          "${lib.getBin pkgs.docker-client}"
+          "${lib.getBin pkgs.bashInteractive}"
+          "${lib.getBin pkgs.nix}"
+        ];
+        # The scope's defaults come first.
+        work = [
+          "${firstTool}"
+          "${secondTool}"
+          "${lib.getBin pkgs.coreutils}"
+          "${splitTool.bin}"
+          client
+          "${lib.getBin pkgs.docker-client}"
+          "${lib.getBin pkgs.bashInteractive}"
+          "${lib.getBin pkgs.nix}"
+        ];
+        plain = [
+          client
+          "${lib.getBin pkgs.bashInteractive}"
+        ];
+      };
+      devs = map (p: "${lib.getDev p}") [
+        secondTool
+        pkgs.coreutils
+        splitTool
+        (import ../packages/sandbox-cli { inherit pkgs; })
+        pkgs.docker-client
+        pkgs.bashInteractive
+        pkgs.nix
+      ];
+      pkgConfig = lib.concatMapStringsSep ":" (d: "${d}/lib/pkgconfig:${d}/share/pkgconfig") (
+        lib.unique devs
+      );
+      certs = "${pkgs.cacert}/etc/ssl/certs";
+      fullPaths = lib.unique (
+        expected.full
+        ++ devs
+        ++ [
+          "${pkgs.cacert}"
+          "${pkgs.bashInteractive}"
+        ]
+      );
+    in
+    pkgs.runCommand "goblins-goblin-record"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        expected = builtins.toJSON expected;
+        inherit pkgConfig certs;
+        fullPaths = lib.concatLines fullPaths;
+        passAsFile = [ "expected" ];
+      }
+      ''
+        manifest=${recordGoblins.config}
+        jq -e --slurpfile e "$expectedPath" '
+          .goblins as $g | $e[0] as $e
+          | $g.full.initial_packages == $e.full
+          and $g.full.scopes.work.initial_packages == $e.work
+          and $g.plain.initial_packages == $e.plain
+          and $g.full.allow_nix and ($g.plain.allow_nix | not)
+          and $g.full.entry == "${pkgs.bashInteractive}/bin/bash"
+          and $g.plain.entry == "${pkgs.fish}/bin/fish"
+          and all($g.full, $g.plain; .posix_shell == "${pkgs.bashInteractive}/bin/bash")
+          and $g.full.env.PKG_CONFIG_PATH == env.pkgConfig
+          and $g.full.env.SSL_CERT_DIR == env.certs
+          and $g.full.env.SSL_CERT_FILE == "/own/bundle.crt"
+          and $g.plain.env.SSL_CERT_FILE == env.certs + "/ca-bundle.crt"
+          and $g.plain.env.SSL_CERT_DIR == env.certs
+          and ($g.plain.env.PKG_CONFIG_PATH | split(":") | length) == 4
+          and ($g.full.scopes.work.initial_roots != $g.full.initial_roots)
+          and $g.full.binds == {rw_dirs: [], rw_files: [], ro_dirs: [], ro_files: []}
+          and all($g[] | ., .scopes[]; has("bwrap") and has("pasta") and (has("nix") | not) and (has("build_spec") | not))
+        ' $manifest
+        # The roots output references every initial package, its development
+        # output, the certificates and pkg; its closure holds them.
+        while read -r path; do
+          [ -n "$path" ] || continue
+          grep -qxF "$path" ${closure}/store-paths || { echo "missing from the closure: $path" >&2; exit 1; }
+        done <<< "$fullPaths"
+        grep -qxF ${pkgs.fish} ${closure}/store-paths
+        touch $out
+      '';
   goblins-api =
+    # Removed options are not mkGoblin arguments, and the agent builders pass
+    # them on to mkGoblin unfiltered, where they fail as unexpected arguments
+    # (tests/test_configuration.py evaluates that failure).
+    assert builtins.all (
+      option:
+      !(builtins.functionArgs mkGoblin ? ${option})
+      &&
+        builtins.all
+          (
+            { path, pkg }:
+            let
+              builder = import path {
+                inherit pkgs;
+                commonTools = [ ];
+                mkGoblin = options: options;
+              };
+            in
+            !(builtins.functionArgs builder ? ${option})
+            &&
+              (builder {
+                inherit pkg;
+                ${option} = "probe";
+              }).${option} == "probe"
+          )
+          [
+            {
+              path = ../nix/builders/mk-claude.nix;
+              pkg = pkgs.claude-code;
+            }
+            {
+              path = ../nix/builders/mk-codex.nix;
+              pkg = agents.codex;
+            }
+          ]
+    ) removedOptions;
     assert builtins.all rejected invalid;
+    assert !((mkGoblin base).goblin ? ports);
+    # Addresses as the daemon parses them, the mixed IPv6 form included.
+    assert
+      (mkGoblin (base // { ports.forward = [ "[::ffff:127.0.0.1]:8080:3000" "[::1]:0:3000" ]; }))
+      .goblin.ports.forward == [
+        "[::ffff:127.0.0.1]:8080:3000"
+        "[::1]:0:3000"
+      ];
+    assert
+      (mkGoblin (base // { ports.forward = [ "0:9229" ]; })).goblin.ports == {
+        forward = [ "0:9229" ];
+        reverse = [ ];
+        requests = true;
+      };
+    assert
+      (mkGoblin (base // { ports.requests = false; })).goblin.ports == {
+        forward = [ ];
+        reverse = [ ];
+        requests = false;
+      };
+    assert
+      (mkGoblin (base // { ports.reverse = [ "6379" "15432:5432/tcp" ]; })).goblin.ports == {
+        forward = [ ];
+        reverse = [ "6379" "15432:5432/tcp" ];
+        requests = true;
+      };
     assert (mkGoblin (base // { scope = "work"; })).goblin.scope == "work";
     assert (mkCodexGoblin { allowedScopes = [ "work" ]; }).goblin.allowed_scopes == [ "work" ];
     assert (mkClaudeGoblin { scope = "work"; }).goblin.scope == "work";
@@ -1467,7 +2075,7 @@ in
     # each attach on the conversation its adapter recorded.
     assert
       builtins.all
-        (args: !(builtins.tryEval (mkCodexGoblin { inherit args; }).goblin.build_spec.drvPath).success)
+        (args: !(builtins.tryEval (mkCodexGoblin { inherit args; }).goblin.initial_roots.drvPath).success)
         [
           [ "prompt" ]
           [ "resume" ]
@@ -1539,7 +2147,11 @@ in
               scopeStorage.cache = "/var/cache/x";
             };
       in
-      merged.goblin.env == {
+      builtins.removeAttrs merged.goblin.env [
+        "PKG_CONFIG_PATH"
+        "SSL_CERT_FILE"
+        "SSL_CERT_DIR"
+      ] == {
         A = "goblin";
         B = "scope";
         TESTCONTAINERS_RYUK_CONTAINER_PRIVILEGED = "false";
@@ -1558,7 +2170,7 @@ in
         m2 = "/var/cache/m2";
       };
     assert ((mkClaudeGoblin { }).withScopeDefaults { env.FROM_SCOPE = "1"; }).goblin.env ? FROM_SCOPE;
-    assert (mkGoblin (base // { allowNix = true; })).goblin.nix;
+    assert (mkGoblin (base // { allowNix = true; })).goblin.allow_nix;
     # Without Docker, a scope may mix goblins with and without Nix.
     assert
       !rejected {
@@ -1574,7 +2186,7 @@ in
           );
         };
       };
-    assert !(mkGoblin base).goblin.nix;
+    assert !(mkGoblin base).goblin.allow_nix;
     assert !((mkGoblin base).goblin.env ? NIX_CONFIG);
     assert pkgs.lib.hasInfix "flakes" (mkGoblin (base // { allowNix = true; })).goblin.env.NIX_CONFIG;
     assert
@@ -1590,7 +2202,7 @@ in
     assert (mkGoblin base).goblin.network;
     assert !(mkGoblin (base // { allowedDomains = [ ]; })).goblin.network;
     assert builtins.all
-      (options: !(builtins.tryEval (mkCodexGoblin options).goblin.build_spec.drvPath).success)
+      (options: !(builtins.tryEval (mkCodexGoblin options).goblin.initial_roots.drvPath).success)
       [
         { codexConfigDir = null; }
         { bypassPermissions = "yes"; }
@@ -1606,7 +2218,7 @@ in
         { devShellInjectedFiles."codex/skills/goblins-devshell/SKILL.md" = "override"; }
       ];
     assert builtins.all
-      (options: !(builtins.tryEval (mkClaudeGoblin options).goblin.build_spec.drvPath).success)
+      (options: !(builtins.tryEval (mkClaudeGoblin options).goblin.initial_roots.drvPath).success)
       [
         { claudeConfigDir = null; }
         { bypassPermissions = "yes"; }
@@ -1761,8 +2373,8 @@ in
     assert builtins.all
       (
         launchOptions:
-        !(builtins.tryEval (mkClaudeGoblin { inherit launchOptions; }).goblin.build_spec.drvPath).success
-        && !(builtins.tryEval (mkCodexGoblin { inherit launchOptions; }).goblin.build_spec.drvPath).success
+        !(builtins.tryEval (mkClaudeGoblin { inherit launchOptions; }).goblin.initial_roots.drvPath).success
+        && !(builtins.tryEval (mkCodexGoblin { inherit launchOptions; }).goblin.initial_roots.drvPath).success
       )
       [
         { model = "opus"; }
@@ -1779,7 +2391,7 @@ in
       (
         choice:
         !(builtins.tryEval (mkCodexGoblin { launchOptions.mode.choices.x.args = choice; })
-          .goblin.build_spec.drvPath
+          .goblin.initial_roots.drvPath
         ).success
       )
       [

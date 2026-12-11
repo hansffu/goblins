@@ -1,5 +1,5 @@
-{ pkgs, sandbox, ghostty-vt }:
+{ pkgs, ghostty-vt }:
 {
-  builders = import ./builders { inherit pkgs sandbox ghostty-vt; };
-  inherit (sandbox) commonTools;
+  builders = import ./builders { inherit pkgs ghostty-vt; };
+  commonTools = import ./builders/common-tools.nix { inherit pkgs; };
 }

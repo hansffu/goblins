@@ -13,7 +13,6 @@ in
 {
   pkg ? pkgs.claude-code,
   binName ? "claude",
-  outName ? "goblin-claude",
   description ? "Claude Code running in a Goblins sandbox",
   claudeConfigDir ? "$HOME/.claude",
   claudeSettings ? { },
@@ -32,10 +31,16 @@ in
   env ? { },
   injectedFiles ? { },
   devShellInjectedFiles ? { },
+  # Your own skills: a folder of skill folders, an attribute set of skills or
+  # a list of those; see "Your own skills" in docs/USAGE.org.
+  skills ? { },
   # model and effort take a list of names; see agent-launch-options.nix.
   launchOptions ? { },
   ...
 }@options:
+let
+  userSkills = claude.mkUserSkills skills;
+in
 assert claude.validate {
   inherit
     claudeConfigDir
@@ -43,13 +48,13 @@ assert claude.validate {
     injectedFiles
     devShellInjectedFiles
     ;
+  userSkillFiles = userSkills;
 };
 mkGoblin (
   claude.goblinOptions options
   // {
     inherit
       binName
-      outName
       description
       args
       resumeCommand
@@ -79,6 +84,7 @@ mkGoblin (
     rwDirs = pkgs.lib.unique (rwDirs ++ [ claudeConfigDir ]);
     injectedFiles =
       injectedFiles
+      // userSkills
       // claude.mkInjectedFiles {
         settings = claudeSettings;
         nix = options.allowNix or false;

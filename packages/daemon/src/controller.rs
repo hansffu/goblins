@@ -34,6 +34,7 @@ mod editor;
 mod exec;
 mod host;
 pub(crate) mod policy;
+mod ports;
 mod raids;
 mod terminals;
 pub use raids::{RaidMemberRecord, RaidMembership, RaidRecord};
@@ -68,11 +69,18 @@ pub struct SessionRecord {
     #[serde(default)]
     pub description: String,
     pub configuration: String,
+    /// The configuration's agent integration, such as `claude`, once the
+    /// supervisor has reported its policy.
+    #[serde(default)]
+    pub integration: Option<String>,
     #[serde(default)]
     pub agent_state: goblins_protocol::AgentState,
     /// When `agent_state` last changed, in Unix milliseconds.
     #[serde(default)]
     pub agent_state_since: Option<u64>,
+    /// Why `agent_state` is unknown, when the reporter said or went silent.
+    #[serde(default)]
+    pub activity_problem: Option<contract::ActivityProblem>,
     /// Messages queued in the goblin's inbox, as the messaging worker last
     /// counted them.
     #[serde(default)]
@@ -134,6 +142,10 @@ pub struct SessionRecord {
     /// The launch options a raid owner chose (`goblin run -o NAME=CHOICE`).
     #[serde(default)]
     pub options: BTreeMap<String, String>,
+    /// The port mappings the goblin's supervisor holds (ADR 0023), copied
+    /// from the daemon's table.
+    #[serde(default)]
+    pub ports: Vec<contract::PortMapping>,
 }
 
 // Public projections contain data only. Runtime leases and capabilities never cross here.
@@ -145,6 +157,7 @@ impl From<&SessionRecord> for contract::HostSession {
             name: r.name.clone(),
             description: r.description.clone(),
             configuration: r.configuration.clone(),
+            integration: r.integration.clone(),
             terminal: r.terminal.clone(),
             attach: r.attach.clone(),
             docker_enabled: r.docker_enabled.clone(),
@@ -162,6 +175,7 @@ impl From<&SessionRecord> for contract::HostSession {
             }),
             agent_state: r.agent_state.clone(),
             agent_state_since: r.agent_state_since.clone(),
+            activity_problem: r.activity_problem.clone(),
             inbox: r.inbox.clone(),
             state: r.state.parse().expect("controller lifecycle state"),
             identity: r.identity.as_ref().map(|i| contract::ProcessIdentity {
@@ -201,6 +215,7 @@ impl From<&SessionRecord> for contract::HostSession {
             }),
             checkout: r.checkout.clone(),
             options: r.options.clone(),
+            ports: r.ports.clone(),
         }
     }
 }
@@ -220,6 +235,7 @@ impl TryFrom<contract::HostSessionReply> for SessionRecord {
             name: r.name,
             description: r.description,
             configuration: r.configuration,
+            integration: r.integration,
             terminal: r.terminal,
             attach: r.attach,
             docker_enabled: r.docker_enabled,
@@ -237,6 +253,18 @@ impl TryFrom<contract::HostSessionReply> for SessionRecord {
             }),
             agent_state,
             agent_state_since: r.agent_state_since,
+            activity_problem: r
+                .activity_problem
+                .map(|p| {
+                    Ok::<_, &'static str>(contract::ActivityProblem {
+                        code: p
+                            .code
+                            .parse()
+                            .map_err(|_| "invalid snapshot activity_problem")?,
+                        message: p.message,
+                    })
+                })
+                .transpose()?,
             inbox: r.inbox,
             state: r.state,
             identity: r.identity.map(|i| Identity {
@@ -285,18 +313,59 @@ impl TryFrom<contract::HostSessionReply> for SessionRecord {
             }),
             checkout: r.checkout,
             options: r.options,
+            ports: r
+                .ports
+                .into_iter()
+                .map(port_mapping)
+                .collect::<std::result::Result<_, _>>()?,
         })
     }
 }
+/// A holder named without the session map.
+fn self_name(holder: &ports::Holder) -> String {
+    match holder {
+        ports::Holder::Session(id) => format!("goblin {id}"),
+        ports::Holder::Scope(name) => format!("scope {name}"),
+    }
+}
+/// A snapshot's port mapping, as this daemon version knows them.
+fn port_mapping(
+    r: contract::PortMappingReply,
+) -> std::result::Result<contract::PortMapping, &'static str> {
+    Ok(contract::PortMapping {
+        direction: r
+            .direction
+            .parse()
+            .map_err(|_| "invalid snapshot port direction")?,
+        host_address: r.host_address,
+        host_port: r.host_port,
+        goblin_port: r.goblin_port,
+        spec: r.spec,
+        source: r
+            .source
+            .parse()
+            .map_err(|_| "invalid snapshot port source")?,
+        ipv4_only: r.ipv4_only,
+    })
+}
 impl SessionRecord {
-    /// True when the visible activity changed; the change is timestamped.
-    fn set_agent_state(&mut self, state: goblins_protocol::AgentState) -> bool {
+    /// True when the visible activity changed; a new state is timestamped.
+    fn set_activity(
+        &mut self,
+        state: goblins_protocol::AgentState,
+        problem: Option<contract::ActivityProblem>,
+    ) -> bool {
         let changed = self.agent_state != state;
         if changed {
             self.agent_state = state;
             self.agent_state_since = Some(crate::messaging::now());
         }
-        changed
+        let key = |p: &Option<contract::ActivityProblem>| {
+            p.as_ref().map(|p| (p.code, p.message.clone()))
+        };
+        let problem_changed = key(&self.activity_problem) != key(&problem);
+        self.activity_problem = problem;
+        changed || problem_changed
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -328,6 +397,8 @@ pub struct PermissionRecord {
     /// The host path of a host command's `output.log`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
+    /// When the request was made (Unix seconds).
+    pub created_at: u64,
 }
 impl From<&PermissionRecord> for contract::PermissionRecord {
     fn from(r: &PermissionRecord) -> Self {
@@ -346,6 +417,7 @@ impl From<&PermissionRecord> for contract::PermissionRecord {
             name: r.name.clone(),
             started_at: r.started_at,
             log: r.log.clone(),
+            created_at: r.created_at,
         }
     }
 }
@@ -366,6 +438,7 @@ impl From<contract::PermissionRecordReply> for PermissionRecord {
             name: r.name,
             started_at: r.started_at,
             log: r.log,
+            created_at: r.created_at,
         }
     }
 }
@@ -378,6 +451,8 @@ pub struct Snapshot {
     pub permissions: Vec<PermissionRecord>,
     pub raids: Vec<RaidRecord>,
     pub messaging: crate::mailbox::Health,
+    /// Scopes holding port mappings, with them.
+    pub scopes: Vec<(String, Vec<contract::PortMapping>)>,
 }
 impl<'de> Deserialize<'de> for Snapshot {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
@@ -397,6 +472,16 @@ impl<'de> Deserialize<'de> for Snapshot {
                 audit_failed: value.messaging.audit_failed,
                 raid_audit_failed: value.messaging.raid_audit_failed,
             },
+            scopes: value
+                .scopes
+                .into_iter()
+                .map(|s| {
+                    let ports: std::result::Result<Vec<_>, _> =
+                        s.ports.into_iter().map(port_mapping).collect();
+                    ports.map(|ports| (s.name, ports))
+                })
+                .collect::<std::result::Result<_, _>>()
+                .map_err(serde::de::Error::custom)?,
         })
     }
 }
@@ -419,6 +504,14 @@ impl From<&Snapshot> for contract::StateSnapshot {
                 audit_failed: value.messaging.audit_failed,
                 raid_audit_failed: value.messaging.raid_audit_failed,
             },
+            scopes: value
+                .scopes
+                .iter()
+                .map(|(name, ports)| contract::ScopeRecord {
+                    name: name.clone(),
+                    ports: ports.clone(),
+                })
+                .collect(),
         }
     }
 }
@@ -454,7 +547,7 @@ struct Active {
     /// The mounted worktree folder, from `Started`: what `sessions.set-worktree`
     /// and `goblin run --worktree` resolve names in.
     worktree_folder: Option<PathBuf>,
-    activity_at: Option<Instant>,
+    activity: Activity,
     created: u64,
     record: SessionRecord,
     runtime: Option<Box<dyn Runtime + Send>>,
@@ -586,11 +679,85 @@ impl Active {
             });
         }
     }
-    /// Refresh activity freshness; true when the visible activity changed.
-    fn report_activity(&mut self, state: goblins_protocol::AgentState) -> bool {
-        self.activity_at = Some(Instant::now());
-        self.record.set_agent_state(state)
+    /// Take the integration's report and refresh its freshness; true when
+    /// the visible activity changed.
+    fn report_activity(
+        &mut self,
+        state: goblins_protocol::AgentState,
+        problem: Option<contract::ActivityProblem>,
+        background: bool,
+    ) -> bool {
+        self.activity = Activity {
+            at: Some(Instant::now()),
+            reported: state,
+            problem,
+            silent: false,
+        };
+        self.publish_activity(background)
     }
+    /// Forget the reports and stop the clock: the goblin stopped, or is not
+    /// running yet. A relaunch starts again with `unknown` and no problem.
+    fn clear_activity(&mut self) -> bool {
+        self.activity = Activity::default();
+        self.record
+            .set_activity(goblins_protocol::AgentState::Unknown, None)
+    }
+    /// An agent integration reports this goblin's activity.
+    fn agent(&self) -> bool {
+        self.policy.as_ref().is_some_and(|p| p.integration.is_some())
+    }
+    /// Age the last report. The clock starts when the goblin is first seen
+    /// running, so a reporter gets the whole expiry for its first report.
+    fn age_activity(&mut self, now: Instant, expiry: std::time::Duration) {
+        if self.record.state != "running" {
+            self.activity = Activity::default();
+            return;
+        }
+        match self.activity.at {
+            None => self.activity.at = Some(now),
+            Some(at) if !self.activity.silent && now.saturating_duration_since(at) >= expiry => {
+                self.activity = Activity {
+                    at: Some(at),
+                    reported: Default::default(),
+                    problem: self.agent().then(|| contract::ActivityProblem {
+                        code: contract::ActivityProblemCode::ReporterSilent,
+                        message: format!(
+                            "the agent's activity reporter has not reported for {} s",
+                            expiry.as_secs()
+                        ),
+                    }),
+                    silent: true,
+                };
+            }
+            Some(_) => (),
+        }
+    }
+    /// Publish the integration's last report merged with the daemon's own
+    /// Background work: an idle agent whose approved operation or notified
+    /// terminal still runs is working, since its end wakes the agent.
+    fn publish_activity(&mut self, background: bool) -> bool {
+        use goblins_protocol::AgentState;
+        if self.record.state != "running" {
+            return self.clear_activity();
+        }
+        let state = match self.activity.reported {
+            AgentState::Idle if background => AgentState::Working,
+            state => state,
+        };
+        self.record.set_activity(state, self.activity.problem.clone())
+    }
+}
+/// What the agent integration last reported, and the clock that ages it
+/// (ADR 0024). The published activity adds the daemon's own Background work.
+#[derive(Default)]
+struct Activity {
+    /// The last report, or when the clock started; none until the goblin
+    /// is seen running.
+    at: Option<Instant>,
+    reported: goblins_protocol::AgentState,
+    problem: Option<contract::ActivityProblem>,
+    /// The reporter went silent: `unknown` until its next report.
+    silent: bool,
 }
 #[derive(Clone)]
 enum Role {
@@ -824,7 +991,8 @@ struct Start {
     /// The worktree a goblin a raid owner runs starts in; never from a host.
     #[serde(skip)]
     worktree: Option<String>,
-    /// Launch options a raid owner chose; a host launch takes none.
+    /// Launch options, checked against the current manifest for a member
+    /// and against the named configuration for a host launch.
     #[serde(default)]
     options: BTreeMap<String, String>,
 }
@@ -921,6 +1089,36 @@ fn random_name<'a>(
         "cannot select random agent name after 8 attempts".into(),
     ))
 }
+/// Launch options as `targets.list` and `goblins configurations` show them:
+/// names and descriptions, without the arguments.
+pub fn target_options(
+    options: &BTreeMap<String, goblins_runtime::config::LaunchOption>,
+) -> BTreeMap<String, contract::TargetOption> {
+    options
+        .iter()
+        .map(|(name, declared)| {
+            let choices = declared
+                .choices
+                .iter()
+                .map(|(name, c)| {
+                    (
+                        name.clone(),
+                        contract::TargetChoice {
+                            description: c.description.clone(),
+                        },
+                    )
+                })
+                .collect();
+            (
+                name.clone(),
+                contract::TargetOption {
+                    description: declared.description.clone(),
+                    choices,
+                },
+            )
+        })
+        .collect()
+}
 #[derive(Clone, Copy)]
 enum RuntimeBackend {
     Supervised,
@@ -953,6 +1151,15 @@ pub struct Controller {
     connections: Vec<Connection>,
     sessions: BTreeMap<String, Active>,
     scopes: crate::scopes::Scopes,
+    /// Every port mapping and reservation (ADR 0023).
+    ports: ports::Ports,
+    /// Host calls waiting on a forwarder's owner, by request.
+    port_calls: BTreeMap<u64, ports::Pending>,
+    /// Aborts an owner could not take yet: holder, request, reason.
+    port_aborts: Vec<(ports::Holder, u64, String)>,
+    /// Answers to scopes' configured forwards, in order, until their
+    /// channels take them.
+    scope_port_calls: Vec<(String, goblins_runtime::ports::Call)>,
     executable: Executable,
     backend: RuntimeBackend,
     /// Index retained handles through cleanup and later terminal service.
@@ -994,6 +1201,9 @@ pub struct Controller {
     /// The current manifest's launch options and run-target details, read
     /// with it off the event pump.
     catalogue: std::sync::Arc<goblins_runtime::config::Catalogue>,
+    /// The arguments and manifest digest each host launch fixed, by session.
+    #[cfg(test)]
+    host_fixed: BTreeMap<String, (Option<Vec<String>>, Option<String>)>,
     /// The order of the last accepted host launch, and of the published
     /// manifest: a slower, older launch never replaces a newer manifest.
     manifest_sequence: u64,
@@ -1058,6 +1268,10 @@ impl Controller {
             connections: vec![],
             sessions: BTreeMap::new(),
             scopes: crate::scopes::Scopes::new(executable),
+            ports: ports::Ports::default(),
+            port_calls: BTreeMap::new(),
+            port_aborts: vec![],
+            scope_port_calls: vec![],
             execs: BTreeMap::new(),
             terminal_calls: BTreeMap::new(),
             edits: Vec::new(),
@@ -1078,6 +1292,8 @@ impl Controller {
             history_token: std::sync::Arc::new(()),
             current_manifest: None,
             catalogue: Default::default(),
+            #[cfg(test)]
+            host_fixed: BTreeMap::new(),
             manifest_sequence: 0,
             manifest_published: 0,
         })
@@ -1253,6 +1469,10 @@ impl Controller {
                 -32602,
                 "resume takes the configuration, agent name, scope, dev shell and working directory from its record".into(),
             ));
+        }
+        // A resumed goblin runs its resumeCommand, which takes no options.
+        if !p.options.is_empty() {
+            return Err((-32602, "resume takes no launch options".into()));
         }
         if self.workspace.is_some() {
             return Err((
@@ -1516,6 +1736,18 @@ impl Controller {
             permissions: self.permissions.iter().cloned().collect(),
             raids: self.raid_records(),
             messaging: self.messaging_health,
+            scopes: self
+                .ports
+                .holders()
+                .into_iter()
+                .filter_map(|holder| match &holder {
+                    ports::Holder::Scope(name) => {
+                        let live = self.ports.of(&holder);
+                        (!live.is_empty()).then(|| (name.clone(), live))
+                    }
+                    ports::Holder::Session(_) => None,
+                })
+                .collect(),
         }
     }
     pub fn shutdown_ready(&self) -> bool {
@@ -1527,7 +1759,191 @@ impl Controller {
                     .any(|c| c.id == connection && c.queued != 0)
         })
     }
+    /// The pre-start exchange for configured forwards, and later the
+    /// answers to port commands (ADR 0023).
+    fn ports_event(
+        &mut self,
+        id: &str,
+        a: &mut Active,
+        result: std::result::Result<goblins_runtime::ports::Reply, String>,
+    ) {
+        use goblins_runtime::ports::CONFIGURED;
+        let holder = ports::Holder::Session(id.to_string());
+        let network = a.member_scope.clone().unwrap_or_else(|| id.to_string());
+        let names: BTreeMap<_, _> = self
+            .ports
+            .holders()
+            .into_iter()
+            .map(|h| {
+                let name = self.holder_name(&h, id, a);
+                (h, name)
+            })
+            .collect();
+        let stopping = ["stopped", "failed", "stopping"].contains(&a.record.state.as_str());
+        let call = self.configured_step(&holder, &network, result, stopping, &names);
+        if let Some(call) = call
+            && a.runtime.as_mut().is_none_or(|r| {
+                r.send(Command::Ports {
+                    request: CONFIGURED,
+                    call,
+                })
+                .is_err()
+            })
+        {
+            self.ports.release_request(&holder, CONFIGURED);
+            a.fail_launch("port forward admission could not be delivered");
+        }
+        self.dirty = true;
+    }
+    /// One step of the configured forwards' handshake, for a goblin or a
+    /// scope: admit what was staged, commit what listens, release what
+    /// failed. What to send back, if anything.
+    fn configured_step(
+        &mut self,
+        holder: &ports::Holder,
+        network: &str,
+        result: std::result::Result<goblins_runtime::ports::Reply, String>,
+        stopping: bool,
+        names: &BTreeMap<ports::Holder, String>,
+    ) -> Option<goblins_runtime::ports::Call> {
+        use goblins_runtime::ports::{CONFIGURED, Call, Reply, Source};
+        match result {
+            Ok(Reply::Staged { mappings }) => {
+                // A holder starts over: nothing of an earlier batch is left.
+                self.ports.release_request(holder, CONFIGURED);
+                let admitted = if stopping {
+                    Err("the goblin is stopping".to_string())
+                } else {
+                    self.ports.admit(
+                        holder,
+                        network,
+                        &mappings,
+                        Source::Configuration,
+                        CONFIGURED,
+                        |h| names.get(h).cloned().unwrap_or_else(|| self_name(h)),
+                    )
+                };
+                Some(match admitted {
+                    Ok(()) => Call::Listen,
+                    Err(reason) => Call::Abort { reason },
+                })
+            }
+            // Ready: publish them, then authorize relaying.
+            Ok(Reply::Listening) if !stopping => {
+                self.ports.commit(holder, CONFIGURED);
+                Some(Call::Commit)
+            }
+            Ok(Reply::Listening) => {
+                self.ports.release_request(holder, CONFIGURED);
+                Some(Call::Abort {
+                    reason: "the goblin is stopping".into(),
+                })
+            }
+            Ok(Reply::Committed) => None,
+            // A bind, listen or relay failure: the holder closed the batch.
+            _ => {
+                self.ports.release_request(holder, CONFIGURED);
+                None
+            }
+        }
+    }
+    /// Admit the forwards a scope process staged, and release the
+    /// reservations of scope processes that are gone (ADR 0023).
+    fn scope_ports(&mut self) {
+        use goblins_runtime::ports::CONFIGURED;
+        // A reaped scope process's work ends with it, before anything of a
+        // replacement with the same name is accepted.
+        for name in self.scopes.take_ended() {
+            self.scope_process_ended(&name);
+        }
+        for (name, request, result) in self.scopes.take_ports() {
+            let holder = ports::Holder::Scope(name.clone());
+            if request != CONFIGURED {
+                self.port_result(request, None, result);
+                continue;
+            }
+            let names: BTreeMap<_, _> = self
+                .ports
+                .holders()
+                .into_iter()
+                .map(|h| {
+                    let name = match &h {
+                        ports::Holder::Session(id) => self.sessions.get(id).map_or_else(
+                            || self_name(&h),
+                            |a| format!("goblin {}", a.record.agent_name),
+                        ),
+                        ports::Holder::Scope(_) => self_name(&h),
+                    };
+                    (h, name)
+                })
+                .collect();
+            if let Some(call) = self.configured_step(&holder, &name, result, false, &names) {
+                // A scope's waiting members depend on the answer: one its
+                // channel cannot take now is sent again, while it runs.
+                self.scope_port_calls.push((name.clone(), call));
+            }
+            self.dirty = true;
+        }
+        let queued = std::mem::take(&mut self.scope_port_calls);
+        let mut blocked = BTreeSet::new();
+        for (name, call) in queued {
+            if !self.scopes.running(&name) {
+                continue;
+            }
+            if blocked.contains(&name) || self.scopes.ports_call(&name, CONFIGURED, &call).is_err()
+            {
+                blocked.insert(name.clone());
+                self.scope_port_calls.push((name, call));
+            }
+        }
+        for holder in self.ports.holders() {
+            if let ports::Holder::Scope(name) = &holder
+                && !self.scopes.running(name)
+                && self.ports.release(&holder)
+            {
+                self.dirty = true;
+            }
+        }
+    }
+    /// How a refusal names a mapping's holder. `current` is the session
+    /// being handled, which is out of the session map meanwhile.
+    fn holder_name(&self, holder: &ports::Holder, current: &str, a: &Active) -> String {
+        match holder {
+            ports::Holder::Session(id) => {
+                let name = if id == current {
+                    Some(a.record.agent_name.clone())
+                } else {
+                    self.sessions.get(id).map(|s| s.record.agent_name.clone())
+                };
+                format!("goblin {}", name.unwrap_or_else(|| id.clone()))
+            }
+            ports::Holder::Scope(name) => format!("scope {name}"),
+        }
+    }
+    /// Release the reservations of supervisors that are gone, and copy each
+    /// goblin's live mappings into its record.
+    fn sync_ports(&mut self) {
+        self.port_calls_gone();
+        self.retry_port_aborts();
+        for holder in self.ports.holders() {
+            if let ports::Holder::Session(id) = &holder
+                && !self.sessions.get(id).is_some_and(Active::live)
+                && self.ports.release(&holder)
+            {
+                self.dirty = true;
+            }
+        }
+        for (id, a) in &mut self.sessions {
+            let live = self.ports.of(&ports::Holder::Session(id.clone()));
+            if serde_json::to_value(&a.record.ports).ok() != serde_json::to_value(&live).ok() {
+                a.record.ports = live;
+                self.dirty = true;
+            }
+        }
+    }
     fn publish(&mut self) {
+        self.sync_ports();
+        self.sync_activity();
         // A stop dispatched just before must not publish the old membership.
         self.reconcile_raids();
         self.refresh_raid_prompts();
@@ -1682,31 +2098,7 @@ impl Controller {
                 .iter()
                 .filter_map(|name| {
                     let entry = self.catalogue.goblins.get(name)?;
-                    let options = entry
-                        .launch_options
-                        .iter()
-                        .map(|(name, declared)| {
-                            let choices = declared
-                                .choices
-                                .iter()
-                                .map(|(name, c)| {
-                                    (
-                                        name.clone(),
-                                        contract::TargetChoice {
-                                            description: c.description.clone(),
-                                        },
-                                    )
-                                })
-                                .collect();
-                            (
-                                name.clone(),
-                                contract::TargetOption {
-                                    description: declared.description.clone(),
-                                    choices,
-                                },
-                            )
-                        })
-                        .collect();
+                    let options = target_options(&entry.launch_options);
                     Some(contract::RunTarget {
                         name: name.clone(),
                         description: entry.description.clone(),
@@ -1726,6 +2118,7 @@ impl Controller {
             description: r.description,
             state: r.state,
             agent_state: r.agent_state,
+            activity_problem: r.activity_problem,
             initial_packages: r.initial_packages,
             packages: r.packages,
             auto_approve: r.auto_approve,
@@ -1739,6 +2132,7 @@ impl Controller {
             terminal_attached: r.terminal_attached,
             worktree: r.worktree,
             options: r.options,
+            ports: r.ports,
         }
     }
     /// `mkGoblins.worktrees.directory` of the current configuration, expanded;
@@ -1831,8 +2225,7 @@ impl Controller {
             let _ = runtime.send(Command::Stop);
             a.record.state = "stopping".into();
         }
-        a.activity_at = None;
-        if a.record.set_agent_state(Default::default()) {
+        if a.clear_activity() {
             self.dirty = true;
         }
         if let Some(p) = a.take_preparing() {
@@ -1924,6 +2317,7 @@ impl Controller {
             }
         }
         if let Some((id, notify)) = gone {
+            self.cancel_approval(&id, "the request was withdrawn");
             if let Some(r) = self.permission_mut(&id) {
                 r.state = "withdrawn".into();
             }
@@ -1991,17 +2385,31 @@ impl Controller {
             ),
             None => None,
         };
-        // The member's complete arguments, fixed now from the manifest the
-        // launch uses, so a later edit of that file cannot change them.
+        // The complete arguments, fixed now from the manifest the launch
+        // uses, so a later edit of that file cannot change them. A host
+        // launch names its own manifest, which may not be the current one:
+        // it is read here, and the supervisor launches only the contents
+        // with this digest.
+        let mut manifest_digest = None;
         let arguments = match &owner {
             Some(owner) => self
                 .catalogue
                 .arguments(&p.name, owner.scope_name.as_deref(), &p.options)
                 .map_err(|e| (-32602, e))?,
-            None if !p.options.is_empty() => {
-                return Err((-32602, "launch options are only for raid members".into()));
+            None if p.options.is_empty() => None,
+            None => {
+                let (requested, digest) =
+                    goblins_runtime::config::validate_with_digest(Path::new(&p.configuration))
+                        .map_err(|e| (-32602, e.to_string()))?;
+                manifest_digest = Some(digest);
+                goblins_runtime::config::host_arguments(
+                    &requested,
+                    &p.name,
+                    p.scope.as_deref(),
+                    &p.options,
+                )
+                .map_err(|e| (-32602, e))?
             }
-            None => None,
         };
         let join = self.launch_raid(&p, owner.as_ref().map(|o| o.id.as_str()))?;
         let agent_name = self.allocate_name(p.agent_name.as_deref())?;
@@ -2111,6 +2519,8 @@ impl Controller {
                     worktree: r.worktree.clone(),
                 }),
                 sequence,
+                arguments,
+                manifest_digest,
             },
         };
         if owner.is_none() {
@@ -2142,11 +2552,23 @@ impl Controller {
                 .map_err(|e| (-32010, e.to_string()))?,
             ),
             #[cfg(test)]
-            RuntimeBackend::Fake => Box::new(goblins_runtime::Fake::idle().holding(source)),
+            RuntimeBackend::Fake => {
+                if let Source::Host {
+                    arguments,
+                    manifest_digest,
+                    ..
+                } = &source
+                {
+                    self.host_fixed
+                        .insert(id.clone(), (arguments.clone(), manifest_digest.clone()));
+                }
+                Box::new(goblins_runtime::Fake::idle().holding(source))
+            }
         };
         let record = SessionRecord {
             agent_state: Default::default(),
             agent_state_since: None,
+            activity_problem: None,
             inbox: 0,
             docker_enabled: false,
             scope: None,
@@ -2161,6 +2583,7 @@ impl Controller {
             name: p.name.clone(),
             description: String::new(),
             configuration,
+            integration: None,
             state: "starting".into(),
             identity: None,
             initial_packages: vec![],
@@ -2186,6 +2609,7 @@ impl Controller {
             worktree: None,
             checkout: None,
             options: p.options.clone(),
+            ports: vec![],
         };
         let result = json!(contract::HostLaunchResult {
             session: id.clone(),
@@ -2198,7 +2622,7 @@ impl Controller {
             id.clone(),
             Active {
                 worktree_folder: None,
-                activity_at: None,
+                activity: Activity::default(),
                 member_scope: owner.as_ref().and_then(|o| o.scope_name.clone()),
                 launch_manifest,
                 exporting: owner.as_ref().map(|o| o.id.clone()),
@@ -2377,12 +2801,21 @@ impl Controller {
     ) -> std::result::Result<Value, Fault> {
         match method {
             contract::sandbox::SessionsSetState::NAME => {
-                let p: goblins_protocol::SetState = params(value)?;
+                let p = contract_params::<contract::sandbox::SessionsSetState>(value)?;
                 let a = self.sessions.get_mut(scope).ok_or_else(missing)?;
                 if a.record.state != "running" || !a.live() {
                     return Err(conflict());
                 }
-                self.dirty |= a.report_activity(p.state);
+                if p.problem.is_some() && p.state != goblins_protocol::AgentState::Unknown {
+                    return Err((-32602, "a problem is reported only with state unknown".into()));
+                }
+                let problem = p.problem.map(|p| contract::ActivityProblem {
+                    message: bounded(&p.message),
+                    ..p
+                });
+                let background = self.background_work().contains(scope);
+                let a = self.sessions.get_mut(scope).unwrap();
+                self.dirty |= a.report_activity(p.state, problem, background);
                 Ok(json!(contract::ServerStopResult { accepted: true }))
             }
             contract::sandbox::SessionsSetWorktree::NAME => {
@@ -2476,6 +2909,7 @@ impl Controller {
                     description: record.description.clone(),
                     state: record.state.parse().expect("controller lifecycle state"),
                     agent_state: record.agent_state,
+                    activity_problem: record.activity_problem.clone(),
                     scope: record.scope.clone(),
                     docker_enabled: record.docker_enabled,
                     dev_shell: record.dev_shell.clone(),
@@ -2487,6 +2921,7 @@ impl Controller {
                     attached_since: self.sessions[scope].attach.since(),
                     nix: policy.is_some_and(|p| p.nix),
                     host_commands: policy.is_some_and(|p| p.host_commands),
+                    port_requests: policy.is_some_and(|p| p.port_requests),
                     permission_bypass: policy
                         .and_then(|p| p.integration.as_ref().map(|_| p.bypass_permissions)),
                     allowed_run_targets: policy.map_or_else(Vec::new, |p| p.run_targets.clone()),
@@ -2507,6 +2942,7 @@ impl Controller {
                         agent_name: c.agent_name.clone()
                     }),
                     options: record.options.clone(),
+                    ports: record.ports.clone(),
                 }))
             }
             contract::sandbox::DevShellLock::NAME => {
@@ -2739,6 +3175,7 @@ impl Controller {
                 request: r.id.clone(),
                 approval: r.approval.clone(),
                 approved: true,
+                port: None,
             })
             .collect();
         for decision in decisions {
@@ -2933,6 +3370,7 @@ impl Controller {
                     | "messages.reply"
                     | "inbox.next"
                     | "inbox.status"
+                    | "inbox.list"
                     | "inbox.complete"
                     | "inbox.requeue"
                     | "communications.list"
@@ -2997,6 +3435,8 @@ impl Controller {
                             "exec",
                             "recreate",
                             "terminals",
+                            "ports",
+                            "port-reverses",
                         ]
                     } else {
                         match &c.role {
@@ -3075,6 +3515,28 @@ impl Controller {
                     &call.method,
                     call.params,
                 ),
+                Role::Host if call.method == contract::host::PermissionsDecide::NAME => {
+                    let decision =
+                        contract_params::<contract::host::PermissionsDecide>(call.params.clone());
+                    match decision {
+                        Ok(p)
+                            if self
+                                .permissions
+                                .iter()
+                                .any(|r| r.id == p.request && r.kind == "port") =>
+                        {
+                            self.decide_port(c, id.clone(), p, "host")
+                        }
+                        Ok(p) if p.port.is_some() => Err((
+                            -32602,
+                            "port changes the host side of a port request only".into(),
+                        )),
+                        _ => self.host(c, &call.method, call.params).map(Some),
+                    }
+                }
+                Role::Host if call.method.starts_with("ports.") => {
+                    self.port_method(c, id.clone(), &call.method, call.params)
+                }
                 Role::Host if call.method == contract::host::HistoryPrune::NAME => {
                     self.history_prune(c, id.clone(), call.params)
                 }
@@ -3109,6 +3571,15 @@ impl Controller {
                         return self
                             .editor_open(c, &session, id.clone(), call.params)
                             .map(|()| None);
+                    }
+                    if call.method.starts_with("ports.") {
+                        return self.sandbox_ports(
+                            c,
+                            &session,
+                            id.clone(),
+                            &call.method,
+                            call.params,
+                        );
                     }
                     if call.method.starts_with("terminals.") {
                         return self.sandbox_terminals(
@@ -3324,6 +3795,9 @@ impl Controller {
             host,
             detached,
         });
+        let port_preview = (p.kind == "port")
+            .then(|| ports::preview(&p.package))
+            .flatten();
         self.permissions.push_back(PermissionRecord {
             kind: p.kind.clone(),
             id: request.clone(),
@@ -3334,7 +3808,9 @@ impl Controller {
             reason: p.reason,
             state: if auto_approve { "realizing" } else { "pending" }.into(),
             approved: if auto_approve { Some(true) } else { None },
-            preview: host_preview.or_else(|| docker_scope.filter(|_| p.kind == "docker").map(|scope| json!(contract::DockerApprovalPreview { description: format!("Attach to the shared Docker engine of scope '{scope}': members control the same containers, volumes, network, and combined filesystem grants. Goblins this one runs start attached.") }))),
+            preview: host_preview
+                .or_else(|| docker_scope.filter(|_| p.kind == "docker").map(|scope| json!(contract::DockerApprovalPreview { description: format!("Attach to the shared Docker engine of scope '{scope}': members control the same containers, volumes, network, and combined filesystem grants. Goblins this one runs start attached.") })))
+                .or(port_preview),
             message: None,
             log: host_name.as_ref().map(|_| {
                 a.directory
@@ -3347,6 +3823,7 @@ impl Controller {
             }),
             name: host_name,
             started_at: None,
+            created_at: crate::messaging::now() / 1000,
         });
         let r = self.permissions.back().unwrap();
         let change = crate::operation::Change::Requested {
@@ -3433,17 +3910,43 @@ impl Controller {
     }
     fn expire_activity_within(&mut self, now: Instant, expiry: std::time::Duration) {
         for a in self.sessions.values_mut() {
-            if a.record.state != "running"
-                || a.activity_at
-                    .is_none_or(|at| now.saturating_duration_since(at) >= expiry)
-            {
-                a.activity_at = None;
-                self.dirty |= a.record.set_agent_state(Default::default());
-            }
+            a.age_activity(now, expiry);
+        }
+        self.sync_activity();
+    }
+    /// Goblins with Background work the daemon owns: an approved operation
+    /// still being carried out, or a terminal created with `--notify` whose
+    /// program still runs. Both end in an inbox notice that wakes the agent.
+    /// A request awaiting the person's decision is not among them.
+    fn background_work(&self) -> BTreeSet<String> {
+        const IN_FLIGHT: &[&str] = &["realizing", "mounting", "publishing", "running"];
+        self.permissions
+            .iter()
+            .filter(|r| {
+                r.kind != raids::RAID_OWNER
+                    && r.approved == Some(true)
+                    && IN_FLIGHT.contains(&r.state.as_str())
+            })
+            .map(|r| r.session.clone())
+            .chain(
+                self.sessions
+                    .iter()
+                    .filter(|(_, a)| a.terminals.notified_running())
+                    .map(|(id, _)| id.clone()),
+            )
+            .collect()
+    }
+    /// Republish every goblin's activity, so the daemon's own work ending
+    /// restores the integration's last report without a new one.
+    fn sync_activity(&mut self) {
+        let background = self.background_work();
+        for (id, a) in &mut self.sessions {
+            self.dirty |= a.publish_activity(background.contains(id));
         }
     }
     pub fn tick(&mut self) -> Result<()> {
         self.scopes.tick(&self.state);
+        self.scope_ports();
         self.expire_activity(Instant::now());
         self.poll_history();
         self.poll_deletes();
@@ -3525,6 +4028,7 @@ impl Controller {
         for id in ids {
             let mut a = self.sessions.remove(&id).unwrap();
             let (results, runtime_ended) = polled.remove(&id).unwrap_or_default();
+            let mut port_replies = vec![];
             let mut payload_exited = false;
             for result in results {
                 match result {
@@ -3581,6 +4085,14 @@ impl Controller {
                         }
                     }
                     Event::PayloadExited => payload_exited = true,
+                    // Answers to host calls wait until this goblin's other
+                    // events of the batch, such as a withdrawal, are handled.
+                    Event::Ports { request, result }
+                        if request != goblins_runtime::ports::CONFIGURED =>
+                    {
+                        port_replies.push((request, result));
+                    }
+                    Event::Ports { request: _, result } => self.ports_event(&id, &mut a, result),
                     // Handled before the sessions, above.
                     Event::Spawned { .. }
                     | Event::SpawnFailed { .. }
@@ -3649,6 +4161,7 @@ impl Controller {
                         a.dev_identity = dev_shell.as_ref().map(|d| d.identity.clone());
                         a.dev_shell = dev_shell;
                         a.record.description = policy.description.clone();
+                        a.record.integration = policy.integration.clone();
                         if let Some(handlers) = policy.handlers.clone() {
                             a.serve(handlers);
                         }
@@ -3944,8 +4457,7 @@ impl Controller {
             let exited = payload_exited && a.record.state == "running";
             let stopped = ["stopped", "failed"].contains(&a.record.state.as_str());
             if a.record.state != "running" {
-                a.activity_at = None;
-                self.dirty |= a.record.set_agent_state(Default::default());
+                self.dirty |= a.publish_activity(false);
             }
             self.sessions.insert(id.clone(), a);
             if stopped {
@@ -3981,6 +4493,11 @@ impl Controller {
                 }
                 self.end_edits(&id);
                 self.end_host_jobs(&id);
+            }
+            // Port replies come after the batch's exits and withdrawals are
+            // applied: readiness never outruns a known end.
+            for (request, result) in port_replies {
+                self.port_result(request, Some(&id), result);
             }
         }
         self.reconcile_raids();
@@ -4195,6 +4712,7 @@ impl Drop for Controller {
 mod tests {
     mod attachment;
     mod pinning;
+    mod port_calls;
     mod supervised;
     mod terminals;
     use super::*;
@@ -4263,7 +4781,7 @@ mod tests {
             id.clone(),
             Active {
                 worktree_folder: None,
-                activity_at: None,
+                activity: Activity::default(),
                 member_scope: None,
                 launch_manifest: None,
                 exporting: None,
@@ -4287,6 +4805,7 @@ mod tests {
                 record: SessionRecord {
                     agent_state: Default::default(),
                     agent_state_since: None,
+                    activity_problem: None,
                     inbox: 0,
                     docker_enabled: false,
                     scope: None,
@@ -4298,6 +4817,7 @@ mod tests {
                     name: "shell".into(),
                     description: "Test shell running in a Goblins sandbox".into(),
                     configuration: "test".into(),
+                    integration: None,
                     state: "running".into(),
                     identity: None,
                     initial_packages: vec![],
@@ -4323,6 +4843,7 @@ mod tests {
                     worktree: None,
                     checkout: None,
                     options: BTreeMap::new(),
+                    ports: vec![],
                 },
                 runtime: Some(Box::new(goblins_runtime::Fake::ended(results))),
                 preparing: None,
@@ -4355,6 +4876,7 @@ mod tests {
             name: None,
             started_at: None,
             log: None,
+            created_at: 0,
         });
         id
     }
@@ -4706,6 +5228,7 @@ mod tests {
             name: None,
             started_at: None,
             log: None,
+            created_at: 0,
         });
         assert_eq!(decide(&mut d, &mut host, "a").unwrap_err().0, -32602);
         d.permissions.back_mut().unwrap().kind = "package".into();
@@ -5033,14 +5556,6 @@ mod tests {
         use goblins_runtime::config::{LaunchChoice, LaunchOption};
         let mut d = daemon();
         let path = d.state.clone();
-        let (mut host, _peer) = host_connection();
-        // A host launch takes no options.
-        let mut host_start = launch("host", None);
-        host_start["options"] = json!({"mode":"fast"});
-        assert_eq!(
-            d.host(&mut host, "sessions.start", host_start).unwrap_err(),
-            (-32602, "launch options are only for raid members".into())
-        );
         let owner = session_with_results_id(&mut d, "owner", vec![]);
         let a = d.sessions.get_mut(&owner).unwrap();
         a.record.name = "coordinator".into();
@@ -5153,6 +5668,135 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&d.sessions[&id].record).unwrap()["options"],
             json!({"mode":"fast"})
+        );
+        drop(d);
+        fs::remove_dir_all(path).unwrap();
+    }
+    #[test]
+    fn host_launches_fix_options_from_the_manifest_they_name() {
+        let mut d = daemon();
+        let path = d.state.clone();
+        let (mut host, _peer) = host_connection();
+        let record = |extra: Value| {
+            let mut value = json!({
+                "allow_nix": false, "entry": "/unused/bin/bash", "posix_shell": "/unused/bin/bash",
+                "initial_packages": [], "initial_roots": "/unused",
+                "binds": {"rw_dirs": [], "rw_files": [], "ro_dirs": [], "ro_files": []},
+                "bwrap": "/unused", "pasta": "/unused", "args": [], "env": {},
+                "client_package": "/unused", "helper": "/unused", "flake": "unused",
+            });
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            value
+        };
+        let requested = json!({
+            "api": 5, "helper_api": 6,
+            "scopes": {"work": {"persistent": false, "pid": true},
+                       "other": {"persistent": false, "pid": true}},
+            "goblins": {"shell": record(json!({
+                "args": ["--base"], "scope": "work", "allowed_scopes": ["other"],
+                "launch_options": {"mode": {"choices": {
+                    "fast": {"args": ["--fast"]}, "slow": {"args": ["--slow"]}}}},
+                "scopes": {"work": record(json!({"args": ["--work"]})),
+                           "other": record(json!({"args": ["--other"]}))},
+            }))},
+        })
+        .to_string();
+        let manifest = path.join("requested.json");
+        fs::write(&manifest, &requested).unwrap();
+        // The current manifest declares other options: a host launch never
+        // consults it.
+        let mut current = catalogue("shell");
+        current.goblins.get_mut("shell").unwrap().launch_options.insert(
+            "speed".into(),
+            goblins_runtime::config::LaunchOption {
+                description: None,
+                choices: BTreeMap::from([(
+                    "high".into(),
+                    goblins_runtime::config::LaunchChoice {
+                        description: None,
+                        args: vec!["--high".into()],
+                    },
+                )]),
+            },
+        );
+        d.catalogue = std::sync::Arc::new(current);
+        let start = |key: &str, scope: Option<&str>, options: Value| {
+            let mut p = launch(key, None);
+            p["configuration"] = json!(manifest.display().to_string());
+            p["scope"] = json!(scope);
+            p["options"] = options;
+            p
+        };
+        for (scope, options, error) in [
+            (
+                None,
+                json!({"speed":"high"}),
+                "unknown launch option 'speed'; options: mode",
+            ),
+            (
+                None,
+                json!({"mode":"quick"}),
+                "option 'mode' has no choice 'quick'; choices: fast, slow",
+            ),
+            (
+                Some("elsewhere"),
+                json!({"mode":"fast"}),
+                "scope 'elsewhere' is not allowed for 'shell'; allowed: work, other",
+            ),
+        ] {
+            assert_eq!(
+                d.host(&mut host, "sessions.start", start("bad", scope, options))
+                    .unwrap_err(),
+                (-32602, error.into())
+            );
+        }
+        let digest = goblins_runtime::config::digest(requested.as_bytes());
+        // The configuration's default scope's variant without a scope, the
+        // requested scope's variant with one; the choices follow verbatim.
+        for (key, scope, expected) in [
+            ("default", None, ["--work", "--fast"]),
+            ("scoped", Some("other"), ["--other", "--fast"]),
+        ] {
+            let accepted = d
+                .host(&mut host, "sessions.start", start(key, scope, json!({"mode":"fast"})))
+                .unwrap();
+            let id = accepted["session"].as_str().unwrap();
+            assert_eq!(
+                d.host_fixed[id],
+                (
+                    Some(expected.map(String::from).to_vec()),
+                    Some(digest.clone())
+                )
+            );
+            assert_eq!(d.sessions[id].record.options["mode"], "fast");
+        }
+        // A retry with other options conflicts; an identical one replays.
+        assert_eq!(
+            d.host(&mut host, "sessions.start", start("default", None, json!({"mode":"slow"})))
+                .unwrap_err(),
+            conflict()
+        );
+        assert!(
+            d.host(&mut host, "sessions.start", start("default", None, json!({"mode":"fast"})))
+                .is_ok()
+        );
+        // Without options nothing is read or fixed.
+        let accepted = d
+            .host(&mut host, "sessions.start", launch("plain", None))
+            .unwrap();
+        assert_eq!(
+            d.host_fixed[accepted["session"].as_str().unwrap()],
+            (None, None)
+        );
+        // An unreadable configuration refuses a launch with options.
+        let mut missing = launch("missing", None);
+        missing["options"] = json!({"mode":"fast"});
+        assert_eq!(
+            d.host(&mut host, "sessions.start", missing).unwrap_err().0,
+            -32602
         );
         drop(d);
         fs::remove_dir_all(path).unwrap();
@@ -5716,12 +6360,12 @@ mod tests {
         assert!(d.dirty);
         assert_eq!(d.sessions[&id].record.state, "running");
         assert_eq!(d.sessions[&id].record.agent_state, AgentState::Working);
-        let at = d.sessions[&id].activity_at.unwrap();
+        let at = d.sessions[&id].activity.at.unwrap();
         d.dirty = false;
         d.sandbox_control_for_test(&id, "sessions.set-state", json!({"state":"working"}))
             .unwrap();
         assert!(!d.dirty); // heartbeats refresh freshness without publishing
-        assert!(d.sessions[&id].activity_at.unwrap() >= at);
+        assert!(d.sessions[&id].activity.at.unwrap() >= at);
         d.expire_activity(at + std::time::Duration::from_secs(31));
         assert!(d.dirty);
         assert_eq!(d.sessions[&id].record.agent_state, AgentState::Unknown);
@@ -5743,17 +6387,140 @@ mod tests {
         let path = d.state.clone();
         let id = session_with_results(&mut d, vec![]);
         let a = d.sessions.get_mut(&id).unwrap();
-        assert!(a.report_activity(AgentState::Working));
+        assert!(a.report_activity(AgentState::Working, None, false));
         let since = a.record.agent_state_since.unwrap();
         // A repeated report is a heartbeat, not a new state.
         a.record.agent_state_since = Some(since - 5000);
-        assert!(!a.report_activity(AgentState::Working));
+        assert!(!a.report_activity(AgentState::Working, None, false));
         assert_eq!(a.record.agent_state_since, Some(since - 5000));
-        assert!(a.report_activity(AgentState::Idle));
+        assert!(a.report_activity(AgentState::Idle, None, false));
         assert!(a.record.agent_state_since.unwrap() >= since);
         d.stop(&id, None).unwrap();
         assert_eq!(d.sessions[&id].record.agent_state, AgentState::Unknown);
         assert!(d.sessions[&id].record.agent_state_since.unwrap() >= since);
+        drop(d);
+        fs::remove_dir_all(path).unwrap();
+    }
+    /// A running agent goblin with no operation in flight.
+    fn agent_session(d: &mut Controller) -> String {
+        let id = session_with_results(d, vec![]);
+        d.permissions.clear();
+        let a = d.sessions.get_mut(&id).unwrap();
+        a.policy.as_mut().unwrap().integration = Some("claude".into());
+        id
+    }
+    fn activity_of(d: &mut Controller, id: &str) -> (Value, Value) {
+        d.publish();
+        let status = d.sandbox_control_for_test(id, "sessions.status", json!({})).unwrap();
+        (status["agent_state"].clone(), status["activity_problem"].clone())
+    }
+    #[test]
+    fn a_silent_agent_reporter_turns_unknown_with_the_reason() {
+        use std::time::Duration;
+        let mut d = daemon();
+        let path = d.state.clone();
+        let id = agent_session(&mut d);
+        let expiry = Duration::from_secs(30);
+        // The clock starts when the goblin is first seen running: the
+        // reporter has the whole expiry for its first report.
+        let start = Instant::now();
+        d.expire_activity_within(start, expiry);
+        d.expire_activity_within(start + Duration::from_secs(29), expiry);
+        assert_eq!(activity_of(&mut d, &id), (json!("unknown"), Value::Null));
+        d.expire_activity_within(start + expiry, expiry);
+        let (state, problem) = activity_of(&mut d, &id);
+        assert_eq!(state, "unknown");
+        assert_eq!(problem["code"], "reporter-silent", "{problem}");
+        assert!(problem["message"].as_str().unwrap().contains("30 s"), "{problem}");
+        // The next report ends the silence.
+        d.sandbox_control_for_test(&id, "sessions.set-state", json!({"state":"working"}))
+            .unwrap();
+        assert_eq!(activity_of(&mut d, &id), (json!("working"), Value::Null));
+        // A problem the reporter sends stays until a report without one.
+        let silent_mod = json!({"code":"mod-not-loaded","message":"the Goblins mod did not load"});
+        d.sandbox_control_for_test(
+            &id,
+            "sessions.set-state",
+            json!({"state":"unknown","problem":silent_mod}),
+        )
+        .unwrap();
+        assert_eq!(activity_of(&mut d, &id), (json!("unknown"), silent_mod.clone()));
+        d.sandbox_control_for_test(&id, "sessions.set-state", json!(["unknown", silent_mod]))
+            .unwrap();
+        assert_eq!(activity_of(&mut d, &id).1, silent_mod);
+        d.sandbox_control_for_test(&id, "sessions.set-state", json!({"state":"unknown"}))
+            .unwrap();
+        assert_eq!(activity_of(&mut d, &id), (json!("unknown"), Value::Null));
+        // A problem explains unknown activity only; unknown codes are refused.
+        for bad in [
+            json!({"state":"idle","problem":silent_mod}),
+            json!({"state":"unknown","problem":{"code":"bored","message":"x"}}),
+        ] {
+            assert!(d.sandbox_control_for_test(&id, "sessions.set-state", bad).is_err());
+        }
+        // Stopping clears it.
+        d.sandbox_control_for_test(&id, "sessions.set-state", json!({"state":"unknown","problem":silent_mod}))
+            .unwrap();
+        d.stop(&id, None).unwrap();
+        d.publish();
+        assert!(d.sessions[&id].record.activity_problem.is_none());
+        drop(d);
+        fs::remove_dir_all(path).unwrap();
+    }
+    #[test]
+    fn a_goblin_without_an_agent_has_no_activity_problem() {
+        use std::time::Duration;
+        let mut d = daemon();
+        let path = d.state.clone();
+        let id = session_with_results(&mut d, vec![]);
+        let start = Instant::now();
+        d.expire_activity_within(start, Duration::from_secs(30));
+        d.expire_activity_within(start + Duration::from_secs(31), Duration::from_secs(30));
+        assert_eq!(activity_of(&mut d, &id), (json!("unknown"), Value::Null));
+        drop(d);
+        fs::remove_dir_all(path).unwrap();
+    }
+    #[test]
+    fn an_approved_operation_in_flight_keeps_an_idle_agent_working() {
+        let mut d = daemon();
+        let path = d.state.clone();
+        let id = agent_session(&mut d);
+        d.sandbox_control_for_test(&id, "sessions.set-state", json!({"state":"idle"}))
+            .unwrap();
+        assert_eq!(activity_of(&mut d, &id).0, "idle");
+        // A request awaiting the person's decision is not activity.
+        let request = |state: &str, approved| PermissionRecord {
+            kind: "package".into(),
+            id: "r".into(),
+            session: id.clone(),
+            agent_name: "snikk".into(),
+            approval: "a".into(),
+            package: "hello".into(),
+            reason: "test".into(),
+            state: state.into(),
+            approved,
+            preview: None,
+            message: None,
+            name: None,
+            started_at: None,
+            log: None,
+            created_at: 0,
+        };
+        d.permissions.push_back(request("pending", None));
+        assert_eq!(activity_of(&mut d, &id).0, "idle");
+        // Approved and being carried out: its notice will wake the agent.
+        d.permissions[0] = request("realizing", Some(true));
+        assert_eq!(activity_of(&mut d, &id).0, "working");
+        // Waiting on the person always shows.
+        d.sandbox_control_for_test(&id, "sessions.set-state", json!({"state":"waiting-approval"}))
+            .unwrap();
+        assert_eq!(activity_of(&mut d, &id).0, "waiting-approval");
+        d.sandbox_control_for_test(&id, "sessions.set-state", json!({"state":"idle"}))
+            .unwrap();
+        assert_eq!(activity_of(&mut d, &id).0, "working");
+        // It ends: the agent's last report shows again without a new one.
+        d.permissions[0].state = "granted".into();
+        assert_eq!(activity_of(&mut d, &id).0, "idle");
         drop(d);
         fs::remove_dir_all(path).unwrap();
     }
@@ -5905,6 +6672,38 @@ mod tests {
         fs::remove_dir_all(path).unwrap();
     }
     #[test]
+    fn a_started_goblin_reports_its_integration() {
+        let mut d = daemon();
+        let path = d.state.clone();
+        let events = live(&mut d, "a");
+        d.sessions.get_mut("a").unwrap().record.state = "starting".into();
+        let mut policy = policy_fixture("shell", &[]);
+        policy.integration = Some("claude".into());
+        events
+            .send(Event::Started {
+                docker_enabled: false,
+                policy: Box::new(policy),
+                support: Support::linux(),
+                dev_shell: None,
+                identity: Identity {
+                    pid: 1,
+                    helper_userns: 0,
+                    mount_owner: 0,
+                    source_mountns: 0,
+                    mountns: 0,
+                },
+                recreated: None,
+                auto: Box::default(),
+                worktrees: Box::default(),
+            })
+            .unwrap();
+        d.tick().unwrap();
+        let session = contract::HostSession::from(&d.sessions["a"].record);
+        assert_eq!(session.integration.as_deref(), Some("claude"));
+        drop(d);
+        fs::remove_dir_all(path).unwrap();
+    }
+    #[test]
     fn a_goblin_declares_a_worktree_in_its_own_folder() {
         use goblins_runtime::worktrees::{Report, Worktree};
         let mut d = daemon();
@@ -6007,6 +6806,7 @@ mod tests {
                     request: request.clone(),
                     approval: record.approval,
                     approved: true,
+                    port: None,
                 },
                 "host",
             )
@@ -6166,6 +6966,7 @@ mod tests {
                 request: record.id.clone(),
                 approval: record.approval.clone(),
                 approved: true,
+                port: None,
             },
             "host",
         )
@@ -6528,6 +7329,7 @@ mod tests {
             request: request.id.clone(),
             approval: request.approval.clone(),
             approved,
+            port: None,
         };
         // The preview is the approver's whole basis; nothing to approve yet.
         assert_eq!(
@@ -6630,6 +7432,7 @@ mod tests {
             request: request.id.clone(),
             approval: request.approval.clone(),
             approved: true,
+            port: None,
         };
         assert_eq!(d.decide(decision, "host").unwrap_err(), conflict());
         assert!(!d.sessions["a"].record.docker_enabled);
@@ -6646,6 +7449,7 @@ mod tests {
                 request: again.id,
                 approval: again.approval,
                 approved: true,
+                port: None,
             },
             "host",
         )
@@ -8143,6 +8947,7 @@ mod tests {
                 request: denied.id.clone(),
                 approval: denied.approval.clone(),
                 approved: false,
+                port: None,
             },
             "host",
         )
@@ -8513,6 +9318,7 @@ mod tests {
                 request: request.id.clone(),
                 approval: request.approval.clone(),
                 approved: false,
+                port: None,
             },
             "host",
         )
@@ -9267,7 +10073,8 @@ mod tests {
                     session: "a".into(),
                     request: request.id,
                     approval: request.approval,
-                    approved: false
+                    approved: false,
+                    port: None,
                 },
                 "host"
             )
@@ -9316,6 +10123,7 @@ mod tests {
                 request: request.id.clone(),
                 approval: request.approval,
                 approved: false,
+                port: None,
             },
             "host",
         )
@@ -9650,6 +10458,7 @@ mod tests {
                 name: None,
                 started_at: None,
                 log: None,
+                created_at: 0,
             });
         }
         d.stop("a", None).unwrap();
@@ -10195,6 +11004,13 @@ mod tests {
             -32009
         );
         d.sessions.get_mut(&live).unwrap().runtime = None;
+        // A resumed goblin runs its resumeCommand, without launch options.
+        let mut optioned = make_start();
+        optioned.options = BTreeMap::from([("mode".into(), "fast".into())]);
+        assert_eq!(
+            d.prepare_recreate(&mut optioned, "record").unwrap_err(),
+            (-32602, "resume takes no launch options".into())
+        );
         assert!(d.prepare_recreate(&mut make_start(), "record").is_ok());
         assert_eq!(d.history.as_ref().unwrap().records["record"], record);
         drop(d);
@@ -10358,6 +11174,65 @@ mod tests {
         fs::remove_dir_all(path).unwrap();
     }
 
+
+    #[test]
+    fn full_port_tables_of_every_goblin_and_scope_fit_the_snapshot_budget() {
+        use goblins_runtime::ports::{Bound, Source};
+        let _no_forks = unix::no_forks();
+        let mut d = daemon();
+        let path = d.state.clone();
+        // The longest mapping: a full IPv6 address and a spec at its limit.
+        let address: std::net::IpAddr = "ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffe".parse().unwrap();
+        let forwards = |base: u16| -> Vec<Bound> {
+            (0..goblins_runtime::config::MAX_PORT_MAPPINGS as u16)
+                .map(|i| Bound {
+                    direction: goblins_runtime::ports::Direction::Forward,
+                    spec: format!("[{address}]:{}:65535/tcp", base + i),
+                    host_address: address,
+                    host_port: base + i,
+                    goblin_port: 65535,
+                    ipv4_only: false,
+                })
+                .collect()
+        };
+        let mut base = 1000;
+        let name = |h: &ports::Holder| self_name(h);
+        for i in 0..SESSIONS {
+            let id = session_with_results_id(&mut d, &format!("s{i}"), vec![]);
+            let holder = ports::Holder::Session(id.clone());
+            d.ports
+                .admit(&holder, &id, &forwards(base), Source::Host, 1, name)
+                .unwrap();
+            d.ports.commit(&holder, 1);
+            base += 100;
+        }
+        for i in 0..SESSIONS {
+            let scope = format!("scope{i}");
+            let holder = ports::Holder::Scope(scope.clone());
+            d.ports
+                .admit(
+                    &holder,
+                    &scope,
+                    &forwards(base),
+                    Source::Configuration,
+                    0,
+                    name,
+                )
+                .unwrap();
+            d.ports.commit(&holder, 0);
+            base += 100;
+        }
+        d.sync_ports();
+        let snapshot = d.snapshot();
+        assert_eq!(snapshot.scopes.len(), SESSIONS);
+        assert!(snapshot.sessions.iter().all(|s| s.ports.len() == 64));
+        let size = serde_json::to_vec(&contract::StateSnapshot::from(&snapshot))
+            .unwrap()
+            .len();
+        assert!(size <= 900 * 1024, "{size} bytes");
+        drop(d);
+        fs::remove_dir_all(path).unwrap();
+    }
 
     #[test]
     fn c15_snapshot_eviction_retains_authority_and_queue_bounds() {
@@ -10703,13 +11578,13 @@ mod tests {
         d.sandbox_control_for_test(&a, "sessions.set-state", json!({"state":"working"}))
             .unwrap();
         assert_eq!(published(&mut d).unwrap()["agent_state"], "working");
-        let at = d.sessions[&a].activity_at.unwrap();
+        let at = d.sessions[&a].activity.at.unwrap();
         // A heartbeat refreshes the activity without publishing anything.
         d.sandbox_control_for_test(&a, "sessions.set-state", json!({"state":"working"}))
             .unwrap();
         assert!(published(&mut d).is_none());
         let expiry = expiry_from(Some("2"));
-        let at = d.sessions[&a].activity_at.unwrap().max(at);
+        let at = d.sessions[&a].activity.at.unwrap().max(at);
         d.expire_activity_within(at + std::time::Duration::from_secs(1), expiry);
         assert!(published(&mut d).is_none());
         d.expire_activity_within(at + expiry, expiry);

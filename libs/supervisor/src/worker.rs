@@ -80,6 +80,8 @@ pub(super) struct Worker {
     pub scope_failures: Receiver<String>,
     pub commands: WorkSender,
     pub memberships: SyncSender<std::result::Result<goblins_runtime::Fd, String>>,
+    /// The daemon's answer to configured forwards (`Command::Ports` 0).
+    pub port_admissions: SyncSender<goblins_runtime::ports::Call>,
     pub results: Receiver<Event>,
     /// The running sandbox's endpoints, sent just before `Event::Started`.
     pub endpoints: Receiver<Box<Endpoints>>,
@@ -94,6 +96,10 @@ pub(super) struct Endpoints {
     pub listener: UnixListener,
     /// The helper's pidfd.
     pub exit_watch: OwnedFd,
+    /// Forwards the goblin holds, once configured ones relay.
+    pub ports: Option<crate::ports::Forwarder>,
+    /// Where runtime forwards start their socket keeper.
+    pub ports_network: Option<crate::ports::Network>,
 }
 impl Worker {
     pub fn start(
@@ -113,6 +119,7 @@ impl Worker {
         let (results, rx) = mpsc::sync_channel(16);
         let results = crate::results::Results::new(results, token.clone());
         let (memberships, membership_rx) = mpsc::sync_channel(1);
+        let (port_admissions, port_admission_rx) = mpsc::sync_channel(1);
         let (scope_failures, scope_failure_rx) = mpsc::sync_channel(1);
         let (endpoints, handed) = mpsc::sync_channel(1);
         let thread = thread::spawn(move || {
@@ -181,16 +188,34 @@ impl Worker {
                         history,
                         recreate,
                         sequence,
+                        arguments,
+                        manifest_digest,
                     } => {
+                        // Chosen launch options were fixed against one
+                        // manifest's contents: launch those or nothing, so
+                        // the arguments never meet another executable,
+                        // default scope or policy, and nothing else of a
+                        // replacement (its attach mode, its catalogue) is
+                        // used either.
+                        let digest = match (&arguments, &manifest_digest) {
+                            (None, _) => None,
+                            (Some(_), Some(digest)) => Some(digest.as_str()),
+                            (Some(_), None) => {
+                                return Err("launch options without a manifest digest".into());
+                            }
+                        };
                         // A manifest that does not validate fails the launch. One
                         // that cannot be rooted only does not become current:
                         // the launch reports its own errors, such as no Nix daemon.
-                        crate::config::validate(&configuration)?;
+                        let checked = match digest {
+                            Some(digest) => crate::config::validate_matching(&configuration, digest)?,
+                            None => crate::config::validate(&configuration)?,
+                        };
                         // Before the slow work, rooting the manifest included:
                         // whether older frontends may attach the terminal. A
                         // configuration that cannot be selected fails below.
-                        if let Ok(config) = crate::config::read(&configuration)
-                            .and_then(|m| crate::config::select(m, &name, scope.as_deref()))
+                        if let Ok(config) =
+                            crate::config::select(checked.clone(), &name, scope.as_deref())
                         {
                             results.send(Event::Mode {
                                 server: config.on_attach.is_some(),
@@ -201,6 +226,7 @@ impl Worker {
                             &state.join("manifests"),
                             sequence,
                             &token,
+                            digest,
                         ) {
                             Ok((lease, catalogue)) => {
                                 // The daemon takes the lease over and keeps it
@@ -220,7 +246,10 @@ impl Worker {
                                 Some(error.to_string())
                             }
                         };
-                        let manifest = crate::config::read(&configuration)?;
+                        let manifest = match digest {
+                            Some(_) => checked,
+                            None => crate::config::read(&configuration)?,
+                        };
                         let editor = crate::config::editor(&manifest)?;
                         let run_targets: std::sync::Arc<[String]> =
                             crate::config::run_targets(&manifest, &name).into();
@@ -258,6 +287,7 @@ impl Worker {
                         }
                         session.configuration = name;
                         session.run_targets = run_targets;
+                        session.arguments = arguments;
                         session.worktrees.detail = directory_error;
                         if let Some(reference) = dev_shell {
                             let cwd = dev_shell_cwd(session.launch.cwd.clone())?;
@@ -303,6 +333,7 @@ impl Worker {
                     events: results.clone(),
                     scope_failures,
                     memberships: membership_rx,
+                    ports: port_admission_rx,
                 });
                 let mut auto = Auto::default();
                 for (name, output) in copied {
@@ -366,6 +397,8 @@ impl Worker {
                     control: session.control.take().unwrap(),
                     listener: session.listener.take().unwrap(),
                     exit_watch: session.exit_watch()?,
+                    ports: session.ports.take(),
+                    ports_network: session.ports_network()?,
                 }))?;
                 let inheritance = session.inheritance();
                 let started = Event::Started {
@@ -585,6 +618,7 @@ impl Worker {
             scope_failures: scope_failure_rx,
             commands: tx,
             memberships,
+            port_admissions,
             results: rx,
             endpoints: handed,
             thread: Some(thread),
@@ -753,6 +787,81 @@ mod output_tests {
                 _
             )))
         ));
+    }
+    /// Run a host launch of `manifest` with launch options fixed against
+    /// `digest`, and return why it failed and whether it reported an attach
+    /// mode or published a manifest first.
+    fn failed_host_launch(root: &std::path::Path, digest: String) -> (String, bool) {
+        let source = Source::Host {
+            configuration: root.join("manifest.json"),
+            name: "shell".into(),
+            scope: None,
+            dev_shell: None,
+            workspace: None,
+            cwd: None,
+            state: root.join("state"),
+            history: None,
+            recreate: None,
+            sequence: 1,
+            arguments: Some(vec!["--fast".into()]),
+            manifest_digest: Some(digest),
+        };
+        let directory = root.join("session");
+        goblins_unix::private_directory(&directory).unwrap();
+        let worker = Worker::start(source, directory, (24, 80), Default::default(), None);
+        let mut used = false;
+        loop {
+            match worker
+                .results
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the launch ends")
+            {
+                Event::Failed(error) => break (error, used),
+                Event::Started { .. } => panic!("the launch started"),
+                Event::Mode { .. } | Event::Manifest { .. } => used = true,
+                _ => (),
+            }
+        }
+    }
+    #[test]
+    fn a_host_launch_with_options_runs_only_the_manifest_it_was_validated_against() {
+        let root = std::fs::canonicalize(goblins_unix::temp_directory().unwrap()).unwrap();
+        goblins_unix::private_directory(&root.join("state")).unwrap();
+        let manifest = |args: &str| {
+            serde_json::json!({
+                "api": 5, "helper_api": 6, "scopes": {},
+                "goblins": {"shell": {
+                    "allow_nix": false, "entry": "/unused/bin/bash",
+                    "posix_shell": "/unused/bin/bash", "initial_packages": [],
+                    "initial_roots": "/unused",
+                    "binds": {"rw_dirs": [], "rw_files": [], "ro_dirs": [], "ro_files": []},
+                    "bwrap": "/unused", "pasta": "/unused", "args": [args], "env": {},
+                    "client_package": "/unused", "helper": "/unused", "flake": "unused",
+                }},
+            })
+            .to_string()
+        };
+        let accepted = manifest("--accepted");
+        let digest = goblins_runtime::config::digest(accepted.as_bytes());
+        // Replaced between acceptance and startup: the launch fails before
+        // the replacement's attach mode or catalogue is used.
+        std::fs::write(root.join("manifest.json"), manifest("--replaced")).unwrap();
+        let (error, used) = failed_host_launch(&root, digest.clone());
+        assert!(
+            error.contains("changed after the launch was accepted"),
+            "{error}"
+        );
+        assert!(!used);
+        // Unchanged, the check passes and the manifest is used; this fixture
+        // then fails for its own reasons, later.
+        std::fs::write(root.join("manifest.json"), &accepted).unwrap();
+        let (error, used) = failed_host_launch(&root, digest);
+        assert!(
+            !error.contains("changed after the launch was accepted"),
+            "{error}"
+        );
+        assert!(used);
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn the_history_store_and_the_state_are_protected_from_binds() {

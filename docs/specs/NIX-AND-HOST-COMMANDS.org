@@ -2,6 +2,8 @@
 
 Status: steps 0 (CLI naming, dev shell), A (allowNix), B (host commands) and C (the =goblins-dev= demo goblin) are implemented; ADRs 0011 and 0012 record the decisions. Verified from inside =goblins-dev= on the user's own server: Nix builds, Rust tests, and Goblins' Docker suite (29 tests) through one approved host command, with its notice reaching a real Claude agent. The host tool's security review is done, with its decisions under ADR 0012's Consequences. Cancelling a host command from the host side (=goblins host cancel=, and Emacs) is in [[file:HOST-JOB-VISIBILITY.org][HOST-JOB-VISIBILITY.org]]. Where the implementation differs from this plan: =TMPDIR= is unset for jobs instead of a private one (even a short private directory made nested =nix develop= socket paths too long); job output stays in the session directory; scope members must agree on =allowNix= only in scopes with Docker, so =goblins-dev= keeps its caches in scope storage and still starts =claude= and =codex= children; an attached host run that delivered its result gets no inbox notice.
 
+Note (2026-11-22): this plan predates Goblins' own Nix builders. Its findings and steps describe the code and the agent-sandbox.nix input as they were when it was written; Goblins no longer depends on agent-sandbox.nix (=docs/specs/DROP-AGENT-SANDBOX.org=), and =docs/USAGE.org= describes current behaviour.
+
 Labels: *[E]* existing functionality, *[P]* proposed change, *[V]* assumption that needs an experiment.
 
 * 1. Findings that shape the plan

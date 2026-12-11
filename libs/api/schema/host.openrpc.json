@@ -121,7 +121,7 @@
     },
     {
       "name": "sessions.start",
-      "description": "Accept a host launch or recreate; retry keys return the original acceptance, not current readiness. Typed clients omit an empty host options map; nonempty maps remain present and are refused by host policy.",
+      "description": "Accept a host launch or recreate; retry keys return the original acceptance, not current readiness. Typed clients omit an empty host options map; a nonempty map is checked against the manifest named by configuration, and the fixed arguments launch only from the manifest contents they were checked against.",
       "paramStructure": "either",
       "params": [
         {
@@ -985,7 +985,7 @@
     {
       "name": "permissions.decide",
       "x-rust-name": "PermissionsDecide",
-      "description": "Approve or deny a pending request by immutable session, request and approval identities. All fields are required; named or ordered [session,request,approval,approved] forms are retained, unknown fields/null params are refused. String selectors are not prevalidated as identifiers: existing record lookup and identity/state checks determine absent versus stale errors. A located raid-owner request is refused before stale-identity checks; use raid methods instead. A dev shell approval requires its prepared preview identity; denial can cancel evaluation. Live requester/cancellation and runtime capacity checks retain their order. The result acknowledges the decision, not grant readiness, and echoes request/approved. No RPC parameter selects the deciding actor; the host endpoint supplies it.",
+      "description": "Approve or deny a pending request by immutable session, request and approval identities. All fields are required; named or ordered [session,request,approval,approved] forms are retained, unknown fields/null params are refused. String selectors are not prevalidated as identifiers: existing record lookup and identity/state checks determine absent versus stale errors. A located raid-owner request is refused before stale-identity checks; use raid methods instead. A dev shell approval requires its prepared preview identity; denial can cancel evaluation. Live requester/cancellation and runtime capacity checks retain their order. The result acknowledges the decision, not grant readiness, and echoes request/approved. No RPC parameter selects the deciding actor; the host endpoint supplies it. For a port request, an approval runs the whole forward sequence and answers once the forward is committed; port changes its host side, and an approval in flight makes a second one fail as busy.",
       "paramStructure": "either",
       "params": [
         {
@@ -1014,6 +1014,13 @@
           "required": true,
           "schema": {
             "$ref": "common.json#/definitions/PermissionDecisionParams/properties/approved"
+          }
+        },
+        {
+          "name": "port",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/PermissionDecisionParams/properties/port"
           }
         }
       ],
@@ -1986,6 +1993,33 @@
       }
     },
     {
+      "name": "inbox.list",
+      "x-rust-name": "InboxList",
+      "description": "Read only, the caller's own inbox (the host's here): its queued items in delivery order, each with its ID, sender, kind and the first line of its body, without claiming them. The claimed item is not listed (inbox.status names it). Readable after audit failure, like inbox.status.",
+      "paramStructure": "either",
+      "params": [],
+      "result": {
+        "$ref": "common.json#/components/contentDescriptors/InboxListRecordResultDescriptor"
+      },
+      "errors": [
+        {
+          "$ref": "common.json#/components/errors/InvalidReadParameters"
+        },
+        {
+          "$ref": "common.json#/components/errors/RecordAbsentOrUnavailable"
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/MailboxStatusParams"
+      },
+      "x-positional-schema": {
+        "type": "array",
+        "items": false,
+        "minItems": 0,
+        "maxItems": 0
+      }
+    },
+    {
       "name": "communications.list",
       "x-rust-name": "CommunicationsList",
       "description": "Host-only communications pagination. Closed named params default after=0 and limit=100, with optional nullable session. Original positional [after,limit,session] requires all three slots because session had no Serde sequence default. Decode first, then validate limit1..100 before resolving an exact session ID or a unique running agent name. Filter by actor or sessions, advance cursor through excluded events, and stop before advancing past an included event exceeding 100 rows or 512KiB of summed serialized event bytes. latest is the last global sequence, independently of the page/filter. Preserve offline regular-file, 128MiB, final newline, sequence and instance checks. Body limit64KiB. C13b owns event payload variants.",
@@ -2231,6 +2265,275 @@
       "x-direct-serde-params": true,
       "x-client-result-schema": {
         "$ref": "common.json#/definitions/IgnoredResult"
+      }
+    },
+    {
+      "name": "ports.list",
+      "description": "Every port mapping, or those of one goblin (session) or scope, or the forwards at a host endpoint and the reverses to it; with session or scope, also the listening TCP sockets in that network, at most 512, with omitted counting the rest. The whole table fits one response: at most 64 mappings per goblin or scope, and at most 16 goblins with their scopes are live.",
+      "paramStructure": "either",
+      "params": [
+        {
+          "name": "session",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/HostPortsListParams/properties/session"
+          }
+        },
+        {
+          "name": "scope",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/HostPortsListParams/properties/scope"
+          }
+        },
+        {
+          "name": "endpoint",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/HostPortsListParams/properties/endpoint"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "common.json#/definitions/PortsListResult"
+        }
+      },
+      "errors": [
+        {
+          "$ref": "common.json#/components/errors/InvalidParameters"
+        },
+        {
+          "$ref": "common.json#/components/errors/RecordAbsent"
+        },
+        {
+          "$ref": "common.json#/components/errors/StaleOrConflictingOperation"
+        },
+        {
+          "$ref": "common.json#/components/errors/ResourceLimitOrInitUnavailable"
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/HostPortsListParams"
+      },
+      "x-rust-name": "PortsList",
+      "x-positional-schema": {
+        "$ref": "common.json#/x-positional-schemas/HostPortsListParams"
+      },
+      "x-client-result-schema": {
+        "$ref": "common.json#/definitions/PortsListReply"
+      }
+    },
+    {
+      "name": "ports.forward",
+      "description": "Forward host endpoints to ports in a running goblin's network, as one batch: the supervisor binds every spec, the daemon admits them, the supervisor listens on all of them, and only then are they committed and relayed. Answers once relaying, with the endpoints got; a refusal names the spec that failed and nothing is forwarded.",
+      "paramStructure": "either",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/HostPortsForwardParams/properties/session"
+          }
+        },
+        {
+          "name": "specs",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/HostPortsForwardParams/properties/specs"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "common.json#/definitions/PortsChangeResult"
+        }
+      },
+      "errors": [
+        {
+          "$ref": "common.json#/components/errors/InvalidParameters"
+        },
+        {
+          "$ref": "common.json#/components/errors/RecordAbsent"
+        },
+        {
+          "$ref": "common.json#/components/errors/StaleOrConflictingOperation"
+        },
+        {
+          "$ref": "common.json#/components/errors/ResourceLimitOrInitUnavailable"
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/HostPortsForwardParams"
+      },
+      "x-rust-name": "PortsForward",
+      "x-positional-schema": {
+        "$ref": "common.json#/x-positional-schemas/HostPortsForwardParams"
+      },
+      "x-client-result-schema": {
+        "$ref": "common.json#/definitions/PortsChangeReply"
+      }
+    },
+    {
+      "name": "ports.reverse",
+      "description": "Make reverses in a running goblin's network, as one batch: each listens on the goblin's 127.0.0.1:GOBLIN and [::1]:GOBLIN and connects to the host's 127.0.0.1:HOST. Specs are [HOST:]GOBLIN, with no address and no host port 0. The daemon checks the relay rules first, then the supervisor binds every goblin port, the daemon admits them, the supervisor listens on all of them, and only then are they committed and relayed. Answers once relaying; a refusal names the spec or address that failed and nothing is made.",
+      "paramStructure": "either",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/HostPortsReverseParams/properties/session"
+          }
+        },
+        {
+          "name": "specs",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/HostPortsReverseParams/properties/specs"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "common.json#/definitions/PortsChangeResult"
+        }
+      },
+      "errors": [
+        {
+          "$ref": "common.json#/components/errors/InvalidParameters"
+        },
+        {
+          "$ref": "common.json#/components/errors/RecordAbsent"
+        },
+        {
+          "$ref": "common.json#/components/errors/StaleOrConflictingOperation"
+        },
+        {
+          "$ref": "common.json#/components/errors/ResourceLimitOrInitUnavailable"
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/HostPortsReverseParams"
+      },
+      "x-rust-name": "PortsReverse",
+      "x-positional-schema": {
+        "$ref": "common.json#/x-positional-schemas/HostPortsReverseParams"
+      },
+      "x-client-result-schema": {
+        "$ref": "common.json#/definitions/PortsChangeReply"
+      }
+    },
+    {
+      "name": "ports.remove",
+      "description": "Remove mappings a goblin's supervisor (session) or a scope's process (scope) holds, as one batch: a forward by host endpoint [ADDR:]PORT, a reverse by its goblin port, or either by the spec it was made with; direction limits the selectors to forwards or reverses. A selector matching nothing, or more than one mapping, removes nothing; the refusal lists the matches, each with a selector that names it alone. Answers once their listeners and connections are closed.",
+      "paramStructure": "either",
+      "params": [
+        {
+          "name": "session",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/HostPortsRemoveParams/properties/session"
+          }
+        },
+        {
+          "name": "scope",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/HostPortsRemoveParams/properties/scope"
+          }
+        },
+        {
+          "name": "selectors",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/HostPortsRemoveParams/properties/selectors"
+          }
+        },
+        {
+          "name": "direction",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/HostPortsRemoveParams/properties/direction"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "common.json#/definitions/PortsChangeResult"
+        }
+      },
+      "errors": [
+        {
+          "$ref": "common.json#/components/errors/InvalidParameters"
+        },
+        {
+          "$ref": "common.json#/components/errors/RecordAbsent"
+        },
+        {
+          "$ref": "common.json#/components/errors/StaleOrConflictingOperation"
+        },
+        {
+          "$ref": "common.json#/components/errors/ResourceLimitOrInitUnavailable"
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/HostPortsRemoveParams"
+      },
+      "x-rust-name": "PortsRemove",
+      "x-positional-schema": {
+        "$ref": "common.json#/x-positional-schemas/HostPortsRemoveParams"
+      },
+      "x-client-result-schema": {
+        "$ref": "common.json#/definitions/PortsChangeReply"
+      }
+    },
+    {
+      "name": "ports.free",
+      "description": "Remove the forward holding a host endpoint [ADDR:]PORT, whoever holds it. A bare port held on several addresses removes nothing and lists them. An endpoint no Goblins forward holds is refused: Goblins does not look for or stop host processes.",
+      "paramStructure": "either",
+      "params": [
+        {
+          "name": "endpoint",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/HostPortsFreeParams/properties/endpoint"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "common.json#/definitions/PortsChangeResult"
+        }
+      },
+      "errors": [
+        {
+          "$ref": "common.json#/components/errors/InvalidParameters"
+        },
+        {
+          "$ref": "common.json#/components/errors/RecordAbsent"
+        },
+        {
+          "$ref": "common.json#/components/errors/StaleOrConflictingOperation"
+        },
+        {
+          "$ref": "common.json#/components/errors/ResourceLimitOrInitUnavailable"
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/HostPortsFreeParams"
+      },
+      "x-rust-name": "PortsFree",
+      "x-positional-schema": {
+        "$ref": "common.json#/x-positional-schemas/HostPortsFreeParams"
+      },
+      "x-client-result-schema": {
+        "$ref": "common.json#/definitions/PortsChangeReply"
       }
     }
   ],

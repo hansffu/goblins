@@ -108,6 +108,10 @@ class ClaudeNoticesWorkflow(Notices, unittest.TestCase):
         result = self.goblin("goblins-claude", "status", check=False)
         return json.loads(result.stdout) if result.returncode == 0 else {}
 
+    def announced(self):
+        """The lines the mod announced into a running turn."""
+        return self.goblin("cat", "/tmp/fake-claude-announced", check=False).stdout.splitlines()
+
     def wakes(self):
         """The lines Claude's monitor printed (none yet: no file)."""
         return self.goblin("cat", "/tmp/fake-claude-wakes", check=False).stdout.splitlines()
@@ -129,8 +133,11 @@ class ClaudeNoticesWorkflow(Notices, unittest.TestCase):
             request, record = self.d.pending(self.receiver)
             self.d.decide(record, False)
             request.close()
-            # The notice is queued while the turn still runs; then the turn ends.
+            # The notice is queued while the turn still runs, and the mod
+            # announces it into the turn, naming it; then the turn ends.
             self.d.wait(lambda: self.inbox()["queued"] == 1)
+            head = self.inbox()["head"][0]
+            self.d.wait(lambda: any(f"[goblins-inbox {head}]" in line for line in self.announced()))
             self.goblin("touch", "/tmp/fake-claude-release")
             notice, events = self.handled(record["id"])
             kinds = self.kinds(events, record["id"], notice)

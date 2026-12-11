@@ -111,7 +111,7 @@ let
   networks = perScope "network";
   # A shared Docker engine's store view comes from its members, so they must
   # agree on allowNix in a scope with Docker.
-  nixAccess = lib.filterAttrs (scope: _: scopes.${scope}.docker) (perScope "nix");
+  nixAccess = lib.filterAttrs (scope: _: scopes.${scope}.docker) (perScope "allow_nix");
   # Options count once per configuration against the 1 MiB manifest limit.
   launchOptionBytes = lib.foldl' (
     total: configuration:
@@ -174,12 +174,19 @@ import ../../packages/daemon/wrapper.nix {
       }
     else
       null;
-  scopes = lib.mapAttrs (_: scope: {
-    inherit (scope)
-      persistent
-      pid
-      storage
-      docker
-      ;
-  }) scopes;
+  scopes = lib.mapAttrs (
+    _: scope:
+    {
+      inherit (scope)
+        persistent
+        pid
+        storage
+        docker
+        ;
+    }
+    # Omitted without mappings, so the definition stays as it was.
+    // lib.optionalAttrs (scope.forward != [ ] || scope.reverse != [ ]) {
+      ports = { inherit (scope) forward reverse; };
+    }
+  ) scopes;
 }

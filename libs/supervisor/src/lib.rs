@@ -12,6 +12,7 @@ mod evaluator;
 mod logging;
 mod maintenance;
 mod network;
+mod ports;
 mod preflight;
 mod process;
 mod relay;

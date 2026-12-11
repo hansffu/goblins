@@ -1,0 +1,183 @@
+#+title: Unsandboxed goblins
+
+Status: proposal, not planned. Discussed with the user on 2026-12-09. See [[file:README.org][README.org]] for what a proposal is and how one becomes a plan.
+
+* Idea
+
+A goblin configuration can choose to run without a sandbox. The goblin runs on the host as the user, but keeps the Goblins workflow: a daemon session, raids, messaging and inbox wakeups, the Goblins skills, named terminals, =goblins exec= and attach/detach in the terminal frontends, with the same libghostty-vt emulation and replay each terminal type has in a sandbox.
+
+The configuration selects the backend, for example:
+
+#+begin_src nix
+mkClaudeGoblin {
+  sandbox = "none"; # default "bwrap"; "docker" or "seatbelt" may follow
+}
+#+end_src
+
+The option name is open. =type = "host"= was the first suggestion; "host" already names the host endpoint and host commands, so =sandbox= or =backend= may read better.
+
+* Why
+
+Goblins exists to work with agents in the user's own workflow and to experiment with that workflow. Some work cannot be done in a sandbox, and the user wants the same workflow there.
+
+- Developing Goblins itself. Its integration and Docker tests need Bubblewrap, namespaces and UID/GID mappings, which nested sandboxes cannot provide. [[file:../adr/0012-host-commands.md][ADR 0012]] host commands cover this with one approval per run, but the test suite is slow and runs often. In practice the user starts an agent on the host just to approve whatever looks like a test run, which is worse than either option.
+- Debugging the user's system, and other tasks that are impractical inside a sandbox.
+
+An unsandboxed goblin governed by the agent's own controls (Claude Code permission rules, hooks and auto mode; Codex approval policy) is likely safer than that workaround. It offers no guarantee, but it is better.
+
+* Decided so far
+
+- No Goblins MCP server. MCP was considered because it injects into any agent with one interface. The user chose to keep the =goblin= CLI and skills, and to solve injection per agent as below. [[file:../adr/0012-host-commands.md][ADR 0012]] and [[file:../specs/DAEMON.org][DAEMON.org]] already treat MCP as at most a later thin adapter.
+- No namespaces at all. A "transparent" bwrap that binds =/= and drops isolation still creates a user namespace: =sudo= and other setuid programs fail, and nested user namespaces with several UID/GID mappings fail, which is the case that motivates this proposal.
+- Same supervisor shape. A per-goblin supervisor talks to the daemon over the existing control protocol ([[file:../adr/0018-per-goblin-supervisors.md][ADR 0018]]), so the daemon needs no special handling beyond choosing the supervisor.
+- Skills matter most; custom agent settings are not needed. Goblins' skills and hooks ship as a Claude Code plugin; Codex gets its skills through the App Server.
+- Attach/detach must work as for sandboxed goblins, with libghostty-vt.
+
+* Design
+
+** Side by side
+
+#+begin_example
+                        Host CLI · TUI · Emacs
+                                 │ host.sock
+                          goblins daemon
+     identity, raids, messaging, approvals; picks the supervisor by backend
+                │ control socket                  │ same control protocol
+  ┌─────────────┴──────────────┐    ┌─────────────┴──────────────┐
+  │ goblins-supervisor-bwrap   │    │ goblins-supervisor-host    │
+  │ relay, terminals, worker   │    │ relay, terminals, worker   │
+  │ Support: all features      │    │ Support: exec, attach      │
+  └──┬──────────────────┬──────┘    └──┬──────────────────┬──────┘
+     │ init control     │              │ spawns,          │ sets the launch
+     │                  │ mount helper │ init control     │ environment
+     │                  │ + bwrap      │                  │
+  ╔══╧══════════════════╧══════╗    ┌╌╌╧╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╧╌╌╌╌╌╌┐
+  ║ goblins-init               ║    ╎ goblins-init               ╎
+  ║ Claude Code or Codex       ║    ╎ Claude Code or Codex       ╎
+  ║ goblin CLI, hooks          ║    ╎ goblin CLI, hooks          ╎
+  ║   → request.sock           ║    ╎   → request.sock           ╎
+  ║ files at fixed paths:      ║    ╎ pointed at store paths:    ╎
+  ║   /etc/claude-code/…       ║    ╎   --plugin-dir             ╎
+  ║   /etc/codex/…             ║    ╎   skills/extraRoots/set    ╎
+  ║   /run/goblins/…           ║    ╎   $GOBLINS_RUNTIME_DIR/…   ╎
+  ╚════════════════════════════╝    └╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┘
+   sandbox: namespaces, seccomp       host, as the user; the agent's
+                                      own permissions
+#+end_example
+
+The daemon, control protocol, =request.sock= relay, init control, terminals and agent integration are the same on both sides. The unsandboxed side replaces the mount helper and bind mounts with a launch environment and agent flags.
+
+** Supervisor
+
+The host supervisor links the same supervisor crate (=libs/supervisor=: engine, worker, relay, terminals) and replaces only the launch step, today =Session::start= in =libs/supervisor/src/session.rs=. Instead of store staging, binds, network, scope, seccomp and the mount helper, it:
+
+1. Creates the session directory with its =request.sock= listener and a private, short runtime directory.
+2. Spawns =goblins-init= directly with the init control socket. For a launch with a terminal, the PTY slave is its standard input and output as it is handed to Bubblewrap today, and the agent child claims it as its controlling terminal (=setsid= and =TIOCSCTTY= in =packages/sandbox-cli/src/init.rs=); a server-mode launch gets pipes instead.
+3. Sets the environment: the daemon's environment, the goblin's =env=, =GOBLINS_RUNTIME_DIR=, the client package's =bin= first on =PATH=, a short =TMPDIR= and the default-daemon guard.
+4. Records an identity without mount namespaces.
+
+=goblins-init= already works without namespaces: it uses =PR_SET_CHILD_SUBREAPER= and scans =/proc= for descendants rather than relying on being PID 1. Exec, named terminals, TRAMP and onAttach clients go through it unchanged.
+
+Whether this is a second pinned executable (=goblins-supervisor-host=) or one binary with two launch backends is open. ADR 0018 chose a separate pinned executable for the bwrap runtime boundary; following it suggests a second executable sharing the crate.
+
+** Attach, detach and libghostty-vt
+
+Terminal emulation, the attach handoff and replay live in the supervisor crate, not in Bubblewrap. On the =libghostty-vt-impl= branch the main agent terminal is emulated with libghostty-vt, attach supports VT and snapshot replay, and Ghostel bridges snapshots (=docs/specs/LIBGHOSTTY-VT.org= on that branch). A host supervisor that shares the crate gets all of it: the supervisor keeps the PTY master and the screen, the daemon accepts attachments on =attach.sock= and hands the stream to the supervisor, and =onDetach= or hangup ends the client.
+
+A Codex goblin's server mode works the same way: App Server and =goblins-codex= run without a terminal, and =onAttach= starts =codex --remote= through init control. Its socket must move from the fixed =/tmp/goblins-codex= (compiled into the attach script) to the runtime directory. As in a sandbox, that fresh client terminal stays unemulated: on the branch, onAttach clients get raw output and an empty snapshot.
+
+Build this after =libghostty-vt-impl= is merged: both change the supervisor's terminal code.
+
+** Delivering skills and hooks
+
+Sandboxed goblins get their integration files as =injectedFiles= mounted at fixed =/etc= paths. The host has no such paths, so the files are passed by their store paths.
+
+| What                        | Sandboxed (bwrap)                                       | Unsandboxed                                                                     |
+|-----------------------------+---------------------------------------------------------+---------------------------------------------------------------------------------|
+| =goblin= CLI                  | =/run/goblins/bin= on =PATH=                                | The client package's =bin= first on =PATH=                                          |
+| Request socket              | =/run/goblins/request.sock=, bound from the supervisor's listener | The same listener in the session directory, found through =GOBLINS_RUNTIME_DIR= |
+| Claude hooks                | =hooks= in =/etc/claude-code/managed-settings.json=         | =hooks/hooks.json= in the Goblins plugin                                          |
+| Claude skills               | =/etc/claude-code/.claude/skills/NAME=                    | =skills/NAME/SKILL.md= in the Goblins plugin                                      |
+| Claude monitor              | Goblins plugin (=--plugin-dir=), as today                 | The same plugin                                                                 |
+| The user's own skills       | =/etc/claude-code/.claude/skills/NAME=, =/etc/codex/skills/NAME= | A second =--plugin-dir= for Claude; a second extra root for Codex            |
+| Codex skills                | =/etc/codex/skills/NAME=                                  | The adapter calls the App Server's =skills/extraRoots/set= with the store directory |
+| Codex settings              | =/etc/codex/config.toml=, below the user's configuration  | Proposed: refuse a non-empty =codexSettings= (open question 4); see Codex below    |
+| Adapter state               | =/tmp/goblins-claude=, =/tmp/goblins-codex= in a private =/tmp= | Under the runtime directory, since the host's =/tmp= is shared            |
+| Other =injectedFiles=         | =/etc/NAME=                                               | Refused, or exposed as =$GOBLINS_ETC/NAME=                                        |
+
+Claude Code's =--plugin-dir= is repeatable, and a folder of plugins loads each child (=claude --help=, checked on 2026-12-09). Delivering skills and hooks this way writes no setup files into the user's =~/.claude= or =~/.codex=. The agents' own state still changes there as usual, and the Claude launcher's existing =trust-worktree= step still adds a worktree's trust entry to the shared =.claude.json=, as it does for sandboxed goblins.
+
+Points to settle for the Claude plugin:
+
+- Plugin skills are namespaced, =goblins:NAME=. Rename them so the name does not repeat the prefix (=goblins:spawn=, =goblins:messaging=) and update their cross-references.
+- The managed settings' =skillOverrides= forces the Goblins skills on; it does not apply to a plugin. A =--plugin-dir= plugin is enabled for its session and its skills are on by default.
+- Plugin hooks are not managed hooks. The user's =disableAllHooks= can turn them off, and a managed policy with =allowManagedHooksOnly= blocks a session-local plugin's hooks unless that policy force-enables the plugin. Acceptable for a goblin that runs as the user.
+- Whether sandboxed goblins should move to the plugin too, for one delivery path. It costs the =goblins:= prefix and managed-level protection.
+
+The skill set differs from a sandbox's. =goblins-docker=, =goblins-packages=, =goblins-devshell=, =goblins-nix=, =goblins-host= and =goblins-ports= describe sandbox features and do not apply. A new skill (for example =goblins-unsandboxed=) says the goblin runs on the host as the user, leaves the default daemon alone, and stops only processes it started itself, never by name pattern. Spawn, messaging, raids, worktrees and terminals stay.
+
+An unsandboxed goblin can read the user's checkout, so a launch option could take its skills from the working copy instead of a store path. It would get the same host-appropriate selection as the store-built plugin, not the whole =skills/= directory, which holds the sandbox-only skills too; how that selection is assembled from a working copy is open. Skill edits would then apply without a Nix build: at the next start for Claude, and for Codex possibly at once, since extra roots are watched. This serves the user's interest in self-improving workflows.
+
+** Codex
+
+A Codex goblin researched the Codex side against Codex 0.174.0, the version =nix/demo-goblins= pins, by reading the source, running =--help= and probing App Server with disposable homes. Its findings, not yet checked independently:
+
+- Settings. Stock Codex has no flag or environment variable for an extra low-precedence configuration file; the system layer is read only from =/etc/codex/config.toml=, =-p= is refused for App Server, and =-c= overrides both the user and the project. Recommendation: refuse a non-empty =codexSettings= for unsandboxed Codex goblins and take deliberate settings such as model and effort through =args= and =launchOptions=. Do not move hooks, MCP or generic defaults into =-c=. A small upstream loader change would be the real fix.
+- Skills. App Server's =skills/extraRoots/set= takes the directory of skill folders. Call it on the adapter's connection before =thread/start= or =thread/resume=, and again on each fresh App Server. Extra roots have user scope, keep their YAML names and are in memory only; a second App Server sharing the home does not see them. A bare =codex= on =PATH= runs its own engine and does not see them either.
+- Approval policy. The launcher and adapter force full access, which is right inside bwrap and wrong on the host. Remove it from thread start, resume, settings updates and rebinds, and start from workspace-write with on-request approval; full host access is an explicit opt-in, separate from =bypassPermissions=.
+- Hooks passed through =-c= get Codex's normal trust checks; keep them.
+- Shared =CODEX_HOME=. Codex's own writes (history, SQLite, locks) are normal. One live writer per thread: a second server's resume of a live thread was refused with "already has an active writer". The rule is that Goblins' setup writes nothing into the user's home or project, not that nothing writes to =~/.codex=.
+- =filterUnavailableMcp= stays opt-in and must probe with the same directory, configuration, environment and =PATH= as the launch.
+
+Claude is the simpler first target; Codex can follow.
+
+** Daemon
+
+- Choose the supervisor executable by the configuration's backend, instead of the single =GOBLINS_SUPERVISOR_RUNTIME= pin.
+- The host supervisor reports a smaller =Support= set (=libs/runtime/src/policy.rs=): no live packages, Nix daemon, scopes, shared PID, Docker, port forwards or host jobs. The existing support check refuses requests for those, and Nix validation refuses the options earlier.
+- A =backend= field on session records lets the TUI, Emacs and approval views mark unsandboxed goblins. It is an RPC change: update =docs/API.org= and =libs/api/schema/= with it.
+
+** Nix
+
+- The backend option on =mkGoblin= and the agent builders, carried in the manifest record.
+- Validation refuses sandbox-only options with an unsandboxed backend: =allowedDomains=, =rwDirs=, =roDirs=, =rwFiles=, =roFiles=, =docker=, =ports=, =scope=, =allowedScopes=, =scopeStorage=, =hostCommands=, =allowNix= (the host's Nix is just there), and =injectedFiles= unless it gets a host meaning.
+- =mkClaudeGoblin= builds a launcher and plugin for the host backend; =mkCodexGoblin= passes the skills directory to the adapter.
+
+* Trust
+
+An unsandboxed goblin has the user's authority. It can reach =host.sock= and call =permissions.decide=, so it can approve its own requests and other goblins'. Nothing technical prevents this; it is the same as running the agent in the user's terminal. The agent's own permission controls are the boundary.
+
+- No sandboxed goblin can start one. =mkGoblins= refuses a sandboxed configuration whose =allowedRunTargets= lists an unsandboxed one, and the daemon checks again from the record, so the sandbox endpoint cannot launch an unsandboxed member. This adds nothing for an unsandboxed goblin, which already has the user's authority.
+- Messages are a path out of the sandbox. A sandboxed member that reads web pages or untrusted repositories can message an unsandboxed goblin, and today the only way out of a sandbox is a host command the user approves. The agent's permissions and the messaging skill's rule that a message is a request, not authority, are what stand in the way. Consider refusing =bypassPermissions= for unsandboxed goblins, and an option that limits who may message them.
+- Frontends and approval views mark unsandboxed goblins clearly.
+- A narrow role reduces the exposure: an unsandboxed test runner whose permissions allow only the test recipes and read-only Git, with sandboxed implementers sending it requests. The tests still run code the implementers wrote, so its safety equals today's manual approval of test runs.
+
+* Host hazards
+
+- The default daemon. Tests start their own daemons. Host commands set =GOBLINS_HOST_JOB=, and =goblins= then refuses its default state directory; an unsandboxed goblin needs the same guard, or one =goblins server stop= stops the daemon running it.
+- Socket paths are limited to 107 bytes, so nested daemons and =nix develop= need a short =TMPDIR=.
+- Cleanup. In a sandbox with a private PID namespace, the kernel ends every process with the goblin; a scope's shared PID namespace outlives a single member. On the host, a killed =goblins-init= leaves its descendants running. =goblins-init= needs an orderly shutdown on supervisor loss that ends every process below it, or the goblin runs in its own cgroup and is ended with =cgroup.kill=. Host jobs solve the same problem with a lifetime pipe and a subreaper. Processes handed to =systemd-run --user= escape either way.
+- Shared state. All host processes are visible and the host's =/tmp= is shared; nothing may assume the private views a sandbox gives.
+
+* Open questions
+
+1. The option's name and values.
+2. A second supervisor executable, or one binary with two launch backends.
+3. Whether =bypassPermissions= is refused for unsandboxed goblins, and Claude's default permission mode (auto mode as a launch option).
+4. Whether the first version refuses =codexSettings= for unsandboxed Codex goblins.
+5. Who may message an unsandboxed goblin.
+6. Whether sandboxed goblins also move to the Claude plugin for skills and hooks.
+7. Cleanup on supervisor loss: =goblins-init= shutdown or a cgroup.
+
+* Possible order of work
+
+Each step is its own change, after =libghostty-vt-impl= is merged.
+
+1. Make the runtime directory configurable in the =goblin= CLI, =goblins-claude=, =goblins-codex=, =hook.sh= and the launchers, defaulting to today's paths. Sandboxed goblins are unaffected.
+2. Move the Claude hooks and skills into a plugin for the host backend, with the renamed skills and the new unsandboxed skill.
+3. The host launch path in the supervisor crate, with cleanup on supervisor loss.
+4. The daemon's choice of supervisor by backend, the =backend= record field and the API documentation.
+5. The Nix option, validation and run-target rule, and the frontend marking.
+6. Codex: =skills/extraRoots/set= in the adapter, the approval policy and the =codexSettings= rule.
+
+An ADR records the decision once the open questions are answered; a handoff plan in =specs/= then replaces this proposal.

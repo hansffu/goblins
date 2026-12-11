@@ -335,6 +335,54 @@
       ],
       "default": "unknown"
     },
+    "ActivityProblemCode": {
+      "type": "string",
+      "description": "Why activity is unknown: mod-not-loaded (the Claude mod did not load), reporter-silent (no activity report for the expiry period), and Codex App Server or bound-thread problems. More codes may be added; readers show an unrecognized code as text.",
+      "enum": [
+        "mod-not-loaded",
+        "reporter-silent",
+        "codex-disconnected",
+        "codex-thread-missing",
+        "codex-thread-not-loaded",
+        "codex-system-error",
+        "codex-status-unavailable"
+      ]
+    },
+    "ActivityProblem": {
+      "type": "object",
+      "description": "Why a goblin's activity cannot be known.",
+      "properties": {
+        "code": {
+          "$ref": "#/definitions/ActivityProblemCode"
+        },
+        "message": {
+          "type": "string",
+          "description": "For the person; the daemon keeps the first 512 characters."
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "ActivityProblemReply": {
+      "type": "object",
+      "description": "An activity problem as a reader accepts it: codes this version does not know are kept as text.",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "additionalProperties": true
+    },
     "SessionState": {
       "type": "string",
       "enum": [
@@ -350,6 +398,17 @@
       "properties": {
         "state": {
           "$ref": "#/definitions/AgentState"
+        },
+        "problem": {
+          "description": "Why the reported state is unknown; only with state unknown. Omitted or null when there is no problem.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ActivityProblem"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -653,6 +712,16 @@
         "agent_state": {
           "$ref": "#/definitions/AgentState"
         },
+        "activity_problem": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ActivityProblem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "scope": {
           "anyOf": [
             {
@@ -750,6 +819,16 @@
           "additionalProperties": {
             "type": "string"
           }
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortMapping"
+          },
+          "maxItems": 64
+        },
+        "port_requests": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -759,6 +838,7 @@
         "description",
         "state",
         "agent_state",
+        "activity_problem",
         "scope",
         "docker_enabled",
         "dev_shell",
@@ -771,7 +851,9 @@
         "raid",
         "worktree",
         "created_by",
-        "options"
+        "options",
+        "ports",
+        "port_requests"
       ],
       "additionalProperties": true
     },
@@ -837,6 +919,17 @@
               "type": "null"
             }
           ]
+        },
+        "activity_problem": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ActivityProblemReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "scope": {
           "anyOf": [
@@ -977,6 +1070,17 @@
               "type": "null"
             }
           ]
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortMappingReply"
+          },
+          "default": []
+        },
+        "port_requests": {
+          "type": "boolean",
+          "default": true
         }
       },
       "required": [
@@ -1277,6 +1381,153 @@
       ],
       "additionalProperties": true
     },
+    "PortDirection": {
+      "type": "string",
+      "enum": [
+        "forward",
+        "reverse"
+      ]
+    },
+    "PortSource": {
+      "type": "string",
+      "enum": [
+        "configuration",
+        "approved",
+        "host"
+      ]
+    },
+    "PortMapping": {
+      "type": "object",
+      "description": "A port mapping (ADR 0023). A forward connects host_address:host_port to goblin_port on the goblin's loopback; a reverse connects goblin_port on the goblin's loopback to the host's host_address:host_port, which is always 127.0.0.1. spec is the text it was made with; for 0:GOBLIN, host_port is the port the kernel assigned.",
+      "properties": {
+        "direction": {
+          "$ref": "#/definitions/PortDirection"
+        },
+        "host_address": {
+          "type": "string"
+        },
+        "host_port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "x-json-integer": true
+        },
+        "goblin_port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "x-json-integer": true,
+          "description": "The port on the goblin's loopback, 1-65535."
+        },
+        "spec": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/definitions/PortSource"
+        },
+        "ipv4_only": {
+          "type": "boolean",
+          "description": "Present and true only for a reverse bound on the goblin's 127.0.0.1 alone, because its network has no ::1."
+        }
+      },
+      "required": [
+        "direction",
+        "host_address",
+        "host_port",
+        "goblin_port",
+        "spec",
+        "source"
+      ],
+      "additionalProperties": true
+    },
+    "PortMappingReply": {
+      "type": "object",
+      "description": "Compatibility reader for PortMapping: direction and source stay strings, including future values.",
+      "properties": {
+        "direction": {
+          "type": "string"
+        },
+        "host_address": {
+          "type": "string"
+        },
+        "host_port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "x-json-integer": true
+        },
+        "goblin_port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "x-json-integer": true,
+          "description": "The port on the goblin's loopback, 1-65535."
+        },
+        "spec": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "ipv4_only": {
+          "type": "boolean",
+          "description": "Present and true only for a reverse bound on the goblin's 127.0.0.1 alone, because its network has no ::1."
+        }
+      },
+      "required": [
+        "direction",
+        "host_address",
+        "host_port",
+        "goblin_port",
+        "spec",
+        "source"
+      ],
+      "additionalProperties": true
+    },
+    "ScopeRecord": {
+      "type": "object",
+      "description": "A scope with members and the port mappings its scope process holds.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortMapping"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "ports"
+      ],
+      "additionalProperties": true
+    },
+    "ScopeRecordReply": {
+      "type": "object",
+      "description": "Compatibility reader for ScopeRecord.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortMappingReply"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": true
+    },
     "HostSession": {
       "type": "object",
       "properties": {
@@ -1294,6 +1545,16 @@
         },
         "configuration": {
           "type": "string"
+        },
+        "integration": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "terminal": {
           "type": "string"
@@ -1370,6 +1631,16 @@
               "minimum": 0,
               "maximum": 18446744073709551615,
               "x-json-integer": true
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "activity_problem": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ActivityProblem"
             },
             {
               "type": "null"
@@ -1529,6 +1800,13 @@
           "additionalProperties": {
             "type": "string"
           }
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortMapping"
+          },
+          "maxItems": 64
         }
       },
       "required": [
@@ -1537,6 +1815,7 @@
         "name",
         "description",
         "configuration",
+        "integration",
         "terminal",
         "attach",
         "docker_enabled",
@@ -1551,6 +1830,7 @@
         "created_by",
         "agent_state",
         "agent_state_since",
+        "activity_problem",
         "inbox",
         "state",
         "identity",
@@ -1569,7 +1849,8 @@
         "skipped",
         "worktree",
         "checkout",
-        "options"
+        "options",
+        "ports"
       ],
       "additionalProperties": true
     },
@@ -1590,6 +1871,17 @@
         },
         "configuration": {
           "type": "string"
+        },
+        "integration": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "terminal": {
           "type": "string"
@@ -1672,6 +1964,17 @@
               "type": "null"
             }
           ]
+        },
+        "activity_problem": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ActivityProblemReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "inbox": {
           "type": "integer",
@@ -1827,6 +2130,13 @@
           "additionalProperties": {
             "type": "string"
           }
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortMappingReply"
+          },
+          "default": []
         }
       },
       "required": [
@@ -1902,6 +2212,16 @@
         "agent_state": {
           "$ref": "#/definitions/AgentState"
         },
+        "activity_problem": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ActivityProblem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "initial_packages": {
           "type": "array",
           "items": {
@@ -1984,6 +2304,13 @@
           "additionalProperties": {
             "type": "string"
           }
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortMapping"
+          },
+          "maxItems": 64
         }
       },
       "required": [
@@ -1994,6 +2321,7 @@
         "description",
         "state",
         "agent_state",
+        "activity_problem",
         "initial_packages",
         "packages",
         "auto_approve",
@@ -2006,7 +2334,8 @@
         "terminal_detached",
         "terminal_attached",
         "worktree",
-        "options"
+        "options",
+        "ports"
       ],
       "additionalProperties": true
     },
@@ -2043,6 +2372,17 @@
           "type": "string",
           "description": "Direct readers preserve activity text; snapshot views separately enforce their existing AgentState decoder."
         },
+        "activity_problem": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ActivityProblemReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "initial_packages": {
           "type": "array",
           "items": {
@@ -2125,6 +2465,13 @@
           "additionalProperties": {
             "type": "string"
           }
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortMappingReply"
+          },
+          "default": []
         }
       },
       "required": [
@@ -2242,12 +2589,8 @@
       }
     },
     "HostLaunchOptions": {
-      "type": "object",
-      "maxProperties": 0,
-      "additionalProperties": {
-        "type": "string"
-      },
-      "description": "Host launches take no nonempty options map; the existing controller diagnoses this after ordinary launch/recreate validation."
+      "$ref": "#/definitions/LaunchOptions",
+      "description": "The same launch option selection as a member launch, checked against the manifest named by configuration. A recreate refuses a nonempty map."
     },
     "HostLaunchParams": {
       "type": "object",
@@ -5057,6 +5400,16 @@
         },
         "approved": {
           "type": "boolean"
+        },
+        "port": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -5125,7 +5478,8 @@
         "package",
         "docker",
         "devshell",
-        "host-command"
+        "host-command",
+        "port"
       ]
     },
     "PermissionPackage": {
@@ -5671,6 +6025,43 @@
       ],
       "additionalProperties": true
     },
+    "PortApprovalPreview": {
+      "type": "object",
+      "description": "A port request's preview: the forward the goblin asks for. The approver may change its host side.",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "spec": {
+          "type": "string"
+        },
+        "host_address": {
+          "type": "string"
+        },
+        "host_port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "x-json-integer": true
+        },
+        "goblin_port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "x-json-integer": true
+        }
+      },
+      "required": [
+        "description",
+        "spec",
+        "host_address",
+        "host_port",
+        "goblin_port"
+      ],
+      "additionalProperties": true
+    },
     "HostCommandApprovalPreview": {
       "type": "object",
       "properties": {
@@ -5806,6 +6197,7 @@
         "docker",
         "devshell",
         "host-command",
+        "port",
         "raid-owner"
       ]
     },
@@ -5873,6 +6265,12 @@
         },
         "log": {
           "type": "string"
+        },
+        "created_at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "x-json-integer": true
         }
       },
       "required": [
@@ -5886,7 +6284,8 @@
         "state",
         "approved",
         "preview",
-        "message"
+        "message",
+        "created_at"
       ],
       "additionalProperties": true,
       "allOf": [
@@ -5943,6 +6342,29 @@
           "if": {
             "properties": {
               "kind": {
+                "const": "port"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "preview": {
+                "anyOf": [
+                  {
+                    "$ref": "#/definitions/PortApprovalPreview"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
                 "const": "host-command"
               }
             }
@@ -5986,7 +6408,7 @@
           }
         }
       ],
-      "description": "Public retained permission. State is a String because private grant replies are forwarded. Required nullable approved/preview/message keys are always emitted; name/started_at/log are omitted when absent. Host log paths are on the host. Private devshell preview JSON is forwarded unchanged until C17; see PermissionPreviewValue and DevShellPreview for the current known structure."
+      "description": "Public retained permission. State is a String because private grant replies are forwarded. Required nullable approved/preview/message keys and the created_at Unix second are always emitted; name/started_at/log are omitted when absent. Host log paths are on the host. Private devshell preview JSON is forwarded unchanged until C17; see PermissionPreviewValue and DevShellPreview for the current known structure."
     },
     "PermissionRecordReply": {
       "type": "object",
@@ -6065,6 +6487,12 @@
             "string",
             "null"
           ]
+        },
+        "created_at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "x-json-integer": true
         }
       },
       "required": [
@@ -6078,7 +6506,8 @@
         "state",
         "approved",
         "preview",
-        "message"
+        "message",
+        "created_at"
       ],
       "additionalProperties": true
     },
@@ -6566,6 +6995,19 @@
         "state": {
           "type": "string"
         },
+        "agent_state": {
+          "$ref": "#/definitions/AgentState"
+        },
+        "activity_problem": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ActivityProblem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "owner": {
           "type": "boolean"
         },
@@ -6585,6 +7027,8 @@
         "name",
         "role",
         "state",
+        "agent_state",
+        "activity_problem",
         "owner",
         "created_by",
         "options"
@@ -6617,6 +7061,21 @@
         },
         "state": {
           "type": "string"
+        },
+        "agent_state": {
+          "type": "string",
+          "default": "unknown"
+        },
+        "activity_problem": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ActivityProblemReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "owner": {
           "type": "boolean"
@@ -6754,6 +7213,13 @@
         "state": {
           "type": "string"
         },
+        "agent_state": {
+          "type": "string"
+        },
+        "activity_problem": {
+          "type": "string",
+          "description": "The problem's code, or - when there is none."
+        },
         "options": {
           "type": "string"
         },
@@ -6770,6 +7236,8 @@
         "name",
         "role",
         "state",
+        "agent_state",
+        "activity_problem",
         "options",
         "owner",
         "created"
@@ -7488,6 +7956,72 @@
       ],
       "additionalProperties": true,
       "description": "Require every inbox field so malformed or missing data cannot become an empty inbox. Wrong scalar/container types, float counters, tuple arity and u64 overflow are errors."
+    },
+    "InboxItemKind": {
+      "type": "string",
+      "enum": [
+        "message",
+        "reply",
+        "operation",
+        "raid"
+      ],
+      "description": "What a queued item is: a message from a goblin or the host, a reply to one, a Goblins operation or terminal notice, or a raid notice."
+    },
+    "InboxItem": {
+      "type": "object",
+      "description": "A queued item, without its body: enough to announce it.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "sender": {
+          "type": "string"
+        },
+        "sender_name": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/definitions/InboxItemKind"
+        },
+        "first_line": {
+          "type": "string",
+          "description": "The body's first non-blank line, trimmed, at most 200 characters."
+        }
+      },
+      "required": [
+        "id",
+        "sender",
+        "sender_name",
+        "kind",
+        "first_line"
+      ],
+      "additionalProperties": true
+    },
+    "InboxListRecord": {
+      "type": "object",
+      "description": "The caller's queued items in delivery order, the claimed item excluded, at most 64; queued in inbox.status counts them all.",
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "format": "uint64",
+          "x-json-integer": true,
+          "description": "The inbox revision this listing reflects, as inbox.status reports it."
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/InboxItem"
+          },
+          "maxItems": 64
+        }
+      },
+      "required": [
+        "revision",
+        "items"
+      ],
+      "additionalProperties": true
     },
     "MailboxStatusParams": {
       "allOf": [
@@ -9595,6 +10129,12 @@
         },
         "messaging": {
           "$ref": "#/definitions/StateMessagingHealth"
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ScopeRecord"
+          }
         }
       },
       "required": [
@@ -9602,7 +10142,8 @@
         "sessions",
         "permissions",
         "raids",
-        "messaging"
+        "messaging",
+        "scopes"
       ],
       "additionalProperties": true
     },
@@ -9632,6 +10173,13 @@
         },
         "messaging": {
           "$ref": "#/definitions/StateMessagingHealth"
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ScopeRecordReply"
+          },
+          "default": []
         }
       },
       "required": [
@@ -10430,6 +10978,29 @@
             "sequence": {
               "$ref": "#/definitions/SupervisorSequence",
               "x-rust-type": "u64"
+            },
+            "arguments": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "x-rust-type": "Option<Vec<String>>",
+              "x-rust-default": true
+            },
+            "manifest_digest": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "x-rust-type": "Option<String>",
+              "x-rust-default": true
             }
           },
           "required": [
@@ -10450,7 +11021,9 @@
             "state",
             "history",
             "recreate",
-            "sequence"
+            "sequence",
+            "arguments",
+            "manifest_digest"
           ]
         },
         {
@@ -11676,6 +12249,73 @@
       ],
       "additionalProperties": false
     },
+    "SupervisorPortsCall": {
+      "type": "string",
+      "description": "Opaque serde_json encoding of goblins_runtime::ports::Call: {\"bind\":{\"specs\":[SPEC,...]}}, \"listen\", \"commit\", {\"abort\":{\"reason\":STRING}} or {\"remove\":{\"endpoints\":[{\"host_address\":ADDRESS,\"host_port\":U16},...]}}. Malformed inner JSON is rejected at the original field extraction point.",
+      "x-json-content-schema": {}
+    },
+    "SupervisorPortsResult": {
+      "type": "string",
+      "description": "Opaque serde_json encoding of standard Result<goblins_runtime::ports::Reply,String>: {\"Ok\":REPLY} or {\"Err\":STRING}, where REPLY is {\"staged\":{\"forwards\":[BOUND,...]}}, {\"bound\":{\"forwards\":[BOUND,...]}}, \"listening\", \"committed\" or \"removed\", and BOUND is {\"spec\",\"host_address\",\"host_port\",\"goblin_port\"}.",
+      "x-json-content-schema": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "Ok": {}
+            },
+            "required": [
+              "Ok"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Err": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "Err"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    },
+    "SupervisorCommandPortsParams": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "$ref": "#/definitions/SupervisorSequence"
+        },
+        "call": {
+          "$ref": "#/definitions/SupervisorPortsCall"
+        }
+      },
+      "required": [
+        "request",
+        "call"
+      ],
+      "additionalProperties": false
+    },
+    "SupervisorEventPortsParams": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "$ref": "#/definitions/SupervisorSequence"
+        },
+        "result": {
+          "$ref": "#/definitions/SupervisorPortsResult"
+        }
+      },
+      "required": [
+        "request",
+        "result"
+      ],
+      "additionalProperties": false
+    },
     "SupervisorApprovalRequest": {
       "type": "object",
       "properties": {
@@ -12835,6 +13475,11 @@
           "x-rust-field-name": "host_commands",
           "x-rust-type": "bool"
         },
+        "port_requests": {
+          "type": "boolean",
+          "x-rust-field-name": "port_requests",
+          "x-rust-type": "bool"
+        },
         "scope": {
           "anyOf": [
             {
@@ -12887,6 +13532,7 @@
         "bypass_permissions",
         "nix",
         "host_commands",
+        "port_requests",
         "initial_packages"
       ],
       "additionalProperties": true,
@@ -12901,6 +13547,7 @@
         "editor",
         "nix",
         "host_commands",
+        "port_requests",
         "scope",
         "dev_shell",
         "initial_packages",
@@ -12927,7 +13574,8 @@
             "attach-clients",
             "scopes",
             "shared-pid",
-            "docker"
+            "docker",
+            "port-forwards"
           ]
         }
       ],
@@ -12984,6 +13632,10 @@
         },
         {
           "name": "Docker",
+          "kind": "unit"
+        },
+        {
+          "name": "PortForwards",
           "kind": "unit"
         }
       ]
@@ -13531,6 +14183,13 @@
           "x-rust-type": "bool",
           "x-rust-field-name": "docker",
           "x-rust-default": true
+        },
+        "ports": {
+          "$ref": "#/definitions/ScopePorts",
+          "x-rust-type": "Option<ScopePorts>",
+          "x-rust-field-name": "ports",
+          "x-rust-default": true,
+          "x-rust-skip-serializing-if": "Option::is_none"
         }
       },
       "required": [
@@ -13544,7 +14203,51 @@
         "persistent",
         "pid",
         "storage",
-        "docker"
+        "docker",
+        "ports"
+      ],
+      "x-rust-derives": [
+        "Clone",
+        "Debug",
+        "PartialEq",
+        "Eq",
+        "Serialize",
+        "Deserialize"
+      ]
+    },
+    "ScopePorts": {
+      "description": "mkScope's ports (ADR 0023): the forwards and reverses the scope process holds while the scope runs, at most 64 together. Absent without mappings.",
+      "type": "object",
+      "properties": {
+        "forward": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "x-rust-type": "Vec<String>",
+          "x-rust-field-name": "forward"
+        },
+        "reverse": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "x-rust-type": "Vec<String>",
+          "x-rust-field-name": "reverse",
+          "x-rust-default": true
+        }
+      },
+      "required": [
+        "forward"
+      ],
+      "additionalProperties": false,
+      "x-rust-name": "ScopePorts",
+      "x-rust-module": "scope_metadata",
+      "x-rust-field-order": [
+        "forward",
+        "reverse"
       ],
       "x-rust-derives": [
         "Clone",
@@ -14305,6 +15008,70 @@
         "Deserialize"
       ]
     },
+    "ScopePortsParams": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "$ref": "#/definitions/SupervisorSequence",
+          "x-rust-type": "u64",
+          "x-rust-field-name": "request"
+        },
+        "call": {
+          "$ref": "#/definitions/SupervisorPortsCall",
+          "x-rust-type": "String",
+          "x-rust-field-name": "call",
+          "description": "goblins_runtime::ports::Call as JSON."
+        }
+      },
+      "required": [
+        "request",
+        "call"
+      ],
+      "additionalProperties": false,
+      "x-rust-name": "ScopePortsParams",
+      "x-rust-module": "scope_metadata",
+      "x-rust-field-order": [
+        "request",
+        "call"
+      ],
+      "x-rust-derives": [
+        "Debug",
+        "Serialize",
+        "Deserialize"
+      ]
+    },
+    "ScopePortsResultParams": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "$ref": "#/definitions/SupervisorSequence",
+          "x-rust-type": "u64",
+          "x-rust-field-name": "request"
+        },
+        "result": {
+          "$ref": "#/definitions/SupervisorPortsResult",
+          "x-rust-type": "String",
+          "x-rust-field-name": "result",
+          "description": "Result<goblins_runtime::ports::Reply,String> as JSON."
+        }
+      },
+      "required": [
+        "request",
+        "result"
+      ],
+      "additionalProperties": false,
+      "x-rust-name": "ScopePortsResultParams",
+      "x-rust-module": "scope_metadata",
+      "x-rust-field-order": [
+        "request",
+        "result"
+      ],
+      "x-rust-derives": [
+        "Debug",
+        "Serialize",
+        "Deserialize"
+      ]
+    },
     "ScopeMessage": {
       "oneOf": [
         {
@@ -14686,6 +15453,44 @@
             "params"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "enum": [
+                "Ports"
+              ]
+            },
+            "params": {
+              "$ref": "#/definitions/ScopePortsParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "enum": [
+                "PortsResult"
+              ]
+            },
+            "params": {
+              "$ref": "#/definitions/ScopePortsResultParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
         }
       ],
       "x-rust-name": "Message",
@@ -14799,6 +15604,16 @@
           "name": "Error",
           "kind": "struct",
           "schema-ref": "#/definitions/ScopeErrorParams"
+        },
+        {
+          "name": "Ports",
+          "kind": "struct",
+          "schema-ref": "#/definitions/ScopePortsParams"
+        },
+        {
+          "name": "PortsResult",
+          "kind": "struct",
+          "schema-ref": "#/definitions/ScopePortsResultParams"
         }
       ]
     },
@@ -14931,6 +15746,449 @@
       "additionalProperties": {
         "type": "string"
       }
+    },
+    "HostPortsListParams": {
+      "type": "object",
+      "description": "Filters, all optional: session (a goblin's ID or name) or scope selects one network and adds its listening sockets; endpoint is a host endpoint [ADDR:]PORT.",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "endpoint": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "HostPortsForwardParams": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "specs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 64
+        }
+      },
+      "required": [
+        "session",
+        "specs"
+      ],
+      "additionalProperties": false
+    },
+    "HostPortsReverseParams": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "specs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 64
+        }
+      },
+      "required": [
+        "session",
+        "specs"
+      ],
+      "additionalProperties": false
+    },
+    "HostPortsRemoveParams": {
+      "type": "object",
+      "description": "Exactly one of session and scope names the holder.",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "selectors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "forward",
+            "reverse"
+          ]
+        }
+      },
+      "required": [
+        "selectors"
+      ],
+      "additionalProperties": false
+    },
+    "HostPortsFreeParams": {
+      "type": "object",
+      "properties": {
+        "endpoint": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "endpoint"
+      ],
+      "additionalProperties": false
+    },
+    "PortListEntry": {
+      "type": "object",
+      "description": "A PortMapping with its holder: the goblin (session and agent_name) whose supervisor holds it, or the scope whose process does (scope, with session and agent_name null).",
+      "properties": {
+        "direction": {
+          "$ref": "#/definitions/PortDirection"
+        },
+        "host_address": {
+          "type": "string"
+        },
+        "host_port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "x-json-integer": true
+        },
+        "goblin_port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "x-json-integer": true,
+          "description": "The port on the goblin's loopback, 1-65535."
+        },
+        "spec": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/definitions/PortSource"
+        },
+        "ipv4_only": {
+          "type": "boolean",
+          "description": "Present and true only for a reverse bound on the goblin's 127.0.0.1 alone, because its network has no ::1."
+        },
+        "session": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "agent_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "direction",
+        "host_address",
+        "host_port",
+        "goblin_port",
+        "spec",
+        "source",
+        "session",
+        "agent_name",
+        "scope"
+      ],
+      "additionalProperties": true
+    },
+    "PortListEntryReply": {
+      "type": "object",
+      "description": "Compatibility reader for PortListEntry.",
+      "properties": {
+        "direction": {
+          "type": "string"
+        },
+        "host_address": {
+          "type": "string"
+        },
+        "host_port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "x-json-integer": true
+        },
+        "goblin_port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "x-json-integer": true,
+          "description": "The port on the goblin's loopback, 1-65535."
+        },
+        "spec": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "ipv4_only": {
+          "type": "boolean",
+          "description": "Present and true only for a reverse bound on the goblin's 127.0.0.1 alone, because its network has no ::1."
+        },
+        "session": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "agent_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "direction",
+        "host_address",
+        "host_port",
+        "goblin_port",
+        "spec",
+        "source",
+        "session",
+        "agent_name",
+        "scope"
+      ],
+      "additionalProperties": true
+    },
+    "PortListener": {
+      "type": "object",
+      "description": "A listening TCP socket in the network. pid, program and agent_name name the member process that holds it, pid in that member's PID namespace; all null when no known process holds it (unattributed).",
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "x-json-integer": true
+        },
+        "pid": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "maximum": 4294967295,
+              "x-json-integer": true
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "program": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "agent_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "address",
+        "port",
+        "pid",
+        "program",
+        "agent_name"
+      ],
+      "additionalProperties": true
+    },
+    "PortsListResult": {
+      "type": "object",
+      "properties": {
+        "mappings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortListEntry"
+          }
+        },
+        "listeners": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/PortListener"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "omitted": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "x-json-integer": true,
+          "description": "Listening sockets left out beyond the 512 shown. In a scope, members read the table at different moments, so this is an estimate: the most any member saw, less those shown."
+        }
+      },
+      "required": [
+        "mappings",
+        "listeners",
+        "omitted"
+      ],
+      "additionalProperties": true
+    },
+    "PortsListReply": {
+      "type": "object",
+      "description": "Compatibility reader for PortsListResult.",
+      "properties": {
+        "mappings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortListEntryReply"
+          }
+        },
+        "listeners": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/PortListener"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "omitted": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "x-json-integer": true
+        }
+      },
+      "required": [
+        "mappings",
+        "listeners",
+        "omitted"
+      ],
+      "additionalProperties": true
+    },
+    "PortsChangeResult": {
+      "type": "object",
+      "description": "The mappings a call made or removed.",
+      "properties": {
+        "mappings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortListEntry"
+          }
+        }
+      },
+      "required": [
+        "mappings"
+      ],
+      "additionalProperties": true
+    },
+    "PortsChangeReply": {
+      "type": "object",
+      "description": "Compatibility reader for PortsChangeResult.",
+      "properties": {
+        "mappings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PortListEntryReply"
+          }
+        }
+      },
+      "required": [
+        "mappings"
+      ],
+      "additionalProperties": true
+    },
+    "SandboxPortsRemoveParams": {
+      "type": "object",
+      "properties": {
+        "selectors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 64
+        }
+      },
+      "required": [
+        "selectors"
+      ],
+      "additionalProperties": false
     }
   },
   "x-api-version": 1,
@@ -14948,7 +16206,7 @@
   },
   "x-protocol": {
     "framing": "Content-Length; 256-byte headers; duplicate keys and depth >32 rejected. See docs/API.org transport rules.",
-    "request_id": "1\u201364 ASCII letters/digits/underscore/hyphen, or unsigned integer <=9007199254740991. No null/boolean/fractional IDs. Notifications omit ID.",
+    "request_id": "1–64 ASCII letters/digits/underscore/hyphen, or unsigned integer <=9007199254740991. No null/boolean/fractional IDs. Notifications omit ID.",
     "notification_policy": "Ordinary notifications are ignored; active exec and attach have their own exchanges.",
     "connections": "Host: 4096 calls including initialize. Sandbox: initialize then one call, up to 8 connections.",
     "initialization": "Parameters are checked before repeated-initialize conflict, then unsupported-version refusal. api accepts u32; supported version is 1. configuration is null on host and the configuration key on sandbox (null if unavailable).",
@@ -15094,10 +16352,21 @@
       "items": [
         {
           "$ref": "#/definitions/AgentState"
+        },
+        {
+          "description": "Why the reported state is unknown; only with state unknown. Omitted or null when there is no problem.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ActivityProblem"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       ],
       "minItems": 1,
-      "maxItems": 1
+      "maxItems": 2
     },
     "SetVariablesPositional": {
       "type": "array",
@@ -15781,10 +17050,20 @@
         },
         {
           "type": "boolean"
+        },
+        {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       ],
       "minItems": 4,
-      "maxItems": 4
+      "maxItems": 5
     },
     "HostCommandParams": {
       "type": "array",
@@ -16115,6 +17394,96 @@
       ],
       "minItems": 0,
       "maxItems": 4
+    },
+    "HostPortsListParams": {
+      "type": "array",
+      "items": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "minItems": 0,
+      "maxItems": 3
+    },
+    "HostPortsForwardParams": {
+      "type": "array",
+      "items": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 64
+        }
+      ],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "HostPortsReverseParams": {
+      "type": "array",
+      "items": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 64
+        }
+      ],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "HostPortsRemoveParams": {
+      "type": "array",
+      "items": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        {
+          "type": "string",
+          "enum": [
+            "forward",
+            "reverse"
+          ]
+        }
+      ],
+      "minItems": 3,
+      "maxItems": 4
+    },
+    "HostPortsFreeParams": {
+      "type": "array",
+      "items": [
+        {
+          "type": "string"
+        }
+      ],
+      "minItems": 1,
+      "maxItems": 1
     }
   },
   "x-request-constraints": {
@@ -16496,6 +17865,39 @@
             },
             "required": [
               "host"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "port"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "package": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "update": {
+                "type": "null"
+              },
+              "lock": {
+                "const": false
+              },
+              "host": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "package"
             ]
           }
         },
@@ -17000,11 +18402,13 @@
         "sessions",
         "permissions",
         "raids",
-        "messaging"
+        "messaging",
+        "scopes"
       ],
       "emit-defaults": [
         "raids",
-        "messaging"
+        "messaging",
+        "scopes"
       ],
       "deserialize-with": {
         "sessions": "crate::contract::snapshot_sessions",
@@ -17709,6 +19113,7 @@
     "SupervisorEventStartedParams",
     "SupervisorRelayCall",
     "ScopeDefinition",
+    "ScopePorts",
     "ScopeJoin",
     "ScopeDockerConfig",
     "ScopeSetupParams",
@@ -17730,6 +19135,8 @@
     "ScopeLeaveParams",
     "ScopeLeftParams",
     "ScopeErrorParams",
+    "ScopePortsParams",
+    "ScopePortsResultParams",
     "GuardianLease",
     "GuardianRetainParams",
     "GuardianRetainedParams"
@@ -18191,6 +19598,12 @@
         "name": "result",
         "schema": {
           "$ref": "common.json#/definitions/InboxStatusRecord"
+        }
+      },
+      "InboxListRecordResultDescriptor": {
+        "name": "result",
+        "schema": {
+          "$ref": "common.json#/definitions/InboxListRecord"
         }
       },
       "HostTerminalTargetParamsPropertiesSessionParameter": {

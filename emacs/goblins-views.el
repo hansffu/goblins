@@ -19,6 +19,7 @@
 (require 'subr-x)
 (require 'goblins)
 
+(declare-function goblins--external-agent-directory "goblins-workspace" (buffer))
 (declare-function evil-set-initial-state "evil-core" (mode state))
 (declare-function evil-define-key* "evil-core" (state keymap key def &rest bindings))
 (declare-function evil-make-intercept-map "evil-core" (keymap &optional state aux))
@@ -59,11 +60,50 @@
             ((< seconds 86400) (format "%dh" (/ seconds 3600)))
             (t (format "%dd" (/ seconds 86400)))))))
 
+(defun goblins--sidebar-directory (session)
+  "The directory SESSION is grouped under: its worktree when it works in
+one, else its working directory, without a trailing slash; \"\" if unknown."
+  (let ((directory (goblins--session-directory session)))
+    (if directory (directory-file-name directory) "")))
+
+(defun goblins--sidebar-groups (sessions &optional externals)
+  "Return SESSIONS as ((RAID-KEY RAID-NAME (DIR . SESSIONS)...)...).
+Raids come first by name, then goblins outside any raid (RAID-KEY nil).
+Directories and sessions keep snapshot order inside each group.  The
+EXTERNALS, external agents' buffers, join the goblins outside any raid,
+after those in their directory."
+  (let (raids)
+    (dolist (session (append sessions externals))
+      (let* ((raid (and (not (bufferp session)) (plist-get session :raid)))
+             (rkey (plist-get raid :id))
+             (dir (if (bufferp session)
+                      (goblins--external-agent-directory session)
+                    (goblins--sidebar-directory session)))
+             (entry (or (assoc rkey raids)
+                        (car (push (list rkey (plist-get raid :name)) raids))))
+             (dirs (cddr entry))
+             (group (or (assoc dir dirs)
+                        (let ((new (list dir)))
+                          (setcdr (cdr entry) (append dirs (list new)))
+                          new))))
+        (setcdr group (append (cdr group) (list session)))))
+    (sort raids
+          (lambda (a b)
+            (cond ((and (car a) (null (car b))) t)
+                  ((and (null (car a)) (car b)) nil)
+                  (t (string< (or (cadr a) "") (or (cadr b) ""))))))))
+
 (defun goblins--sidebar-status (session)
-  "SESSION's activity line, or its lifecycle state while not running, or nil."
+  "SESSION's activity line, or its lifecycle state while not running, or nil.
+When the daemon says why the activity cannot be known, the line is that
+warning."
   (let ((state (plist-get session :state)))
-    (if (not (equal state "running"))
-        (propertize (format "◌ %s" (goblins--safe state)) 'face 'goblins-dim)
+    (cond
+     ((not (equal state "running"))
+      (propertize (format "◌ %s" (goblins--safe state)) 'face 'goblins-dim))
+     ((goblins--activity-problem session)
+      (propertize (goblins--activity-problem session) 'face 'goblins-attention))
+     (t
       (when-let* ((activity (pcase (plist-get session :agent_state)
                               ("working" '("◐ working" goblins-activity-working))
                               ("waiting-input" '("◆ needs input" goblins-activity-waiting))
@@ -73,7 +113,7 @@
                             (when-let* ((age (goblins--sidebar-duration
                                               (plist-get session :agent_state_since))))
                               (concat " · " age)))
-                    'face (cadr activity))))))
+                    'face (cadr activity)))))))
 
 (defun goblins--state-glyph (state)
   "A one-character marker for the session STATE."
@@ -749,6 +789,7 @@ end of the buffer.  Add your own to show more."
         (insert (propertize (goblins--safe description) 'face 'goblins-dim) "\n"))
       (insert "\n")
       (goblins--info-row "Activity" (or (plist-get session :agent_state) "unknown"))
+      (goblins--info-row "" (goblins--activity-problem session))
       (goblins--info-row "Session" (plist-get session :id))
       (goblins--info-row "Directory" (let ((cwd (plist-get session :cwd)))
                                        (and (stringp cwd) (abbreviate-file-name cwd))))
@@ -1097,7 +1138,84 @@ from the daemon's preview, and the keys that resume or dissolve it."
           ((and (equal (plist-get record :kind) "host-command")
                 (plist-get (plist-get record :preview) :command))
            (goblins--popup-insert-host-command session pending))
+          ((equal (plist-get record :kind) "port")
+           (goblins--popup-insert-port session pending))
           (t (goblins--popup-insert-permission session pending)))))
+
+(defvar-local goblins--popup-listeners nil
+  "(SOURCE REQUEST-ID . LISTING): what listens in the network of the port
+request the popup shows, a `ports.list' result, `reading' while it is read,
+or why it could not be read.")
+
+(defun goblins--popup-port-listeners (record)
+  "What listens in the network of RECORD's goblin: a `ports.list' result, the
+symbol `reading' while it is read, or why it could not be read.  It is read
+once per request and daemon, in the background, and the popup redraws when
+it arrives."
+  (let ((key (list goblins--view-source (plist-get record :id)))
+        (popup (current-buffer)))
+    (if (and (consp goblins--popup-listeners)
+             (eq (nth 0 goblins--popup-listeners) (nth 0 key))
+             (equal (nth 1 goblins--popup-listeners) (nth 1 key)))
+        (nthcdr 2 goblins--popup-listeners)
+      (setq goblins--popup-listeners (append key 'reading))
+      (if (not (buffer-live-p goblins--view-source))
+          (setq goblins--popup-listeners (append key "disconnected"))
+        (goblins--ports-scan-start
+         goblins--view-source (cons 'session (plist-get record :session))
+         (lambda (result)
+           (when (buffer-live-p popup)
+             (with-current-buffer popup
+               (when (and (eq (nth 0 goblins--popup-listeners) (nth 0 key))
+                          (equal (nth 1 goblins--popup-listeners) (nth 1 key)))
+                 (setq goblins--popup-listeners (append key result))
+                 (goblins--popup-render)))))))
+      (nthcdr 2 goblins--popup-listeners))))
+
+(defun goblins--popup-insert-port (session pending)
+  "The popup for a port request: what it asks for and why, what listens on
+the goblin's port now, and whether a Goblins forward holds its host side."
+  (let* ((record (car pending))
+         (snapshot (goblins--view-snapshot))
+         (conflict (goblins--port-conflict snapshot record))
+         (listeners (goblins--popup-port-listeners record)))
+    (pcase-let ((`(,address ,port ,goblin) (goblins--port-request-sides record)))
+      (insert (propertize (goblins--safe (or (plist-get session :agent_name)
+                                             (plist-get record :agent_name)))
+                          'face 'bold)
+              " asks to forward a port"
+              (goblins--waiting (length pending))
+              "\n")
+      (goblins--field "Wants:" (format "%s → %s" (goblins--port-endpoint (or address "127.0.0.1") port)
+                                       goblin))
+      (goblins--field "Reason:" (plist-get record :reason))
+      (insert (format "    %-12s" "Right now:")
+              (cond ((eq listeners 'reading) (propertize "reading…" 'face 'goblins-dim))
+                    ((stringp listeners)
+                     (propertize (concat "not read: " listeners) 'face 'goblins-dim))
+                    (t (let ((state (goblins--ports-listening listeners goblin)))
+                         (pcase (car state)
+                           ('live (propertize (format "● %s is listening: %s" goblin
+                                                      (goblins--ports-program (cdr state)))
+                                              'face 'goblins-port-live))
+                           ('idle (propertize (format "◌ nothing listens on %s yet" goblin)
+                                              'face 'goblins-port-idle))
+                           (_ (propertize (format "%s is not among the listeners shown" goblin)
+                                          'face 'goblins-dim))))))
+              "\n")
+      (insert (format "    %-12s" "Host side:")
+              (if conflict
+                  (concat (propertize (concat "✕ " conflict) 'face 'goblins-port-exposed)
+                          (if-let* ((free (and port (goblins--port-free-after snapshot address port))))
+                              (propertize (format "; %s had no Goblins forward" free) 'face 'goblins-dim)
+                            ""))
+                (propertize (format "no Goblins forward holds %s"
+                                    (goblins--port-endpoint (or address "127.0.0.1") port))
+                            'face 'goblins-port-live))
+              "\n")
+      (insert (propertize (concat (if conflict "" "a forward as asked   ")
+                                  "h other host side   0 any free host port   d deny   p all requests   q close")
+                          'face 'goblins-dim)))))
 
 (defun goblins--popup-insert-permission (session pending)
   (let ((record (car pending)))
@@ -1217,8 +1335,32 @@ selected in the workspace."
         (unless record (user-error "Nothing waiting for a decision"))
         (with-current-buffer goblins--view-source
           ;; The popup shows a host command whole from its structured fields.
-          (goblins--decide-record record approved
-                                  (and (plist-get (plist-get record :preview) :command) t)))))))
+          (let ((side (and approved (goblins--port-approval-side record nil))))
+            (apply #'goblins--decide-record record approved
+                   (and (plist-get (plist-get record :preview) :command) t)
+                   (and side (list side)))))))))
+
+(defun goblins--popup-port-decide (side)
+  "Approve the shown popup's port request with SIDE, a function of the
+request that returns the host side to forward."
+  (with-current-buffer (goblins--shown-popup)
+    (let ((record (and (not (goblins--live-edits)) (car (goblins--popup-requests)))))
+      (unless (equal (plist-get record :kind) "port")
+        (user-error "The popup shows no port request"))
+      (with-current-buffer goblins--view-source
+        (goblins--decide-record record t nil (funcall side record))))))
+
+(defun goblins-request-popup-host-side ()
+  "Approve the popup's port request with a host side you type."
+  (interactive)
+  (goblins--popup-port-decide
+   (lambda (record)
+     (or (goblins--port-approval-side record t) (user-error "Give a host side")))))
+
+(defun goblins-request-popup-any-port ()
+  "Approve the popup's port request on any free host port."
+  (interactive)
+  (goblins--popup-port-decide (lambda (record) (goblins--port-side-spec record "0"))))
 
 (defun goblins-request-popup-accept ()
   "Open the files in the popup, or accept its request.
@@ -1318,6 +1460,8 @@ SOURCE's server, after confirming.  STOP also stops each of its members."
     (define-key map "o" #'goblins-request-popup-owner)
     (define-key map "x" #'goblins-request-popup-dissolve)
     (define-key map "k" #'goblins-request-popup-dissolve-stop)
+    (define-key map "h" #'goblins-request-popup-host-side)
+    (define-key map "0" #'goblins-request-popup-any-port)
     (define-key map (kbd "RET") #'goblins-request-popup-all)
     (define-key map "q" #'goblins--popup-close)
     map))
@@ -1331,6 +1475,8 @@ SOURCE's server, after confirming.  STOP also stops each of its members."
     "o" #'goblins-request-popup-owner
     "x" #'goblins-request-popup-dissolve
     "k" #'goblins-request-popup-dissolve-stop
+    "h" #'goblins-request-popup-host-side
+    "0" #'goblins-request-popup-any-port
     (kbd "RET") #'goblins-request-popup-all
     "q" #'goblins--popup-close)
   (evil-make-intercept-map goblins-request-popup-mode-map 'motion t))
@@ -1339,7 +1485,9 @@ SOURCE's server, after confirming.  STOP also stops each of its members."
   "What waits for your decision: files to open, or the goblin's request.
 \\<goblins-request-popup-mode-map>\\[goblins-request-popup-accept] opens or accepts, \\[goblins-request-popup-deny] refuses or denies, \\[goblins-request-popup-all] shows all requests, \\[goblins--popup-close] closes.
 A paused raid takes a new owner with \\[goblins-request-popup-owner], or
-dissolves with \\[goblins-request-popup-dissolve]; \\[goblins-request-popup-dissolve-stop] also stops its members."
+dissolves with \\[goblins-request-popup-dissolve]; \\[goblins-request-popup-dissolve-stop] also stops its members.
+A port request is forwarded with another host side by \\[goblins-request-popup-host-side], or on any free
+host port by \\[goblins-request-popup-any-port]."
   (setq-local mode-line-format nil
               truncate-lines nil))
 
@@ -1575,6 +1723,652 @@ prompt.  New ones are passed to `goblins-attention-notify-function' and
 (declare-function notifications-get-capabilities "notifications" (&optional bus))
 (declare-function goblins-requests "goblins-completion" (source record))
 (declare-function goblins-workspace "goblins-workspace" (&optional directory))
+
+;;;; Ports (ADR 0023): one network's forwards, requests and listeners
+
+(defcustom goblins-ports-refresh-interval 5
+  "Seconds between reads of what listens in a shown ports buffer's network,
+or nil to read it only when you refresh.  The server reports no change in
+listeners; forwards and requests follow the snapshot without this."
+  :type '(choice (const :tag "Only on refresh" nil) number) :group 'goblins)
+
+(defclass goblins-port-section (goblins-section)
+  ((kind :initarg :kind :initform nil)
+   (item :initarg :item :initform nil))
+  "A line of a ports buffer: a request, forward or listener, its KIND, and
+the record it shows, its ITEM.")
+
+(defvar-local goblins--ports-source nil
+  "The status buffer whose server this ports buffer shows.")
+(defvar-local goblins--ports-target nil
+  "Whose network the ports buffer shows: (session . ID) or (scope . NAME).")
+(defvar-local goblins--ports-list nil
+  "The last `ports.list' result, for the network's listeners, or nil while
+none was read or the last read failed.")
+(defvar-local goblins--ports-error nil
+  "Why the last read of the listeners failed, or nil.")
+(defvar-local goblins--ports-scan nil
+  "The read of the listeners in progress, a process, or nil.")
+(defvar-local goblins--ports-generation 0
+  "Counts the reads started, so a read that was overtaken is dropped.")
+(defvar-local goblins--ports-timer nil
+  "Reads the listeners again while the buffer is shown.")
+
+(defvar goblins-ports-mode-map
+  (let ((map (make-sparse-keymap)))
+    (set-keymap-parent map magit-section-mode-map)
+    (define-key map (kbd "RET") #'goblins-ports-dwim)
+    (define-key map "f" #'goblins-ports-forward)
+    (define-key map "r" #'goblins-ports-reverse)
+    (define-key map "a" #'goblins-ports-approve)
+    (define-key map "h" #'goblins-ports-host-side)
+    (define-key map "d" #'goblins-ports-remove)
+    (define-key map "w" #'goblins-ports-copy-url)
+    (define-key map "o" #'goblins-ports-browse)
+    (define-key map "g" #'goblins-ports-refresh)
+    (define-key map "q" #'quit-window)
+    map))
+
+(with-eval-after-load 'evil
+  (evil-set-initial-state 'goblins-ports-mode 'motion)
+  (evil-define-key* 'motion goblins-ports-mode-map
+    (kbd "RET") #'goblins-ports-dwim
+    "j" #'magit-section-forward "k" #'magit-section-backward
+    (kbd "TAB") #'magit-section-toggle (kbd "<tab>") #'magit-section-toggle
+    "f" #'goblins-ports-forward "r" #'goblins-ports-reverse "a" #'goblins-ports-approve
+    "h" #'goblins-ports-host-side "d" #'goblins-ports-remove
+    "w" #'goblins-ports-copy-url "o" #'goblins-ports-browse
+    "gr" #'goblins-ports-refresh "q" #'quit-window)
+  ;; As in the sidebar: no minor mode's motion keys, such as evil-snipe's f,
+  ;; shadow these; gg, / and a leader still reach Evil.
+  (evil-make-intercept-map goblins-ports-mode-map 'motion t))
+
+(define-derived-mode goblins-ports-mode magit-section-mode "Goblins-Ports"
+  "The forwards of a goblin's or scope's network, the goblins asking for one,
+and what listens in it without one.
+\\<goblins-ports-mode-map>\\[goblins-ports-dwim] opens a forward in the browser, forwards a listener's port or
+approves a request.  \\[goblins-ports-forward] forwards with a spec you type, \\[goblins-ports-reverse] makes a reverse to the host
+with one, \\[goblins-ports-approve] approves and
+\\[goblins-ports-host-side] approves with another host side, \\[goblins-ports-remove] removes a forward or reverse or denies a request,
+\\[goblins-ports-copy-url] copies a forward's URL, \\[goblins-ports-refresh] reads the listeners again."
+  (setq-local revert-buffer-function (lambda (&rest _) (goblins-ports-refresh)))
+  (add-hook 'kill-buffer-hook #'goblins--ports-stop nil t))
+
+(defun goblins--ports-snapshot ()
+  (and (buffer-live-p goblins--ports-source)
+       (buffer-local-value 'goblins--snapshot goblins--ports-source)))
+
+(defun goblins--ports-network (snapshot target)
+  "(SCOPE . MEMBERS) of TARGET's network in SNAPSHOT: its scope, or nil for
+a goblin outside one, and the running goblins that share it."
+  (let* ((running (goblins--running-sessions snapshot))
+         (scope (pcase target
+                  (`(scope . ,name) name)
+                  (`(session . ,id) (plist-get (goblins--snapshot-session snapshot id) :scope)))))
+    (cons scope
+          (if scope
+              (cl-remove-if-not (lambda (s) (equal (plist-get s :scope) scope)) running)
+            (cl-remove-if-not (lambda (s) (equal (plist-get s :id) (cdr target))) running)))))
+
+(defun goblins--ports-mappings (snapshot network)
+  "The forwards and reverses of NETWORK, (SCOPE . MEMBERS), by host port."
+  (goblins--port-sort
+   (append (goblins--scope-forwards snapshot (car network))
+           (cl-mapcan #'goblins--session-forwards (cdr network)))))
+
+(defun goblins--ports-requests (snapshot network)
+  "The pending port requests of NETWORK's goblins, oldest first."
+  (let ((ids (mapcar (lambda (s) (plist-get s :id)) (cdr network))))
+    (cl-remove-if-not (lambda (r) (and (equal (plist-get r :kind) "port")
+                                       (equal (plist-get r :state) "pending")
+                                       (member (plist-get r :session) ids)))
+                      (append (plist-get snapshot :permissions) nil))))
+
+(defun goblins--ports-listener (listeners port)
+  "The listener of LISTENERS that a forward to PORT reaches, or nil.  The
+forward connects to 127.0.0.1, and to ::1 only when nothing listens on IPv4
+loopback, so a socket bound to another single address is never reached; a
+wildcard bind is."
+  (let ((on (lambda (addresses)
+              (cl-find-if (lambda (l) (and (eql (plist-get l :port) port)
+                                           (member (plist-get l :address) addresses)))
+                          listeners))))
+    (or (funcall on '("127.0.0.1" "0.0.0.0"))
+        (funcall on '("::1" "::")))))
+
+(defun goblins--ports-complete-p (listing)
+  "Whether LISTING, a `ports.list' result, lists every listener."
+  (not (and (integerp (plist-get listing :omitted)) (> (plist-get listing :omitted) 0))))
+
+(defun goblins--ports-listening (listing port)
+  "What LISTING says about PORT: (live . LISTENER), (idle), or (unknown)
+when the listing omitted listeners and none it shows is reached."
+  (if-let* ((listener (goblins--ports-listener (append (plist-get listing :listeners) nil) port)))
+      (cons 'live listener)
+    (list (if (goblins--ports-complete-p listing) 'idle 'unknown))))
+
+(defun goblins--ports-scan-start (source target callback)
+  "Read what listens in TARGET's network on SOURCE's daemon and call
+CALLBACK with the `ports.list' result, or with a string saying why it
+failed.  The read is `goblins port list --json' on a connection of its own:
+the daemon serves one call at a time per connection, so a read on the status
+buffer's would disconnect it if a decision were sent meanwhile.  Return the
+process; deleting it calls CALLBACK with nothing."
+  (let* ((directory (buffer-local-value 'goblins--directory source))
+         (output (generate-new-buffer " *goblins ports scan*"))
+         (errors (generate-new-buffer " *goblins ports scan errors*"))
+         (default-directory (expand-file-name "~/"))
+         (command (cons goblins-executable
+                        (append (goblins--daemon-arguments directory)
+                                (list "port" "list" "--json")
+                                (pcase target
+                                  (`(scope . ,name) (list "--scope" name))
+                                  (`(session . ,id) (list id))))))
+         (process
+          (condition-case err
+              (make-process
+               :name "goblins-ports-scan" :buffer output :stderr errors :command command
+               :connection-type 'pipe :noquery t
+               :sentinel
+               (lambda (process _event)
+                 (when (memq (process-status process) '(exit signal))
+                   (let ((result
+                          (cond ((process-get process 'goblins-cancelled) nil)
+                                ((and (eq (process-status process) 'exit)
+                                      (= (process-exit-status process) 0))
+                                 (condition-case nil
+                                     (with-current-buffer output
+                                       (json-parse-string (buffer-string) :object-type 'plist
+                                                          :array-type 'list :null-object nil
+                                                          :false-object :json-false))
+                                   (error "unreadable reply")))
+                                ((process-get process 'goblins-timed-out) "timed out")
+                                (t (let ((text (with-current-buffer errors
+                                                 (string-trim (buffer-string)))))
+                                     (goblins--safe
+                                      (car (last (split-string
+                                                  (if (string-empty-p text)
+                                                      (format "exit %s" (process-exit-status process))
+                                                    text)
+                                                  "\n" t)))))))))
+                     (kill-buffer output)
+                     (when (buffer-live-p errors) (kill-buffer errors))
+                     (when result (funcall callback result))))))
+            ;; Reported after the caller has its answer, as a read would be.
+            (error (kill-buffer output) (kill-buffer errors)
+                   (run-at-time 0 nil callback (error-message-string err))
+                   nil))))
+    (when-let* ((pipe (get-buffer-process errors)))
+      (set-process-sentinel pipe #'ignore)
+      (set-process-query-on-exit-flag pipe nil))
+    (when process
+      (run-with-timer 15 nil (lambda ()
+                               (when (process-live-p process)
+                                 (process-put process 'goblins-timed-out t)
+                                 (delete-process process)))))
+    process))
+
+(defun goblins--ports-scan-cancel (process)
+  "Stop PROCESS, a read of listeners, without reporting it."
+  (when (process-live-p process)
+    (process-put process 'goblins-cancelled t)
+    (delete-process process)))
+
+(defun goblins--ports-program (listener)
+  "Who holds LISTENER: \"node (moggle, pid 41)\", or unattributed."
+  (if (plist-get listener :pid)
+      (format "%s (%s, pid %s)" (goblins--safe (plist-get listener :program))
+              (goblins--safe (plist-get listener :agent_name)) (plist-get listener :pid))
+    "unattributed"))
+
+(defun goblins--ports-insert-row (kind item text)
+  (magit-insert-section section (goblins-port-section
+                                 (list kind (pcase kind
+                                              ('request (plist-get item :id))
+                                              ('forward (list (plist-get item :host_address)
+                                                              (plist-get item :host_port)))
+                                              ('reverse (plist-get item :goblin_port))
+                                              (_ (list (plist-get item :address)
+                                                       (plist-get item :port))))))
+    (oset section kind kind)
+    (oset section item item)
+    (insert text)))
+
+(defun goblins--ports-state-text (state goblin)
+  "STATE, from `goblins--ports-listening' or nil while not read, of GOBLIN's port."
+  (pcase (car state)
+    ('live (goblins--face (concat "● listening: " (goblins--ports-program (cdr state)))
+                          'goblins-port-live))
+    ('idle (goblins--face (format "◌ nothing listens on %s yet" goblin) 'goblins-port-idle))
+    ('unknown (goblins--face (format "· %s is not among the listeners shown" goblin) 'goblins-dim))
+    (_ (goblins--face "· listeners not read" 'goblins-dim))))
+
+(defun goblins--ports-insert-request (snapshot record listing)
+  "Insert RECORD with whether anything listens on its port, per LISTING when
+it was read, and whether its host side is free of Goblins forwards."
+  (pcase-let ((`(,address ,port ,goblin) (goblins--port-request-sides record)))
+    (let ((state (and listing (goblins--ports-listening listing goblin)))
+          (conflict (goblins--port-conflict snapshot record)))
+      (goblins--ports-insert-row
+       'request record
+       (concat "  " (goblins--face "◆ " 'goblins-port-request)
+               (format "%-10s " (goblins--request-agent-label-in snapshot record))
+               (goblins--face "wants " 'goblins-dim)
+               (format "%-8s " (goblins--safe (plist-get record :package)))
+               (goblins--face (format "\"%s\"" (goblins--safe (or (plist-get record :reason) "")))
+                              'goblins-dim)
+               "\n      "
+               (goblins--ports-state-text state goblin)
+               "  "
+               (if conflict
+                   (goblins--face (concat "✕ " conflict) 'goblins-port-exposed)
+                 (goblins--face (format "· no Goblins forward holds %s"
+                                        (goblins--port-endpoint (or address "127.0.0.1") port))
+                                'goblins-dim))
+               "\n")))))
+
+(defun goblins--request-agent-label-in (snapshot record)
+  (let ((goblins--snapshot snapshot)) (goblins--request-agent-label record)))
+
+(defun goblins--ports-insert-forward (mapping listing)
+  (let* ((state (and listing (goblins--ports-listening listing (plist-get mapping :goblin_port))))
+         (exposed (goblins--port-exposure (plist-get mapping :host_address))))
+    (goblins--ports-insert-row
+     'forward mapping
+     (concat "  "
+             (pcase (car state)
+               ('live (goblins--face "● " 'goblins-port-live))
+               ('idle (goblins--face "◌ " 'goblins-port-idle))
+               (_ (goblins--face "· " 'goblins-dim)))
+             (goblins--face (format "%-22s" (goblins--port-endpoint (plist-get mapping :host_address)
+                                                                    (plist-get mapping :host_port)))
+                            (if exposed 'goblins-port-exposed 'default))
+             (format " → %-6s " (plist-get mapping :goblin_port))
+             (pcase (car state)
+               ('live (format "%-30s" (goblins--ports-program (cdr state))))
+               ('idle (goblins--face (format "%-30s" "nothing listening") 'goblins-port-idle))
+               ('unknown (goblins--face (format "%-30s" "not among those shown") 'goblins-dim))
+               (_ (format "%-30s" "")))
+             (format " %-14s %-5s " (goblins--port-holder mapping) (goblins--port-tag mapping))
+             (if exposed
+                 (goblins--face (concat "⚠ " exposed) 'goblins-port-exposed)
+               (if (string-prefix-p "0:" (or (plist-get mapping :spec) ""))
+                   (goblins--face (plist-get mapping :spec) 'goblins-dim)
+                 ""))
+             "\n"))))
+
+(defun goblins--ports-insert-reverse (mapping)
+  "Insert MAPPING, a reverse: its host target, the goblin port that leads
+there, who holds it and its source.  Its listener is its own socket."
+  (goblins--ports-insert-row
+   'reverse mapping
+   (concat "  " (goblins--face "← " 'goblins-dim)
+           (format "%-22s" (goblins--port-endpoint (plist-get mapping :host_address)
+                                                   (plist-get mapping :host_port)))
+           (format " ← %-6s " (plist-get mapping :goblin_port))
+           (format "%-30s" (concat "reverse" (goblins--port-ipv4-note mapping)))
+           (format " %-14s %-5s" (goblins--port-holder mapping) (goblins--port-tag mapping))
+           "\n")))
+
+(defun goblins--ports-insert-listener (listener)
+  (goblins--ports-insert-row
+   'listener listener
+   (concat "  " (goblins--face "○ " 'goblins-port-unforwarded)
+           (format "%-7s " (plist-get listener :port))
+           (goblins--face (format "%-16s " (goblins--safe (plist-get listener :address))) 'goblins-dim)
+           (goblins--ports-program listener)
+           "\n")))
+
+(defvar goblins--ports-folded nil
+  "The groups folded before a ports buffer redraws, bound while it does.")
+
+(defun goblins--ports-group (key title items insert empty)
+  "Insert group KEY, TITLE and the count of ITEMS, each by INSERT, or EMPTY."
+  (magit-insert-section (goblins-section key (memq key goblins--ports-folded))
+    (magit-insert-heading (format "%s (%d)" title (length items)))
+    (if items (mapc insert items) (insert "  " (goblins--face empty 'goblins-dim) "\n"))
+    (insert "\n")))
+
+(defun goblins--ports-render ()
+  "Show the network's requests, forwards and unforwarded listeners, keeping
+point on the line it was on."
+  (let* ((inhibit-read-only t)
+         (section (magit-current-section))
+         (ident (and section (magit-section-ident section)))
+         (goblins--ports-folded
+          (and magit-root-section
+               (delq nil (mapcar (lambda (s) (and (oref s hidden) (oref s value)))
+                                 (oref magit-root-section children)))))
+         (snapshot (goblins--ports-snapshot))
+         (network (goblins--ports-network snapshot goblins--ports-target))
+         (mappings (goblins--ports-mappings snapshot network))
+         (forwards (cl-remove-if #'goblins--port-reverse-p mappings))
+         (reverses (sort (cl-remove-if-not #'goblins--port-reverse-p mappings)
+                         (lambda (a b) (< (plist-get a :goblin_port) (plist-get b :goblin_port)))))
+         (requests (goblins--ports-requests snapshot network))
+         (listing goblins--ports-list)
+         (listeners (append (plist-get listing :listeners) nil))
+         ;; A listener is forwarded when a forward reaches it; a reverse's
+         ;; goblin port is its own sockets, mapped as the host CLI counts it.
+         (unforwarded (cl-remove-if
+                       (lambda (l) (or (cl-find (plist-get l :port) reverses
+                                                :key (lambda (m) (plist-get m :goblin_port)))
+                                       (and (cl-find (plist-get l :port) forwards
+                                                     :key (lambda (m) (plist-get m :goblin_port)))
+                                            (eq l (goblins--ports-listener listeners (plist-get l :port))))))
+                       listeners)))
+    (erase-buffer)
+    (magit-insert-section (goblins-section 'root)
+      (insert (propertize (format "Ports of %s %s" (car goblins--ports-target)
+                                  (goblins--safe (if (eq (car goblins--ports-target) 'session)
+                                                     (goblins--session-label snapshot (cdr goblins--ports-target))
+                                                   (cdr goblins--ports-target))))
+                          'font-lock-face 'magit-section-heading)
+              "  "
+              (goblins--face (format "%d forwarded · %d to the host · %s listening only · %d request%s"
+                                     (length forwards) (length reverses)
+                                     (if listing (length unforwarded) "?")
+                                     (length requests) (if (= (length requests) 1) "" "s"))
+                             'goblins-dim)
+              "\n"
+              (goblins--face
+               (concat (if (cdr network)
+                           (concat "members " (mapconcat (lambda (s) (goblins--safe (plist-get s :agent_name)))
+                                                         (cdr network) ", "))
+                         "not running")
+                       (cond (goblins--ports-error (concat " · listeners not read: " goblins--ports-error))
+                             ((not listing) " · reading listeners…")
+                             ((not (goblins--ports-complete-p listing))
+                              (format " · %d listeners omitted" (plist-get listing :omitted)))
+                             (t ""))
+                       (if (goblins--port-remote-host goblins--ports-source)
+                           (format " · on %s" (goblins--port-remote-host goblins--ports-source))
+                         ""))
+               'goblins-dim)
+              "\n\n")
+      (goblins--ports-group 'requests "Requests" requests
+                            (lambda (r) (goblins--ports-insert-request snapshot r listing))
+                            "No goblin is waiting for a port")
+      (goblins--ports-group 'forwards "Forwarded" forwards
+                            (lambda (m) (goblins--ports-insert-forward m listing))
+                            "Nothing is forwarded")
+      (goblins--ports-group 'reverses "To the host" reverses
+                            #'goblins--ports-insert-reverse
+                            "No goblin port leads to the host")
+      (goblins--ports-group 'listeners "Listening, not forwarded" unforwarded
+                            #'goblins--ports-insert-listener
+                            (cond (listing "Every listening port is forwarded")
+                                  (goblins--ports-error "Not read")
+                                  (t "Reading…")))
+      (insert (goblins--face "RET act · f forward… · a approve · h host side… · d remove/deny · w copy URL · g refresh"
+                             'goblins-dim)
+              "\n"))
+    (magit-section-show magit-root-section)
+    (goto-char (point-min))
+    (when-let* ((ident)
+                (found (magit-get-section ident)))
+      (goto-char (oref found start)))))
+
+(defun goblins-ports-refresh ()
+  "Read what listens in the network again, in the background."
+  (interactive)
+  (goblins--ports-fetch (current-buffer) t))
+
+(defun goblins--ports-fetch (buffer &optional restart)
+  "Read BUFFER's listeners in the background and show them when they arrive.
+A read in progress goes on, or with RESTART makes way for a new one.  Only
+the newest read's result is shown, and only for the target it was made for;
+a failed read clears the listeners it would replace."
+  (with-current-buffer buffer
+    (when (and restart goblins--ports-scan)
+      (goblins--ports-scan-cancel goblins--ports-scan)
+      (setq goblins--ports-scan nil))
+    (unless (process-live-p goblins--ports-scan)
+      (let ((generation (cl-incf goblins--ports-generation))
+            (target goblins--ports-target)
+            (source goblins--ports-source))
+        (setq goblins--ports-scan
+              (goblins--ports-scan-start
+               source target
+               (lambda (result)
+                 (when (buffer-live-p buffer)
+                   (with-current-buffer buffer
+                     (when (and (= generation goblins--ports-generation)
+                                (eq source goblins--ports-source)
+                                (equal target goblins--ports-target))
+                       (setq goblins--ports-scan nil)
+                       (if (stringp result)
+                           (setq goblins--ports-list nil goblins--ports-error result)
+                         (setq goblins--ports-list result goblins--ports-error nil))
+                       (goblins--ports-render)))))))))))
+
+(defun goblins--ports-tick (buffer)
+  "Read BUFFER's listeners again while it is shown.  Killing the buffer
+cancels its timer."
+  (when (and (buffer-live-p buffer)
+             (get-buffer-window buffer t)
+             (buffer-live-p (buffer-local-value 'goblins--ports-source buffer)))
+    (goblins--ports-fetch buffer)))
+
+(defun goblins--ports-stop ()
+  "Stop reading listeners for this buffer."
+  (when goblins--ports-timer
+    (cancel-timer goblins--ports-timer)
+    (setq goblins--ports-timer nil))
+  (goblins--ports-scan-cancel goblins--ports-scan)
+  (setq goblins--ports-scan nil))
+
+(defun goblins--ports-at-point (&rest kinds)
+  "The record of the ports buffer line at point, if it is one of KINDS."
+  (let ((section (magit-current-section)))
+    (while (and section (not (object-of-class-p section 'goblins-port-section)))
+      (setq section (oref section parent)))
+    (and section (memq (oref section kind) kinds) (oref section item))))
+
+(defun goblins--ports-member (listener &optional what)
+  "The running goblin of this network to hold a forward to LISTENER, or WHAT
+it names instead of \"forward\": the member that holds LISTENER, else the only
+member, else one you choose.  Never a goblin of another network."
+  ;; Only a running goblin can hold one: not one starting or stopping.
+  (let ((members (cl-remove-if-not
+                  (lambda (s) (equal (plist-get s :state) "running"))
+                  (cdr (goblins--ports-network (goblins--ports-snapshot) goblins--ports-target)))))
+    (unless members (user-error "No goblin runs in this network to hold a %s" (or what "forward")))
+    (or (and (plist-get listener :agent_name)
+             (plist-get (cl-find (plist-get listener :agent_name) members
+                                 :key (lambda (s) (plist-get s :agent_name)) :test #'equal)
+                        :id))
+        (and (null (cdr members)) (plist-get (car members) :id))
+        (cdr (goblins--read-goblin (format "%s for goblin: " (capitalize (or what "forward")))
+                                   goblins--ports-source members)))))
+
+(defun goblins--ports-forward-spec (session spec)
+  "Forward SPEC for SESSION and report the endpoint it got."
+  (let* ((result (goblins--host-call goblins--ports-source 'ports.forward
+                                     (list :session session :specs (vector spec))))
+         (made (aref (plist-get result :mappings) 0)))
+    (message "Forwarded %s to port %s" (goblins--port-endpoint (plist-get made :host_address)
+                                                               (plist-get made :host_port))
+             (plist-get made :goblin_port))
+    (goblins-ports-refresh)))
+
+(defun goblins--ports-check-reachable (listener)
+  "Refuse LISTENER unless a forward to its port would reach it: the forward
+connects to 127.0.0.1, and to ::1 only when nothing listens on IPv4."
+  (let ((listeners (append (plist-get goblins--ports-list :listeners) nil)))
+    (unless (eq listener (goblins--ports-listener listeners (plist-get listener :port)))
+      (user-error "A forward to %s would not reach %s: it connects to 127.0.0.1, else ::1; f forwards a spec you choose"
+                  (plist-get listener :port)
+                  (goblins--port-endpoint (plist-get listener :address) (plist-get listener :port))))))
+
+(defun goblins-ports-forward (&optional listener)
+  "Forward a port of this network with a spec you type, [[ADDR:]HOST:]GOBLIN.
+On a LISTENER it offers its port, or 0:PORT for any free host port when a
+forward holds that port on the host already."
+  (interactive (list (goblins--ports-at-point 'listener)))
+  (let* ((port (and listener (plist-get listener :port)))
+         (taken (and port (goblins--port-holding (goblins--ports-snapshot) "127.0.0.1" port)))
+         (spec (string-trim (read-string "Forward [[ADDR:]HOST:]GOBLIN: "
+                                         (and port (format (if taken "0:%s" "%s") port))))))
+    (when (string-empty-p spec) (user-error "Give a spec, such as 3000 or 0:3000"))
+    (goblins--ports-forward-spec (goblins--ports-member listener) spec)))
+
+(defun goblins-ports-reverse ()
+  "Make a reverse with a spec you type, [HOST:]GOBLIN: a goblin program that
+connects to localhost:GOBLIN reaches the host's 127.0.0.1:HOST."
+  (interactive)
+  (let ((spec (string-trim (read-string "Reverse [HOST:]GOBLIN: "))))
+    (when (string-empty-p spec) (user-error "Give a spec, such as 5432 or 15432:5432"))
+    (let* ((result (goblins--host-call goblins--ports-source 'ports.reverse
+                                       (list :session (goblins--ports-member nil "reverse")
+                                             :specs (vector spec))))
+           (made (aref (plist-get result :mappings) 0)))
+      (message "localhost:%s -> host 127.0.0.1:%s%s" (plist-get made :goblin_port)
+               (plist-get made :host_port) (goblins--port-ipv4-note made))
+      (goblins-ports-refresh))))
+
+(defun goblins--ports-decide (record approved &optional side)
+  "Send the decision on RECORD from the status buffer, with host SIDE."
+  (with-current-buffer goblins--ports-source
+    (goblins--decide-record record approved nil side)))
+
+(defun goblins-ports-approve (&optional ask)
+  "Approve the port request at point.  When its host side is taken, or with
+a prefix argument ASK, ask for another."
+  (interactive "P")
+  (let ((record (goblins--ports-at-point 'request)))
+    (unless record (user-error "Place point on a port request"))
+    (goblins--ports-decide record t (with-current-buffer goblins--ports-source
+                                      (goblins--port-approval-side record ask)))))
+
+(defun goblins-ports-host-side ()
+  "Approve the port request at point with a host side you type."
+  (interactive)
+  (goblins-ports-approve t))
+
+(defun goblins-ports-dwim ()
+  "Open the forward at point in the browser, forward the listener's port as the
+same port, or approve the request as asked."
+  (interactive)
+  (if-let* ((forward (goblins--ports-at-point 'forward)))
+      (goblins-ports-browse)
+    (if-let* ((listener (goblins--ports-at-point 'listener)))
+        (progn
+          (goblins--ports-check-reachable listener)
+          (goblins--ports-forward-spec (goblins--ports-member listener)
+                                       (format "%s" (plist-get listener :port))))
+      (if (goblins--ports-at-point 'request)
+          (goblins-ports-approve)
+        (magit-section-toggle (magit-current-section))))))
+
+(defun goblins-ports-remove ()
+  "Remove the forward or reverse at point after confirming, or deny the
+request at point."
+  (interactive)
+  (if-let* ((record (goblins--ports-at-point 'request)))
+      (goblins--ports-decide record nil)
+    (let ((mapping (goblins--ports-at-point 'forward 'reverse)))
+      (unless mapping (user-error "Place point on a forward, a reverse or a request"))
+      (goblins--remove-mapping goblins--ports-source mapping)
+      (goblins-ports-refresh))))
+
+(defun goblins--remove-mapping (source mapping)
+  "Remove MAPPING, a forward or reverse of SOURCE's server, after confirming.
+A forward is selected by its host endpoint, a reverse by its goblin port."
+  (let* ((reverse (goblins--port-reverse-p mapping))
+         (endpoint (goblins--port-endpoint (plist-get mapping :host_address)
+                                           (plist-get mapping :host_port)))
+         (what (format (if reverse "reverse %s ← %s" "forward %s → %s")
+                       endpoint (plist-get mapping :goblin_port))))
+    (when (y-or-n-p (format "Remove %s%s? " what
+                            (if (equal (plist-get mapping :source) "configuration")
+                                (format " until %s starts again"
+                                        (if (plist-get mapping :session)
+                                            (goblins--safe (plist-get mapping :agent_name))
+                                          (format "scope %s" (goblins--safe (plist-get mapping :scope)))))
+                              "")))
+      (goblins--host-call source 'ports.remove
+                          (append (if (plist-get mapping :session)
+                                      (list :session (plist-get mapping :session))
+                                    (list :scope (plist-get mapping :scope)))
+                                  (list :selectors (vector (if reverse
+                                                               (format "%s" (plist-get mapping :goblin_port))
+                                                             endpoint)))
+                                  (and reverse (list :direction "reverse"))))
+      (message "Removed %s" what))))
+
+(defun goblins-ports-copy-url ()
+  "Copy the URL of the forward at point."
+  (interactive)
+  (let ((mapping (goblins--ports-at-point 'forward)))
+    (unless mapping (user-error "Place point on a forward"))
+    (goblins--copy-forward-url goblins--ports-source mapping)))
+
+(defun goblins-ports-browse ()
+  "Open the forward at point in the browser."
+  (interactive)
+  (let ((mapping (goblins--ports-at-point 'forward)))
+    (unless mapping (user-error "Place point on a forward"))
+    (goblins--browse-forward goblins--ports-source mapping)))
+
+(defun goblins-ports (source target)
+  "Show a goblin's network, or with a prefix argument a scope's: its
+forwards, the goblins asking for one and what listens in it without one.
+TARGET is (session . ID) or (scope . NAME)."
+  (interactive
+   (let ((source (goblins--default-source)))
+     (list source
+           (if current-prefix-arg
+               (cons 'scope
+                     (completing-read
+                      "Scope: "
+                      (delete-dups
+                       (delq nil (mapcar (lambda (s) (plist-get s :scope))
+                                         (goblins--running-sessions
+                                          (buffer-local-value 'goblins--snapshot source)))))
+                      nil t))
+             (cons 'session (cdr (goblins--read-goblin "Ports of goblin: " source)))))))
+  (pop-to-buffer (goblins--ports-buffer source target)))
+
+(defun goblins--ports-buffer (source target)
+  "The ports buffer of TARGET's network on SOURCE's server, read afresh.
+TARGET is (session . ID) or (scope . NAME)."
+  ;; A goblin in a scope shares the scope's network.
+  (let* ((snapshot (buffer-local-value 'goblins--snapshot source))
+         (scope (and (eq (car target) 'session)
+                     (plist-get (goblins--snapshot-session snapshot (cdr target)) :scope)))
+         (target (if scope (cons 'scope scope) target))
+         ;; One buffer per daemon and network: two daemons may each have a
+         ;; scope of the same name.
+         (buffer (or (cl-find-if (lambda (b)
+                                   (with-current-buffer b
+                                     (and (derived-mode-p 'goblins-ports-mode)
+                                          (eq goblins--ports-source source)
+                                          (equal goblins--ports-target target))))
+                                 (buffer-list))
+                     (generate-new-buffer
+                      (format "*Goblins ports: %s %s%s*" (car target)
+                              (if (eq (car target) 'session)
+                                  (goblins--session-label snapshot (cdr target))
+                                (goblins--safe (cdr target)))
+                              (if-let* ((host (goblins--port-remote-host source)))
+                                  (format " on %s" host) ""))))))
+    (with-current-buffer buffer
+      (unless (derived-mode-p 'goblins-ports-mode) (goblins-ports-mode))
+      (setq goblins--ports-source source
+            goblins--ports-target target
+            ;; Forwards and requests follow the snapshot.
+            goblins--view-source source
+            goblins--view-render #'goblins--ports-render)
+      ;; The snapshot shows at once; the listeners follow.
+      (goblins--ports-render)
+      (goblins--ports-stop)
+      (goblins--ports-fetch buffer t)
+      (when goblins-ports-refresh-interval
+        (setq goblins--ports-timer
+              (run-with-timer goblins-ports-refresh-interval goblins-ports-refresh-interval
+                              #'goblins--ports-tick buffer))))
+    buffer))
 
 (provide 'goblins-views)
 ;;; goblins-views.el ends here

@@ -211,5 +211,31 @@ class AgentExitWorkflow(ExecFixture):
             self.assertNotEqual(d.wait(again)["session"], session)
 
 
+
+class ShellStartupTests(unittest.TestCase):
+    """Bash reads only the startup files a configuration provides."""
+
+    def test_shells_read_only_provided_startup_files(self):
+        d = Daemon(fixture_app("startup-goblins"))
+        self.addCleanup(d.close)
+        d.start("configured", agent_name="configured")
+        d.start("plain", agent_name="plain")
+
+        def output(name, script):
+            result = subprocess.run([str(d.app), "--state-dir", str(d.state), "exec", name, "--",
+                                     "bash", "-c", script], capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.split()
+
+        with step("interactive /bin/sh reads the ENV file, and interactive $SHELL reads ~/.bashrc"):
+            self.assertEqual(output("configured", "/bin/sh -i -c 'echo done' 2>/dev/null"), ["ENV-READ", "done"])
+            self.assertEqual(output("configured", "echo 'echo BASHRC-READ' > ~/.bashrc; "
+                                    "\"$SHELL\" -i -c 'echo done' 2>/dev/null"), ["BASHRC-READ", "done"])
+
+        with step("with neither provided, both start without startup files"):
+            self.assertEqual(output("plain", "/bin/sh -i -c 'echo done' 2>/dev/null; "
+                                    "\"$SHELL\" -i -c 'echo done' 2>/dev/null"), ["done", "done"])
+
+
 if __name__ == "__main__":
     unittest.main()

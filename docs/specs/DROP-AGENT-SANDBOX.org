@@ -1,0 +1,265 @@
+#+title: Goblins' own Nix builders, without agent-sandbox.nix
+
+Status: proposed, 2026-11-22.
+
+* Goal
+
+Goblins stops depending on agent-sandbox.nix. =mkGoblin= writes the launch data the Rust launcher needs straight into the goblin's manifest record, and the launcher reads only that record. Nothing is copied from agent-sandbox: this is a clean-room rewrite (see [[*Clean-room rule][Clean-room rule]]).
+
+Today the launch data passes through three layers. =mkGoblin= calls agent-sandbox's =mkSandbox= to get a build spec JSON, =packages/daemon/wrapper.nix= strips the parts only agent-sandbox's own launcher uses, and =libs/supervisor/src/config.rs::launch= reads the rest back, checks it, and rebuilds =Launch= from it. Goblins never runs agent-sandbox's launcher, proxy, firewall rules or wrapper. After this change there is one layer: Nix writes the record, Rust copies it into =Launch=.
+
+* Clean-room rule
+
+The implementer must not read agent-sandbox.nix: not the pinned source in the Nix store, not the upstream repository, not its README. This spec, Goblins' own code, Goblins' tests, the nixpkgs manual and the Bash manual are the only references. Where this spec leaves a detail open, decide it from Goblins' needs, not from what agent-sandbox did.
+
+Goblins code that already exists independently (the Rust launcher, binds, seccomp filter, mount helper, network keeper, Nix daemon socket handling) stays. Comments and documentation that justify Goblins' behaviour by agent-sandbox are rewritten to state Goblins' own rule, or removed.
+
+* Scope
+
+In scope:
+
+- The Nix builders: =mkGoblin=, =mkGoblins=, =mkClaudeGoblin=, =mkCodexGoblin=, =commonTools=, =nix/lib.nix=, =nix/builders/default.nix=.
+- The manifest record a goblin configuration produces, and the manifest version.
+- =packages/daemon/wrapper.nix= and the daemon's =configurations= command.
+- The Rust code that reads the record: =libs/runtime/src/config.rs=, =libs/runtime/src/config/manifest.rs=, =libs/supervisor/src/config.rs=, and the parts of =libs/supervisor/src/session.rs= that root and mount the initial closure.
+- The flake input, test fixtures, tests and documentation that refer to agent-sandbox or the build spec.
+
+Out of scope:
+
+- =allowedDomains=. Its name, values (=null= online, =[]= offline), validation and the =mkGoblins= scope check stay exactly as they are. No network option is added, renamed or removed.
+- Defining goblin configurations at runtime, for example from a project flake.
+- Protecting Git internals (hooks, config) in the workspace. That is a separate change.
+
+* Options
+
+** Removed
+
+These options are removed with no deprecation path, and every trace of them goes: formals, defaults, explicit forwarding, validation, error messages and documentation.
+
+| Option | Why it goes |
+|--------+-------------|
+| =allowUnixSockets= | Goblins requires Unix sockets for the request socket and rejects =false= today |
+| =allowedHostPorts= | Goblins rejects anything but =[]= today |
+| =publishedPorts= | Goblins rejects anything but =[]= today |
+| =outName= | It named a wrapper executable nobody runs; =mkGoblin= no longer builds one |
+
+=mkGoblin= has a closed argument set, so passing a removed option is Nix's ordinary unexpected-argument error. =mkClaudeGoblin= and =mkCodexGoblin= take =...= and forward unknown arguments to =mkGoblin= through their existing path (=goblinOptions= in =nix/goblins/claude= and =nix/goblins/codex=). They lose their =outName= formal, default and explicit =inherit=, and must not filter the removed names out: a removed option passed to them reaches =mkGoblin= and fails there with the same error.
+
+** Unchanged
+
+Every other =mkGoblin= option keeps its name, default and meaning, including =pkg=, =binName=, =allowedPackages=, =allowNix=, =allowedDomains=, =rwDirs=, =rwFiles=, =roDirs=, =roFiles=, =env=, the injected files, and the Goblins-only options. =binName= is still validated as a simple executable name.
+
+** The result of =mkGoblin=
+
+=mkGoblin= returns an attribute set ={ goblin; withScopeDefaults; }=. It is no longer a derivation and has nothing to run outside Goblins. Validation still happens when =goblin= is forced, as it does now through the =assert= around the result. =mkGoblins= already reads only these two attributes.
+
+* =commonTools=
+
+=commonTools= is Goblins' own list, exported at =lib.x86_64-linux.commonTools= as today and used as the default =allowedPackages=. It holds the tools an agent working in a source repository expects on =PATH=: file and text utilities, an archive tool, a pager, Git, an HTTP client, a JSON processor and a fast code search.
+
+The list: =coreutils=, =findutils=, =diffutils=, =gnugrep=, =gnused=, =gawk=, =gnutar=, =gzip=, =less=, =which=, =curl=, =git=, =jq=, =ripgrep=, =fd=.
+
+Compared with today this adds =gnutar= and =gzip=, so agents can unpack archives without a package request. It is an intentional expansion of the default =PATH=.
+
+* What =mkGoblin= computes
+
+All paths below are store paths computed by Nix. "Initial packages" means, in this order:
+
+1. =allowedPackages=, in the order given (after =mkGoblins= merges scope defaults, as now).
+2. The sandbox client package (=packages/sandbox-cli=).
+3. =pkgs.docker-client= when =docker.enable=.
+4. =pkgs.bashInteractive=, so =bash= is on =PATH= whatever =allowedPackages= holds.
+5. =pkgs.nix= when =allowNix=.
+
+This order, and the deduplication below, is Goblins' contract from now on. Where two initial packages provide the same command, the earlier one wins.
+
+** =initial_packages=
+
+The =bin= output of each initial package (=lib.getBin=, which falls back to the default output when there is no =bin= output), duplicates removed keeping the first occurrence. The launcher puts =<path>/bin= on =PATH= after its own entries, in the order it does now: the granted-package generation, =/run/goblins/bin=, the entry program's directory, then =initial_packages= in order. Today the launcher derives this list from a =PATH= string by taking each entry's parent directory; it now receives the list itself.
+
+** =PKG_CONFIG_PATH=
+
+For each initial package, its development output (=lib.getDev=, which falls back to the default output when there is no =dev= output), duplicates removed keeping the first occurrence. =PKG_CONFIG_PATH= lists =<dev>/lib/pkgconfig= and =<dev>/share/pkgconfig= for each, in that order, joined with =:=. Nix cannot tell at evaluation time which of the two directories exists, so both are listed; =pkg-config= skips missing ones. The development outputs are in the initial closure (below), so existing directories are visible inside the sandbox.
+
+** Certificates
+
+=SSL_CERT_FILE= is =${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt= and =SSL_CERT_DIR= is =${pkgs.cacert}/etc/ssl/certs=. =pkgs.cacert= is in the initial closure but not in =initial_packages=, so it adds nothing to =PATH=.
+
+** Environment
+
+The record's =env= is these defaults with the goblin's own =env= on top, so a goblin's value wins:
+
+- =PKG_CONFIG_PATH=, =SSL_CERT_FILE=, =SSL_CERT_DIR= as above.
+- The defaults =mkGoblin= already sets (=TESTCONTAINERS_RYUK_CONTAINER_PRIVILEGED=, and =NIX_CONFIG= when =allowNix=).
+
+The reserved names (=PATH=, =HOME=, =SHELL=, =USER=, =LOGNAME=, =PYTHONNOUSERSITE=) stay reserved. Today =PKG_CONFIG_PATH= and the certificate variables are inserted by =config.rs=; that special case goes.
+
+** POSIX shell
+
+=posix_shell= is =${pkgs.bashInteractive}/bin/bash=, plain, with no wrapper. The launcher uses it as =/bin/sh= and =SHELL= inside the sandbox, runs the dev shell bootstrap with it inside the sandbox (=session.rs=, =-c ". /run/goblins/devshell/env.sh; exec \"$@\""=), and runs the network keeper with it on the host (=network.rs=).
+
+Bash reads startup files according to how it is invoked (Bash manual, "Bash Startup Files"). Inside a goblin, =/etc= holds only =resolv.conf= and injected files and =HOME= is private, so the only startup files are ones the configuration deliberately provides through binds, injected files or =env=:
+
+- =bash= started interactively (the =SHELL= target, or a user typing =bash=) reads =/etc/bashrc= and =~/.bashrc= if present; as a login shell, =/etc/profile= and the first of =~/.bash_profile=, =~/.bash_login=, =~/.profile=.
+- =/bin/sh= runs Bash in POSIX mode: interactively it reads the file named by =ENV=; as a login shell, =/etc/profile= and =~/.profile=.
+- Non-interactive =bash -c= reads the file named by =BASH_ENV=; =/bin/sh -c= reads nothing.
+
+This is a behaviour change for interactive shells, which until now ignored startup files. A goblin with no such files provided behaves as before.
+
+The internal invocations are decided as follows:
+
+- *Network keeper (host).* It runs with the daemon's environment, so a =BASH_ENV= or =ENV= set for the user's host shell would otherwise run there. It must not depend on startup files: remove =BASH_ENV= and =ENV= from its environment.
+- *Dev shell bootstrap (sandbox).* It runs with the goblin's own environment, which comes only from trusted configuration (=--clearenv= plus the record's =env=). A =BASH_ENV= the configuration sets is read before =env.sh=, the same as for any other =bash -c= the goblin runs. This is accepted and documented, not worked around.
+
+** =entry=
+
+=${pkg}/bin/${binName}=, the program the goblin runs. It replaces the build spec's =sandboxed_binary=.
+
+** =initial_roots=
+
+One store output whose references are exactly: every initial package (both the =bin= outputs and the development outputs named above), =pkgs.cacert= and =pkg=. A text file listing these paths, one per line, is enough; Nix records each listed path as a reference. Its name is =goblin-${binName}-roots=.
+
+The launcher roots this output once for GC and mounts its requisites (=nix-store --query --requisites=) read-only, except with =allowNix=, where the whole store is mounted as today. The output itself is among its requisites and is mounted too; it holds only store paths. For =initial_roots=, what is kept alive and what is visible are the same set by construction. This does not hold for every session root: see [[*=libs/supervisor/src/session.rs=][session.rs]].
+
+* The manifest record
+
+The goblin record (and each record under =scopes=) changes as follows. All other fields are unchanged.
+
+| Field | Change |
+|-------+--------|
+| =build_spec= | Removed |
+| =nix= | Removed; =mkGoblins= reads =allow_nix= instead |
+| =allow_nix= | New, boolean, required: =mkGoblin='s =allowNix= |
+| =entry= | New, required: the program to run |
+| =posix_shell= | New, required |
+| =initial_packages= | New, required: list of store paths in =PATH= order |
+| =initial_roots= | New, required: store path of the roots output |
+| =binds= | New, required: ={ rw_dirs; rw_files; ro_dirs; ro_files; }=, the four bind options as given |
+| =bwrap=, =pasta= | New, required, added by =wrapper.nix= (below), not by =mkGoblin= |
+| =env= | Now includes the defaults above |
+
+The top-level-only fields (=scope=, =allowed_scopes=, =allowed_run_targets=, =launch_options=) are unchanged.
+
+** Version and compatibility
+
+The manifest =api= goes from 2 to 3; =helper_api= stays 6. The Rust =Configuration= keeps =deny_unknown_fields=.
+
+Reading and validating stay separate, as =docs/API.org= documents: =read= only parses bounded data, and =validate= and =select= check versions, with =select= reporting an unknown name only for a manifest of the right version. That contract and its error order do not change.
+
+=read= deserializes strictly, so a v2 manifest with a goblin in it now fails =read= as "invalid configuration" on its first unexpected field, before any version check. To keep the clear error where it matters, =validate= (the daemon's validation and preflight path) decodes =api= and =helper_api= from the same bounded bytes first and reports "incompatible manifest/helper API" before the strict parse. =read= stays parse-only: front-end commands that only read (completions, =configurations=, the name check in =run=) report "invalid configuration" for a v2 manifest, which is acceptable because a v2 manifest cannot be used by this daemon at all. An old daemon given a v3 manifest fails with its own "invalid configuration" error; that cannot change.
+
+A running v2 daemon cannot launch v3 manifests. Switching over needs the daemon restarted, which ends its sandboxes, as for any incompatible manifest change (=docs/USAGE.org=).
+
+** Size
+
+Inlining =initial_packages=, =binds= and the generated =env= into every record (including each scope variant) moves data from separate per-goblin files into the one manifest, which the daemon reads with a 1 MiB limit. =mkGoblins= asserts that the final JSON is within that limit and fails evaluation with a message naming the limit, so an oversized configuration fails at build time rather than at launch. The documentation states the limit as a budget for the whole manifest.
+
+* =packages/daemon/wrapper.nix=
+
+=prepare= no longer rewrites a build spec, and with =nix= gone it no longer removes any field. It adds =bwrap= (=${pkgs.bubblewrap}/bin/bwrap=) and =pasta= (=${pkgs.passt}/bin/pasta=) to each record, next to the =helper=, =flake= and =nixpkgs= it adds today. These paths depend on the Goblins package, not on the goblin, which is why the wrapper sets them.
+
+* Rust
+
+** =libs/runtime=
+
+- =Configuration=: replace =build_spec= with the new fields above.
+- Remove =manifest::build_spec=. =allows_nix= returns =config.allow_nix=, or callers read the field.
+- =validate= checks the version before the strict parse, as above; =read= stays parse-only; =check= accepts =api= 3 only.
+- =Launch= (=config.rs=): replace =initial_closure= and =initial_closure_file= with =initial_roots: Option<PathBuf>=. =initial_packages= stays.
+
+** =packages/daemon=
+
+The =configurations= command (=packages/daemon/src/main.rs=) keeps its output, including the =nix= list of configurations with =allowNix=, now built from =allow_nix=.
+
+** =libs/supervisor/src/config.rs=
+
+=launch= copies the record into =Definition= and does no build-spec work: no platform, socket or port checks, no =PATH= parsing, no closure file read, no inserted environment. =pasta= is used only when =network= is true, as now.
+
+** =libs/supervisor/src/session.rs=
+
+In =start=, there are two kinds of store roots, as today:
+
+- *Mounted roots.* Their closures form the initial store view: =initial_roots= when set, the entry program's package, the POSIX shell's package, the client package, every path in =initial_packages= at launch time (including the Docker client a raid member inherits or a recreated goblin attaches, which is added to =initial_packages= at runtime), recreated grants, the injected =/etc= sources and the dev shell profile.
+- *Roots kept alive only.* The mount helper, =pasta=, the Docker engine and client kept for late activation, the dev shell source, and the store outputs behind store-backed binds. They are GC-rooted and never mounted whole; store-backed binds still mount only their precise targets.
+
+The rooting changes:
+
+- When =initial_roots= is set, root it once and set =rooted_closure= to its requisites. This replaces the =initial_closure_file= / =containing_store_output= branch.
+- The other mounted roots that are not in =rooted_closure= are rooted individually and their requisites queried together. When there are none, no =nix-store= query runs (it must not be called with no paths). The initial store view is the union.
+- Without =initial_roots= (direct =Launch= users such as the runtime fixture in =tests/fixtures.nix= and unit tests), the view is the closure of the other mounted roots, as for non-Nix callers today.
+
+=PATH=, =/bin/sh=, =SHELL= and the rest of the Bubblewrap arguments are unchanged apart from reading =entry= and =posix_shell= from their new fields. =containing_store_output= stays if anything else uses it; otherwise it goes.
+
+* Flake, fixtures and Nix wiring
+
+- Remove the =agent-sandbox= input from =flake.nix= and =flake.lock=, and the =sandbox= argument threaded through =flake.nix=, =nix/lib.nix=, =nix/builders/default.nix=, =nix/builders/mk-goblin.nix=, =tests/fixtures.nix= and =tests/checks.nix=.
+- Delete the =fish-shell= and =agent-sandbox-baseline= fixtures; nothing uses them.
+- =commonTools= is defined once in Goblins (for example =nix/builders/common-tools.nix=) and exported from =nix/lib.nix=.
+
+* Tests
+
+** Nix checks (=tests/checks.nix=)
+
+- Remove the rejected-option cases for =allowUnixSockets=, =allowedHostPorts= and =publishedPorts= from the =mkGoblin= rejection list. Add a check that each removed option (including =outName=) fails evaluation through =mkGoblin=, =mkClaudeGoblin= and =mkCodexGoblin=. Keep the =allowedDomains= cases.
+- Cases that force =.goblin.build_spec.drvPath= to trigger validation force another field of =.goblin= instead (for example =initial_roots=).
+- Update every check that asserts on manifest versions, including =goblins-run-targets-manifest= (=.api == 2=).
+- The record's contract, as Nix derivations asserting on record and closure metadata, for a goblin with and without =allowNix= and =docker.enable=, and with scope defaults merged:
+  - =initial_packages= follows the order above, with =nix= and the Docker client only when enabled, and duplicates removed keeping the first;
+  - =initial_packages= contains =bashInteractive= even when =allowedPackages= is empty;
+  - =pkgs.closureInfo { rootPaths = [ initial_roots ]; }= contains every initial package, its development output, =cacert= and =pkg=;
+  - =PKG_CONFIG_PATH= lists both directories of each development output in order;
+  - =env= has the three defaults and a goblin's own value overrides them;
+  - =posix_shell= and =entry= are as specified;
+  - a manifest over 1 MiB fails evaluation with the size message.
+- The same file builds the fixtures the live tests below use: two packages providing the same command, and a split-output package with an executable in =bin= and a =.pc= file in =dev=.
+
+** Live package checks (Python packaged harness)
+
+- A command provided by two initial packages, including one from scope defaults, resolves to the earlier one inside a launched goblin, after Goblins' own =PATH= entries and the entry program's directory.
+- A goblin whose entry is not Bash and whose =allowedPackages= is empty still has =bash= on =PATH=, so it cannot come from the entry's directory.
+- A goblin with =pkg-config= and the split-output fixture in =allowedPackages= runs the fixture's command and =pkg-config --exists= finds its library.
+
+** Isolation audit (=tests/test_isolation.py=, =test_an_isolation_audit=)
+
+The step "unlisted store references that keep the goblin's closure alive are not mounted" tested the old split between a closure listing and the references kept alive, which no longer exists. Replace it as follows; every other step stays as it is.
+
+- Build the probe's roots from the audit goblin's own generated =initial_roots= plus one harmless positive-control output (a new roots output referencing both), so it keeps the client, certificates and development outputs as well as Bash, coreutils and Python. Select it by rewriting =initial_roots= in the manifest instead of patching a build spec. Do not use =root-reference-fixture= as the roots: it references =jq= and not Python, and the audit expects that fixture itself to be hidden.
+- Compare the store mounts the existing mountinfo probe reports with the expected set exactly: the requisites of the selected roots plus the selected bind target below, and nothing else under =/nix/store=.
+- Assert that the session's GC roots include the selected roots output, and that the positive control and the roots output itself are visible read-only.
+- Assert that an independent realised store path outside the selected closure stays hidden (=root-reference-fixture= and the =jq= it references), and that the mount helper's package is GC-rooted by the session and hidden.
+- Precise binds, a new case: declare a store-backed bind on a fixture distinct from =root-reference-fixture=, whose target references another store path. Assert that the exact bind target is visible, that its output is GC-retained, and that the referenced path is absent. This checks the shared invariant that a retained reference can stay invisible.
+
+** Shell startup
+
+- Interactive =/bin/sh= with an =ENV= file provided reads it; interactive =bash= (the =SHELL= target) with =~/.bashrc= provided reads it; with neither provided, both start without startup files.
+- An unscoped online launch with =BASH_ENV= and =ENV= set in the daemon's environment to scripts that write a marker: the network keeper becomes ready and no marker is written. (A scoped goblin joins the scope's network and does not start a keeper.)
+
+** Rust unit tests
+
+- Tests in =manifest.rs=, =libs/runtime/src/config.rs= and =libs/supervisor/src/config.rs= that build records use the new fields and =api= 3, including scope variants.
+- A real v2-shaped manifest with a nonempty goblin: =validate= (and the daemon preflight) fail with the version error; =read= fails with "invalid configuration". A v3 manifest validates.
+- The existing test that reading is distinct from validation and that selection preserves error order (=reading_is_distinct_from_validation_and_selection_preserves_error_order=) keeps its assertions, with v3-shaped records.
+- The shared test of the 1 MiB limit and regular-file symlinks keeps its manifest half; its build-spec half goes with the function.
+- Update the manifest fixtures in =libs/supervisor/src/cleanup.rs=, =libs/supervisor/src/cleanup/host.rs= and the supervisor entry tests.
+
+** Mapping
+
+Update =tests/features.toml= for any new or moved test and file, and run =just test-feature-check=.
+
+* Documentation
+
+- =README.org=: remove the agent-sandbox acknowledgement and the "as =allowNix= in agent-sandbox.nix does" wording; describe =commonTools= by its contents.
+- =docs/USAGE.org=: rewrite the =mkGoblin= section without agent-sandbox (what the result is; how the initial closure, =PATH= order, =PKG_CONFIG_PATH= and certificates are formed); drop the removed options from the option table and from the personal =mkCodexGoblin= example (=outName=); describe the shell's startup behaviour as in [[*POSIX shell][POSIX shell]]; update the manifest/helper API text; state the manifest size budget; keep the network section's behaviour and drop its agent-sandbox comparisons.
+- =docs/API.org=: the manifest/build-spec read limits, the eight-MiB closure read, and the version check on the validation path. This part lands in the implementation commit (see [[*Commits][Commits]]).
+- =docs/specs/DESIGN.org= (including the manifest/helper version text), =docs/specs/DAEMON.org= (=mkSandbox= startup binds, GC-rooted launch inputs), =docs/specs/CHILDREN-AND-RAIDS-TECHNICAL.org= (build spec retaining the closure), =docs/specs/SUPERVISOR-REFACTOR.org=, =docs/specs/JSON-RPC-MIGRATION.org=, =docs/specs/NIX-AND-HOST-COMMANDS.org=, =docs/specs/SANDBOX-ACCESS.org=, =docs/architecture/components.org=, =docs/README.org=, =docs/adr/0011-nix-in-a-goblin.md=, =docs/specs/PER-GOBLIN-SUPERVISOR.md=: state Goblins' own rules where they cite agent-sandbox or the build spec. ADR 0011 keeps its decision and history; only its references to agent-sandbox providing =nix= and the =allow_nix= spec field change to Goblins' own builders.
+- =docs/RESULTS.org= and =docs/specs/PLAN.org= are historical records and stay unchanged.
+- Code comments: =libs/runtime/src/binds.rs= (path syntax), =libs/supervisor/src/binds.rs= (module comment), =libs/supervisor/src/network.rs=, =libs/supervisor/src/evaluator.rs=, =libs/runtime/src/config/manifest.rs=, =nix/builders/mk-goblin.nix=.
+- Edited prose follows the one-line-per-paragraph convention.
+- After the change, =rg -i 'agent-sandbox|agent_sandbox|mksandbox|build_spec|buildspec|build spec|build-spec'= finds nothing outside =docs/RESULTS.org=, =docs/specs/PLAN.org= and this spec, apart from references the implementer classifies as historical and leaves deliberately (listed in the review request).
+
+* Commits
+
+1. Implementation: everything outside documentation prose, with its tests, plus the =docs/API.org= text it makes false (manifest reading, validation and error order, read limits, the closure file read), so the commit's API documentation is accurate. The manifest fields, =Launch=, =session.rs= and the fixtures change together; no smaller split leaves a working candidate.
+2. The rest of the documentation, which is exempt from the test gate.
+
+Each commit is reviewed by a Codex goblin. The implementation commit passes =just test-merge= on the final candidate before merge.

@@ -31,6 +31,10 @@ pkgs.writeShellScriptBin binName ''
   export GOBLINS_CLAUDE_SESSION=main
   # A fresh wakeup ledger for this launch; an earlier launch's monitor exits.
   ${adapter}/bin/goblins-claude start >/dev/null
+  # Claude Code asks whether to trust a worktree before any hook runs, even
+  # when its checkout is trusted: copy the checkout's trust to the worktree
+  # this launch is in. Any failure leaves only that question.
+  ${adapter}/bin/goblins-claude trust-worktree
   # A goblin with a worktree folder works in its worktrees and its main
   # checkout by path, wherever it was launched: make both Claude Code working
   # directories, so it reads and edits there without asking. They go before

@@ -268,3 +268,192 @@ fn the_mount_helper_keeps_only_the_capabilities_it_mounts_with() {
     // sandbox root.
     assert_eq!(effective, (1 << 21) | (1 << 18));
 }
+
+#[test]
+#[ignore = "needs user namespaces and the host store; run with `just test-rust-host`"]
+fn an_unscoped_offline_goblin_runs_in_a_network_the_supervisor_holds() {
+    let mut shell = Shell::start(|_| ());
+    let network = shell.session.network.as_ref().expect("a held network");
+    let keeper = network.pid();
+    let held = network.net.metadata().unwrap().ino();
+    // Only the loopback device, up: a server on 127.0.0.1 answers.
+    let seen = shell.probe(
+        r#"import json,os,socket
+s=socket.socket(); s.bind(("127.0.0.1",0)); s.listen()
+c=socket.create_connection(s.getsockname(),timeout=5); a,_=s.accept(); c.sendall(b"x")
+print(json.dumps([os.stat("/proc/self/ns/net").st_ino, a.recv(1).decode(), [n for _,n in socket.if_nameindex()]]))"#,
+    );
+    assert_eq!(seen, json!([held, "x", ["lo"]]));
+    assert!(Path::new(&format!("/proc/{keeper}")).exists());
+    shell.session.stop();
+    assert!(shell.session.network.is_none());
+    assert!(
+        !Path::new(&format!("/proc/{keeper}")).exists(),
+        "the network keeper outlived the session"
+    );
+}
+
+#[test]
+#[ignore = "needs user namespaces and the host store; run with `just test-rust-host`"]
+fn a_configured_forward_listens_once_admitted_and_reaches_a_server_in_the_goblin() {
+    use goblins_runtime::{
+        Event,
+        ports::{Call, Reply},
+    };
+    use std::{net::TcpStream, sync::mpsc};
+    let (events, received) = mpsc::sync_channel(4);
+    let (admit, admissions) = mpsc::sync_channel(1);
+    // The daemon's part: check that nothing listens while the forward is
+    // staged, then admit it.
+    let daemon = std::thread::spawn(move || {
+        let Ok(Event::Ports {
+            request: 0,
+            result: Ok(Reply::Staged { mappings: forwards }),
+        }) = received.recv_timeout(Duration::from_secs(30))
+        else {
+            panic!("no staged forwards");
+        };
+        assert_eq!(forwards.len(), 1);
+        let forward = forwards[0].clone();
+        assert_eq!(
+            (forward.spec.as_str(), forward.goblin_port),
+            ("0:8765", 8765)
+        );
+        assert_ne!(forward.host_port, 0);
+        let endpoint = (forward.host_address, forward.host_port);
+        assert_eq!(
+            TcpStream::connect(endpoint).unwrap_err().kind(),
+            std::io::ErrorKind::ConnectionRefused
+        );
+        admit.send(Call::Listen).unwrap();
+        // Ready: still nothing relays until the commit.
+        let Ok(Event::Ports {
+            request: 0,
+            result: Ok(Reply::Listening),
+        }) = received.recv_timeout(Duration::from_secs(30))
+        else {
+            panic!("the forwards did not report listening");
+        };
+        admit.send(Call::Commit).unwrap();
+        endpoint
+    });
+    let mut shell = Shell::start(|session| {
+        session.launch.ports.forward = vec!["0:8765".into()];
+        session.scope_broker = Some(crate::scope_client::Broker {
+            events: crate::results::Results::new(events, Default::default()),
+            scope_failures: mpsc::sync_channel(1).0,
+            memberships: mpsc::sync_channel(1).1,
+            ports: admissions,
+        });
+    });
+    let endpoint = daemon.join().unwrap();
+    assert!(shell.session.ports.is_some());
+    // A server on the goblin's 127.0.0.1 only, answering one line.
+    shell.send(&format!(
+        "{} -c 'import socket; s=socket.socket(); s.bind((\"127.0.0.1\",8765)); s.listen(); print(\"LISTENING\", flush=True); c,_=s.accept(); c.sendall(c.recv(64).upper())' &",
+        shell.python.display()
+    ));
+    assert_eq!(shell.line(), "LISTENING");
+    let mut client = TcpStream::connect(endpoint).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    client.write_all(b"hello").unwrap();
+    let mut answer = [0u8; 5];
+    client.read_exact(&mut answer).unwrap();
+    assert_eq!(&answer, b"HELLO");
+}
+
+#[test]
+#[ignore = "needs user namespaces and the host store; run with `just test-rust-host`"]
+fn a_refused_configured_forward_fails_the_launch_and_frees_its_endpoint() {
+    use goblins_runtime::ports::Call;
+    use std::sync::mpsc;
+    let (launch, _) = runtime();
+    let mut session = Session::new(launch, None, Cancel::default()).unwrap();
+    let (events, received) = mpsc::sync_channel(4);
+    let (admit, admissions) = mpsc::sync_channel(1);
+    admit
+        .send(Call::Abort {
+            reason: "host endpoint 127.0.0.1:1 is already forwarded by goblin other".into(),
+        })
+        .unwrap();
+    session.launch.ports.forward = vec!["0:8765".into()];
+    session.scope_broker = Some(crate::scope_client::Broker {
+        events: crate::results::Results::new(events, Default::default()),
+        scope_failures: mpsc::sync_channel(1).0,
+        memberships: mpsc::sync_channel(1).1,
+        ports: admissions,
+    });
+    let error = {
+        let _forking = unix::forking();
+        session.start(None).unwrap_err().to_string()
+    };
+    assert!(
+        error.contains("already forwarded by goblin other"),
+        "{error}"
+    );
+    let Ok(goblins_runtime::Event::Ports {
+        result: Ok(goblins_runtime::ports::Reply::Staged { mappings: forwards }),
+        ..
+    }) = received.try_recv()
+    else {
+        panic!("no staged forwards");
+    };
+    std::net::TcpListener::bind((forwards[0].host_address, forwards[0].host_port))
+        .expect("a refused forward's endpoint is free again");
+    session.stop();
+}
+
+#[test]
+#[ignore = "needs user namespaces and the host store; run with `just test-rust-host`"]
+fn a_configured_forward_that_cannot_listen_ends_the_launch_with_its_error() {
+    use goblins_runtime::{
+        Event,
+        ports::{Call, Reply},
+    };
+    use std::sync::mpsc;
+    let (launch, _) = runtime();
+    let mut session = Session::new(launch, None, Cancel::default()).unwrap();
+    // Two binds of one port succeed while neither listens; the second
+    // listen cannot. A daemon that admits both makes the failure late.
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    session.launch.ports.forward = vec![format!("{port}:8001"), format!("{port}:8002")];
+    let (events, received) = mpsc::sync_channel(4);
+    let (admit, admissions) = mpsc::sync_channel(1);
+    admit.send(Call::Listen).unwrap();
+    // No further answer will come: a wrong wait for one fails at once on
+    // the closed channel, with its error instead of the listen error.
+    drop(admit);
+    session.scope_broker = Some(crate::scope_client::Broker {
+        events: crate::results::Results::new(events, Default::default()),
+        scope_failures: mpsc::sync_channel(1).0,
+        memberships: mpsc::sync_channel(1).1,
+        ports: admissions,
+    });
+    let error = {
+        let _forking = unix::forking();
+        session.start(None).unwrap_err().to_string()
+    };
+    assert!(error.contains("cannot listen on host"), "{error}");
+    assert!(matches!(
+        received.try_recv(),
+        Ok(Event::Ports {
+            result: Ok(Reply::Staged { .. }),
+            ..
+        })
+    ));
+    let Ok(Event::Ports {
+        result: Err(reported),
+        ..
+    }) = received.try_recv()
+    else {
+        panic!("the failure was not reported");
+    };
+    assert!(error.contains(&reported), "{error} / {reported}");
+    session.stop();
+}

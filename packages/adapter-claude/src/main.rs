@@ -1,10 +1,10 @@
 //! Claude's inbox integration, inside the goblin: the launcher starts a run,
-//! every managed hook updates the ledger, and the plugin monitor's `watch`
-//! prints a line for each wakeup. The daemon sees only generic calls.
+//! the managed hooks and the Goblins mod update the ledger, and the plugin
+//! monitor's `watch` lists the inbox for the mod's announcements, prints a
+//! line for each wakeup of an idle goblin and alone reports the activity the
+//! mod hands over. The daemon sees only generic calls.
 use clap::{Parser, Subcommand};
-use goblins_claude::{CONTINUE, Hook, Ledger, wake_line};
-use goblins_jsonrpc as rpc;
-use goblins_protocol::AgentState;
+use goblins_claude::{CONTINUE, Hook, Ledger, ModInput, Report};
 use goblins_protocol::contract;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -32,13 +32,16 @@ struct Cli {
 enum Command {
     /// Start a fresh ledger for this launch of Claude
     Start,
+    /// Before Claude starts in a worktree of a trusted checkout, trust the
+    /// worktree too. Quietly does nothing when it may not or cannot.
+    TrustWorktree,
     /// Run a managed hook: Claude's hook input on stdin, its output on stdout
-    Hook {
-        /// The plugin monitor runs: a turn never continues from its Stop
-        #[arg(long)]
-        monitor: bool,
-    },
-    /// The plugin monitor: one line per inbox wakeup
+    Hook,
+    /// The Goblins mod's hand-over, as JSON on stdin: its activity, any
+    /// open main-loop turn, the draft and dropped announcements. Prints
+    /// the items it is to announce now.
+    Mod,
+    /// The plugin monitor: one line per inbox wakeup, and the activity reports
     Watch,
     Status,
     Pause,
@@ -119,6 +122,9 @@ fn within<T: Send + 'static>(
         Err(_) => Err(format!("no answer within {timeout:?}").into()),
     }
 }
+fn inbox_list() -> Result<contract::InboxListRecord> {
+    daemon_typed::<contract::sandbox::InboxList>(contract::MailboxStatusParams {})
+}
 fn bounded_inbox_status(timeout: Duration) -> Result<Value> {
     within(timeout, || inbox_status().map_err(|e| e.to_string()))
 }
@@ -177,7 +183,7 @@ fn start(dir: &Path) -> Result<String> {
     Ok(run)
 }
 /// The hook's output for Claude; an error answers as a failed daemon call.
-fn hook(dir: &Path, input: &Hook, monitor: bool) -> Result<Value> {
+fn hook(dir: &Path, input: &Hook) -> Result<Value> {
     let event = input.hook_event_name.as_str();
     let inbox = match event {
         "Stop" => Some(bounded_inbox_status(HOOK_CALL)?),
@@ -185,13 +191,9 @@ fn hook(dir: &Path, input: &Hook, monitor: bool) -> Result<Value> {
     };
     let continuation = locked(dir, HOOK_LOCK, |ledger| {
         let continuation = match &inbox {
-            Some(inbox) => ledger.stop(input.stop_hook_active || monitor, inbox),
+            Some(inbox) => ledger.stop(input.stop_hook_active, inbox, now_ms()),
             None => {
-                ledger.event(
-                    event,
-                    input.tool_name.as_deref(),
-                    input.notification_type.as_deref(),
-                )?;
+                ledger.event(event, now_ms())?;
                 false
             }
         };
@@ -209,15 +211,16 @@ enum Poll {
     Wake(String),
     Quiet,
 }
-/// One monitor poll, with the inbox status it read outside the lock, and
-/// the activity to report: one the daemon has not accepted yet, or any for
-/// a heartbeat.
+/// One monitor poll, with the inbox status and listing it read outside the
+/// lock, and the activity to report: one the daemon has not accepted yet,
+/// or any for a heartbeat.
 fn poll(
     dir: &Path,
     run: &str,
     inbox: Result<Value>,
+    listing: Option<Result<contract::InboxListRecord>>,
     heartbeat: bool,
-) -> Result<(Poll, Option<AgentState>)> {
+) -> Result<(Poll, Option<Report>)> {
     locked(dir, Duration::from_secs(5), |ledger| {
         if ledger.run != run {
             return (Poll::Replaced, None);
@@ -226,10 +229,16 @@ fn poll(
         let poll = match inbox {
             Ok(inbox) => {
                 ledger.diagnostic = None;
-                if ledger.tick(&inbox, now) {
-                    Poll::Wake(wake_line(&inbox))
-                } else {
-                    Poll::Quiet
+                match listing {
+                    Some(Ok(listing)) => {
+                        ledger.list(&listing, &inbox);
+                    }
+                    Some(Err(e)) => ledger.diagnostic = Some(format!("inbox list failed: {e}")),
+                    None => (),
+                }
+                match ledger.tick(&inbox, now) {
+                    Some(line) => Poll::Wake(line),
+                    None => Poll::Quiet,
                 }
             }
             Err(e) => {
@@ -238,26 +247,25 @@ fn poll(
                 Poll::Quiet
             }
         };
-        let report =
-            (heartbeat || ledger.reported != Some(ledger.activity)).then_some(ledger.activity);
+        let activity = ledger.activity(now);
+        let report = (heartbeat || ledger.reported.as_ref() != Some(&activity)).then_some(activity);
         (poll, report)
     })
 }
 /// The monitor is the only activity reporter, so reports reach the daemon
 /// in order; it records what the daemon accepted, in its own run only.
-fn report(dir: &Path, run: &str, state: AgentState) -> Result<()> {
-    accepted(
-        dir,
-        run,
-        state,
-        daemon_typed::<contract::sandbox::SessionsSetState>(contract::SetStateParams { state })
-            .map(|r| json!(r)),
-    )
+fn report(dir: &Path, run: &str, report: Report) -> Result<()> {
+    let result = daemon_typed::<contract::sandbox::SessionsSetState>(contract::SetStateParams {
+        state: report.state,
+        problem: report.problem(),
+    })
+    .map(|r| json!(r));
+    accepted(dir, run, report, result)
 }
-fn accepted(dir: &Path, run: &str, state: AgentState, result: Result<Value>) -> Result<()> {
+fn accepted(dir: &Path, run: &str, report: Report, result: Result<Value>) -> Result<()> {
     locked(dir, Duration::from_secs(5), |ledger| match result {
         _ if ledger.run != run => (),
-        Ok(_) => ledger.reported = Some(state),
+        Ok(_) => ledger.reported = Some(report),
         Err(e) => {
             ledger.reported = None;
             ledger.diagnostic = Some(format!("activity report failed: {e}"));
@@ -266,19 +274,51 @@ fn accepted(dir: &Path, run: &str, state: AgentState, result: Result<Value>) -> 
 }
 /// Polls every 500 ms and repeats the activity every ten seconds, so it
 /// stays fresh within the daemon's expiry for as long as the monitor runs.
+/// It lists the queued items whenever the inbox changed and holds any, so
+/// the mod and its own wakeups can announce each one.
 fn watch(dir: &Path) -> Result<()> {
     let run = read::<Ledger>(&dir.join("ledger.json"))?.run;
     let mut reported = Instant::now() - Duration::from_secs(10);
+    let mut listed = None;
     loop {
         let tick = Instant::now();
         let heartbeat = reported.elapsed() >= Duration::from_secs(10);
         if heartbeat {
             reported = tick;
         }
-        let inbox = inbox_status();
-        let (poll, activity) = poll(dir, &run, inbox, heartbeat)?;
-        if let Some(state) = activity {
-            report(dir, &run, state)?;
+        let mut inbox = inbox_status();
+        let revision = |status: &Result<Value>| match status {
+            Ok(status) => status["revision"].as_u64(),
+            Err(_) => None,
+        };
+        let due = match &inbox {
+            Ok(status) => status["queued"].as_u64().unwrap_or(0) > 0 && listed != revision(&inbox),
+            Err(_) => false,
+        };
+        // A listing pairs with a status of its own revision, whose claim it
+        // needs: if the inbox changed in between, read the status again; a
+        // listing still unmatched is not used, and the next poll lists anew.
+        let listing = if due {
+            match inbox_list() {
+                Ok(listing) => {
+                    if revision(&inbox) != Some(listing.revision) {
+                        inbox = inbox_status();
+                    }
+                    if revision(&inbox) == Some(listing.revision) {
+                        listed = Some(listing.revision);
+                        Some(Ok(listing))
+                    } else {
+                        None
+                    }
+                }
+                Err(e) => Some(Err(e)),
+            }
+        } else {
+            None
+        };
+        let (poll, activity) = poll(dir, &run, inbox, listing, heartbeat)?;
+        if let Some(activity) = activity {
+            report(dir, &run, activity)?;
         }
         match poll {
             Poll::Replaced => return Ok(()),
@@ -292,17 +332,51 @@ fn watch(dir: &Path) -> Result<()> {
         std::thread::sleep(Duration::from_millis(500).saturating_sub(tick.elapsed()));
     }
 }
+/// The worst case is Claude Code's own trust dialog, so every failure is
+/// quiet.
+fn trust_worktree() {
+    let env = |name| std::env::var_os(name).map(PathBuf::from);
+    let (Some(config_dir), Some(worktrees), Some(checkout)) = (
+        env("CLAUDE_CONFIG_DIR"),
+        env("GOBLINS_WORKTREES"),
+        env("GOBLINS_CHECKOUT"),
+    ) else {
+        return;
+    };
+    let Ok(cwd) = std::env::current_dir() else {
+        return;
+    };
+    let _ = goblins_claude::trust::trust_worktree(
+        &goblins_claude::trust::Launch {
+            config_dir: &config_dir,
+            worktrees: &worktrees,
+            checkout: &checkout,
+            cwd: &cwd,
+        },
+        goblins_claude::trust::LOCK_WAIT,
+    );
+}
 fn main() {
     let cli = Cli::parse();
     let dir = Path::new(RUNTIME);
     let result = (|| -> Result<Value> {
-        if let Command::Start = cli.command {
-            return Ok(json!({"run":start(dir)?}));
+        match cli.command {
+            Command::Start => return Ok(json!({"run":start(dir)?})),
+            Command::TrustWorktree => {
+                trust_worktree();
+                return Ok(Value::Null);
+            }
+            _ => (),
         }
         private(dir)?;
         match cli.command {
-            Command::Start => unreachable!(),
-            Command::Hook { monitor } => hook(dir, &serde_json::from_reader(io::stdin())?, monitor),
+            Command::Start | Command::TrustWorktree => unreachable!(),
+            Command::Hook => hook(dir, &serde_json::from_reader(io::stdin())?),
+            Command::Mod => {
+                let input: ModInput = serde_json::from_reader(io::stdin())?;
+                let announce = locked(dir, HOOK_LOCK, |ledger| ledger.hand_over(input, now_ms()))?;
+                Ok(json!({"announce": announce}))
+            }
             Command::Watch => watch(dir).map(|()| Value::Null),
             Command::Status => Ok(read::<Ledger>(&dir.join("ledger.json"))?.status(now_ms())),
             Command::Pause => {
@@ -328,6 +402,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use goblins_protocol::AgentState;
     fn runtime() -> PathBuf {
         // Never this goblin's own daemon, but one that never answers:
         // connections wait on a listener nobody accepts.
@@ -349,6 +424,13 @@ mod tests {
         DirBuilder::new().mode(0o700).create(&dir).unwrap();
         dir
     }
+    /// The mod's first hand-over: only then does the monitor wake anyone.
+    fn loaded(dir: &Path) {
+        locked(dir, HOOK_LOCK, |l| {
+            l.hand_over(ModInput::default(), now_ms())
+        })
+        .unwrap();
+    }
     fn pending() -> Result<Value> {
         Ok(json!({"queued":1,"claim":null,"head":["m1",0],"audit_failed":false}))
     }
@@ -356,18 +438,20 @@ mod tests {
     fn a_stale_monitor_exits_when_a_new_run_starts() {
         let dir = runtime();
         let first = start(&dir).unwrap();
+        loaded(&dir);
         assert!(matches!(
-            poll(&dir, &first, pending(), false).unwrap().0,
+            poll(&dir, &first, pending(), None, false).unwrap().0,
             Poll::Wake(_)
         ));
         let second = start(&dir).unwrap();
         assert!(matches!(
-            poll(&dir, &first, pending(), false).unwrap().0,
+            poll(&dir, &first, pending(), None, false).unwrap().0,
             Poll::Replaced
         ));
+        loaded(&dir);
         // The new run's monitor starts over with a fresh ledger.
         assert!(matches!(
-            poll(&dir, &second, pending(), false).unwrap().0,
+            poll(&dir, &second, pending(), None, false).unwrap().0,
             Poll::Wake(_)
         ));
         fs::remove_dir_all(dir).unwrap();
@@ -376,22 +460,23 @@ mod tests {
     fn a_pause_survives_a_restart_of_watch() {
         let dir = runtime();
         let run = start(&dir).unwrap();
+        loaded(&dir);
         locked(&dir, HOOK_LOCK, |l| l.paused = true).unwrap();
         assert!(matches!(
-            poll(&dir, &run, pending(), false).unwrap().0,
+            poll(&dir, &run, pending(), None, false).unwrap().0,
             Poll::Quiet
         ));
         // A restarted monitor reads the same run and ledger.
         let again = read::<Ledger>(&dir.join("ledger.json")).unwrap();
         assert_eq!(again.run, run);
         assert!(matches!(
-            poll(&dir, &again.run, pending(), false).unwrap().0,
+            poll(&dir, &again.run, pending(), None, false).unwrap().0,
             Poll::Quiet
         ));
         assert_eq!(again.status(now_ms())["health"], "paused");
         locked(&dir, HOOK_LOCK, Ledger::resume).unwrap();
         assert!(matches!(
-            poll(&dir, &run, pending(), false).unwrap().0,
+            poll(&dir, &run, pending(), None, false).unwrap().0,
             Poll::Wake(_)
         ));
         fs::remove_dir_all(dir).unwrap();
@@ -402,11 +487,11 @@ mod tests {
         start(&dir).unwrap();
         let stop = serde_json::from_value(json!({"hook_event_name":"Stop"})).unwrap();
         let started = Instant::now();
-        assert!(hook(&dir, &stop, false).is_err());
+        assert!(hook(&dir, &stop).is_err());
         assert!(started.elapsed() < HOOK_CALL + Duration::from_millis(500));
         // The ledger stays free for the next hook.
         let prompt = serde_json::from_value(json!({"hook_event_name":"UserPromptSubmit"})).unwrap();
-        assert_eq!(hook(&dir, &prompt, false).unwrap(), json!({}));
+        assert_eq!(hook(&dir, &prompt).unwrap(), json!({}));
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
@@ -414,23 +499,38 @@ mod tests {
         let dir = runtime();
         let run = start(&dir).unwrap();
         let empty = || Ok(json!({"queued":0,"claim":null,"head":null}));
-        let hook = |event| locked(&dir, HOOK_LOCK, |l| l.event(event, None, None)).unwrap();
-        hook("SessionStart").unwrap();
-        let (_, idle) = poll(&dir, &run, empty(), false).unwrap();
-        assert_eq!(idle, Some(AgentState::Idle));
-        // A hook's newer activity while that report is under way.
-        hook("UserPromptSubmit").unwrap();
-        accepted(&dir, &run, AgentState::Idle, Ok(json!({}))).unwrap();
-        let (_, working) = poll(&dir, &run, empty(), false).unwrap();
-        assert_eq!(working, Some(AgentState::Working));
-        accepted(&dir, &run, AgentState::Working, Ok(json!({}))).unwrap();
+        let says = |activity: AgentState| {
+            locked(&dir, HOOK_LOCK, |l| {
+                l.hand_over(
+                    ModInput {
+                        activity,
+                        ..Default::default()
+                    },
+                    now_ms(),
+                );
+            })
+            .unwrap()
+        };
+        let report = |state| Report {
+            state,
+            problem: None,
+        };
+        says(AgentState::Idle);
+        let (_, idle) = poll(&dir, &run, empty(), None, false).unwrap();
+        assert_eq!(idle, Some(report(AgentState::Idle)));
+        // The mod's newer activity while that report is under way.
+        says(AgentState::Working);
+        accepted(&dir, &run, report(AgentState::Idle), Ok(json!({}))).unwrap();
+        let (_, working) = poll(&dir, &run, empty(), None, false).unwrap();
+        assert_eq!(working, Some(report(AgentState::Working)));
+        accepted(&dir, &run, report(AgentState::Working), Ok(json!({}))).unwrap();
         // A report of an earlier run is never recorded in this one.
-        accepted(&dir, "earlier", AgentState::Idle, Ok(json!({}))).unwrap();
+        accepted(&dir, "earlier", report(AgentState::Idle), Ok(json!({}))).unwrap();
         // Accepted activity is repeated only as the heartbeat.
-        assert_eq!(poll(&dir, &run, empty(), false).unwrap().1, None);
+        assert_eq!(poll(&dir, &run, empty(), None, false).unwrap().1, None);
         assert_eq!(
-            poll(&dir, &run, empty(), true).unwrap().1,
-            Some(AgentState::Working)
+            poll(&dir, &run, empty(), None, true).unwrap().1,
+            Some(report(AgentState::Working))
         );
         fs::remove_dir_all(dir).unwrap();
     }
@@ -438,8 +538,16 @@ mod tests {
     fn failed_daemon_calls_are_diagnostics() {
         let dir = runtime();
         let run = start(&dir).unwrap();
-        poll(&dir, &run, Err("unreachable".into()), true).unwrap();
-        report(&dir, &run, AgentState::Idle).unwrap();
+        poll(&dir, &run, Err("unreachable".into()), None, true).unwrap();
+        report(
+            &dir,
+            &run,
+            Report {
+                state: AgentState::Idle,
+                problem: None,
+            },
+        )
+        .unwrap();
         let ledger = read::<Ledger>(&dir.join("ledger.json")).unwrap();
         assert!(
             ledger.status(now_ms())["diagnostic"]

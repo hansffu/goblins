@@ -644,6 +644,44 @@ impl Mailbox {
         })
     }
 
+    /// The actor's queued items in delivery order, without bodies beyond a
+    /// first line: what an integration needs to announce them unclaimed.
+    pub fn list(&self, actor: &str) -> Value {
+        let items = self
+            .messages
+            .iter()
+            .filter(|m| m.recipient == actor && m.state == State::Queued)
+            .take(64)
+            .map(|m| contract::InboxItem {
+                id: m.id.clone(),
+                sender: m.sender.clone(),
+                sender_name: m.sender_name.clone(),
+                kind: if m.operation.is_some() {
+                    contract::InboxItemKind::Operation
+                } else if m.raid.is_some() {
+                    contract::InboxItemKind::Raid
+                } else if m.in_reply_to.is_some() {
+                    contract::InboxItemKind::Reply
+                } else {
+                    contract::InboxItemKind::Message
+                },
+                first_line: m
+                    .body
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .unwrap_or_default()
+                    .chars()
+                    .take(200)
+                    .collect(),
+            })
+            .collect();
+        json!(contract::InboxListRecord {
+            revision: self.sequence,
+            items,
+        })
+    }
+
     /// Identical retries are recovered before target resolution or liveness
     /// checks. Reused names therefore cannot redirect a committed operation.
     pub fn execute(

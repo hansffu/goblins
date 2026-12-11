@@ -1,10 +1,11 @@
-// The Goblins mod: what Claude Code's settings hooks cannot do. The managed
-// hooks and the plugin monitor (goblins-claude) stay authoritative for the
-// integration lifecycle and inbox delivery; this module only reports
-// interrupted turns and draws the inbox: wake rows, a footer count and a
-// message pane.
+// The Goblins mod: what Claude Code's settings hooks cannot do. It hands
+// goblins-claude the goblin's activity, its main-loop turn boundaries and
+// whether the person is typing (ADR 0024), announces inbox items into a
+// running turn, and draws the inbox: wake rows, a footer count and a message
+// pane. goblins-claude watch alone reports activity to the daemon and wakes
+// an idle goblin; the managed hooks keep Stop's continuation.
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, Register, SessionState } from 'claude-code'
 
 import type { GoblinsInbox, GoblinsMessage } from '../types'
 
@@ -23,6 +24,7 @@ const inbox = atom({ plugin: 'goblins-daemon', key: 'inbox' } as const, null, { 
 const messages = atom({ plugin: 'goblins-daemon', key: 'messages' } as const, {}, { shape: 'messages-1' })
 const wakes = atom({ plugin: 'goblins-daemon', key: 'wakes' } as const, {}, { shape: 'wakes-2' })
 const selected = atom({ plugin: 'goblins-daemon', key: 'selected' } as const, null)
+const background = atom({ plugin: 'goblins-daemon', key: 'background' } as const, {}, { shape: 'background-1' })
 
 // Module state: a reload starts these over.
 let isPolling = false
@@ -180,12 +182,142 @@ async function openPane($: EngineInterface, id: string | null): Promise<void> {
   await $.ui.open({ id: PANE, title: '✉ Goblins inbox', focus: true, closeOnEscape: true })
 }
 
-async function reportInterrupt($: EngineInterface): Promise<void> {
-  // Activity only: goblins-claude maps Claude's idle reminder to idle. The
-  // integration lifecycle waits for the next turn, as for any interruption.
-  // Bounded and awaited, so it cannot land after the next turn's report.
-  await integration($, ['hook'], JSON.stringify({ hook_event_name: 'Notification', notification_type: 'idle_prompt' }))
+// Activity, as ADR 0024 decides it: Claude Code's session.state, kept
+// working while a background command or Monitor the main loop started has
+// not ended. The goblins monitor never starts through a tool call, so it
+// never counts.
+export type Activity = 'unknown' | 'idle' | 'working' | 'waiting-input' | 'waiting-approval'
+
+export function activityOf(state: SessionState | undefined, open: number): Activity {
+  if (!state) return 'unknown'
+  if (state.status === 'busy') return 'working'
+  if (state.status === 'waiting') {
+    return state.waitingFor === 'permission prompt' || state.waitingFor === 'sandbox request'
+      ? 'waiting-approval'
+      : 'waiting-input'
+  }
+  return open > 0 ? 'working' : 'idle'
 }
+
+// Module state: a reload asks the engine again.
+let sessionState: SessionState | undefined
+let handing: Promise<unknown> = Promise.resolve()
+// The person's draft in the prompt box, and when they last changed it.
+let draft = ''
+let editedAt: number | undefined
+// The edit time goblins-claude last heard: its hold ends 30 s after it.
+let heardEdit: number | undefined
+// goblins-claude holds wakes for 30 s after the last edit it heard; an edit
+// this close to that end is handed over at once, since the 3 s refresh
+// might come after it.
+const HOLD_MS = 30_000
+const HOLD_MARGIN_MS = 5_000
+// Announcements Claude Code dropped before they ran, or the mod never
+// submitted, not yet handed over: goblins-claude gives them back.
+let dropped: string[] = []
+// The running main-loop turn, as its boundaries arrive.
+let mainTurn: string | undefined
+
+type Announcement = { id: string; line: string }
+
+// Whether the mod may announce now: not while a permission prompt is open,
+// so the person decides it undisturbed.
+export function mayAnnounce(state: SessionState | undefined): boolean {
+  return activityOf(state, 0) !== 'waiting-approval'
+}
+
+// Hands goblins-claude the current activity, main-loop turn and draft, plus
+// any dropped announcements. Refreshes carry the turn too, so a lost
+// hand-over cannot leave the ledger stuck on an old turn.
+function handOver($: EngineInterface): Promise<unknown> {
+  const sent = handing.then(async () => {
+    if (!sessionState) {
+      try {
+        sessionState = (await $.session.info()).state
+      } catch {
+        // Unknown until the engine says.
+      }
+    }
+    const open = Object.keys(await read($, background)).length
+    const now = await $.clock.now()
+    heardEdit = draft.trim() !== '' ? editedAt : undefined
+    const reported = dropped
+    dropped = []
+    const during = mainTurn
+    const answer = await integration(
+      $,
+      ['mod'],
+      JSON.stringify({
+        activity: activityOf(sessionState, open),
+        turn: during ?? null,
+        draft: { nonempty: draft.trim() !== '', idle_ms: Math.max(0, now - (editedAt ?? 0)) },
+        // Only for a main-loop turn the mod saw start, which it can check
+        // again before it submits.
+        announce: mayAnnounce(sessionState) && during !== undefined,
+        dropped: reported,
+      }),
+    )
+    if (answer === undefined) dropped = [...reported, ...dropped]
+    for (const item of Array.isArray(answer?.announce) ? answer.announce : []) {
+      if (typeof item?.id === 'string' && typeof item?.line === 'string') void announce($, item, during)
+    }
+  })
+  handing = sent.catch(() => undefined)
+  return handing
+}
+
+// Puts an inbox item's line into the running main-loop turn, at its next
+// step. goblins-claude marked it announced before answering, for the turn
+// that ran when the mod asked. If that turn has ended or another runs, or a
+// permission prompt or sandbox request has opened since, the mod never
+// submits it and gives it back, as it does a submit Claude Code reports as
+// dropped before it ran (Esc can); once submitted, it stays announced.
+async function announce($: EngineInterface, item: Announcement, during: string | undefined): Promise<void> {
+  if (during === undefined || mainTurn !== during || !mayAnnounce(sessionState)) {
+    giveBack($, item.id)
+    return
+  }
+  try {
+    const entered = await $.prompt.submit({ text: item.line, wait: false })
+    if (entered.drop !== undefined) giveBack($, item.id)
+  } catch {
+    // Uncertain: it counts as announced, and the reminders follow.
+  }
+}
+
+function giveBack($: EngineInterface, id: string): void {
+  dropped.push(id)
+  void handOver($)
+}
+
+// The draft as the person leaves it: an edit, or a change no edit carried
+// (a recall, a clear, a submit taking it). goblins-claude hears at once
+// when the box fills or empties, or with an edit near the end of the hold
+// it last heard of, and the age of the last edit with each refresh.
+function noteDraft($: EngineInterface, text: string, now: number): void {
+  const filled = text.trim() !== ''
+  const changed = filled !== (draft.trim() !== '')
+  const expiring = filled && (heardEdit === undefined || now - heardEdit >= HOLD_MS - HOLD_MARGIN_MS)
+  draft = text
+  editedAt = now
+  if (changed || expiring) {
+    // Further keystrokes before that hand-over runs need none of their own.
+    heardEdit = now
+    void handOver($)
+  }
+}
+
+async function changeBackground($: EngineInterface, fn: (open: Background) => Background): Promise<void> {
+  await update($, background, fn)
+  void handOver($)
+}
+
+type Background = Record<string, { tool: string; at: number }>
+
+// A task notification ends its task when it carries the task's status; a
+// Monitor's intermediate events carry none.
+const TASK = /<task-id>([^<]{1,128})<\/task-id>/
+const ENDED = /<status>[^<]{1,64}<\/status>/
 
 function newest<T>(all: Record<string, T>, order: (value: T) => number): Record<string, T> {
   const kept = Object.entries(all).sort(([, a], [, b]) => order(b) - order(a))
@@ -367,6 +499,9 @@ export const register: Register = on => {
     // The first count, without holding the session's start on the daemon.
     await Promise.race([poll($), $.clock.sleep(500)])
     $.clock.every(2000, () => void poll($))
+    // goblins-claude counts the mod as gone when its entry goes stale.
+    void handOver($)
+    $.clock.every(3000, () => void handOver($))
     try {
       await $.command.register({
         name: 'inbox',
@@ -387,6 +522,10 @@ export const register: Register = on => {
   // /clear, a resume or a branch puts another conversation in the process:
   // the views drop this one's history, and load the next one's when it is in force.
   on('session.end', async ($, e, next) => {
+    if (mainTurn !== undefined) {
+      mainTurn = undefined
+      void handOver($)
+    }
     forget(undefined)
     const token = generation
     await changeWakes($, token, () => ({}))
@@ -400,6 +539,13 @@ export const register: Register = on => {
   on('session.append', { door: 'prompt', origin: { kind: 'task-notification' } }, async ($, e, next) => {
     if (e.agentId === undefined) {
       const text = e.message.content.map(block => (block.type === 'text' ? block.text : '')).join('')
+      const task = TASK.exec(text)?.[1]
+      if (task && ENDED.test(text) && (await read($, background))[task]) {
+        await changeBackground($, open => {
+          const { [task]: _, ...rest } = open
+          return rest
+        })
+      }
       const wake = WAKE.exec(text)
       // The row draws next: name its message first, if that is quick.
       if (wake) await Promise.race([noteWake($, e.uuid, wake[1] ?? null), $.clock.sleep(500)])
@@ -407,9 +553,68 @@ export const register: Register = on => {
     return next(e)
   }).catch(($, e, next) => next(e))
 
+  on('prompt.edit', { origin: { kind: 'composer' } }, async ($, e, next) => {
+    const box = await next(e)
+    try {
+      noteDraft($, box.text, await $.clock.now())
+    } catch {
+      // The draft hold may lag until the next edit.
+    }
+    return box
+  })
+
+  on('prompt.change', async ($, e, next) => {
+    noteDraft($, e.text, await $.clock.now())
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('session.state', async ($, e, next) => {
+    sessionState = e
+    void handOver($)
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // Background work the main loop starts: a background command or a Monitor,
+  // until its task notification, or a TaskStop of it, which sends none.
+  on('tool.call', async ($, e, next) => {
+    const done = await next(e)
+    try {
+      if (e.agentId === undefined && done.result !== undefined && !done.isError) {
+        const result = done.result as Record<string, unknown>
+        const started = e.tool === 'Bash' ? result.backgroundTaskId : e.tool === 'Monitor' ? result.taskId : undefined
+        const stopped = e.tool === 'TaskStop' ? result.task_id : undefined
+        if (typeof started === 'string') {
+          const at = await $.clock.now()
+          await changeBackground($, open => ({ ...open, [started]: { tool: e.tool, at } }))
+        }
+        if (typeof stopped === 'string' && (await read($, background))[stopped]) {
+          await changeBackground($, open => {
+            const { [stopped]: _, ...rest } = open
+            return rest
+          })
+        }
+      }
+    } catch {
+      // The call stands; activity may lag until the next refresh.
+    }
+    return done
+  })
+
+  // Main-loop turn boundaries, aborted turns included; a subagent's turns
+  // are not the goblin's.
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined) {
+      mainTurn = e.turnId
+      void handOver($)
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
   on('turn.complete', async ($, e, next) => {
-    // Claude runs no settings hook when a person interrupts a turn.
-    if (e.agentId === undefined && e.isAborted) await reportInterrupt($)
+    if (e.agentId === undefined && mainTurn === e.turnId) {
+      mainTurn = undefined
+      void handOver($)
+    }
     return next(e)
   }).catch(($, e, next) => next(e))
 

@@ -4,7 +4,6 @@ import type { On } from 'claude-code'
 const PLUGIN = 'goblins-daemon'
 const HELPER = /goblins-claude-message$/
 const CLAUDE = /\/bin\/goblins-claude$/
-const IDLE = JSON.stringify({ hook_event_name: 'Notification', notification_type: 'idle_prompt' })
 const GOBLIN = '/run/goblins/bin/goblin'
 
 const reply = {
@@ -69,9 +68,14 @@ const ran = (stdout: string, exitCode = 0) => ({
 // The daemon beneath the plugin: `goblin`, the message helper and
 // goblins-claude, whose status is `status.integration`. A call's input
 // follows its arguments.
-function daemon(on: On, status: Record<string, unknown>, mail: Record<string, unknown>[]) {
+function daemon(
+  on: On,
+  status: Record<string, unknown>,
+  mail: Record<string, unknown>[],
+  answer: (input: any) => unknown = () => ({}),
+) {
   const calls: string[][] = []
-  on('process.run', (_, e) => {
+  on('process.run', async (_, e) => {
     calls.push(e.init?.stdin === undefined ? [...e.argv] : [...e.argv, e.init.stdin])
     if (HELPER.test(e.argv[0] ?? '')) {
       const found = mail.find(m => m.id === e.argv[1])
@@ -79,7 +83,10 @@ function daemon(on: On, status: Record<string, unknown>, mail: Record<string, un
     }
     if (e.argv[0] === GOBLIN && e.argv[1] === 'inbox') return ran(JSON.stringify(status))
     if (CLAUDE.test(e.argv[0] ?? '') && e.argv[1] === 'status') return ran(JSON.stringify(status.integration))
-    if (CLAUDE.test(e.argv[0] ?? '') && e.argv[1] === 'hook') return ran('{}')
+    if (CLAUDE.test(e.argv[0] ?? '') && e.argv[1] === 'mod') {
+      const result = await answer(JSON.parse(e.init?.stdin ?? 'null'))
+      return result === undefined ? ran('', 1) : ran(JSON.stringify(result))
+    }
     return ran('', 127)
   })
   return calls
@@ -312,40 +319,135 @@ test('the footer counts waiting messages and names a paused integration', async 
   await ui.unmount()
 })
 
-test('an interrupted turn ends only after its idle report', async ($, on) => {
-  const clock = mock.clock(on)
-  const order: string[] = []
-  on('process.run', async (_, e) => {
-    if (CLAUDE.test(e.argv[0] ?? '') && e.argv[1] === 'hook') {
-      await clock.sleep(1000)
-      order.push('idle report')
-    }
-    return ran('{}')
-  })
-  engine(on)
-  const ended = $.turn.complete({ answer: '', durationMs: 1, turnId: 'x', isAborted: true, reason: 'aborted' }).then(() =>
-    order.push('turn ended'),
-  )
-  await clock.settle()
-  expect(order).toEqual([])
-  await clock.advance(1000)
-  await ended
-  expect(order).toEqual(['idle report', 'turn ended'])
-})
+// What the mod handed goblins-claude, in order.
+const handed = (calls: string[][]) =>
+  calls.filter(call => CLAUDE.test(call[0] ?? '') && call[1] === 'mod').map(call => JSON.parse(call[2] ?? 'null'))
 
-test('an interrupted main turn reports idle activity; others report nothing', async ($, on) => {
+test('activity follows session.state: busy works, a permission waits for approval, a question for input', async ($, on) => {
   const clock = mock.clock(on)
   const calls = daemon(on, STATUS, [])
   engine(on)
-  const hooks = () => calls.filter(call => CLAUDE.test(call[0] ?? '') && call[1] === 'hook').map(call => call.slice(1))
-  const base = { answer: '', durationMs: 1, turnId: 'x' }
-  await $.turn.complete({ ...base, isAborted: false, reason: 'answer' })
-  await $.turn.complete({ ...base, isAborted: true, reason: 'aborted', agentId: 'sub-1' })
+  on('session.state', (_, e) => ({ status: e.status }))
+  const states = [
+    [{ status: 'busy' }, 'working'],
+    [{ status: 'waiting', waitingFor: 'permission prompt' }, 'waiting-approval'],
+    [{ status: 'waiting', waitingFor: 'sandbox request' }, 'waiting-approval'],
+    [{ status: 'waiting', waitingFor: 'input needed' }, 'waiting-input'],
+    [{ status: 'waiting', waitingFor: 'dialog open' }, 'waiting-input'],
+    [{ status: 'idle' }, 'idle'],
+  ] as const
+  for (const [state] of states) {
+    await $.session.state(state)
+    await clock.settle()
+  }
+  expect(handed(calls).map(entry => entry.activity)).toEqual(states.map(([, activity]) => activity))
+})
+
+test('a background command or Monitor keeps an idle session working until it ends', async ($, on) => {
+  const clock = mock.clock(on)
+  const calls = daemon(on, STATUS, [])
+  engine(on)
+  on('session.state', (_, e) => ({ status: e.status }))
+  on('tool.call', (_, e) => {
+    if (e.tool === 'Bash') return { result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bash-1' } }
+    if (e.tool === 'Monitor') return { result: { taskId: 'mon-1', timeoutMs: 0, persistent: true } }
+    if (e.tool === 'TaskStop') return { result: { message: 'stopped', task_id: 'mon-1', task_type: 'monitor' } }
+    return { result: {} }
+  })
+  const last = () => handed(calls).at(-1)?.activity
+  await $.tool.call({ tool: 'Bash', command: 'make test', run_in_background: true })
+  await $.tool.call({ tool: 'Monitor', command: 'tail -f log', description: 'log' } as never)
+  // A subagent's background command is not the goblin's.
+  await $.tool.call({ tool: 'Bash', command: 'sleep 9', run_in_background: true, agentId: 'sub-1' } as never)
+  await $.session.state({ status: 'idle' })
   await clock.settle()
-  expect(hooks()).toEqual([])
-  await $.turn.complete({ ...base, isAborted: true, reason: 'aborted' })
+  expect(last()).toBe('working')
+  // A Monitor's intermediate event ends nothing; the command's notification ends it.
+  await $.session.append(
+    append('event', '<task-notification>\n<task-id>mon-1</task-id>\n<summary>Monitor event: "log"</summary>\n<event>line</event>\n</task-notification>'),
+  )
+  await $.session.append(
+    append(
+      'done',
+      '<task-notification>\n<task-id>bash-1</task-id>\n<status>completed</status>\n<summary>Background command "make test" completed (exit code 0)</summary>\n</task-notification>',
+    ),
+  )
   await clock.settle()
-  expect(hooks()).toEqual([['hook', IDLE]])
+  expect(last()).toBe('working')
+  // A stopped task sends no notification: the TaskStop result ends it.
+  await $.tool.call({ tool: 'TaskStop', task_id: 'mon-1' })
+  await clock.settle()
+  expect(last()).toBe('idle')
+})
+
+test('main-loop turn boundaries are handed over, aborted ones too; a subagent turn is not', async ($, on) => {
+  const clock = mock.clock(on)
+  const calls = daemon(on, STATUS, [])
+  engine(on)
+  const turns = () => handed(calls).map(entry => entry.turn)
+  const base = { answer: '', durationMs: 1 }
+  await $.turn.start({ text: '', turnId: 'sub', agentId: 'sub-1' })
+  await $.turn.complete({ ...base, turnId: 'sub', isAborted: false, reason: 'answer', agentId: 'sub-1' })
+  await clock.settle()
+  expect(turns()).toEqual([])
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await clock.settle()
+  await $.turn.complete({ ...base, turnId: 't1', isAborted: true, reason: 'aborted' })
+  await clock.settle()
+  expect(turns()).toEqual(['t1', null])
+})
+
+test('activity refreshes repair lost start and completion hand-overs', async ($, on) => {
+  const clock = mock.clock(on)
+  let fail = false
+  const accepted: (string | null)[] = []
+  daemon(on, STATUS, [], input => {
+    if (fail) return undefined
+    accepted.push(input.turn)
+    return {}
+  })
+  engine(on)
+  on('session.info', () => ({ value: { state: { status: 'idle' } } }) as never)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  expect(accepted.at(-1)).toBeNull()
+
+  fail = true
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await clock.settle()
+  expect(accepted.at(-1)).toBeNull()
+  fail = false
+  await clock.advance(3000)
+  expect(accepted.at(-1)).toBe('t1')
+
+  fail = true
+  await $.turn.complete({ ...ended, turnId: 't1' })
+  await clock.settle()
+  expect(accepted.at(-1)).toBe('t1')
+  fail = false
+  await clock.advance(3000)
+  expect(accepted.at(-1)).toBeNull()
+
+  await $.turn.start({ text: 'go again', turnId: 't2' })
+  await clock.settle()
+  expect(accepted.at(-1)).toBe('t2')
+  await $.session.end({ reason: 'resume', sessionId: 'conv-a', resume: { sessionId: 'conv-b' } } as never)
+  await clock.settle()
+  expect(accepted.at(-1)).toBeNull()
+})
+
+test('the mod refreshes its activity while the session runs', async ($, on) => {
+  const clock = mock.clock(on)
+  const calls = daemon(on, STATUS, [])
+  engine(on)
+  on('session.info', () => ({ value: { state: { status: 'idle' } } }) as never)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  const first = handed(calls).length
+  expect(first).toBeGreaterThan(0)
+  expect(handed(calls).at(-1)?.activity).toBe('idle')
+  await clock.advance(3000)
+  expect(handed(calls).length).toBeGreaterThan(first)
 })
 
 test('/inbox opens the pane on the newest message', async ($, on) => {
@@ -570,3 +672,150 @@ test('a wake that arrives while its conversation loads stays mapped', async ($, 
   const saved = store.get('conversation:conv-b') as { wakes: Record<string, unknown> }
   expect(Object.keys(saved.wakes).sort()).toEqual(['row-b', 'row-b2'])
 })
+
+test('inbox items are announced into the running turn, not past an open permission prompt, and a dropped one is given back', async ($, on) => {
+  const clock = mock.clock(on)
+  const queue = [
+    { id: 'm2', line: 'Reply from reviewer: Looks good. [goblins-inbox m2].' },
+    { id: 'm3', line: 'Goblins notice: Operation finished. [goblins-inbox m3].' },
+  ]
+  // goblins-claude answers the items to announce when the mod may announce.
+  const calls = daemon(on, STATUS, [], input => (input?.announce && queue.length ? { announce: [queue.shift()] } : { announce: [] }))
+  engine(on)
+  on('session.state', (_, e) => ({ status: e.status }))
+  const submitted: unknown[] = []
+  on('prompt.submit', (_, e) => {
+    submitted.push({ text: e.text, wait: e.wait })
+    return e.text.includes('m3') ? { drop: 'interrupted' } : { text: e.text }
+  })
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  await clock.settle()
+  expect(handed(calls).at(-1)?.announce).toBe(false)
+  expect(submitted).toEqual([])
+  // The prompt closes: the mod announces, at the turn's next step.
+  await $.session.state({ status: 'busy' })
+  await clock.settle()
+  expect(submitted).toEqual([{ text: 'Reply from reviewer: Looks good. [goblins-inbox m2].', wait: false }])
+  await $.session.state({ status: 'busy' })
+  await clock.settle()
+  expect(submitted).toHaveLength(2)
+  // Claude Code dropped the second before it ran: goblins-claude hears so.
+  expect(handed(calls).filter(entry => entry.dropped?.includes('m3'))).toHaveLength(1)
+})
+
+test('the draft is handed over as it fills and empties, with the age of the last edit', async ($, on) => {
+  const clock = mock.clock(on)
+  const calls = daemon(on, STATUS, [])
+  engine(on)
+  on('prompt.edit', (_, e) => ({ text: e.text.slice(0, e.start) + e.inputText + e.text.slice(e.end), cursor: e.start + e.inputText.length }))
+  on('prompt.change', (_, e) => ({ text: e.text }) as never)
+  await $.prompt.edit({ origin: { kind: 'composer' }, text: '', cursor: 0, start: 0, end: 0, inputText: 'wait' })
+  await clock.settle()
+  expect(handed(calls).at(-1)?.draft).toEqual({ nonempty: true, idle_ms: 0 })
+  // Further typing hands nothing over by itself; the refresh carries its age.
+  const before = handed(calls).length
+  await $.prompt.edit({ origin: { kind: 'composer' }, text: 'wait', cursor: 4, start: 4, end: 4, inputText: '!' })
+  await clock.settle()
+  expect(handed(calls)).toHaveLength(before)
+  await $.prompt.change({ text: '', cursor: 0, origin: { kind: 'clear' } })
+  await clock.settle()
+  expect(handed(calls).at(-1)?.draft?.nonempty).toBe(false)
+})
+
+test('an edit near the end of the hold goblins-claude knows is handed over at once', async ($, on) => {
+  const clock = mock.clock(on, { now: 0 })
+  const calls = daemon(on, STATUS, [])
+  engine(on)
+  on('prompt.edit', (_, e) => ({ text: e.text.slice(0, e.start) + e.inputText + e.text.slice(e.end), cursor: e.start + e.inputText.length }))
+  const edit = (text: string, inputText: string) =>
+    $.prompt.edit({ origin: { kind: 'composer' }, text, cursor: text.length, start: text.length, end: text.length, inputText })
+  await edit('', 'wait')
+  await clock.settle()
+  const before = handed(calls).length
+  // The person comes back to the draft just before its hold ends, before
+  // the next refresh: goblins-claude hears of the edit now.
+  await clock.advance(29_000)
+  await edit('wait', '!')
+  await clock.settle()
+  const after = handed(calls).slice(before)
+  expect(after.length).toBeGreaterThan(0)
+  expect(after[0]?.draft).toEqual({ nonempty: true, idle_ms: 0 })
+  // The keystrokes that follow wait for the refresh.
+  const count = handed(calls).length
+  await edit('wait!', '!')
+  await clock.settle()
+  expect(handed(calls)).toHaveLength(count)
+})
+
+// goblins-claude's reservations, as the ledger keeps them: it reserves every
+// pending item when the mod may announce, and a given-back one is pending
+// again (announced again only in a later hand-over). The next call can be
+// held after it reserved, as a slow helper. `log` records what happened.
+function reserving(on: On, pending: string[], log: string[]) {
+  let held: Promise<void> | undefined
+  const calls = daemon(on, STATUS, [], async input => {
+    const dropped: string[] = input?.dropped ?? []
+    pending.push(...dropped)
+    log.push(...dropped.map(id => `back ${id}`))
+    const announce = input?.announce && !dropped.length ? pending.splice(0) : []
+    log.push(...announce.map(id => `reserve ${id}`))
+    const wait = held
+    held = undefined
+    await wait
+    return { announce: announce.map(id => ({ id, line: `Message [goblins-inbox ${id}].` })) }
+  })
+  const hold = () => {
+    let release = () => {}
+    held = new Promise<void>(resolve => (release = resolve))
+    return release
+  }
+  return { calls, hold }
+}
+
+const ended = { answer: '', durationMs: 1, isAborted: false, reason: 'answer' } as const
+
+for (const [what, meanwhile] of [
+  ['a permission prompt opens', ($: any) => $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })],
+  ['the turn ends', ($: any) => $.turn.complete({ ...ended, turnId: 't1' })],
+  [
+    'another turn starts',
+    async ($: any) => {
+      await $.turn.complete({ ...ended, turnId: 't1' })
+      await $.turn.start({ text: 'next', turnId: 't2' })
+    },
+  ],
+] as const) {
+  test(`an item reserved while ${what} is not submitted, is given back and is delivered later`, async ($, on) => {
+    const clock = mock.clock(on)
+    const pending: string[] = []
+    const log: string[] = []
+    const { hold } = reserving(on, pending, log)
+    engine(on)
+    on('session.state', (_, e) => ({ status: e.status }))
+    on('prompt.submit', (_, e) => {
+      log.push(`submit ${e.text}`)
+      return { text: e.text }
+    })
+    await $.turn.start({ text: 'go', turnId: 't1' })
+    await clock.settle()
+    // m1 arrives; the helper reserves it for t1 and is slow to answer.
+    pending.push('m1')
+    const release = hold()
+    await $.session.state({ status: 'busy' })
+    await clock.settle()
+    expect(log).toEqual(['reserve m1'])
+    await meanwhile($)
+    release()
+    await clock.settle()
+    // Never submitted for t1, so given back.
+    expect(log.slice(0, 2)).toEqual(['reserve m1', 'back m1'])
+    // Once a main turn runs with no prompt open, it is announced, once.
+    await $.session.state({ status: 'busy' })
+    if (what === 'the turn ends') await $.turn.start({ text: 'again', turnId: 't3' })
+    await clock.settle()
+    await $.session.state({ status: 'busy' })
+    await clock.settle()
+    expect(log.slice(2)).toEqual(['reserve m1', 'submit Message [goblins-inbox m1].'])
+  })
+}

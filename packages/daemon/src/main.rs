@@ -7,6 +7,7 @@ mod exec;
 #[cfg(test)]
 mod fake_daemon;
 mod plain;
+mod port;
 mod records;
 mod remote;
 mod server;
@@ -315,7 +316,9 @@ fn execute(cli: Cli) -> Result<i32> {
             dev_shell,
             detatched,
             raid,
+            options,
         } => {
+            let options = goblins_protocol::parse_launch_options(&options, "goblins configurations")?;
             let runtime = cli
                 .runtime
                 .ok_or("run requires --runtime (use the Nix-built goblins command)")?;
@@ -362,6 +365,7 @@ fn execute(cli: Cli) -> Result<i32> {
                     scope,
                     dev_shell,
                     raid,
+                    options,
                 },
                 detatched,
             );
@@ -402,26 +406,7 @@ fn execute(cli: Cli) -> Result<i32> {
             let runtime = cli
                 .runtime
                 .ok_or("configurations requires --runtime (use the Nix-built goblins command)")?;
-            let manifest = goblins_runtime::config::read(&runtime)?;
-            // Configurations with allowNix use Nix rather than a Goblins dev
-            // shell, so frontends don't offer one for them.
-            let mut nix = Vec::new();
-            for (name, config) in &manifest.goblins {
-                if goblins_runtime::config::allows_nix(config)? {
-                    nix.push(name);
-                }
-            }
-            println!(
-                "{}",
-                serde_json::json!({
-                    "configuration": fs::canonicalize(runtime)?,
-                    "names": manifest.goblins.keys().collect::<Vec<_>>(),
-                    "descriptions": manifest.goblins.iter().map(|(name, config)| {
-                        (name.clone(), config.description.clone())
-                    }).collect::<std::collections::BTreeMap<_, _>>(),
-                    "nix": nix,
-                })
-            );
+            println!("{}", configurations(&runtime)?);
         }
         Command::Exec {
             tty,
@@ -454,6 +439,7 @@ fn execute(cli: Cli) -> Result<i32> {
             return attachment::attach(state, session, instance, size.filter(|_| snapshot));
         }
         Command::Terminal { command } => return terminal::run(state, command),
+        Command::Port { command } => return port::run(state, command),
         Command::Completions { shell } => cli::completions(shell, cli.runtime.as_deref())?,
         Command::CompleteNames { words } => {
             return Ok(cli::complete_names(
@@ -468,7 +454,24 @@ fn main() {
     let cli = Cli::parse();
     // Before anything is set up here: ssh inherits this process as it is.
     let result = match &cli.host {
-        Some(host) => Err(remote(host, cli.remote_program.as_deref()).into()),
+        Some(host) => match &cli.command {
+            Some(Command::Port {
+                command: cli::PortCommand::Open { goblin, port },
+            }) => remote::open(
+                host,
+                cli.remote_program.as_deref().unwrap_or("goblins"),
+                cli.state_dir.as_deref(),
+                goblin,
+                *port,
+                port::ask,
+            )
+            .map(|message| {
+                println!("{message}");
+                0
+            })
+            .map_err(Into::into),
+            _ => Err(remote(host, cli.remote_program.as_deref()).into()),
+        },
         None => {
             goblins_unix::raise_descriptor_limit();
             signals();
@@ -600,6 +603,38 @@ fn host_job_refusal(state_dir: bool, host_job: bool, command: &Command) -> Optio
     .then_some("inside a Goblins host command (GOBLINS_HOST_JOB), pass --state-dir: the default server runs the goblin that asked for this command")
 }
 
+/// `goblins configurations`: the manifest's configurations, with what a
+/// frontend offers when launching each.
+fn configurations(runtime: &std::path::Path) -> Result<serde_json::Value> {
+    let manifest = goblins_runtime::config::read(runtime)?;
+    let each = |f: &dyn Fn(&goblins_runtime::config::Configuration) -> serde_json::Value| {
+        manifest
+            .goblins
+            .iter()
+            .map(|(name, config)| (name.clone(), f(config)))
+            .collect::<serde_json::Map<_, _>>()
+    };
+    // Configurations with allowNix use Nix rather than a Goblins dev
+    // shell, so frontends don't offer one for them.
+    let nix: Vec<_> = manifest
+        .goblins
+        .iter()
+        .filter(|(_, config)| config.allow_nix)
+        .map(|(name, _)| name)
+        .collect();
+    Ok(serde_json::json!({
+        "configuration": fs::canonicalize(runtime)?,
+        "names": manifest.goblins.keys().collect::<Vec<_>>(),
+        "descriptions": each(&|c| c.description.clone().into()),
+        "nix": nix,
+        "scopes": each(&|c| serde_json::json!(c.scope)),
+        "allowed_scopes": each(&|c| serde_json::json!(c.allowed_scopes)),
+        "launch_options": each(&|c| {
+            serde_json::json!(goblins_controller::controller::target_options(&c.launch_options))
+        }),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::fake_daemon::{Daemon, fixtures};
@@ -626,6 +661,56 @@ mod tests {
         for local in [&["configurations"][..], &["completions", "bash"]] {
             assert!(super::host_job_refusal(false, true, &command(local)).is_none());
         }
+    }
+
+    #[test]
+    fn configurations_list_scopes_and_launch_options_without_arguments() {
+        let directory = goblins_unix::temp_directory().unwrap();
+        let path = directory.join("manifest.json");
+        let record = |extra: Value| {
+            let mut value = json!({
+                "allow_nix": false, "entry": "/unused/bin/bash", "posix_shell": "/unused/bin/bash",
+                "initial_packages": [], "initial_roots": "/unused",
+                "binds": {"rw_dirs": [], "rw_files": [], "ro_dirs": [], "ro_files": []},
+                "bwrap": "/unused", "pasta": "/unused", "args": [], "env": {},
+                "client_package": "/unused", "helper": "/unused", "flake": "unused",
+            });
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            value
+        };
+        std::fs::write(
+            &path,
+            json!({"api": 5, "helper_api": 6, "scopes": {}, "goblins": {
+                "claude": record(json!({
+                    "description": "Claude", "scope": "work", "allowed_scopes": ["other"],
+                    "launch_options": {"model": {"description": "Model", "choices": {
+                        "opus": {"args": ["--model", "opus"]},
+                        "sonnet": {"description": "Fast", "args": ["--model", "sonnet"]}}}},
+                })),
+                "shell": record(json!({"allow_nix": true})),
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let listed = super::configurations(&path).unwrap();
+        assert_eq!(listed["names"], json!(["claude", "shell"]));
+        assert_eq!(listed["descriptions"], json!({"claude": "Claude", "shell": ""}));
+        assert_eq!(listed["nix"], json!(["shell"]));
+        assert_eq!(listed["scopes"], json!({"claude": "work", "shell": null}));
+        assert_eq!(
+            listed["allowed_scopes"],
+            json!({"claude": ["other"], "shell": []})
+        );
+        assert_eq!(
+            listed["launch_options"],
+            json!({"claude": {"model": {"description": "Model", "choices": {
+                "opus": {"description": null}, "sonnet": {"description": "Fast"}}}},
+                "shell": {}})
+        );
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

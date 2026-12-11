@@ -1,0 +1,9 @@
+#+title: Proposals
+
+This directory holds proposals and ideas that are not decided and not ready to implement. Each one records a direction, the reasons for it and what is still open, so the thinking is not lost between sessions.
+
+A proposal is not a decision. Nothing here overrides an ADR in [[file:../adr/][adr/]] or a plan in [[file:../specs/][specs/]], and code should not be written from a proposal alone. To act on one, plan it first: settle its open questions with the user, then write an ADR and a handoff plan in =specs/=, and remove or mark the proposal once that plan replaces it.
+
+| Proposal                                         | Idea                                                                                         |
+|--------------------------------------------------+----------------------------------------------------------------------------------------------|
+| [[file:UNSANDBOXED-GOBLINS.org][UNSANDBOXED-GOBLINS.org]] | Goblins that run on the host without a sandbox but keep raids, messaging, skills and attach |

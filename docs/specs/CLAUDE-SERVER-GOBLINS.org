@@ -72,7 +72,7 @@ Goblins' hooks come from managed settings, so they run in every Claude session i
 ** Trust and bypass
 
 - With =bypassPermissions=, =mkClaudeGoblin= adds =skipDangerousModePermissionPrompt = true= to its managed settings, so =--bg= accepts bypass mode without the user's own setting. Claude reads this consent from managed or user settings, not from =--settings= (2.1.309 code); step 2's tests check it at runtime.
-- =--bg= refuses an untrusted directory, and there is no terminal to accept the trust prompt in before the session starts. Open question for the user: the launcher can fail with an error naming the directory (the user runs =claude= there once, on the host or in any goblin with a terminal, or trusts a parent directory), or it can mark the goblin's directory trusted in =.claude.json=. Until decided, the launcher fails with the error.
+- =--bg= refuses an untrusted directory, and there is no terminal to accept the trust prompt in before the session starts. Open question for the user: the launcher can fail with an error naming the directory (the user runs =claude= there once, on the host or in any goblin with a terminal, or trusts a parent directory), or it can mark the goblin's directory trusted in =.claude.json=. Until decided, the launcher fails with the error. For a goblin started in a worktree of a trusted checkout this is settled: the launcher copies the checkout's trust to the worktree before Claude starts (see [[file:WORKTREES.org][WORKTREES.org]]), so =--bg= accepts it. It is still open for any other untrusted directory.
 
 ** What changes in the daemon
 

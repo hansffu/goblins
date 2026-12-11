@@ -24,6 +24,8 @@ fn host() -> Source {
             worktree: None,
         }),
         sequence: 23,
+        arguments: Some(vec!["--model".into(), "x={a}".into()]),
+        manifest_digest: Some("ab".repeat(32)),
     }
 }
 fn startup(source: Source, handoff: Option<Handoff>) -> Message {
@@ -1577,7 +1579,8 @@ fn c16a_bootstrap_and_maintenance_pin_exact_frames_and_fd_indexes() {
         "source":{"kind":"Host","configuration":"/config.json","name":"shell","scope":"shared",
             "dev_shell":"/flake#dev","workspace":"/workspace","cwd":"/workspace/sub","state":"/state",
             "history":"/history","sequence":23,"recreate":{"packages":["hello"],"auto_approve":["jq"],
-            "docker":true,"variables":{"session":"abc"},"worktree":null}}
+            "docker":true,"variables":{"session":"abc"},"worktree":null},
+            "arguments":["--model","x={a}"],"manifest_digest":"ab".repeat(32)}
     }});
     assert_eq!(prepared.frames[0].value, expected);
     assert!(prepared.frames[0].fds.is_empty());
@@ -4957,9 +4960,9 @@ fn c17d3a_membership_rejection_closes_duplicates_at_original_boundaries() {
 }
 fn c17d3b_policy_value(rich: bool) -> Value {
     if rich {
-        json!({"configuration":"../config\0雪","description":"odd","run_targets":["../bad",""],"integration":"future","bypass_permissions":true,"editor":{"kind":"future","command":""},"nix":true,"host_commands":true,"scope":{"name":"../scope\0","docker":true,"pid":true},"dev_shell":{"reference":"not a path#?","path":"relative\0"},"initial_packages":["relative/../pkg"],"handlers":{"on_attach":{"command":[],"timeout":u64::MAX,"wait_for":["INVALID SPACE","$fd"]},"on_detach":[]}})
+        json!({"configuration":"../config\0雪","description":"odd","run_targets":["../bad",""],"integration":"future","bypass_permissions":true,"editor":{"kind":"future","command":""},"nix":true,"host_commands":true,"port_requests":true,"scope":{"name":"../scope\0","docker":true,"pid":true},"dev_shell":{"reference":"not a path#?","path":"relative\0"},"initial_packages":["relative/../pkg"],"handlers":{"on_attach":{"command":[],"timeout":u64::MAX,"wait_for":["INVALID SPACE","$fd"]},"on_detach":[]}})
     } else {
-        json!({"configuration":"","description":"","run_targets":[],"integration":null,"bypass_permissions":false,"editor":null,"nix":false,"host_commands":false,"scope":null,"dev_shell":null,"initial_packages":[],"handlers":null})
+        json!({"configuration":"","description":"","run_targets":[],"integration":null,"bypass_permissions":false,"editor":null,"nix":false,"host_commands":false,"port_requests":true,"scope":null,"dev_shell":null,"initial_packages":[],"handlers":null})
     }
 }
 fn c17d3b_started(rich: bool) -> Message {
@@ -5334,7 +5337,8 @@ fn support_orders_and_deduplicates_features() {
             "attach-clients",
             "scopes",
             "shared-pid",
-            "docker"
+            "docker",
+            "port-forwards"
         ])
     );
 }

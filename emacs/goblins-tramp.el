@@ -610,8 +610,28 @@ arguments.  The program must be available inside the sandbox."
         goblins--terminal-id nil)
   (goblins-tramp--shells-changed))
 
-(defun goblins-tramp--shell-exited (&rest _)
-  (goblins-tramp--shells-changed))
+(defun goblins-tramp--shell-exited (buffer event)
+  "Redraw the sidebars as BUFFER's client ends with EVENT.
+Close a terminal's BUFFER if it was detached: its client exits 0 both when
+detached and when the terminal ended, so ask the daemon.  A detached terminal
+is still listed, no longer attached; an ended one keeps its attachment while
+it is listed."
+  (goblins-tramp--shells-changed)
+  (when-let* ((goblins-kill-buffer-on-detach)
+              ((equal event "finished\n"))
+              ((buffer-live-p buffer))
+              (terminal (buffer-local-value 'goblins--terminal-id buffer))
+              (identity (buffer-local-value 'ghostel-identity buffer)))
+    (goblins--ask-daemon
+     (buffer-local-value 'goblins--directory buffer) (alist-get 'instance identity)
+     'terminals.list (list :session (alist-get 'session identity))
+     (lambda (result)
+       (when (eq (plist-get (cl-find terminal (append (plist-get result :terminals) nil)
+                                     :key (lambda (record) (plist-get record :id))
+                                     :test #'equal)
+                            :attached)
+                 :json-false)
+         (goblins--kill-detached buffer))))))
 
 ;;;###autoload
 (defun goblins-shell (&optional session display source)

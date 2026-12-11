@@ -17,6 +17,7 @@ mod tests {
             editor: None,
             nix: false,
             host_commands: true,
+            port_requests: true,
             scope: Some(ScopePolicy {
                 name: "net".into(),
                 docker: true,

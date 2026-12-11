@@ -24,7 +24,7 @@ pub(crate) fn start(mut channel: Channel, first: Frame) -> Result<()> {
         let cancel = crate::process::Cancellation::until_readable(
             channel.fd().ok_or("preflight control closed")?,
         )?;
-        let lease = crate::config::lease_manifest(&path, &directory, sequence, &cancel);
+        let lease = crate::config::lease_manifest(&path, &directory, sequence, &cancel, None);
         cancel.check()?;
         let message = match lease {
             Ok((lease, catalogue)) => Message::Event(Event::Manifest {

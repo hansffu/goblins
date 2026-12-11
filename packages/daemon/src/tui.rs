@@ -99,6 +99,14 @@ fn has_diff(request: &PermissionRecord) -> bool {
         .and_then(|v| v["diff"].as_str())
         .is_some_and(|d| !d.is_empty())
 }
+/// A goblin's activity, with a warning when it cannot be known and why.
+fn activity_cell(session: &SessionRecord) -> Cell<'static> {
+    match &session.activity_problem {
+        Some(problem) => Cell::from(format!("{} ⚠ {}", session.agent_state, problem.code))
+            .style(tone("attention")),
+        None => Cell::from(session.agent_state.to_string()),
+    }
+}
 fn session_label(session: &SessionRecord) -> String {
     safe(&session.agent_name)
 }
@@ -137,6 +145,8 @@ struct View {
     owner_choice: usize,
     /// A raid-owner request whose "stop all" waits for a second press.
     confirm_stop: Option<String>,
+    /// The host side typed for a port request (h), approved with Enter.
+    host_side: Option<String>,
 }
 struct DiffView {
     request: String,
@@ -588,6 +598,7 @@ impl View {
             diff: None,
             owner_choice: 0,
             confirm_stop: None,
+            host_side: None,
         }
     }
     fn sync(&mut self, snapshot: &Snapshot) {
@@ -733,7 +744,7 @@ impl View {
                 .unwrap_or_default();
             let table = Table::new(rows, [Constraint::Min(20), Constraint::Length(12)])
                 .block(border(&format!(
-                    " Packages{} · {} ",
+                    " Packages{} · {}{} ",
                     if self.focus == Focus::Sandboxes {
                         " [focused]"
                     } else {
@@ -741,6 +752,10 @@ impl View {
                     },
                     selected
                         .map(|s| format!("{} ({})", session_label(s), safe(&s.name)))
+                        .unwrap_or_default(),
+                    selected
+                        .and_then(|s| s.activity_problem.as_ref())
+                        .map(|p| format!(" · ⚠ activity unknown: {}", safe(&p.message)))
                         .unwrap_or_default()
                 )))
                 .row_highlight_style(Style::default().reversed());
@@ -756,6 +771,7 @@ impl View {
                             .unwrap_or_default(),
                     ),
                     Cell::from(s.state.clone()),
+                    activity_cell(s),
                     Cell::from(format!(
                         "{} startup / {} granted",
                         s.initial_packages.len(),
@@ -769,10 +785,11 @@ impl View {
                     Constraint::Min(12),
                     Constraint::Length(9),
                     Constraint::Length(12),
+                    Constraint::Length(28),
                     Constraint::Length(25),
                 ],
             )
-            .header(Row::new(["host", "PID", "State", "Packages"]))
+            .header(Row::new(["host", "PID", "State", "Activity", "Packages"]))
             .block(border(if self.focus == Focus::Sandboxes {
                 " Sandboxes [focused] "
             } else {
@@ -866,6 +883,15 @@ impl View {
                 .lines()
                 .map(|l| Line::raw(l.to_string()))
                 .collect();
+                if p.kind == "port" {
+                    text.push(Line::raw(match &self.host_side {
+                        Some(side) => format!(
+                            "Host side: {}_ · Enter approves with it, Esc keeps the request's",
+                            safe(side)
+                        ),
+                        None => "h: approve with another host side, [ADDR:]PORT".into(),
+                    }));
+                }
                 if let Some(v) = p.preview.as_ref().filter(|v| v["kind"] == "devshell") {
                     // Replace the generic preview line with the colored summary.
                     text.remove(2);
@@ -995,10 +1021,19 @@ impl View {
                 "The refresh is still being evaluated; decide once its preview is shown".into();
             return;
         }
-        self.notice = match client.decide(p, yes) {
+        let port = if p.kind == "port" && yes {
+            self.host_side.take().filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+        self.host_side = None;
+        let kind = p.kind.clone();
+        self.notice = match client.decide_port(p, yes, port) {
             Ok(_) => {
                 self.popup_open = false;
-                if yes {
+                if yes && kind == "port" {
+                    "Approved; forwarding"
+                } else if yes {
                     "Approved; waiting for package readiness"
                 } else {
                     "Denied"
@@ -1117,6 +1152,26 @@ impl View {
             _ => (),
         }
     }
+    /// Typing a port request's host side: true when the key was taken.
+    fn host_side_input(&mut self, code: KeyCode, client: &mut Client) -> bool {
+        let Some(side) = self.host_side.as_mut() else {
+            return false;
+        };
+        match code {
+            KeyCode::Char(c)
+                if (c.is_ascii_hexdigit() || ".:[]".contains(c)) && side.len() < 48 =>
+            {
+                side.push(c)
+            }
+            KeyCode::Backspace => {
+                side.pop();
+            }
+            KeyCode::Enter => self.decide(client, true),
+            KeyCode::Esc => self.host_side = None,
+            _ => (),
+        }
+        true
+    }
     fn input(&mut self, input: Event, snapshot: &Snapshot, client: &mut Client) -> bool {
         if let Event::Key(key) = &input
             && key.kind == KeyEventKind::Press
@@ -1126,6 +1181,24 @@ impl View {
                 return false;
             }
             self.diff_input(key.code, client);
+            return true;
+        }
+        if let Event::Key(key) = &input
+            && key.kind == KeyEventKind::Press
+            && self.host_side_input(key.code, client)
+        {
+            return true;
+        }
+        if let Event::Key(key) = &input
+            && key.kind == KeyEventKind::Press
+            && key.code == KeyCode::Char('h')
+            && self.popup_open
+            && self
+                .presented
+                .as_ref()
+                .is_some_and(|p| p.kind == "port" && p.state == "pending")
+        {
+            self.host_side = Some(String::new());
             return true;
         }
         if let Event::Key(key) = &input
@@ -1292,7 +1365,7 @@ mod tests {
             serde_json::from_value(serde_json::json!({
                 "kind": kind, "id": "r", "session": "s", "agent_name": "a", "approval": "t",
                 "package": "refresh", "reason": "", "state": "pending", "approved": null,
-                "preview": preview, "message": null,
+                "preview": preview, "message": null, "created_at": 0,
             }))
             .unwrap()
         };
@@ -1397,6 +1470,7 @@ mod tests {
             name: None,
             started_at: None,
             log: None,
+            created_at: 0,
         };
         let snapshot = Snapshot {
             instance: "test".into(),
@@ -1404,6 +1478,7 @@ mod tests {
             raids: vec![],
             sessions: vec![],
             messaging: Default::default(),
+            scopes: vec![],
         };
         let mut view = View::new();
         view.focus = Focus::Requests;
@@ -1454,7 +1529,7 @@ mod tests {
         let fixtures: serde_json::Value =
             serde_json::from_str(include_str!("../../../libs/api/tests/fixtures.json")).unwrap();
         for case in fixtures["raid_owner_requests"].as_array().unwrap() {
-            let prompt:PermissionRecord=serde_json::from_value(serde_json::json!({"kind":"raid-owner","id":"p","session":"owner","agent_name":"owner","approval":"token","package":"crew","reason":"","state":"pending","preview":case["preview"]})).unwrap();
+            let prompt:PermissionRecord=serde_json::from_value(serde_json::json!({"kind":"raid-owner","id":"p","session":"owner","agent_name":"owner","approval":"token","package":"crew","reason":"","state":"pending","preview":case["preview"],"created_at":0})).unwrap();
             let mut view = View::new();
             let key = KeyCode::Char(case["key"].as_str().unwrap().chars().next().unwrap());
             if key == KeyCode::Char('k') {
@@ -1497,6 +1572,7 @@ mod tests {
             raids: vec![],
             sessions: vec![s],
             messaging: Default::default(),
+            scopes: vec![],
         };
         // Navigation counts the auto-only row too.
         let mut view = View::new();
@@ -1526,6 +1602,7 @@ mod tests {
             raids: vec![],
             sessions: vec![session("alpha"), session("beta"), session("gamma")],
             messaging: Default::default(),
+            scopes: vec![],
         };
         let mut view = View::new();
         view.sync(&snapshot);
@@ -1662,7 +1739,7 @@ mod tests {
             "approval": format!("{id}-approval"), "package": package, "reason": "test",
             "state": "pending", "approved": null,
             "preview": {"in_store": false, "download": null, "build_required": true},
-            "message": null,
+            "message": null, "created_at": 0,
         }))
         .unwrap()
     }
@@ -1673,6 +1750,7 @@ mod tests {
             raids: vec![],
             sessions,
             messaging: Default::default(),
+            scopes: vec![],
         }
     }
     /// Two goblins with a pending request each, as `test_tui.py` set up.
@@ -2019,6 +2097,32 @@ mod tests {
             &draw(&mut view, &snapshot),
             "Packages [focused] · kid (shell)"
         ));
+    }
+    #[test]
+    fn each_row_shows_the_goblins_activity_and_why_it_is_unknown() {
+        let mut host = Host::start();
+        let mut busy = session("busy");
+        busy.agent_state = goblins_protocol::AgentState::Working;
+        let mut silent = session("silent");
+        silent.activity_problem = Some(contract::ActivityProblem {
+            code: contract::ActivityProblemCode::ReporterSilent,
+            message: "no activity report for 30 s".into(),
+        });
+        let snapshot = snapshot(vec![busy, silent], vec![]);
+        let mut view = View::new();
+        let screen = draw(&mut view, &snapshot);
+        assert!(shows(&screen, "Activity"));
+        let (_, row) = locate(&screen, "busy (shell)");
+        assert!(screen[row as usize].contains("working"));
+        let (_, row) = locate(&screen, "silent (shell)");
+        assert!(screen[row as usize].contains("unknown ⚠ reporter-silent"));
+        view.input(press(KeyCode::Down), &snapshot, &mut host.client);
+        view.input(press(KeyCode::Enter), &snapshot, &mut host.client);
+        assert!(shows(
+            &draw(&mut view, &snapshot),
+            "silent (shell) · ⚠ activity unknown: no activity report for 30 s"
+        ));
+        host.nothing_decided();
     }
     #[test]
     fn a_failed_request_shows_the_host_diagnostic_once_its_popup_closed() {

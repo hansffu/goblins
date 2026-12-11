@@ -62,7 +62,7 @@ The daemon links only public/shared contracts, runtime declarations and Unix hel
 
 A Codex goblin runs the App Server and =goblins-codex= as its main command, without a terminal; each attach starts Codex's own terminal as a client of that server ([[file:../adr/0016-server-and-client-goblins.md][ADR 0016]]).
 
-The protocol crate has no Nix, launch or approval authority. The sandbox client depends on that protocol rather than the controller/helper. Nix builders adapt =agent-sandbox.nix= specifications for the Rust runtime; the runtime uses Bubblewrap and pasta rather than its static Python launcher.
+The protocol crate has no Nix, launch or approval authority. The sandbox client depends on that protocol rather than the controller/helper. Nix builders write each goblin's launch data (entry program, POSIX shell, initial packages, initial roots output, binds and environment) straight into its manifest record; the Rust runtime reads only that record and launches with Bubblewrap and pasta.
 
 * Communication channels and authority
 
@@ -93,6 +93,17 @@ The supervisor worker resolves configuration, validates file grants, roots requi
 A live package grant resolves an approved output on the host, roots its closure, mounts missing store paths read-only, then atomically publishes a new package-profile generation. Existing processes keep running. Command precedence remains stable: later grants add commands without replacing earlier commands. Unless the configuration explicitly enables =allowNix=, the agent receives only approved closures rather than the host store and Nix daemon socket. Dev shell evaluation uses a separate restricted host-side evaluator which does have the Nix daemon socket.
 
 Namespace/mount failures have different consequences. A refused mount can leave already-mounted approved paths in place without publishing the new profile. An unacknowledged mount makes the actual mount state uncertain and stops the session. See [[file:../../libs/supervisor/src/session.rs][session.rs]], [[file:../../libs/supervisor/src/binds.rs][binds.rs]], [[file:../../libs/supervisor/src/seccomp.rs][seccomp.rs]] and [[file:../../packages/mount-helper/src/main.rs][the helper]].
+
+* Port forwards and reverses
+
+| Who                | Holds                                                                                   |
+|--------------------+-----------------------------------------------------------------------------------------|
+| Supervisor         | A goblin's forwards and reverses, whatever made them: the forwards' host listeners, the reverses' listeners in the goblin's network, every relayed connection, and the socket keeper for its network, started with its first mapping |
+| Scope process      | The =mkScope= forwards and reverses and their socket keeper; members' own mappings stay with their supervisors |
+| Socket keeper      | Nothing but the user and network namespaces it joined; it creates sockets there on request and hands them over |
+| Controller         | The admission table and the records; no sockets                                         |
+
+An unscoped offline goblin's network namespace is held by its supervisor, with only =lo= up, rather than created by Bubblewrap, so its forwards have a namespace to connect into. A reverse's listeners on the goblin's =127.0.0.1= and =::1= come from the socket keeper, so they are in the goblin's network; each accepted connection is relayed to the host's =127.0.0.1:HOST= with a socket the supervisor or scope process creates in the host's network. They are ordinary unattributed listeners in the network's listing. Listing reads =/proc/PID/net/tcp= of a process in the network and attributes listeners by socket inode to the processes of each member's mount namespace.
 
 * Scopes and raids
 

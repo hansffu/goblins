@@ -82,6 +82,20 @@ pub enum VariableCommand {
     },
 }
 #[derive(Subcommand)]
+pub enum PortCommand {
+    /// List every mapping in this goblin's network, and the listening sockets
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove forwards this goblin holds, by host endpoint [ADDR:]PORT or by
+    /// the spec they were made with
+    Remove {
+        #[arg(required = true, value_name = "SELECTOR")]
+        selectors: Vec<String>,
+    },
+}
+#[derive(Subcommand)]
 pub enum TerminalCommand {
     /// Start a terminal running a program (the sandbox's shell by default); prints its ID
     Create {
@@ -202,6 +216,20 @@ pub enum Command {
         package: String,
         #[arg(long)]
         reason: Option<String>,
+    },
+    /// Ask the host to forward a host port to a port in this goblin's
+    /// network: [HOST:]GOBLIN, HOST 0 for any free port. The granted host
+    /// endpoint is the reply's message; the host may change its port.
+    RequestPort {
+        #[arg(value_name = "[HOST:]GOBLIN")]
+        spec: String,
+        #[arg(long)]
+        reason: String,
+    },
+    /// The port mappings in this goblin's network and what listens in it
+    Port {
+        #[command(subcommand)]
+        command: PortCommand,
     },
     /// Request host approval to attach to this scope's shared Docker engine
     EnableDocker {

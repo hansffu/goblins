@@ -8,17 +8,12 @@
     # Agent packages for the demo goblins, updated daily. Not following
     # nixpkgs: this is the combination numtide builds and caches.
     llm-agents.url = "github:numtide/llm-agents.nix";
-    agent-sandbox = {
-      url = "github:archie-judd/agent-sandbox.nix/566defa1560051c4e48049389f942a6c1a53aee9";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
   };
 
   outputs =
     {
       nixpkgs,
       ghostty,
-      agent-sandbox,
       llm-agents,
       ...
     }:
@@ -28,9 +23,8 @@
         inherit system;
         config.allowUnfreePredicate = pkg: nixpkgs.lib.getName pkg == "claude-code";
       };
-      sandbox = agent-sandbox.lib.${system};
       ghostty-vt = ghostty.packages.${system}.libghostty-vt;
-      goblinsLib = import ./nix/lib.nix { inherit pkgs sandbox ghostty-vt; };
+      goblinsLib = import ./nix/lib.nix { inherit pkgs ghostty-vt; };
       # Development-only configurations: the dev shell's goblins and the
       # test suite's daemon. Users declare their own with the builders.
       demoGoblins = import ./nix/demo-goblins {
@@ -70,6 +64,9 @@
       devGoblins = goblinsLib.builders.mkGoblins {
         scopes = demoScopes // devScopes;
         editor.emacs.enable = true;
+        # Worktrees of this checkout live in DIRECTORY/goblins/NAME, so a dev
+        # shell launched in one evaluates with the checkout's .git.
+        worktrees.directory = "$HOME/code/goblin-worktrees";
         # The shell runs in the dev scope, which its agent children join.
         goblins =
           import ./nix/demo-goblins {
@@ -147,21 +144,20 @@
       lib.${system} = goblinsLib;
       packages.${system} = {
         inherit (demo) helper;
-        # The demo goblins, for trying and testing a checkout (`just emacs`).
+        # The demo goblins, for trying and testing a checkout (`just emacs-daemon`).
         # Not in the dev shell: inside a goblin, `nix develop` would put this
         # host CLI ahead of the sandbox's own `goblin`.
         dev-goblins = devGoblins;
         openrpc-playground = import ./nix/openrpc-playground.nix { inherit pkgs; };
       }
       // import ./tests/fixtures.nix {
-        inherit pkgs sandbox;
+        inherit pkgs;
         inherit (demo) helper;
       };
       checks.${system} = import ./tests/checks.nix {
         inherit
           pkgs
           goblinsLib
-          sandbox
           ghostty-vt
           devShell
           devGoblins

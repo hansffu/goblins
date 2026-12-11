@@ -509,6 +509,70 @@
       "connection-state": "control/member transaction"
     },
     {
+      "name": "Ports",
+      "x-rust-name": "Ports",
+      "direction": "daemon-to-scope",
+      "paramStructure": "by-name",
+      "description": "A step of a scope mapping's activation, or a removal (ADR 0023): the opaque JSON of goblins_runtime::ports::Call. Request 0 answers the forwards and reverses the scope staged when its first member joined.",
+      "params": [
+        {
+          "name": "request",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/ScopePortsParams/properties/request"
+          }
+        },
+        {
+          "name": "call",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/ScopePortsParams/properties/call"
+          }
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/ScopePortsParams"
+      },
+      "x-positional-schema": {
+        "not": {}
+      },
+      "sender": "daemon",
+      "receiver": "scope",
+      "connection-state": "control transaction"
+    },
+    {
+      "name": "PortsResult",
+      "x-rust-name": "PortsResult",
+      "direction": "scope-to-daemon",
+      "paramStructure": "by-name",
+      "description": "The answer to Ports under the same request, or, under request 0, the scope's configured forwards and reverses bound but not listening, staged when its first member joined: the opaque JSON of Result<goblins_runtime::ports::Reply,String>.",
+      "params": [
+        {
+          "name": "request",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/ScopePortsResultParams/properties/request"
+          }
+        },
+        {
+          "name": "result",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/ScopePortsResultParams/properties/result"
+          }
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/ScopePortsResultParams"
+      },
+      "x-positional-schema": {
+        "not": {}
+      },
+      "sender": "scope",
+      "receiver": "daemon",
+      "connection-state": "control transaction"
+    },
+    {
       "name": "Error",
       "x-rust-name": "Error",
       "direction": "scope-to-client",

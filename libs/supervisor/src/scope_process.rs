@@ -69,6 +69,13 @@ fn send(channel: &mut Channel, message: &Message, mut fds: Vec<OwnedFd>) -> Resu
 }
 struct State {
     join: Join,
+    /// The scope's own mappings (mkScope ports.forward and ports.reverse),
+    /// and whether the daemon admitted them. Members wait for the admission
+    /// to join.
+    ports: Option<(crate::ports::Forwarder, Vec<crate::ports::Id>)>,
+    admitted: bool,
+    /// The admitted mappings, which the daemon may remove.
+    holder: Option<crate::ports::Holder>,
     docker: crate::scope_docker::Docker,
     // Drop pasta before the keeper; drop storage last.
     _network: Option<crate::network::Network>,
@@ -105,11 +112,69 @@ impl State {
             .transpose()?;
         Ok(Self {
             join,
+            ports: None,
+            admitted: true,
+            holder: None,
             docker: crate::scope_docker::Docker::default(),
             _network: network,
             namespaces,
             storage,
         })
+    }
+    /// Bind the scope's configured forwards, then reverses, without
+    /// listening, for the daemon to admit (ADR 0023). This runs on the
+    /// first join, so the reverses hold their ports before any member's
+    /// process runs.
+    fn stage_ports(
+        &mut self,
+        directory: &std::path::Path,
+    ) -> Result<Option<Vec<goblins_runtime::ports::Bound>>> {
+        let Some(ports) = self
+            .join
+            .definition
+            .ports
+            .as_ref()
+            .filter(|p| !p.forward.is_empty() || !p.reverse.is_empty())
+        else {
+            return Ok(None);
+        };
+        let keeper = crate::ports::Keeper::start(
+            &self.join.helper,
+            self.namespaces.user.as_raw_fd(),
+            self.namespaces.net.as_raw_fd(),
+        )?;
+        let logs = directory.to_path_buf();
+        let mut forwarder = crate::ports::Forwarder::new(
+            Box::new(keeper),
+            Box::new(move |event, fields| crate::logging::log_event(&logs, event, fields)),
+        )?;
+        let mut ids = vec![];
+        let mut staged = vec![];
+        use goblins_runtime::ports::Direction;
+        let configured = (ports.forward.iter().map(|text| (Direction::Forward, text)))
+            .chain(ports.reverse.iter().map(|text| (Direction::Reverse, text)));
+        // A failure drops the forwarder, which closes what was staged.
+        for (direction, text) in configured {
+            let (id, bound) = crate::ports::bind(&mut forwarder, direction, text).map_err(|e| {
+                let kind = match direction {
+                    Direction::Forward => "forward",
+                    Direction::Reverse => "reverse",
+                };
+                format!("scope port {kind} {e}")
+            })?;
+            if bound.ipv4_only {
+                crate::logging::log_event(
+                    directory,
+                    "port-reverse-ipv4-only",
+                    serde_json::json!({"spec": text, "goblin_port": bound.goblin_port}),
+                );
+            }
+            ids.push(id);
+            staged.push(bound);
+        }
+        self.ports = Some((forwarder, ids));
+        self.admitted = false;
+        Ok(Some(staged))
     }
     fn compatible(&self, name: &str, join: &Join) -> Result<()> {
         if self.join.pasta.is_some() != join.pasta.is_some() {
@@ -156,6 +221,9 @@ impl State {
 struct Member {
     channel: Channel,
     joined: bool,
+    /// Joined, and waiting for the scope's forwards to be admitted before
+    /// it is told.
+    waiting: bool,
     docker: bool,
     pending_docker: Option<crate::scope_docker::Transaction>,
     leaving: bool,
@@ -234,6 +302,7 @@ fn run(control: &mut Channel, name: &str, directory: PathBuf) -> Result<()> {
                     members.push(Member {
                         channel: Channel::new(stream)?,
                         joined: false,
+                        waiting: false,
                         docker: false,
                         pending_docker: None,
                         leaving: false,
@@ -250,6 +319,16 @@ fn run(control: &mut Channel, name: &str, directory: PathBuf) -> Result<()> {
                     control.flush()?;
                     finish_stop(&mut state, &mut members)?;
                     return Ok(());
+                }
+                Message::Ports { request, call } => {
+                    ports_call(
+                        control,
+                        &mut state,
+                        &mut members,
+                        &directory,
+                        request,
+                        &call,
+                    )?;
                 }
                 _ => return Err("invalid scope control request".into()),
             }
@@ -279,19 +358,24 @@ fn run(control: &mut Channel, name: &str, directory: PathBuf) -> Result<()> {
                         if let Some(state) = &state {
                             state.compatible(name, &join)?;
                         } else {
-                            state = Some(State::new(name, &directory, join)?);
+                            let mut created = State::new(name, &directory, join)?;
+                            // The first member's join stages the scope's
+                            // forwards, which belong to the scope, not to it.
+                            if let Some(staged) = created.stage_ports(&directory)? {
+                                send_ports(
+                                    control,
+                                    goblins_runtime::ports::CONFIGURED,
+                                    Ok(goblins_runtime::ports::Reply::Staged { mappings: staged }),
+                                )?;
+                            }
+                            state = Some(created);
                         }
-                        let (message, fds) = state.as_ref().unwrap().joined(&directory)?;
-                        send(&mut member.channel, &message, fds)?;
-                        member.pidns = state
-                            .as_ref()
-                            .unwrap()
-                            .namespaces
-                            .pid
-                            .as_ref()
-                            .map(File::try_clone)
-                            .transpose()?;
                         member.joined = true;
+                        if state.as_ref().unwrap().admitted {
+                            finish_join(state.as_ref().unwrap(), member, &directory)?;
+                        } else {
+                            member.waiting = true;
+                        }
                     }
                     Message::Leave {} if member.joined && !member.leaving => {
                         member.cleanup();
@@ -476,6 +560,124 @@ fn run(control: &mut Channel, name: &str, directory: PathBuf) -> Result<()> {
     // EOF also cleans every registered namespace before dropping storage.
     finish_stop(&mut state, &mut members)
 }
+fn finish_join(state: &State, member: &mut Member, directory: &std::path::Path) -> Result<()> {
+    let (message, fds) = state.joined(directory)?;
+    send(&mut member.channel, &message, fds)?;
+    member.pidns = state
+        .namespaces
+        .pid
+        .as_ref()
+        .map(File::try_clone)
+        .transpose()?;
+    member.waiting = false;
+    Ok(())
+}
+fn send_ports(
+    control: &mut Channel,
+    request: u64,
+    result: std::result::Result<goblins_runtime::ports::Reply, String>,
+) -> Result<()> {
+    send(
+        control,
+        &Message::PortsResult {
+            request,
+            result: serde_json::to_string(&result)?,
+        },
+        vec![],
+    )?;
+    control.flush()?;
+    Ok(())
+}
+/// The daemon's port calls on the scope's forwards (ADR 0023).
+fn ports_call(
+    control: &mut Channel,
+    state: &mut Option<State>,
+    members: &mut [Member],
+    directory: &std::path::Path,
+    request: u64,
+    call: &str,
+) -> Result<()> {
+    use goblins_runtime::ports::{CONFIGURED, Call};
+    let call: Call = serde_json::from_str(call)?;
+    if request != CONFIGURED {
+        let result = match state.as_mut().and_then(|s| s.holder.as_mut()) {
+            Some(holder) => holder.call(request, call),
+            None => Some(Ok(goblins_runtime::ports::Reply::Removed))
+                .filter(|_| matches!(call, Call::Remove { .. }))
+                .or(Some(Err("the scope holds no port forwards".into()))),
+        };
+        return match result {
+            Some(result) => send_ports(control, request, result),
+            None => Ok(()),
+        };
+    }
+    let Some(current) = state.as_mut().filter(|s| !s.admitted) else {
+        return Ok(());
+    };
+    // Admitted: listen and say so, then relay only once committed.
+    let refusal = match call {
+        Call::Listen => {
+            let (forwarder, ids) = current.ports.as_mut().ok_or("no staged scope forwards")?;
+            let listening = forwarder.listen(ids).map_err(|e| e.to_string());
+            send_ports(
+                control,
+                CONFIGURED,
+                listening
+                    .clone()
+                    .map(|()| goblins_runtime::ports::Reply::Listening),
+            )?;
+            match listening {
+                Ok(()) => return Ok(()),
+                Err(error) => Some(format!("scope port forwards: {error}")),
+            }
+        }
+        Call::Commit => {
+            let (forwarder, ids) = current.ports.as_mut().ok_or("no staged scope forwards")?;
+            let enabled = forwarder.enable(ids).map_err(|e| e.to_string());
+            send_ports(
+                control,
+                CONFIGURED,
+                enabled
+                    .clone()
+                    .map(|()| goblins_runtime::ports::Reply::Committed),
+            )?;
+            enabled.err()
+        }
+        Call::Abort { reason } => Some(format!("scope port forwards refused: {reason}")),
+        _ => Some("invalid scope port forward admission".into()),
+    };
+    match refusal {
+        None => {
+            current.admitted = true;
+            current.holder = current
+                .ports
+                .take()
+                .map(|(forwarder, _)| crate::ports::Holder::new(Some(forwarder), None));
+            for member in members.iter_mut().filter(|m| m.waiting) {
+                if finish_join(current, member, directory).is_err() {
+                    member.channel.close();
+                }
+            }
+        }
+        Some(message) => {
+            // The scope's own setup failed: its waiting members are told,
+            // and its forwards close with it.
+            for member in members.iter_mut().filter(|m| m.waiting) {
+                let _ = send(
+                    &mut member.channel,
+                    &Message::Error {
+                        message: message.clone(),
+                    },
+                    vec![],
+                );
+                let _ = member.channel.flush();
+                member.channel.close();
+            }
+            *state = None;
+        }
+    }
+    Ok(())
+}
 fn kill_member(pid: Option<&File>, mountns: &File) {
     use std::os::unix::fs::MetadataExt;
     let (Some(pid), Ok(mountns)) = (
@@ -531,6 +733,7 @@ mod tests {
             Member {
                 channel: Channel::new(server).unwrap(),
                 joined: true,
+                waiting: false,
                 docker: false,
                 pending_docker: None,
                 leaving,

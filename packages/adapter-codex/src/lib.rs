@@ -110,10 +110,10 @@ pub fn activity(status: &Value) -> goblins_protocol::AgentState {
         Some("idle") => Idle,
         Some("active") => {
             let flags = status["activeFlags"].as_array();
-            if flags.is_some_and(|f| f.iter().any(|v| v == "waitingOnUserInput")) {
-                WaitingInput
-            } else if flags.is_some_and(|f| f.iter().any(|v| v == "waitingOnApproval")) {
+            if flags.is_some_and(|f| f.iter().any(|v| v == "waitingOnApproval")) {
                 WaitingApproval
+            } else if flags.is_some_and(|f| f.iter().any(|v| v == "waitingOnUserInput")) {
+                WaitingInput
             } else {
                 Working
             }
@@ -191,7 +191,7 @@ mod tests {
             activity(
                 &json!({"type":"active","activeFlags":["waitingOnApproval","waitingOnUserInput"]})
             ),
-            WaitingInput
+            WaitingApproval
         );
         assert_eq!(activity(&json!({"type":"systemError"})), Unknown);
         assert_eq!(

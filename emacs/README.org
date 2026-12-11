@@ -37,24 +37,31 @@ since this uses the new =configurations= and =attach= commands.
 
 Set =goblins-terminal-snapshot= to =t= to restore terminals from a snapshot when they are attached. Agent buffers and the buffers of goblin terminals (=goblins-shell=, =goblins-terminal=, =goblins-terminal-attach= and the sidebar) are then Ghostel terminals without a process, fed by =goblins attach --snapshot= or =goblins terminal attach --snapshot=: the buffer restores the terminal's whole state from libghostty-vt's binary snapshot (both screens, scrollback, cursor and modes) instead of a redraw, then follows its output. Resizing a window resizes the terminal through the daemon, and killing the buffer detaches. If the attachment is refused or ends, the buffer keeps its last screen with the command's message. The option needs Ghostel 0.65 or later, from your own configuration; the dev shell's test Emacs has 0.66.0. Ghostel restores the snapshot with the libghostty-vt it bundles, which must read the snapshot format the supervisor writes (=GHOSTSNP= format 1, as libghostty-vt 1.0 does). When it cannot, that attachment falls back on its own: a message in the echo area says why, the snapshot attachment ends, and once the daemon has detached it the same buffer attaches again with a redraw. Each attachment tries the snapshot again; update Ghostel to restore them. The default, =nil=, runs the attach command in Ghostel's own terminal, as before. =goblins-shell= on a daemon without terminals (=goblins exec -t=) never uses snapshots.
 
-The buffer updates automatically
-and includes agents, pending requests, and collapsible recent request history.
-Agents are listed flat, by their agent names, which are unique among running goblins. The overview contains headings only, with no detail rows. =RET= opens a separate details view for the selected sandbox or request. Sandbox details show session IDs, who ran the goblin if a raid owner did, and startup, granted and auto-approved packages; request details show the reason and preview. Details update live and stay tied to the selected identity. Use =b= or =q= to return to the overview with its selection preserved.
+The buffer updates automatically. Its header line names the server and its state directory, with live counts of goblins working and needing input, pending requests and exposed ports; the key hints are on its last line.
+*Needs you* lists pending requests and paused raids, with how long each has waited. Below it, running goblins are grouped by raid, then by directory, as the sidebar does; each row shows the goblin's activity, agent, name, role, configuration, launch options, scope, location with its worktree branch, and badges for queued messages (=✉=), forwards (=⇄=) and its pending requests (=◆=). *Configurations* follows, each run with =RET=. The colours are One Dark's on a dark background and One Light's on a light one; the faces are named =goblins-status-*=, such as =goblins-status-working=, for themes to change. The overview contains headings only, with no detail rows. =RET= opens a separate details view for the selected sandbox or request. Sandbox details show session IDs, who ran the goblin if a raid owner did, and startup, granted and auto-approved packages; request details show the reason and preview. Details update live and stay tied to the selected identity. Use =b= or =q= to return to the overview with its selection preserved.
 
-Stopped and failed goblins move to “Stopped agents”. That section and recent request history start collapsed. Live updates preserve section identity, selection and your folding choices.
+Stopped and failed goblins move to “Stopped”. That section, Forwards, recent request history and Server (the manifest, worktrees and history the server reports) start collapsed. Live updates preserve section identity, selection and your folding choices.
 
-A paused raid (its owner left while members remain) shows up as a pending request. Its popup lists the raid's members: =o= picks a new owner, which resumes the raid, =x= dissolves it, and =k= dissolves it and stops its members. Accepting or denying it like a package request is refused.
+A paused raid (its owner left while members remain) shows up in Needs you with why it paused; =o= there chooses its new owner. Its popup lists the raid's members: =o= picks a new owner, which resumes the raid, =x= dissolves it, and =k= dissolves it and stops its members. Accepting or denying it like a package request is refused.
+
+With no goblins running, the buffer offers ways to start instead: =L= launch preset, =R= run a goblin, each configuration (=RET= runs it), and the recent conversations (=RET= resumes one, =H= chooses among all of them). Without a server it says so and offers =S= to start one and =g= to reconnect; the recent conversations are then read from the history store and shown for information, and resume once connected.
 
 | Key | Action |
 |-----+--------|
+| =?= | Every action, grouped: Launch, Goblin and Raid (at point), Requests, Views |
 | =R= | Choose and launch a goblin in Ghostel |
+| =L= | Launch a preset (see =goblins-launch=) |
+| =H= | Choose a recorded conversation to resume |
+| =S= | Start the server |
+| =o= | Choose a new owner for the paused raid at point |
 | =n= / =p= | Next / previous section |
 | =TAB= | Expand / collapse the section |
-| =RET= | Open sandbox or request details |
+| =RET= | Open sandbox or request details, or run the action on the line |
 | =t= | Open the selected sandbox's Ghostel terminal |
 | =b= | Return from details to the overview |
 | =a= | Accept the pending request at point |
 | =d= | Deny the pending request at point |
+| =P= | Ports of the goblin at point's network (see [[*Ports][Ports]]) |
 | =g= or =r= | Reconnect and refresh |
 | =q= | Return from details, or close the overview; agents keep running |
 
@@ -62,7 +69,9 @@ When Evil is enabled, the buffer starts in normal state with dedicated bindings:
 
 | Evil key | Action |
 |----------+--------|
+| =?= | Every action, grouped |
 | =R= | Choose and launch a goblin in Ghostel |
+| =L= / =H= / =S= | Launch a preset / resume a conversation / start the server |
 | =j= / =k= | Next / previous section |
 | =h= / =l= | Collapse / expand section |
 | =TAB= or =za= | Expand / collapse the section |
@@ -70,6 +79,7 @@ When Evil is enabled, the buffer starts in normal state with dedicated bindings:
 | =t= | Open the selected sandbox's Ghostel terminal |
 | =b= | Return from details to the overview |
 | =a= / =d= | Accept / deny the pending request at point |
+| =P= | Ports of the goblin at point's network |
 | =gr= or =r= | Reconnect and refresh |
 | =gg= / =G= | Beginning / end of buffer |
 | =q= | Return from details, or close the overview |
@@ -84,16 +94,73 @@ offers your locally launched terminal buffers, including retained exited ones.
 terminal buffer. Commands use the current Goblins buffer's server when available,
 otherwise =goblins-state-directory= or the default server directory.
 
-Launches start in the root of the calling buffer's project.el project, or in
-its =default-directory= outside a project. When the project root has a
-=flake.nix=, =goblins-run= asks whether to use it as the sandbox's dev shell
-(like =--dev-shell .=), except for a configuration with =allowNix=, whose agent runs =nix develop= itself. Each launch gets a new agent name from the daemon and a separate Ghostel buffer, even for the same
-configuration. Status marks linked agents with =[t: terminal]=. Links use
-the daemon instance and immutable session ID and live only in this Emacs
-process. Closing/reopening status preserves them; killing the terminal buffer
-removes the link. Terminal buffers stay available after process exit until you
-close them. Agents started outside =goblins-run= have no terminal link, and
-there is no adoption or terminal replay after a buffer is killed.
+Launches start in the root of the calling buffer's project.el project, or in its =default-directory= outside a project. When the project root has a =flake.nix=, =goblins-run= asks whether to use it as the sandbox's dev shell (like =--dev-shell .=), except for a configuration with =allowNix=, whose agent runs =nix develop= itself, and unless the project's =goblins-project-dev-shell= decides: =t= uses the =flake.nix= without asking (or launches without a dev shell and says so when there is none), =none= uses none, and =ask= asks as when it is unset. Each launch gets a new agent name from the daemon and a separate Ghostel buffer, even for the same configuration. =t= on a goblin in status shows its linked terminal. Links use the daemon instance and immutable session ID and live only in this Emacs process. Closing/reopening status preserves them; killing the terminal buffer removes the link. Terminal buffers stay available after process exit until you close them. Agents started outside =goblins-run= have no terminal link, and there is no adoption or terminal replay after a buffer is killed.
+
+With a prefix argument, =C-u M-x goblins-run= asks for everything a launch can set, in this order: the configuration, its scope (completing the configuration's own and allowed scopes), the agent name (=[a-z][a-z0-9-]{0,31}=), each launch option (completing its choices; see =goblins configurations=), a first prompt sent to the goblin as a message once the state subscription shows it running (a goblin that stops or fails first gets none, and Emacs says so), and then the dev shell question as without a prefix. No prompt shows a default, and empty input takes it: the first configuration, the project's scope or else the configuration's own, a name the daemon picks, no option and no prompt. Empty input at every prompt, with the same dev shell answer, launches exactly what =M-x goblins-run= does. =goblins-run-with-worktree= and the sidebar run commands take the same prefix argument. A scope the configuration may not join is refused before anything is sent.
+
+A project can name the scope its goblins join in its =.dir-locals.el=, so all goblins of a work project share the work scope's caches and Docker engine:
+
+#+begin_src elisp
+((nil . ((goblins-project-scope . "work"))))
+#+end_src
+
+The value is read from the dir-locals of the launch directory, not from the buffer you run the command in, so a launch from the sidebar uses the project at point. For a project on another machine, Emacs reads its =.dir-locals.el= only when you set =enable-remote-dir-locals=, as it does for files there; without it a remote launch uses no project values. A scope typed at the =C-u= prompt wins over it. The status buffer belongs to a server, not a project: =R= there reads no project values, while a sidebar launch for a directory does. =goblins-project-scope= is deliberately not marked safe, so a cloned repository cannot put goblins into a trusted scope: Emacs asks before using a value, and =!= remembers the answer.
+
+** Launch presets
+
+=M-x goblins-launch= starts a project's usual goblin or raid in one command. A preset is =(NAME . PLIST)=: without =:members= a single goblin, whose member keys go in its plist; with =:members= a raid of those members.
+
+#+begin_src elisp
+(setq goblins-launch-presets
+      '((opus-high
+         :configuration "claude"
+         :options (("model" . "opus") ("effort" . "high")))
+        (dev-team
+         :raid "dev-team"
+         :members ((:role "planner" :configuration "claude")
+                   (:role "reviewer" :configuration "codex" :name "reviewer"
+                    :detached t :prompt "Wait for review requests.")))))
+#+end_src
+
+| Member key | Meaning |
+|---|---|
+| =:configuration= | required; the configuration key |
+| =:role= | the member's raid role; refused in a single-goblin preset |
+| =:options= | launch options as an alist of =(NAME . CHOICE)= |
+| =:prompt= | sent to the goblin as its first message once it runs |
+| =:scope= | the scope to join, unless the project sets one |
+| =:name= | the agent name; when it is taken, the member gets an automatic name and Emacs says so |
+| =:dev-shell= | =t= for the launch directory's =flake.nix=, =none= for none, =ask= to ask, =always= and =never= as =t= and =none= but fixed, or a fixed =PATH[#ATTR]=; unset means =ask= |
+| =:detached= | start without opening a terminal |
+| =:focus= | =t= marks the member a raid's =:show= displays and selects; =t= or =nil= |
+
+A raid preset's raid is named =:raid=, which must match =[a-z][a-z0-9-]{0,31}=. Without =:raid=, or with =:raid nil=, =goblins-launch= asks =Raid name: = once the preset and its members are checked, so a preset refused by those checks never asks; the preset's name is not used as the raid name, but =M-n= offers it. Empty input or a name that does not match asks again, and =C-g= launches nothing. A preset with both =:members= and member keys of its own is refused, as is any preset whose members are invalid; every member is checked before the first starts.
+
+A raid opens at most one window by default. Members with =:detached t= get no terminal; every other member attaches one, and the raid's =:show= decides which of those are displayed:
+
+| =:show= | Displayed | Selected at the end |
+|---|---|---|
+| =one= (default) | the focus member; the others attach hidden | the focus member |
+| =all= | every attached member as its terminal opens | the focus member |
+| =workspace= | the focus member, in the Goblins workspace with the launch daemon's sidebar; the others attach hidden and are reached from the sidebar | the focus member's agent window |
+| =none= | nothing; every terminal attaches hidden | nothing changes |
+
+The focus member is the member with =:focus t=, or else the first member without =:detached t=. A hidden terminal is attached like any other and the sidebar shows it as attached but not shown; it does not change the selected goblin or its saved windows. The focus member is displayed as soon as its terminal opens, so with =one= and =workspace= members before it attach hidden; with =workspace= the workspace opens only then, and inside an open workspace its sidebar switches to the launch daemon and shows if it was hidden. Once every member runs, the focus member's window is selected; a focus terminal no longer shown, as with =all= when a later member replaced it, is displayed again first, while one still shown keeps the windows opened beside it; Emacs reports which members' terminals are hidden. =:show= is refused in a single-goblin preset, as are two =:focus= members and =:focus= on a detached member; with =:show none= =:focus= has no effect. A raid whose members are all detached displays nothing.
+
+A project names its presets and the one to start in its =.dir-locals.el=:
+
+#+begin_src elisp
+((nil . ((goblins-project-scope . "work")
+         (goblins-project-launch-preset . dev-team)
+         (goblins-project-launch-presets
+          . ((dev-team :members ((:role "planner" :configuration "claude"))))))))
+#+end_src
+
+=goblins-launch= starts =goblins-project-launch-preset= when it is set. Without one, or with a prefix argument, it offers the project's presets followed by yours, each name once and annotated =project= or =user=: a project preset hides one of yours with the same name. Empty input picks the project preset; without one the selector asks again. Like =goblins-project-scope=, these values come from the launch directory's dir-locals, are not marked safe (a cloned repository could otherwise send a prompt to your goblins as a message from you), and are not read in the status buffer. The project scope wins over a member's =:scope=, and a scope the configuration may not join is refused before anything starts.
+
+A member's =:dev-shell= =t=, =none= and =ask= are defaults a project's dir-locals can override with =goblins-project-dev-shell= (=t=, =none= or =ask=); =always=, =never= and a =PATH[#ATTR]= string are not, and are refused in the variable. A member uses its =always=, =never= or string first, then the project's value, then its own =t=, =none= or =ask=, and asks when nothing is set. Before the first member starts, Emacs asks at most once whether to use the launch directory's =flake.nix=, only when some member is on =ask= and the =flake.nix= exists, and the answer applies to every member on =ask=; without a =flake.nix= those members launch without a dev shell. A member whose flake has no =flake.nix= launches without a dev shell, and Emacs names the preset, member and directory. A configuration with =allowNix= never gets a dev shell.
+
+Members start one at a time, each as a host launch with the raid's name, once the previous one runs (attached or detached). Each then gets its =:role= and its =:prompt=. When the raid already exists, Emacs asks whether to join it, keeping its owner, or to name a new one. Emacs checks every started member's raid in the state subscription: the first member of a fresh raid must be its owner, and every member must be in the raid Emacs recorded. Emacs checks the first record that shows the member's raid, even while it is still starting. A member in another raid, because one of the same name was created or replaced meanwhile, is stopped at once and never gets a role or prompt; Emacs reports whether the stop was accepted and, for the first member, asks again once it was. A preset whose members are all detached does not need Ghostel. A member that stops or fails while starting, whose terminal fails or ends before it runs, or whose role or prompt fails, stops the sequence: Emacs names the member and the step, the goblins already running keep running, and the rest are not launched. Every start, from a preset or =goblins-run=, has its own retry key. A start whose answer was lost, to a timeout or a dropped connection, is repeated with the same key and parameters once the same daemon instance is connected again, which replays an accepted start; when the instance changed, Emacs reports the outcome as unknown instead of starting again. A start refused because its agent name was taken meanwhile is repeated once without a name, and Emacs says so.
 Goblins terminals keep their local launch directory in Emacs; namespace-local
 shell directory reports are not interpreted as SSH hosts or host paths.
 
@@ -138,7 +205,8 @@ Some things stay as they are for the default daemon only:
 - Messages and raids do not cross daemons.
 - The sidebar does not look up projects on another machine: its goblins are grouped by directory, shown as a path. A goblin's icon there appears once TRAMP has a connection to the machine, because Emacs reads the configuration from it.
 - A terminal whose ssh connection drops is detached, not reconnected; attach it again.
-- =M-x goblins-detach= chooses among attached agent terminals and other terminals on every connected daemon, then detaches the selected attachment. On a goblin line in the sidebar it detaches that goblin's agent terminal directly; on one of its terminal lines it detaches that terminal. The goblin and its terminals keep running, and the detached frontend keeps its last screen. Use this to release an attachment on another machine before attaching here.
+- =M-x goblins-detach= chooses among attached agent terminals and other terminals on every connected daemon, then detaches the selected attachment. On a goblin line in the sidebar it detaches that goblin's agent terminal directly; on one of its terminal lines it detaches that terminal. The goblin and its terminals keep running. Use this to release an attachment on another machine before attaching here.
+- A buffer whose agent or terminal is detached, from this Emacs, another frontend, the CLI or the goblin itself, closes. Set =goblins-kill-buffer-on-detach= to nil to keep its last screen instead. A buffer whose goblin stops, whose terminal ends or whose ssh connection drops is not detached: it keeps its last screen.
 - Attaching an agent or terminal already attached elsewhere asks whether to detach it with =y-or-n-p=. Answering =y= only detaches it: run the attach command again to attach here. Answering =n= leaves it attached. An existing terminal buffer in this Emacs is shown directly without a question.
 - =goblins-editor= inside a remote goblin runs =emacsclient= on that machine. It reaches this Emacs only if you forward the Emacs server socket there, for example with =RemoteForward /run/user/1000/emacs/server /run/user/1000/emacs/server= under the host in =~/.ssh/config=. Anything running as you on that machine can then evaluate Lisp in this Emacs, so leave it out unless you want that.
 
@@ -153,11 +221,11 @@ directly; there is no need to download another copy of Magit.
 
 A raid's heading is the raid icon and its name (=⚔ crew=, from =goblins-sidebar-raid-icon=, crossed swords where Emacs draws SVG), with =· paused= while it waits for a new owner.  A directory's heading names its project and the directory's path, =goblins (~/code/goblins)=, for a project's root and for directories inside it alike; a directory in no project shows its path in grey (=goblins-sidebar-project= and =goblins-sidebar-directory=).  The name comes from project.el (=project-name=, or the root's name before Emacs 29); remote and missing directories are not looked up, and projects are looked up again when the sidebar opens.  A goblin that works in a Git worktree (see /Git worktrees/ in the usage guide) is grouped by it, under =goblins ⎇ fix-login (~/code/worktrees/goblins/fix-login)=, named by the folder of its repository and the worktree, apart from the goblins in the main checkout; starting a goblin from that heading starts it in the worktree.  When all of a raid's goblins share one directory the two headings are one, =⚔ crew · goblins=, and its goblins sit right under it; the full path shows when you hover a heading.  When that merged heading is too wide for the sidebar, its directory or worktree moves to a second line of the heading, =goblins ⎇ sidebar-mouse= under =⚔ sidebar-mouse=, which movement, folding and =RET= treat as part of it.  Paths are cut with … to fit the sidebar, and so is a goblin's line: its role first, then its name, so what it shows at the right edge keeps its place.  A host command the goblin runs outside its sandbox shows below its shells, folded or not, as its icon (=goblins-sidebar-host-command-icon=: a red warning shield, =⚠= where Emacs cannot draw SVG, because the command runs with your rights), its name and how long it has run, =⚠ docker-tests     3m12s=; it leaves the sidebar when it ends, and its outcome stays in the goblin's permissions and info views.  While a shown sidebar lists one, it redraws every second instead of every 30.  =RET= on the line follows the command's =output.log= in a read-only buffer, which says "No output yet" until the file exists; =K= stops the command after you confirm.  A request waiting for approval stays above the shells as =! docker-tests (host command)=.  =goblins-sidebar-line-spacing= (a quarter of a line by default) puts some room around the sidebar's lines, half above and half below.
 
-Each goblin's line is its agent's icon, its name and, in a raid, its role in parentheses (=✻ brakka (builder)=).  Unfolded, the goblin is a block: that line, then, starting under its name, its configuration (=goblins-claude=, in =goblins-sidebar-configuration=), then what its agent is doing and for how long (=◐ working · 4m=, =◆ needs input=, =◆ needs approval=, =○ idle=; no line while that is unknown), each pending permission request (=! jq (package)=), its queued inbox messages (=✉ 2 messages=), the shells and TRAMP connections opened elsewhere (=⇄ 1 shell · Tramp connected=), and last its terminals.  Folded, the line says the same in short at its right edge (=⇄ ✉2 ◐ 4m=), and only the pending requests and the terminals follow it.  A blank line parts the groups.  =!N= on a heading counts the pending permission requests below it.
+Each goblin's line is its agent's icon, its name and, in a raid, its role in parentheses (=✻ brakka (builder)=).  Unfolded, the goblin is a block: that line, then, starting under its name, its configuration (=goblins-claude=, in =goblins-sidebar-configuration=), then what its agent is doing and for how long (=◐ working · 4m=, =◆ needs input=, =◆ needs approval=, =○ idle=; no line while that is unknown), each pending permission request (=! jq (package)=), its queued inbox messages (=✉ 2 messages=), the shells and TRAMP connections opened elsewhere (=⇄ 1 shell · Tramp connected=), the forwards that reach it, and last its terminals.  Folded, the line says the same in short at its right edge (=⇄ ✉2 ◐ 4m=), and only the pending requests and the terminals follow it; a folded goblin lists no forwards.  A blank line parts the groups.  =!N= on a heading counts the pending permission requests below it.
 
 The sidebar opens =goblins-sidebar-width= columns wide (34).  Drag its edge to resize it: its lines fit the new width, splitting and balancing other windows leave it alone, and the next sidebar opens at that width while this Emacs runs.
 
-The sidebar has no cursor: the goblin or line at point is highlighted like the region (=goblins-sidebar-selected=) while the sidebar's window is selected.  =j= and =k= move by goblin, terminal and heading, so a goblin's detail lines take a single step, like one line.  A left click on a line does what =RET= does there.  A bar down a goblin's block, two columns before its text, says where its terminal is: blue while it or the goblin's page is shown beside the sidebar (=goblins-sidebar-bar-shown=), grey while its terminal buffer exists here but is hidden (=goblins-sidebar-bar-attached=), and no bar without one.  A bar's colour is its face's foreground.  A terminal has its own bar inside its goblin's, with a gap between them: blue while its buffer is shown beside the sidebar, grey while this Emacs has its buffer but it is hidden, and none while it is detached or attached somewhere else.  Give =goblins-sidebar-active= a background to tint the shown blocks and terminals as well.  Neither highlight reaches the bars' columns, so a gap parts the bars from them.  A goblin's name wears the same colour as in the message list, taken in order from =goblins-messages-goblin-faces=.  The other faces are =goblins-activity-working=, =goblins-activity-waiting=, =goblins-activity-idle=, =goblins-sidebar-permission=, =goblins-inbox=, =goblins-sidebar-header= (raid headings and the fold arrows), =goblins-sidebar-project= and =goblins-sidebar-directory=.
+The sidebar has no cursor: the goblin or line at point is highlighted like the region (=goblins-sidebar-selected=) while the sidebar's window is selected.  =j= and =k= move by goblin, terminal, forward and heading, so a goblin's detail lines take a single step, like one line.  A left click on a line does what =RET= does there.  A bar down a goblin's block, two columns before its text, says where its terminal is: blue while it or the goblin's page is shown beside the sidebar (=goblins-sidebar-bar-shown=), grey while its terminal buffer exists here but is hidden (=goblins-sidebar-bar-attached=), and no bar without one.  A bar's colour is its face's foreground.  A terminal has its own bar inside its goblin's, with a gap between them: blue while its buffer is shown beside the sidebar, grey while this Emacs has its buffer but it is hidden, and none while it is detached or attached somewhere else.  Give =goblins-sidebar-active= a background to tint the shown blocks and terminals as well.  Neither highlight reaches the bars' columns, so a gap parts the bars from them.  A goblin's name wears the same colour as in the message list, taken in order from =goblins-messages-goblin-faces=.  The other faces are =goblins-activity-working=, =goblins-activity-waiting=, =goblins-activity-idle=, =goblins-sidebar-permission=, =goblins-inbox=, =goblins-sidebar-header= (raid headings and the fold arrows), =goblins-sidebar-project= and =goblins-sidebar-directory=.
 
 In Evil's motion state the sidebar's own keys take precedence over every minor mode (evil-snipe's =t=, for example); other keys, such as a leader on =SPC=, work as usual.  Selecting the sidebar's window puts it back in motion state should it have left it, and =q= kills the sidebar, so the next one starts afresh.
 
@@ -235,6 +303,7 @@ The list's other keys: =j= / =k= move, =gr= (=g= without Evil) reads the whole l
 | =l= | show the goblin selected before (and back again) |
 | =b= | choose a goblin (=goblins-switch=) |
 | =a= / =d= / =r= | accept / deny what the request popup shows, or show all its goblin's requests |
+| =h= / =0= | approve the popup's port request with another host side / on any free host port |
 | =t= | hide or show the sidebar |
 | =Q= | leave the workspace |
 
@@ -304,6 +373,14 @@ the whole frame; =goblins-workspace-quit-function= restores it.
 - =M-x goblins-resume= resumes a recorded conversation (see /Resuming conversations/ in the usage guide) in a new goblin with the same environment and opens its terminal.  It completes over the conversations the server's history holds and no goblin runs now, newest first, as the agent name and the chat name the agent gave it (=nikka: Fix the tests=); alike ones get their record id (=<k3f9x2ab>=).  Each is annotated with its record id, age, configuration, directory (as a warning when it is gone), Docker, the packages granted to it and those skipped last time.  A record id, a goblin id it ran as or the agent's conversation id can be typed instead.  Once the goblin has started, the echo area says what was skipped and why; its info view (=I=) shows the record it was resumed from and what was skipped.  With a prefix argument, choose the daemon.
 - =M-x goblins-raid= is the sidebar's =r= from any goblin terminal.
 - =goblins-attention-mode= shows =Goblins!N= in the mode line while something waits for your approval: pending requests, and goblins waiting at their agent's own permission prompt (agents without =bypassPermissions=).  Click it to open the workspace.  It announces each new one with a desktop notification through Emacs's =notifications= library, or in the echo area when Emacs has no D-Bus notification service; clicking a notification shows the request or the goblin's terminal.  A goblin waiting for input is neither counted nor announced.  =goblins-attention-notify-function= announces requests (=goblins-notify-message= for the echo area only) and =goblins-attention-approval-function= agent prompts (nil for none).  For your own reaction, add a function to =goblins-request-hook=, which receives each request record once, when it becomes pending, or to =goblins-approval-hook=, which receives a goblin's session record each time its agent begins waiting at a prompt.
+- =goblins-activity-functions= run whenever a goblin's activity changes, with its session record, its new activity and its previous activity (nil for a goblin the last snapshot did not have), each a string such as ="working"=, ="idle"=, ="waiting-input"=, ="waiting-approval"= or ="unknown"=.  Activity already shown when Emacs connects is not reported.  When activity is unknown for a reason, the record's =activity_problem= says which, and the sidebar, the dashboard and the goblin's details show it as a =⚠= warning.  For example, to be told when a goblin finishes working:
+
+  #+begin_src emacs-lisp
+  (add-hook 'goblins-activity-functions
+            (lambda (session new old)
+              (when (and (equal old "working") (equal new "idle"))
+                (message "%s is idle" (plist-get session :agent_name)))))
+  #+end_src
 - A lost connection is retried after =goblins-reconnect-delays= (1, 2, 5, 10,
   then every 30 seconds); =r= in the status buffer or =g= in the sidebar
   reconnects at once.
@@ -355,6 +432,34 @@ It does follow the goblin's worktree: after =goblin worktree NAME= it is that wo
 Agent terminals draw no-break spaces without an underline, which fixes
 Claude's thinking indicator; set =goblins-remove-nobreak-underline= to nil to
 disable.
+
+** Ports
+
+Every view marks a forward the same way.  =●= is a forward something in the goblin's network listens behind (=goblins-port-live=), =◌= one nothing listens behind yet (=goblins-port-idle=), =○= a port something listens on that nothing forwards (=goblins-port-unforwarded=), =◆= a forward a goblin asks for (=goblins-port-request=), and =⚠= a forward bound beyond the host's loopback, such as =0.0.0.0= (=goblins-port-exposed=).  A forward reads host side first, since that is what you open: =5173= for the same port on both sides, =41873 → 9229= when they differ, with the address only when it is not =127.0.0.1=.  Its source is =cfg= (=mkGoblin= or =mkScope= configuration), =host= (made from the host), =req= (an approved request), or =scope= for one its scope holds.  Opening or copying a forward uses its host address, =http://127.0.0.1:5173/=; a wildcard bind is opened on loopback of its family, =0.0.0.0= as =127.0.0.1= and =::= as =[::1]=.  A forward of a daemon on another machine is on that machine: =RET= and =o= open nothing and say how to reach it with =ssh -L=, and =w= copies its URL alone and names the machine in the echo area.
+
+=M-x goblins-ports= (=P= on an agent in the status buffer or a goblin in the sidebar) shows a goblin's network, or with a prefix argument a scope's; a goblin in a scope shows its scope's, which its members share.  The buffer has four groups: the goblins asking for a forward, each with whether anything listens on the port yet and whether a Goblins forward holds the host side; the forwards, each with what listens behind it, who holds it and its source; the reverses; and the ports something listens on without a forward, with the member program that holds each, or =unattributed= for a socket no member's process holds, such as one in a Docker container.
+
+| Key | Action |
+|-----+--------|
+| =RET= | Open the forward in the browser; forward the listener's port as the same port; approve the request as asked |
+| =f= | Forward with a spec you type, =[[ADDR:]HOST:]GOBLIN=; on a listener it offers its port, or =0:PORT= when a forward holds that port on the host |
+| =r= | Make a reverse to the host with a spec you type, =[HOST:]GOBLIN= |
+| =a= | Approve the request; when its host side is taken, ask for another, offering a free one |
+| =h= | Approve the request with a host side you type, =0= for any free port |
+| =d= | Remove the forward or reverse after confirming, or deny the request |
+| =w= / =o= | Copy the forward's URL / open it in the browser |
+| =g= (=gr= under Evil) | Read the listeners again |
+| =TAB=, =j= / =k= under Evil | Fold a group, move by line |
+
+Forwards and requests follow the server's snapshot and show at once.  The listeners are read in the background with =goblins port list --json=, on a connection of its own, and the server does not report them changing, so a shown ports buffer reads them again every =goblins-ports-refresh-interval= seconds (5; nil reads them only on =g=).  A read that fails says why and shows no listeners until one succeeds.  A forward reaches what listens on =127.0.0.1= or =0.0.0.0=, else on =::1= or =::=; a socket bound to another single address is listed as not forwarded, and when the listing left some sockets out, a port it shows nothing on reads "not among those shown".  A forward made from a listener goes to the member that holds it, and asks only when none does.  Under Evil the buffer is in motion state and its keys take precedence over minor modes, like the sidebar's.
+
+The status buffer lists each agent's own forwards after its line, =↦ 5173 41873→9229= (=↦ 5 ports= past three), and what it asks for, =◆ wants 8000=.  A pending port request whose host side a Goblins forward holds says so, =✕ 127.0.0.1:5173 is held by scope work (scope) · a offers 5174=; =a= then asks for another host side with that port filled in, and =C-u a= asks for any port request.  The folded =Port mappings= section lists every forward and reverse of the server by host port, marking with =⚠= one bound beyond loopback, with the network it leads into, who holds it, its source and spec.
+
+The request popup shows a port request whole: what it wants, the reason, what listens on its port now (read once, in the background), and whether a Goblins forward holds its host side.  =a= forwards it as asked, =h= with a host side you type, and =0= on any free host port; when the host side is taken, =a= asks for another as in the status buffer.  A process outside Goblins on the port is found only when the forward binds, so "no Goblins forward holds" it is not a promise.
+
+In the sidebar an unfolded goblin lists the forwards that reach it, between its messages and its terminals: its own, then its scope's, each by host port, as the port icon (=goblins-sidebar-port-icon=: an Ethernet port in grey, =↦= where Emacs cannot draw SVG), the forward and its source at the right edge, which goes first when the line is too narrow: =↦ 41873 → 9229   host=.  Scope forwards show on every unfolded member, since whichever member listens receives the connections.  Past =goblins-sidebar-port-lines= (4), the last line counts the rest, =+ 3 more ports=.  The sidebar shows no =●= or =◌=: the snapshot carries no listeners, so the ports buffer is where to see them.  Point stops on a forward: =RET= opens it in the browser (on the counting line, the ports buffer), =w= copies its URL, =K= removes it after confirming and =P= shows the ports buffer.
+
+A reverse (=ports.reverse=, made from the configuration or with =goblins port reverse=) leads from a goblin port to a service on the host's =127.0.0.1=.  Every view shows it host side first with the arrow toward the host, =15432 ← 5432=, and =(127.0.0.1 only)= when its network has no =::1=; the ports buffer lists reverses under =To the host=, and never lists a reverse's goblin port as listening without a forward, since that socket is the reverse's own.  =r= in the ports buffer makes a reverse for a running goblin of that network with a spec you type, =[HOST:]GOBLIN=, such as =15432:5432=.  =d= and =K= remove a reverse by its goblin port; it has no URL, so =RET=, =o= and =w= open and copy nothing.
 
 * Inside goblins: TRAMP, shells and the editor
 

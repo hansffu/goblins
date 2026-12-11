@@ -3,6 +3,7 @@
 let
   inherit (pkgs) lib;
   skills = import ../skills.nix { inherit lib; };
+  userSkills = import ../user-skills.nix { inherit pkgs; };
   skillFile = name: "codex/skills/${name}/SKILL.md";
   skillFiles = lib.mapAttrs' (name: text: lib.nameValuePair (skillFile name) text);
   managedFiles = [ "codex/config.toml" ] ++ map skillFile (skills { }).managed;
@@ -42,12 +43,18 @@ in
       "codex/config.toml" = (pkgs.formats.toml { }).generate "goblins-codex.toml" settings;
     }
     // skillFiles (skills { inherit nix host; }).always;
+  # Your own skills (`skills`), as injectedFiles.
+  mkUserSkills = userSkills "mkCodexGoblin" {
+    directory = "codex/skills";
+    agentsFolder = true;
+  };
   devShellInjectedFiles = nix: skillFiles (skills { inherit nix; }).devShell;
 
   # Preserve ordinary mkGoblin options, including ones added in the future.
   goblinOptions =
     options:
     builtins.removeAttrs options [
+      "skills"
       "codexConfigDir"
       "codexSettings"
       "filterUnavailableMcp"
@@ -59,6 +66,7 @@ in
       env,
       injectedFiles,
       devShellInjectedFiles,
+      userSkillFiles,
     }:
     assert lib.assertMsg (
       !(pkg ? version) || lib.versionAtLeast pkg.version "0.163.0"
@@ -71,5 +79,11 @@ in
         builtins.attrNames injectedFiles ++ builtins.attrNames devShellInjectedFiles
       ) == [ ]
     ) "mkCodexGoblin: injectedFiles cannot replace the Goblins Codex config or skill";
+    # A skill file would silently replace an injectedFiles entry of the same name.
+    assert lib.assertMsg (
+      lib.intersectLists (builtins.attrNames userSkillFiles) (
+        builtins.attrNames injectedFiles ++ builtins.attrNames devShellInjectedFiles
+      ) == [ ]
+    ) "mkCodexGoblin: skills and injectedFiles cannot name the same file";
     builtins.seq (runtimeDirectory codexConfigDir) true;
 }

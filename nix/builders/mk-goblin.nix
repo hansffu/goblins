@@ -1,4 +1,4 @@
-{ pkgs, sandbox }:
+{ pkgs, commonTools }:
 let
   inherit (pkgs) lib;
   validate = import ../internal/validate.nix { inherit lib; };
@@ -13,7 +13,7 @@ let
     in
     options
     // {
-      allowedPackages = list "allowedPackages" sandbox.commonTools;
+      allowedPackages = list "allowedPackages" commonTools;
       rwDirs = list "rwDirs" [ ];
       rwFiles = list "rwFiles" [ ];
       roDirs = list "roDirs" [ ];
@@ -26,9 +26,8 @@ let
     {
       pkg,
       binName,
-      outName ? "goblin-${binName}",
       description ? "${binName} running in a Goblins sandbox",
-      allowedPackages ? sandbox.commonTools,
+      allowedPackages ? commonTools,
       args ? [ ],
       # The agent's arguments when `goblins recreate` resumes its recorded
       # conversation, instead of `args`: {key} is the variable the goblin
@@ -47,10 +46,7 @@ let
       onDetach ? null,
       env ? { },
       allowNix ? false,
-      allowUnixSockets ? true,
       allowedDomains ? null,
-      allowedHostPorts ? [ ],
-      publishedPorts ? [ ],
       rwDirs ? [ ],
       rwFiles ? [ ],
       roDirs ? [ ],
@@ -84,6 +80,10 @@ let
       # { description ? null; args; }; }; }. A choice's args follow `args`.
       # Not a scope default. See docs/specs/LAUNCH-OPTIONS.org.
       launchOptions ? { },
+      # Port mappings (ADR 0023): forward lists specs [[ADDR:]HOST:]GOBLIN and
+      # reverse specs [HOST:]GOBLIN made while this goblin runs; requests:
+      # false refuses `goblin request-port`.
+      ports ? { },
     }@options:
     let
       worktreeOptions = {
@@ -98,37 +98,56 @@ let
         enable = false;
       }
       // hostCommands;
+      portOptions = {
+        forward = [ ];
+        reverse = [ ];
+        requests = true;
+      }
+      // ports;
+      # In PATH order; where two provide the same command, the earlier wins.
+      initialPackages =
+        allowedPackages
+        ++ [ client ]
+        ++ lib.optional dockerOptions.enable pkgs.docker-client
+        # bash is on PATH whatever allowedPackages holds.
+        ++ [ pkgs.bashInteractive ]
+        ++ lib.optional allowNix pkgs.nix;
+      outputs = select: lib.unique (map (package: "${select package}") initialPackages);
+      binOutputs = outputs lib.getBin;
+      devOutputs = outputs lib.getDev;
+      # Each development output's two pkg-config directories; Nix cannot tell
+      # which exist, and pkg-config skips missing ones.
+      pkgConfigPath = lib.concatMapStringsSep ":" (
+        dev: "${dev}/lib/pkgconfig:${dev}/share/pkgconfig"
+      ) devOutputs;
+      # References exactly the initial store view: the launcher roots this
+      # output once and mounts its requisites.
+      initialRoots = pkgs.writeText "goblin-${binName}-roots" (
+        lib.concatLines (
+          lib.unique (
+            binOutputs
+            ++ devOutputs
+            ++ [
+              "${pkgs.cacert}"
+              "${pkg}"
+            ]
+          )
+        )
+      );
       effectiveEnv = {
+        PKG_CONFIG_PATH = pkgConfigPath;
+        SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+        SSL_CERT_DIR = "${pkgs.cacert}/etc/ssl/certs";
         # Ryuk needs the session Docker socket, not a writable sysfs mount.
         # Keep its cleanup enabled without requesting a privileged container.
         TESTCONTAINERS_RYUK_CONTAINER_PRIVILEGED = "false";
       }
-      # The sandbox has no /etc/nix: enable the flake CLI, as agent-sandbox.nix
-      # documents. A goblin's own env.NIX_CONFIG wins.
+      # The sandbox has no /etc/nix: enable the flake CLI. A goblin's own
+      # env.NIX_CONFIG wins.
       // lib.optionalAttrs allowNix {
         NIX_CONFIG = "experimental-features = nix-command flakes\naccept-flake-config = false";
       }
       // env;
-      sandboxOptions = {
-        inherit
-          pkg
-          binName
-          outName
-          allowNix
-          allowUnixSockets
-          allowedDomains
-          allowedHostPorts
-          publishedPorts
-          rwDirs
-          rwFiles
-          roDirs
-          roFiles
-          ;
-        env = effectiveEnv;
-        allowedPackages =
-          allowedPackages ++ [ client ] ++ lib.optional dockerOptions.enable pkgs.docker-client;
-      };
-      wrapped = sandbox.mkSandbox sandboxOptions;
       launchManifest = lib.mapAttrs (_: option: {
         description = option.description or null;
         choices = lib.mapAttrs (_: choice: {
@@ -144,38 +163,53 @@ let
           value
       );
     in
-    assert validate.goblin (
-      sandboxOptions
-      // {
-        inherit
-          args
-          resumeCommand
-          onAttach
-          onDetach
-          description
-          integration
-          injectedFiles
-          devShellInjectedFiles
-          scope
-          allowedScopes
-          scopeStorage
-          allowedRunTargets
-          bypassPermissions
-          launchOptions
-          ;
-        docker = dockerOptions;
-        hostCommands = hostCommandOptions;
-        inherit worktrees;
-      }
-    );
+    assert validate.goblin {
+      inherit
+        binName
+        allowNix
+        allowedDomains
+        rwDirs
+        rwFiles
+        roDirs
+        roFiles
+        env
+        args
+        resumeCommand
+        onAttach
+        onDetach
+        description
+        integration
+        injectedFiles
+        devShellInjectedFiles
+        scope
+        allowedScopes
+        scopeStorage
+        allowedRunTargets
+        bypassPermissions
+        launchOptions
+        worktrees
+        ports
+        ;
+      docker = dockerOptions;
+      hostCommands = hostCommandOptions;
+    };
     assert lib.assertMsg (builtins.stringLength (builtins.toJSON launchManifest) <= 16384)
-      "mkGoblin: launchOptions of '${outName}' exceed 16 KiB in the configuration manifest";
-    wrapped
-    // {
+      "mkGoblin: launchOptions of '${binName}' exceed 16 KiB in the configuration manifest";
+    {
       # mkGoblins renders one configuration per scope the goblin may join.
       withScopeDefaults = defaults: mkGoblin (withDefaults defaults options);
       goblin = {
-        build_spec = wrapped.buildSpec;
+        allow_nix = allowNix;
+        entry = "${pkg}/bin/${binName}";
+        posix_shell = "${pkgs.bashInteractive}/bin/bash";
+        initial_packages = binOutputs;
+        initial_roots = initialRoots;
+        binds = {
+          rw_dirs = rwDirs;
+          rw_files = rwFiles;
+          ro_dirs = roDirs;
+          ro_files = roFiles;
+        };
         inherit
           args
           description
@@ -199,8 +233,6 @@ let
         env = effectiveEnv;
         client_package = client;
         network = allowedDomains == null;
-        # For mkGoblins' scope check only; the daemon reads the build spec.
-        nix = allowNix;
         host_commands = hostCommandOptions.enable;
         bypass_permissions = bypassPermissions;
         worktrees = {
@@ -216,7 +248,15 @@ let
       }
       # Omitted when empty, so a manifest without options stays readable by
       # a daemon that predates them.
-      // lib.optionalAttrs (launchOptions != { }) { launch_options = launchManifest; };
+      // lib.optionalAttrs (launchOptions != { }) { launch_options = launchManifest; }
+      # Omitted at the defaults, as launch_options is.
+      // lib.optionalAttrs (
+        portOptions.forward != [ ] || portOptions.reverse != [ ] || !portOptions.requests
+      ) {
+        ports = {
+          inherit (portOptions) forward reverse requests;
+        };
+      };
     };
 in
 mkGoblin

@@ -2,8 +2,12 @@
 import http.server
 import multiprocessing
 import os
+import shutil
 import socket
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 
 from build_support import fixture_app
 from daemon_support import Daemon
@@ -66,6 +70,11 @@ class NetworkWorkflow(unittest.TestCase):
             terminal.expect("PROXY=unset")
             terminal.expect("network-test>")
 
+        with step("an online goblin resolves localhost: curl is refused (7), not unresolved (6)"):
+            terminal.send("curl -sS --max-time 5 http://localhost:1/; printf 'LOCALHOST=%s\\n' \"$?\"\n")
+            terminal.expect(r"(?:^|\n)LOCALHOST=7\n")
+            terminal.expect("network-test>")
+
         with step("Ctrl-C at the prompt leaves the network working"):
             terminal.send("\x03")
             terminal.expect("network-test>")
@@ -89,3 +98,42 @@ class NetworkWorkflow(unittest.TestCase):
             offline = self.terminal(self.d.start("offline")["session"])
             offline.send(f"curl -sS --max-time 2 {self.url} >/tmp/output 2>/tmp/error; printf 'FETCH=%s\\n' \"$?\"\n")
             offline.expect(r"(?:^|\n)FETCH=[1-9]\d*\n")
+            offline.expect("network-test>")
+
+        with step("an offline goblin's own loopback works"):
+            offline.send("python3 -m http.server --bind 127.0.0.1 8123 >/tmp/server 2>&1 &\n")
+            offline.expect("network-test>")
+            offline.send("for _ in $(seq 100); do curl -s -o /dev/null http://127.0.0.1:8123/ && break; sleep 0.1; done; "
+                         "curl -sS -o /dev/null -w 'LOCAL=%{http_code}\\n' http://127.0.0.1:8123/\n")
+            offline.expect(r"(?:^|\n)LOCAL=200\n")
+
+class KeeperStartupFileTests(unittest.TestCase):
+    def test_the_network_keeper_reads_no_startup_files(self):
+        # An unscoped goblin starts a keeper; a scoped one joins its scope's
+        # network instead.
+        directory = Path(tempfile.mkdtemp(prefix="goblins-keeper-"))
+        self.addCleanup(shutil.rmtree, directory, True)
+        marker = directory / "marker"
+        # Other Bash scripts the daemon runs may read BASH_ENV; only the
+        # keeper's command names its lifetime variable.
+        bash_env = directory / "bash_env.sh"
+        bash_env.write_text(f'case "$BASH_EXECUTION_STRING" in *_goblins_network_lifetime*) '
+                            f'echo bash_env >> {marker};; esac\n')
+        env_file = directory / "env.sh"
+        env_file.write_text(f"echo env >> {marker}\n")
+        # The marker works: Bash reads it for a command naming the variable.
+        subprocess.run(["bash", "-c", ": _goblins_network_lifetime"], env={**os.environ, "BASH_ENV": str(bash_env)},
+                       check=True)
+        self.assertEqual(marker.read_text(), "bash_env\n")
+        marker.unlink()
+        d = Daemon(fixture_app("network-goblins"), env={**os.environ, "BASH_ENV": str(bash_env), "ENV": str(env_file)})
+        self.addCleanup(d.close)
+        # Running means the keeper reported ready. An unscoped offline goblin
+        # has a keeper too, for the namespace Goblins holds for it.
+        d.start("online", agent_name="keeper")
+        d.start("offline", agent_name="offline-keeper")
+        self.assertFalse(marker.exists(), marker.read_text() if marker.exists() else "")
+
+
+if __name__ == "__main__":
+    unittest.main()

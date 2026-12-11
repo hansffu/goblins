@@ -80,6 +80,7 @@ fn policy(launch: &Launch, configuration: &str, run_targets: &[String]) -> Polic
         editor: launch.editor.clone(),
         nix: launch.allow_nix,
         host_commands: launch.host_commands,
+        port_requests: launch.ports.requests,
         scope: launch.scope.as_ref().map(|s| ScopePolicy {
             name: s.name.clone(),
             docker: s.definition.docker,
@@ -283,7 +284,7 @@ pub struct Session {
     pub directory: PathBuf,
     pub launch: Launch,
     pub mounted: BTreeSet<PathBuf>,
-    // References protected by the retained initial closure file. Grants and
+    // The requisites of the rooted initial roots output. Grants and
     // declarations outside this set still acquire their own roots.
     rooted_closure: BTreeSet<PathBuf>,
     pub packages: BTreeMap<String, PathBuf>,
@@ -295,6 +296,9 @@ pub struct Session {
     pub control: Option<OwnedFd>,
     helper: Option<Child>,
     network: Option<crate::network::Network>,
+    /// Configured port mappings, listening once the daemon admitted them;
+    /// taken by the event pump when the goblin started (ADR 0023).
+    pub(crate) ports: Option<crate::ports::Forwarder>,
     scope: Option<Arc<crate::scope_client::Client>>,
     pub(crate) scope_broker: Option<crate::scope_client::Broker>,
     docker: bool,
@@ -388,6 +392,7 @@ impl Session {
             network: None,
             scope: None,
             scope_broker: None,
+            ports: None,
             docker: false,
             docker_attached: Arc::new(AtomicBool::new(false)),
             docker_inherit_enabled: None,
@@ -792,15 +797,10 @@ impl Session {
             }));
         }
         let workspace_fd = self.workspace.as_ref().unwrap().file.as_raw_fd();
-        // A Nix-generated closure listing already references its dependencies.
-        // Retain that output once, rather than invoking nix-store for every
-        // listed path. Query registered references, not the file's assertions:
-        // unreferenced paths still need individual roots. Non-store listings
-        // (including direct Session callers) keep the original behavior.
-        if let Some(file) = &self.launch.initial_closure_file
-            && let Some(output) = containing_store_output(file)
-        {
-            self.rooted_closure = self.closure(&[output])?;
+        // The initial roots output references exactly the initial store view:
+        // root it once, and its requisites need no roots of their own.
+        if let Some(output) = &self.launch.initial_roots {
+            self.rooted_closure = self.closure(std::slice::from_ref(output))?;
         }
         // Root selected store-backed config without exposing the full output or
         // its closure. Only the precise declared/linked targets are mounted.
@@ -838,7 +838,6 @@ impl Session {
             self.launch.client_package.clone(),
         ];
         roots.extend(self.launch.initial_packages.clone());
-        roots.extend(self.launch.initial_closure.clone());
         // Mounted with the initial store view: no helper call is needed.
         roots.extend(self.recreated.iter().map(|(_, output)| output.clone()));
         roots.extend(etc.iter().map(|(source, _)| source.clone()));
@@ -847,7 +846,13 @@ impl Session {
             self.root(&dev.source)?;
             roots.push(dev.profile.clone());
         }
-        let initial = self.closure(&roots)?;
+        // The initial roots' requisites, and the closures of the mounted
+        // roots outside them, queried together.
+        roots.retain(|root| !self.rooted_closure.contains(root));
+        let mut initial = self.rooted_closure.clone();
+        if !roots.is_empty() {
+            initial.extend(self.closure(&roots)?);
+        }
         if !self.launch.allow_nix {
             self.placeholders(&initial)?;
         }
@@ -895,6 +900,15 @@ impl Session {
                 )?);
             }
             fs::write(self.directory.join("resolv.conf"), "nameserver 10.0.2.3\n")?;
+        } else if self.scope.is_none() {
+            // An unscoped offline goblin's network is empty, but held here
+            // rather than created by Bubblewrap, so its forwards have a
+            // namespace to use (ADR 0023).
+            self.network = Some(crate::network::Network::hold(
+                &self.launch.posix_shell,
+                &self.directory,
+                &self.cancel,
+            )?);
         }
         let shared_pid = self
             .scope
@@ -932,15 +946,28 @@ impl Session {
         ]
         .map(String::from)
         .to_vec();
-        // The helper joins the scope's (or pasta's) network namespace, and the
-        // scope's PID namespace when shared; otherwise Bubblewrap creates them.
+        if !self.launch.ports.forward.is_empty() || !self.launch.ports.reverse.is_empty() {
+            self.ports = Some(self.configured_mappings()?);
+        }
+        // The helper joins the scope's network namespace, or the one held
+        // for this goblin, and the scope's PID namespace when shared;
+        // otherwise Bubblewrap creates the PID namespace.
         if self.scope.is_none() && self.network.is_none() {
-            namespace_args.push("--unshare-net".into());
+            return Err("an unscoped goblin has no network namespace".into());
         }
         if !shared_pid {
             namespace_args.push("--unshare-pid".into());
         }
-        let mut args = Vec::new();
+        // So `localhost` resolves without DNS, as offline goblins have none.
+        fs::write(
+            self.directory.join("hosts"),
+            "127.0.0.1 localhost\n::1 localhost\n",
+        )?;
+        let mut args = vec![
+            "--ro-bind".into(),
+            self.directory.join("hosts").display().to_string(),
+            "/etc/hosts".into(),
+        ];
         if self.launch.pasta.is_some() {
             args.extend([
                 "--ro-bind".into(),
@@ -1586,6 +1613,97 @@ impl Session {
             evaluator.bind_pinned(git, destination);
         }
         Ok(())
+    }
+    /// The goblin's network, for runtime port forwards: its own, or its
+    /// scope's (ADR 0023).
+    pub(crate) fn ports_network(&self) -> Result<Option<crate::ports::Network>> {
+        let (user, net) = match (&self.network, &self.scope) {
+            (Some(network), _) => (network.user.try_clone()?, network.net.try_clone()?),
+            (None, Some(scope)) => (
+                scope.namespaces.user.try_clone()?,
+                scope.namespaces.net.try_clone()?,
+            ),
+            (None, None) => return Ok(None),
+        };
+        Ok(Some(crate::ports::Network {
+            helper: self.launch.helper.clone(),
+            user,
+            net,
+            directory: self.directory.clone(),
+        }))
+    }
+    /// Bind the configured forwards, then reverses, as one batch, have the
+    /// daemon admit it, then listen, all before the goblin's program starts
+    /// (ADR 0023), so no goblin process can take a reverse's port first. A
+    /// taken endpoint or a refusal fails the launch and names it.
+    fn configured_mappings(&self) -> Result<crate::ports::Forwarder> {
+        use goblins_runtime::ports::{Call, Direction};
+        let (user, net) = match (&self.network, &self.scope) {
+            (Some(network), _) => {
+                let [user, net] = network.fds();
+                (user, net)
+            }
+            (None, Some(scope)) => (scope.fds().0, scope.fds().1),
+            (None, None) => return Err("port mappings need a network namespace".into()),
+        };
+        let keeper = crate::ports::Keeper::start(&self.launch.helper, user, net)?;
+        let directory = self.directory.clone();
+        let mut forwarder = crate::ports::Forwarder::new(
+            Box::new(keeper),
+            Box::new(move |event, fields| crate::logging::log_event(&directory, event, fields)),
+        )?;
+        let mut ids = vec![];
+        let mut staged = vec![];
+        let ports = &self.launch.ports;
+        let configured = (ports.forward.iter().map(|text| (Direction::Forward, text)))
+            .chain(ports.reverse.iter().map(|text| (Direction::Reverse, text)));
+        // A failure drops the forwarder, which closes what was staged.
+        for (direction, text) in configured {
+            let (id, bound) = crate::ports::bind(&mut forwarder, direction, text).map_err(|e| {
+                let kind = match direction {
+                    Direction::Forward => "forward",
+                    Direction::Reverse => "reverse",
+                };
+                format!("port {kind} {e}")
+            })?;
+            if bound.ipv4_only {
+                crate::logging::log_event(
+                    &self.directory,
+                    "port-reverse-ipv4-only",
+                    serde_json::json!({"spec": text, "goblin_port": bound.goblin_port}),
+                );
+            }
+            ids.push(id);
+            staged.push(bound);
+        }
+        let broker = self
+            .scope_broker
+            .as_ref()
+            .ok_or("port mapping admission unavailable")?;
+        match broker.admit_ports(staged, &self.cancel)? {
+            Call::Listen => {}
+            Call::Abort { reason } => return Err(format!("port mappings refused: {reason}").into()),
+            _ => return Err("invalid port mapping admission".into()),
+        }
+        // Ready, then relaying only once the daemon committed them.
+        // A failure is reported, never waited on: the launch ends with it.
+        if let Err(error) = forwarder.listen(&ids) {
+            let error = error.to_string();
+            let _ = broker.fail_ports(error.clone());
+            return Err(error.into());
+        }
+        match broker.confirm_ports(&self.cancel)? {
+            Call::Commit => {
+                if let Err(error) = forwarder.enable(&ids) {
+                    let error = error.to_string();
+                    let _ = broker.fail_ports(error.clone());
+                    return Err(error.into());
+                }
+                Ok(forwarder)
+            }
+            Call::Abort { reason } => Err(format!("port mappings refused: {reason}").into()),
+            _ => Err("invalid port mapping commit".into()),
+        }
     }
     /// Evaluation-time network for a refresh: the goblin's own.
     fn evaluation_network(&self) -> crate::evaluator::Network {

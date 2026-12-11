@@ -3,6 +3,7 @@ use goblins_protocol::contract::{self, Method};
 mod cli;
 mod host;
 mod init;
+mod port;
 mod preview;
 mod terminal;
 mod worktree;
@@ -82,7 +83,8 @@ fn run() -> Result<i32, String> {
                         contract::SetStateParams {
                             state: state
                                 .parse::<contract::AgentState>()
-                                .map_err(|e| e.to_string())?
+                                .map_err(|e| e.to_string())?,
+                            problem: None,
                         }
                     )?)
                 );
@@ -144,6 +146,14 @@ fn run() -> Result<i32, String> {
             cli::Command::EnableDocker { reason } => {
                 return request_permission(docker_params(reason));
             }
+            cli::Command::RequestPort { spec, reason } => {
+                goblins_protocol::ports::Spec::parse(&spec)?;
+                return request_permission(contract::PermissionParams {
+                    package: spec,
+                    ..permission_params("port", reason)
+                });
+            }
+            cli::Command::Port { command } => return port::run(command),
             cli::Command::Devshell { command } => return devshell(command),
             cli::Command::Host { command } => return host::command(command),
             cli::Command::Terminal { command } => return terminal::run(command),
@@ -187,7 +197,7 @@ fn run() -> Result<i32, String> {
                     call_typed::<contract::sandbox::SessionsStatus>(contract::EmptyParams {})?;
                 let raid = record.raid.as_ref();
                 println!(
-                    "Sandbox: {}\nConfiguration: {}\nDescription: {}\nRun targets: {}\nLaunch options: {}\nState: {}\nActivity: {}\nAttached: {}\nScope: {}\nDocker: {}\nNix: {}\nHost commands: {}{}\nDev shell: {}\nRaid: {}\nID: {}",
+                    "Sandbox: {}\nConfiguration: {}\nDescription: {}\nRun targets: {}\nLaunch options: {}\nState: {}\nActivity: {}\nAttached: {}\nScope: {}\nDocker: {}\nNix: {}\nHost commands: {}\nPort requests: {}{}\nDev shell: {}\nRaid: {}\nID: {}",
                     record.agent_name.as_deref().unwrap_or("unknown"),
                     record.name.as_deref().unwrap_or("unknown"),
                     record.description.as_deref().unwrap_or("unknown"),
@@ -245,6 +255,11 @@ fn run() -> Result<i32, String> {
                         "available after approval"
                     } else {
                         "none"
+                    },
+                    if record.port_requests {
+                        "available after approval (goblin request-port)"
+                    } else {
+                        "refused (mkGoblin ports.requests)"
                     },
                     // What the configuration asks, not what the agent's own
                     // settings make of it; no line for a goblin without an agent.
@@ -632,26 +647,11 @@ fn edited(result: &contract::EditorOpenReply) -> Output {
         ..Output::default()
     }
 }
-/// `goblin run -o NAME=CHOICE`, each option at most once. The daemon checks
-/// them against the configuration.
+/// `goblin run -o NAME=CHOICE`, each option at most once.
 fn launch_options(
     options: &[String],
 ) -> Result<std::collections::BTreeMap<String, String>, String> {
-    let mut chosen = std::collections::BTreeMap::new();
-    for option in options {
-        let Some((name, choice)) = option
-            .split_once('=')
-            .filter(|(n, c)| !n.is_empty() && !c.is_empty())
-        else {
-            return Err(format!(
-                "-o {option}: expected NAME=CHOICE (see goblin targets)"
-            ));
-        };
-        if chosen.insert(name.into(), choice.into()).is_some() {
-            return Err(format!("-o {name} is given more than once"));
-        }
-    }
-    Ok(chosen)
+    goblins_protocol::parse_launch_options(options, "goblin targets")
 }
 /// The request of `goblin run`, under the operation key `key`.
 fn launch_params(

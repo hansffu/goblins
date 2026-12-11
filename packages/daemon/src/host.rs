@@ -233,12 +233,22 @@ impl Client {
         p: &PermissionRecord,
         approved: bool,
     ) -> Result<(contract::PermissionDecisionReply, Value)> {
+        self.decide_port(p, approved, None)
+    }
+    /// Decide, approving a port request with another host side `port`.
+    pub fn decide_port(
+        &mut self,
+        p: &PermissionRecord,
+        approved: bool,
+        port: Option<String>,
+    ) -> Result<(contract::PermissionDecisionReply, Value)> {
         self.call_typed_with_wire::<contract::host::PermissionsDecide>(
             contract::PermissionDecisionParams {
                 session: p.session.clone(),
                 request: p.id.clone(),
                 approval: p.approval.clone(),
                 approved,
+                port,
             },
         )
     }
@@ -310,18 +320,27 @@ impl Subscription {
 }
 /// Commands carry their immutable displayed identity in their text. Neither a
 /// queued complete command nor a partial command can acquire a replacement ID.
-pub fn decision<'a>(line: &str, snapshot: &'a Snapshot) -> Option<(&'a PermissionRecord, bool)> {
+/// A port request may be approved with another host side:
+/// `approve TOKEN [ADDR:]PORT`.
+pub fn decision<'a>(
+    line: &str,
+    snapshot: &'a Snapshot,
+) -> Option<(&'a PermissionRecord, bool, Option<String>)> {
     let mut words = line.split_whitespace();
     let action = words.next()?;
     let token = words.next()?;
+    let host_side = words.next().map(str::to_string);
     if words.next().is_some() || !["approve", "deny"].contains(&action) {
         return None;
     }
-    snapshot
+    let p = snapshot
         .permissions
         .iter()
-        .find(|p| p.approval == token && p.state == "pending")
-        .map(|p| (p, action == "approve"))
+        .find(|p| p.approval == token && p.state == "pending")?;
+    if host_side.is_some() && (action != "approve" || p.kind != "port") {
+        return None;
+    }
+    Some((p, action == "approve", host_side))
 }
 
 #[cfg(test)]
@@ -430,9 +449,18 @@ mod tests {
         replacement.state = "pending".into();
         snapshot.permissions.push(replacement);
         assert!(decision("approve old-token", &snapshot).is_none());
-        let (selected, yes) = decision("approve new-token", &snapshot).unwrap();
+        let (selected, yes, port) = decision("approve new-token", &snapshot).unwrap();
         assert_eq!(selected.id, "new");
         assert!(yes);
+        assert_eq!(port, None);
+        // Only a port request takes a host side, and only to approve it.
+        assert!(decision("approve new-token 9000", &snapshot).is_none());
+        let last = snapshot.permissions.len() - 1;
+        snapshot.permissions[last].kind = "port".into();
+        let (_, yes, port) = decision("approve new-token 127.0.0.1:9000", &snapshot).unwrap();
+        assert!(yes);
+        assert_eq!(port.as_deref(), Some("127.0.0.1:9000"));
+        assert!(decision("deny new-token 9000", &snapshot).is_none());
     }
 
     #[test]
@@ -805,6 +833,7 @@ mod tests {
             name: None,
             started_at: None,
             log: None,
+            created_at: 0,
         };
         let (stream, mut peer) = UnixStream::pair().unwrap();
         stream.set_read_timeout(Some(rpc::TIMEOUT)).unwrap();
@@ -1065,7 +1094,7 @@ mod tests {
                         assert_eq!(Some(subscription.sequence), sequence);
                         assert_eq!(
                             json!(subscription.snapshot),
-                            json!({"instance":expected_instance.unwrap(),"sessions":[],"permissions":[],"raids":[],"messaging":{"audit_failed":false,"raid_audit_failed":false}})
+                            json!({"instance":expected_instance.unwrap(),"sessions":[],"permissions":[],"raids":[],"messaging":{"audit_failed":false,"raid_audit_failed":false},"scopes":[]})
                         );
                         drop(subscription);
                     }

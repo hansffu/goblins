@@ -45,6 +45,7 @@ pub fn messaging(method: &str) -> bool {
             | contract::sandbox::MessagesReply::NAME
             | contract::sandbox::InboxNext::NAME
             | contract::sandbox::InboxStatus::NAME
+            | contract::sandbox::InboxList::NAME
             | contract::sandbox::InboxComplete::NAME
             | contract::sandbox::InboxRequeue::NAME
     )
@@ -123,6 +124,8 @@ pub fn check(
             | contract::sandbox::TerminalsSend::NAME
             | contract::sandbox::TerminalsWait::NAME
             | contract::sandbox::TerminalsClose::NAME
+            | contract::sandbox::PortsList::NAME
+            | contract::sandbox::PortsRemove::NAME
     ) {
         return Err(Refusal::Policy {
             code: -32601,
@@ -167,6 +170,10 @@ pub fn check(
                 "devshell" => Operation::DevShellRefresh,
                 "docker" => Operation::Docker,
                 "host-command" => Operation::HostCommand,
+                "port" => Operation::Port {
+                    loopback: goblins_protocol::ports::Spec::parse(&p.package)
+                        .is_ok_and(|s| s.loopback()),
+                },
                 _ => unreachable!("validated permission kind"),
             })
         }
@@ -225,7 +232,10 @@ pub fn check(
             None
         }
         "sessions.set-state" => {
-            let _: goblins_protocol::SetState = parse(&call.params)?;
+            goblins_protocol::contract::decode_params::<
+                goblins_protocol::contract::sandbox::SessionsSetState,
+            >(call.params.clone())
+            .map_err(|e| invalid(e.to_string()))?;
             None
         }
         "sessions.set-variables" => {
@@ -295,6 +305,17 @@ pub fn check(
         | contract::sandbox::TerminalsSend::NAME
         | contract::sandbox::TerminalsWait::NAME
         | contract::sandbox::TerminalsClose::NAME => None,
+        // A goblin's own network and forwards; removing gives access back.
+        contract::sandbox::PortsList::NAME => {
+            let _ = contract::decode_params::<contract::sandbox::PortsList>(call.params.clone())
+                .map_err(|e| invalid(e.to_string()))?;
+            None
+        }
+        contract::sandbox::PortsRemove::NAME => {
+            let _ = contract::decode_params::<contract::sandbox::PortsRemove>(call.params.clone())
+                .map_err(|e| invalid(e.to_string()))?;
+            None
+        }
         contract::sandbox::RaidsCreate::NAME => {
             let _ = contract::decode_params::<contract::sandbox::RaidsCreate>(call.params.clone())
                 .map_err(|e| invalid(e.to_string()))?;
@@ -389,6 +410,79 @@ mod tests {
             fault(check(&caps, &malformed, 4097, true, false, false).unwrap_err()),
             (-32602, "request exceeds method frame limit".into())
         );
+    }
+    #[test]
+    fn a_port_request_asks_for_a_loopback_forward_the_configuration_allows() {
+        let mut policy = policy();
+        let support = Support::linux();
+        let name = contract::sandbox::PermissionsRequest::NAME;
+        let gate = |policy: &Policy, support: &Support, params: Value| {
+            let caps = Capabilities { policy, support };
+            check(&caps, &call(name, params), 100, true, false, false).map_err(fault)
+        };
+        for spec in ["3000", "9000:3000", "0:3000", "127.0.0.1:9000:3000/tcp"] {
+            assert!(
+                gate(
+                    &policy,
+                    &support,
+                    json!({"kind":"port","package":spec,"reason":"tests"})
+                )
+                .is_ok(),
+                "{spec}"
+            );
+        }
+        for bad in [
+            json!({"kind":"port","reason":"tests"}),
+            json!({"kind":"port","package":"3000/udp","reason":"tests"}),
+            json!({"kind":"port","package":"0","reason":"tests"}),
+            json!({"kind":"port","package":"3000","reason":"tests","lock":true}),
+        ] {
+            assert_eq!(
+                gate(&policy, &support, bad.clone()).unwrap_err().0,
+                -32602,
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            gate(
+                &policy,
+                &support,
+                json!({"kind":"port","package":"0.0.0.0:3000:3000","reason":"tests"})
+            ),
+            Err((
+                -32602,
+                "a goblin may request forwards only on the host's 127.0.0.1".into()
+            ))
+        );
+        let mut lacking = support.clone();
+        lacking.0.remove(&crate::policy::Feature::PortForwards);
+        assert!(
+            gate(&policy, &lacking, json!({"kind":"port","package":"3000","reason":"tests"}))
+                .is_err()
+        );
+        policy.port_requests = false;
+        assert_eq!(
+            gate(
+                &policy,
+                &support,
+                json!({"kind":"port","package":"3000","reason":"tests"})
+            ),
+            Err((
+                -32602,
+                "this goblin may not request ports (mkGoblin ports.requests)".into()
+            ))
+        );
+        // The sandbox's own listing and removal need no permission.
+        for (method, params) in [
+            ("ports.list", json!({})),
+            ("ports.remove", json!({"selectors":["3000"]})),
+        ] {
+            let caps = Capabilities {
+                policy: &policy,
+                support: &support,
+            };
+            assert!(check(&caps, &call(method, params), 100, true, false, false).is_ok());
+        }
     }
     #[test]
     fn a_docker_request_names_only_a_reason_and_needs_a_docker_scope() {

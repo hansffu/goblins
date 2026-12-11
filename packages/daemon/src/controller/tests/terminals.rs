@@ -987,3 +987,29 @@ fn generated_io_contract_corpus_keeps_runtime_validation_and_refusal_behavior() 
         }
     }
 }
+
+#[test]
+fn a_notified_terminal_keeps_an_idle_agent_working_until_its_notice() {
+    let _no_forks = unix::no_forks();
+    let (mut d, _events, received) = goblin();
+    d.permissions.clear();
+    let activity = |d: &mut Controller| {
+        d.publish();
+        d.sessions["a"].record.agent_state
+    };
+    d.sandbox_control_for_test("a", "sessions.set-state", json!({"state":"idle"})).unwrap();
+    assert_eq!(activity(&mut d), goblins_protocol::AgentState::Idle);
+    let (_, request) = notified(&mut d, &received, json!({"name":"tests","notify":true}));
+    assert_eq!(activity(&mut d), goblins_protocol::AgentState::Working);
+    // The program exits: its notice is queued, and the agent is idle again
+    // without a new report, even before the supervisor reaps the process.
+    d.process_event(
+        "a",
+        Event::TerminalResult {
+            request,
+            result: Ok(json!({"status":"exited","code":0,"signal":null,"text":"ok"})),
+        },
+    );
+    assert_eq!(d.operation_outbox.len(), 1);
+    assert_eq!(activity(&mut d), goblins_protocol::AgentState::Idle);
+}

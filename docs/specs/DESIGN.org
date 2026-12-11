@@ -187,30 +187,11 @@ before =current= changes. Partial failure ends the session, not a rollback.
 
 * Payload policy and socket exception
 
-The launch specification follows agent-sandbox's selective read-only closure mounts,
-private HOME/tmp, and Bubblewrap boundary. Goblins uses an explicit adapter
-because the agent-sandbox wrapper has no retained live-mount helper/control channel.
-The pinned agent-sandbox wrapper is separately evaluable/buildable as
-=agent-sandbox-baseline=; it is not the executable used for the live experiment.
+By default the launch mounts only the selected store closures read-only (the initial store view, below; with =allowNix= the whole store), gives the payload a private HOME and =/tmp=, and puts it inside a Bubblewrap boundary. The trusted mount helper stays alive beside the payload, so later grants can add mounts to the running sandbox.
 
-The agent-sandbox default denies =socket(AF_UNIX)=. This adapter intentionally allows
-Unix sockets so the one pathname request socket works. It mounts the socket
-itself at =/run/goblins/request.sock=, not its parent directory. Other session
-sockets, the Nix daemon, and socket inodes in workspace snapshots are absent.
-Explicit startup host directory grants expose their contents, including any
-socket inodes there; the launcher refuses grants covering its private control
-and session directories. A separate network namespace isolates abstract Unix
-sockets and host loopback. Open-internet configurations use pasta forwarding;
-there is no host network namespace sharing. Explicit offline configurations
-have no forwarding.
+The payload may create Unix sockets, so the one pathname request socket works. The launcher mounts the socket itself at =/run/goblins/request.sock=, not its parent directory. Other session sockets, socket inodes in workspace snapshots and, without =allowNix=, the host Nix daemon socket are absent. Explicit startup host directory grants expose their contents, including any socket inodes there; the launcher refuses grants covering its private control and session directories. A separate network namespace isolates abstract Unix sockets and host loopback; goblins in a scope share the scope's namespace, and an unscoped goblin has its own. Open-internet configurations use pasta forwarding; there is no host network namespace sharing. Explicit offline configurations have no forwarding.
 
-For open networking, the daemon starts pasta with a namespace keeper, retains
-its user/network namespace descriptors, and passes them only to the trusted
-helper. The helper validates their ownership and enters them before creating
-its existing source/payload user and mount namespaces. Bubblewrap shares this
-private network namespace. No network namespace descriptor reaches the agent.
-The daemon retains pasta's package as a GC root. Normal session teardown stops
-pasta; daemon death closes the keeper's lifetime pipe and kills its helpers.
+For an unscoped online goblin, the daemon starts pasta with a namespace keeper, retains its user/network namespace descriptors, and passes them only to the trusted helper. The helper validates their ownership and enters them before creating its existing source/payload user and mount namespaces. Bubblewrap shares this private network namespace. No network namespace descriptor reaches the agent. The daemon retains pasta's package as a GC root. Normal session teardown stops pasta; daemon death closes the keeper's lifetime pipe and kills its helpers. The goblins of an online scope instead join the scope's namespace, whose own keeper attaches pasta.
 
 An x86_64 seccomp filter rejects mount APIs, =setns=, =unshare=, namespace-creating
 =clone= flags, ptrace, and open-by-handle. It rejects alternate syscall ABIs.
@@ -221,26 +202,9 @@ isolation; it is not a comprehensive syscall allowlist.
 
 * Nix configuration and live grants
 
-=mkGoblin=/=mkGoblins=, named presets, public flake outputs, literal environment
-values/entry arguments and the agent-sandbox initial closure remain supported.
-Each trusted launch supplies its own absolute manifest path and configuration name, allowing
-configuration-only rebuilds to start changed/new definitions on the same daemon.
-Running sessions retain their selected configuration. Manifests declare API 1
-and private helper API 2; mismatches fail only that launch. Manifest/build-spec
-reads require bounded regular files. Launch configuration never comes from a
-sandbox request. The daemon inherits bind-variable expansion values from its
-own host environment; literal =env= values do not use that expansion path.
+=mkGoblin=/=mkGoblins=, named presets, public flake outputs and literal environment values/entry arguments are supported. =mkGoblin= writes the launch data straight into the configuration's manifest record: the entry program, the POSIX shell, =allow_nix=, the initial packages in =PATH= order, the binds, the environment, and =initial_roots=, a store output that references the initial store view (every initial package's =bin= and development outputs, =cacert= and the entry package). The launcher roots that output once and mounts its requisites read-only, or the whole store with =allowNix=. Each trusted launch supplies its own absolute manifest path and configuration name, allowing configuration-only rebuilds to start changed/new definitions on the same daemon. Running sessions retain their selected configuration. Manifests declare API 3 and private helper API 6. Validation reads both before decoding the records; a mismatch fails daemon startup for the startup manifest, and only that launch for a launch's manifest. Manifest reads require bounded regular files of at most 1 MiB, a budget for the whole manifest that =mkGoblins= checks at evaluation. Launch configuration never comes from a sandbox request. The daemon inherits bind-variable expansion values from its own host environment; literal =env= values do not use that expansion path.
 
-The daemon's =--workspace= selects the source for each independent disposable
-snapshot. Source symlinks are not followed, .git entries and special files are
-omitted, and no host hooks are executed. Explicit startup binds retain the
-agent-sandbox four read/write file/directory options and exact store-target handling.
-Startup sources are opened before location/type validation. The validated
-handles survive only into the helper and Bubblewrap, which uses descriptor bind
-mounts and closes them before payload execution. Replacing a source or ancestor
-pathname cannot substitute a different host object after validation. Bind
-contents remain live; this is not a filesystem snapshot. An unresponsive
-filesystem/kernel is not made transactional or cancellable by this milestone.
+The daemon's =--workspace= selects the source for each independent disposable snapshot. Source symlinks are not followed, .git entries and special files are omitted, and no host hooks are executed. Explicit startup binds use four options (=rwDirs=, =rwFiles=, =roDirs=, =roFiles=) with exact store-target handling. Startup sources are opened before location/type validation. The validated handles survive only into the helper and Bubblewrap, which uses descriptor bind mounts and closes them before payload execution. Replacing a source or ancestor pathname cannot substitute a different host object after validation. Bind contents remain live; this is not a filesystem snapshot. An unresponsive filesystem/kernel is not made transactional or cancellable by this milestone.
 
 A validated request starts a cancellable advisory preview with IFD disabled.
 Approval cancels that preview, then performs pinned host Nix realization,
