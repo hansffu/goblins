@@ -1734,6 +1734,31 @@ split goes where asked."
                        (window-left-column agent))))
         (kill-buffer file)))))
 
+(ert-deftest goblins-display-agent-function-shows-agents-outside-the-workspace ()
+  (let ((agent (generate-new-buffer " *agent*"))
+        (external (generate-new-buffer " *external agent*"))
+        (file (generate-new-buffer " *file*")))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (switch-to-buffer file)
+          (let ((right (split-window nil nil 'right)))
+            ;; By default an agent opens in another window...
+            (select-window right)
+            (goblins--display-new-agent agent)
+            (should-not (eq (selected-window) right))
+            (should (eq (window-buffer right) file))
+            ;; ...and with `pop-to-buffer-same-window' in the selected one.
+            (let ((goblins-display-agent-function #'pop-to-buffer-same-window))
+              (select-window right)
+              (goblins--display-new-agent agent)
+              (should (eq (selected-window) right))
+              (should (eq (window-buffer right) agent))
+              (goblins-select-external external)
+              (should (eq (selected-window) right))
+              (should (eq (window-buffer right) external)))))
+      (mapc #'kill-buffer (list agent external file)))))
+
 (ert-deftest goblins-workspace-leaves-other-packages-windows-alone ()
   "A window split off below everything (as shackle or popper do for
 *Messages*) is neither used, saved nor deleted for a goblin."

@@ -2153,6 +2153,17 @@ alone."
 (with-eval-after-load 'ghostel
   (advice-add 'ghostel--update-directory :around #'goblins--ghostel-directory))
 
+(defcustom goblins-display-agent-function #'pop-to-buffer
+  "Function that shows a goblin's agent terminal outside the workspace.
+It is called with the terminal buffer, and should select its window.
+`pop-to-buffer' prefers another window, `pop-to-buffer-same-window' the
+selected one; both follow Emacs's usual display rules, `display-buffer-alist'
+included.  In the workspace the agent window shows the terminal instead,
+except from `goblins-visit', which uses this function there too."
+  :type '(choice (function-item pop-to-buffer)
+                 (function-item pop-to-buffer-same-window)
+                 function))
+
 (defun goblins-visit ()
   "Open the agent at point in status, or choose a terminal from elsewhere.
 On other status sections, toggle their visibility."
@@ -2161,7 +2172,7 @@ On other status sections, toggle their visibility."
       (let ((section (magit-current-section)))
         (if (and section (object-of-class-p section 'goblins-agent-section))
             (if-let* ((buffer (goblins--terminal-buffer (oref section value))))
-                (pop-to-buffer buffer)
+                (funcall goblins-display-agent-function buffer)
               (user-error "No Emacs terminal for this agent; launch with M-x goblins-run"))
           (magit-section-toggle section)))
     (let ((directory (goblins--resolve-directory)) choices)
@@ -2170,8 +2181,9 @@ On other status sections, toggle their visibility."
                    (push (cons (format "%s [%s]" (buffer-name buffer) (nth 2 key)) buffer)
                          choices)))
                goblins--terminal-buffers)
-      (pop-to-buffer (goblins--choose "Goblin terminal: " choices
-                                     "No Emacs-launched terminal buffers for this server")))))
+      (funcall goblins-display-agent-function
+               (goblins--choose "Goblin terminal: " choices
+                                "No Emacs-launched terminal buffers for this server")))))
 
 (defun goblins--configurations (directory)
   "Read the configuration names and manifest of daemon DIRECTORY's machine.

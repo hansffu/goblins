@@ -548,13 +548,13 @@ workspace, pop it up."
 (defun goblins--display-new-agent (buffer)
   "Show BUFFER, a new agent terminal, alone beside the sidebar and select it.
 That also hides the status buffer the workspace showed before any agent.
-Outside the workspace, pop it up."
+Outside the workspace, `goblins-display-agent-function' shows it."
   (if (goblins--in-workspace-p)
       (let ((window (goblins--only-agent-window)))
         (goblins--save-layout)
         (goblins--set-agent-buffer window buffer)
         (select-window window))
-    (pop-to-buffer buffer))
+    (funcall goblins-display-agent-function buffer))
   buffer)
 
 (defun goblins--exec-summary (session)
@@ -583,14 +583,15 @@ the status buffer holds the agent's place."
 In the workspace the windows of the goblin shown so far are saved, and this
 goblin's agent terminal and saved windows come back; RIGHT then shows beside
 the agent.  Without an Emacs terminal for the goblin, ATTACH attaches one.
-Outside the workspace RIGHT, or the terminal, is popped up."
+Outside the workspace RIGHT is popped up, or the terminal is shown by
+`goblins-display-agent-function'."
   (let* ((key (cons (buffer-local-value 'goblins--directory source) id))
          (terminal (with-current-buffer source (goblins--terminal-buffer id))))
     (cond
      ((not (goblins--in-workspace-p))
       (cond (right (pop-to-buffer right))
-            (terminal (pop-to-buffer terminal))
-            (attach (goblins--attach source id #'pop-to-buffer))))
+            (terminal (funcall goblins-display-agent-function terminal))
+            (attach (goblins--attach source id goblins-display-agent-function))))
      (t
       (if (equal key goblins--last-goblin)
           (let ((agent (goblins--agent-window)))
@@ -614,9 +615,10 @@ saved windows."
 (defun goblins-select-external (buffer)
   "Show BUFFER, an external agent, as `goblins-select-goblin' shows a goblin.
 In the workspace the windows of the goblin shown so far are saved, and
-BUFFER's saved windows come back; outside it, pop BUFFER up."
+BUFFER's saved windows come back; outside it,
+`goblins-display-agent-function' shows BUFFER."
   (cond
-   ((not (goblins--in-workspace-p)) (pop-to-buffer buffer))
+   ((not (goblins--in-workspace-p)) (funcall goblins-display-agent-function buffer))
    ((equal (cons 'external buffer) goblins--last-goblin)
     (let ((agent (goblins--agent-window)))
       (unless (eq (window-buffer agent) buffer) (goblins--set-agent-buffer agent buffer))
