@@ -1528,6 +1528,8 @@ def check():
                     if not schema_validator(field).is_valid(sample): raise ValueError("invalid presence value")
             positional = resolve(entry["x-positional-schema"])
             order = [p["name"] for p in entry["params"]]
+            # A legacy positional prefix may coexist with newer named-only fields.
+            order = order[:entry.get("x-positional-count")]
             positional_required = set(entry.get("x-positional-required", []))
             if not positional_required <= set(order): raise ValueError("unknown positional field")
             minimum = max((i + 1 for i, name in enumerate(order) if name in params["required"] or name in positional_required), default=0)

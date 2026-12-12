@@ -144,6 +144,27 @@ class CrewWorkflow(RaidWorkflow):
             self.assertEqual([(e["actor"], e["sessions"], e["data"]["session"]) for e in joined],
                              [("host", [beta], beta)])
 
+        with step("an agent asks the user and receives a decision outside raid traffic"):
+            question = self.json(beta, "goblin ask --question 'Keep the old key?' --context 'Used in examples' "
+                                       "--blocking --option Keep --option Remove --recommendation Keep")
+            details = question["question"]
+            self.assertEqual(question["raid_name"], "crew")
+            self.assertEqual(question["thread_status"], "blocking")
+            self.assertEqual(question["type"], "question")
+            self.assertEqual(details["options"], ["Keep", "Remove"])
+            answer = d.rpc.call("messages.send", {"key": "decide", "to": beta, "body": "Keep",
+                                                  "kind": "host", "in_reply_to": question["id"],
+                                                  "conversation": question["conversation"]})
+            decision = self.next_message(beta)
+            self.assertEqual(decision["id"], answer["id"])
+            self.assertEqual(decision["in_reply_to"], question["id"])
+            self.assertEqual(decision["sender"], "host")
+            self.assertEqual(decision["thread_status"], "blocking")
+            status = self.json(beta, f"goblin thread-status {question['conversation']} resolved")
+            self.assertEqual(status["status"], "resolved")
+            self.assertEqual(d.rpc.call("threads.get", {"conversation": question["conversation"]})["status"], "resolved")
+            self.goblin(beta, f"goblin inbox complete {decision['id']} --claim-generation {decision['claim_generation']}")
+
         with step("the host kicks a member, and kicking the owner pauses the crew"):
             self.assertEqual(d.rpc.call("raids.kick", {"raid": "crew", "session": "beta"}),
                              {"accepted": True, "dissolved": False, "paused": False})

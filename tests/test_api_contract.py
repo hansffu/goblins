@@ -449,13 +449,44 @@ class ContractTests(unittest.TestCase):
         self.assertFalse(contract.validate_notification("supervisor", "daemon-to-supervisor", dict(jsonrpc="2.0", method="Stopping", params={})))
         self.assertEqual(contract.document("attach")["methods"],[])
 
+    def test_host_threads_have_implicit_user_destinations_and_typed_questions(self):
+        ask = dict(key="k", kind="host", type="question", body="Which key?",
+                   question=dict(context="Used by three examples", options=["Old", "New"]))
+        self.assertTrue(contract.validate_params("sandbox", "messages.send", ask))
+        self.assertTrue(contract.validate_params("host", "messages.send", dict(ask, to="host")))
+        self.assertTrue(contract.validate_params("sandbox", "messages.send",
+                                                 dict(key="k", to="host", body="Hello")))
+        for endpoint, bad in [("sandbox", dict(ask, to="host")), ("host", ask),
+                              ("host", ["k", "g", "hi", None, "host"]),
+                              ("sandbox", dict(ask, type="text")),
+                              ("sandbox", dict(ask, thread_status="done")),
+                              ("sandbox", dict(ask, question="json"))]:
+            with self.assertRaises(ValidationError):
+                contract.validate_params(endpoint, "messages.send", bad)
+
+    def test_host_event_delivery_and_parent(self):
+        accepted = contract.schema_validator({"$ref": "common.json#/definitions/CommMessageAcceptedChange"})
+        replied = contract.schema_validator({"$ref": "common.json#/definitions/CommMessageRepliedChange"})
+        message = dict(id="m2", conversation="c", sender="host", recipient="s",
+                       sender_name="host", recipient_name="scout", body="Why?", kind="host",
+                       in_reply_to="m1", created_sequence=2, created_at=10, state="queued",
+                       claim_generation=0, failure=None)
+        accepted.validate(dict(message=message, route="host", raid=None))
+        with self.assertRaises(ValidationError):
+            accepted.validate(dict(message=dict(message, kind="goblin"), route="raid", raid="r"))
+        response = dict(message, id="m3", sender="s", recipient="host", state="completed", in_reply_to="m2")
+        accepted.validate(dict(message=response, route="host", raid=None))
+        replied.validate(dict(message=response, completed="m2"))
+        with self.assertRaises(ValidationError):
+            replied.validate(dict(message=dict(response, state="queued"), completed="m2"))
+
     def test_mailbox_byte_and_integer_bounds(self):
         fixtures=contract.read("fixtures.json")
         for endpoint in ("host","sandbox"):
             for case in fixtures["mailbox_byte_cases"]:
                 params={**case["base"],case["field"]:case["unit"]*case["repeat"]+case["suffix"]}
                 self.assertEqual(len(params[case["field"]].encode("utf-8")),case["bytes"])
-                positional=[params[p["name"]] for p in contract.method(endpoint,case["method"])["params"]]
+                positional=[params[p["name"]] for p in contract.method(endpoint,case["method"])["params"][:len(params)]]
                 for wire in (params,positional):
                     self.assertEqual(accepts(lambda: contract.validate_params(endpoint,case["method"],wire)),case["valid"],str(case))
             for case in fixtures["mailbox_mutation_results"]:

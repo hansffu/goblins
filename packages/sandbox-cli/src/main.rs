@@ -100,21 +100,62 @@ fn run() -> Result<i32, String> {
                 );
                 return Ok(0);
             }
+            cli::Command::Ask {
+                question,
+                context,
+                recommendation,
+                options,
+                blocking,
+                thread,
+                key,
+            } => {
+                let mut params = host_message(key, question, thread)?;
+                params["type"] = json!("question");
+                params["question"] = json!({"context":context,"options":options});
+                if let Some(rec) = recommendation {
+                    params["question"]["recommendation"] = json!(rec);
+                }
+                if blocking {
+                    params["thread_status"] = json!("blocking");
+                }
+                return mailbox_command(contract::sandbox::MessagesSend::NAME, params);
+            }
+            cli::Command::ThreadStatus {
+                thread,
+                status,
+                key,
+            } => {
+                let key =
+                    goblins_protocol::messages::operation_key(key).map_err(|e| e.to_string())?;
+                return mailbox_command(
+                    contract::sandbox::ThreadsSetStatus::NAME,
+                    json!({"key":key,"conversation":thread,"status":status}),
+                );
+            }
             cli::Command::Send {
                 recipient,
+                host: _,
+                thread,
+                in_reply_to,
                 source,
                 key,
             } => {
                 let body =
                     goblins_protocol::messages::load_body(source.message, source.file.as_deref())
                         .map_err(|e| e.to_string())?;
-                let key =
-                    goblins_protocol::messages::operation_key(key).map_err(|e| e.to_string())?;
-                return mailbox_command(
-                    goblins_protocol::contract::sandbox::MessagesSend::NAME,
+                let params = if let Some(recipient) = recipient {
+                    let key = goblins_protocol::messages::operation_key(key)
+                        .map_err(|e| e.to_string())?;
                     goblins_protocol::messages::send_request(key, recipient, body)
-                        .map_err(|e| e.to_string())?,
-                );
+                        .map_err(|e| e.to_string())?
+                } else {
+                    let mut params = host_message(key, body, thread)?;
+                    if let Some(parent) = in_reply_to {
+                        params["in_reply_to"] = json!(parent);
+                    }
+                    params
+                };
+                return mailbox_command(contract::sandbox::MessagesSend::NAME, params);
             }
             cli::Command::Reply {
                 message_id,
@@ -839,6 +880,19 @@ pub(crate) fn call_typed<M: contract::Method>(params: M::Params) -> Result<M::Re
     let (mut socket, _) = connect()?;
     contract::exchange::<M>(&mut socket, json!(1), params).map_err(|e| e.to_string())
 }
+fn host_message(
+    key: Option<String>,
+    body: String,
+    thread: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let key = goblins_protocol::messages::operation_key(key).map_err(|e| e.to_string())?;
+    let mut params = json!({"key":key,"kind":"host","type":"text","body":body});
+    if let Some(id) = thread {
+        params["conversation"] = json!(id);
+    }
+    Ok(params)
+}
+
 fn mailbox_command(method: &str, params: serde_json::Value) -> Result<i32, String> {
     if method != "inbox.status" {
         goblins_protocol::messages::Mutation::parse(method, params.clone())?;

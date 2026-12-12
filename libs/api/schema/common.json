@@ -7344,11 +7344,28 @@
               "type": "null"
             }
           ]
+        },
+        "kind": {
+          "$ref": "#/definitions/ThreadKind"
+        },
+        "type": {
+          "$ref": "#/definitions/MessageType"
+        },
+        "question": {
+          "$ref": "#/definitions/MessageQuestion"
+        },
+        "thread_status": {
+          "$ref": "#/definitions/ThreadStatus"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "in_reply_to": {
+          "type": "string"
         }
       },
       "required": [
         "key",
-        "to",
         "body"
       ],
       "additionalProperties": false
@@ -7602,6 +7619,31 @@
               "type": "null"
             }
           ]
+        },
+        "kind": {
+          "$ref": "#/definitions/ThreadKind"
+        },
+        "type": {
+          "$ref": "#/definitions/MessageType"
+        },
+        "question": {
+          "$ref": "#/definitions/MessageQuestion"
+        },
+        "thread_status": {
+          "$ref": "#/definitions/ThreadStatus"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "read_at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "format": "uint64",
+          "x-json-integer": true
+        },
+        "raid_name": {
+          "type": "string"
         }
       },
       "required": [
@@ -7620,7 +7662,7 @@
         "failure"
       ],
       "additionalProperties": true,
-      "description": "Current producer emits every first thirteen field, including nullable in_reply_to/failure, and omits absent operation/raid notices. created_at is UTC Unix milliseconds; created_sequence is authoritative. Authenticated routing supplies sender/recipient. Legacy reader retains sender_path/recipient_path aliases and original positional order; no semantic validation moves into the DTO."
+      "description": "Current producer emits every first thirteen field, including nullable in_reply_to/failure, and omits absent operation/raid notices. created_at is UTC Unix milliseconds; created_sequence is authoritative. Authenticated routing supplies sender/recipient. Legacy reader retains sender_path/recipient_path aliases and original positional order; no semantic validation moves into the DTO. Typed conversations also carry kind, type, optional question, thread_status at send time, optional subject and raid_name, and read_at after first read."
     },
     "MailboxNextResult": {
       "type": "object",
@@ -8526,6 +8568,44 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "message.read"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/definitions/MessageReadParams"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "thread.status"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/definitions/ThreadStatusParams"
+              }
+            }
+          }
         }
       ],
       "x-generator-omit": [
@@ -9136,7 +9216,9 @@
         "inbox.next",
         "messages.reply",
         "inbox.complete",
-        "inbox.requeue"
+        "inbox.requeue",
+        "messages.read",
+        "threads.set-status"
       ]
     },
     "CommMessageRoute": {
@@ -9201,16 +9283,10 @@
           "properties": {
             "message": {
               "properties": {
-                "state": {
-                  "const": "queued"
-                },
                 "claim_generation": {
                   "const": 0
                 },
                 "failure": {
-                  "type": "null"
-                },
-                "in_reply_to": {
                   "type": "null"
                 }
               },
@@ -9219,7 +9295,50 @@
                 "claim_generation",
                 "failure",
                 "in_reply_to"
-              ]
+              ],
+              "if": {
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "host"
+                  }
+                }
+              },
+              "then": {
+                "if": {
+                  "properties": {
+                    "recipient": {
+                      "const": "host"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "state": {
+                      "const": "completed"
+                    }
+                  }
+                },
+                "else": {
+                  "properties": {
+                    "state": {
+                      "const": "queued"
+                    }
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "state": {
+                    "const": "queued"
+                  },
+                  "in_reply_to": {
+                    "type": "null"
+                  }
+                }
+              }
             }
           }
         }
@@ -9348,9 +9467,6 @@
           "properties": {
             "message": {
               "properties": {
-                "state": {
-                  "const": "queued"
-                },
                 "claim_generation": {
                   "const": 0
                 },
@@ -9366,7 +9482,31 @@
                 "claim_generation",
                 "failure",
                 "in_reply_to"
-              ]
+              ],
+              "if": {
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "host"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "state": {
+                    "const": "completed"
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "state": {
+                    "const": "queued"
+                  }
+                }
+              }
             }
           }
         },
@@ -16185,6 +16325,266 @@
         "selectors"
       ],
       "additionalProperties": false
+    },
+    "ThreadKind": {
+      "type": "string",
+      "enum": [
+        "goblin",
+        "host"
+      ]
+    },
+    "ThreadStatus": {
+      "type": "string",
+      "enum": [
+        "open",
+        "blocking",
+        "resolved"
+      ]
+    },
+    "MessageType": {
+      "type": "string",
+      "enum": [
+        "text",
+        "question"
+      ]
+    },
+    "MessageQuestion": {
+      "type": "object",
+      "properties": {
+        "context": {
+          "type": "string"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "recommendation": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "context",
+        "options"
+      ],
+      "additionalProperties": false
+    },
+    "ThreadRecord": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/definitions/ThreadKind"
+        },
+        "session": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "created_by": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "format": "uint64",
+          "x-json-integer": true
+        },
+        "created_sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "format": "uint64",
+          "x-json-integer": true
+        },
+        "updated_at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "format": "uint64",
+          "x-json-integer": true
+        },
+        "status": {
+          "$ref": "#/definitions/ThreadStatus"
+        },
+        "status_changed_by": {
+          "type": "string"
+        },
+        "status_changed_at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "format": "uint64",
+          "x-json-integer": true
+        },
+        "last_message": {
+          "type": "string"
+        },
+        "unread": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "format": "uint64",
+          "x-json-integer": true
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "session",
+        "subject",
+        "created_by",
+        "created_at",
+        "created_sequence",
+        "updated_at",
+        "status",
+        "status_changed_by",
+        "status_changed_at",
+        "last_message",
+        "unread"
+      ],
+      "additionalProperties": false
+    },
+    "ThreadPage": {
+      "type": "object",
+      "properties": {
+        "threads": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ThreadRecord"
+          }
+        },
+        "cursor": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "format": "uint64",
+          "x-json-integer": true
+        }
+      },
+      "required": [
+        "threads",
+        "cursor"
+      ],
+      "additionalProperties": false
+    },
+    "MessagePage": {
+      "type": "object",
+      "properties": {
+        "messages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/MailboxMessage"
+          }
+        },
+        "cursor": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "format": "uint64",
+          "x-json-integer": true
+        }
+      },
+      "required": [
+        "messages",
+        "cursor"
+      ],
+      "additionalProperties": false
+    },
+    "ThreadListParams": {
+      "type": "object",
+      "properties": {
+        "after": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "format": "uint64",
+          "x-json-integer": true
+        },
+        "status": {
+          "$ref": "#/definitions/ThreadStatus"
+        },
+        "session": {
+          "type": "string"
+        },
+        "unread": {
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "ThreadGetParams": {
+      "type": "object",
+      "properties": {
+        "conversation": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "conversation"
+      ],
+      "additionalProperties": false
+    },
+    "MessageListParams": {
+      "type": "object",
+      "properties": {
+        "conversation": {
+          "type": "string"
+        },
+        "after": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "format": "uint64",
+          "x-json-integer": true
+        }
+      },
+      "required": [
+        "conversation"
+      ],
+      "additionalProperties": false
+    },
+    "MessageReadParams": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "ThreadStatusParams": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "conversation": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/definitions/ThreadStatus"
+        }
+      },
+      "required": [
+        "key",
+        "conversation",
+        "status"
+      ],
+      "additionalProperties": false
     }
   },
   "x-api-version": 1,
@@ -17480,6 +17880,32 @@
       ],
       "minItems": 1,
       "maxItems": 1
+    },
+    "MailboxSendParams": {
+      "type": "array",
+      "items": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      ],
+      "minItems": 4,
+      "maxItems": 4
     }
   },
   "x-request-constraints": {
@@ -17984,7 +18410,33 @@
           "type": "string",
           "x-max-bytes": 8192
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "const": "question"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "question"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "question"
+              ]
+            }
+          }
+        }
+      ]
     },
     "MailboxNextParams": {
       "properties": {
@@ -18096,6 +18548,147 @@
           }
         }
       ]
+    },
+    "HostSend": {
+      "allOf": [
+        {
+          "properties": {
+            "key": {
+              "$ref": "#/definitions/OperationKey"
+            },
+            "to": {
+              "type": "string",
+              "minLength": 1,
+              "x-max-bytes": 512
+            },
+            "conversation": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/OperationKey"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "body": {
+              "type": "string",
+              "x-max-bytes": 8192
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "const": "question"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "question"
+                ]
+              },
+              "else": {
+                "not": {
+                  "required": [
+                    "question"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "required": [
+            "to"
+          ]
+        }
+      ]
+    },
+    "SandboxSend": {
+      "allOf": [
+        {
+          "properties": {
+            "key": {
+              "$ref": "#/definitions/OperationKey"
+            },
+            "to": {
+              "type": "string",
+              "minLength": 1,
+              "x-max-bytes": 512
+            },
+            "conversation": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/OperationKey"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "body": {
+              "type": "string",
+              "x-max-bytes": 8192
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "const": "question"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "question"
+                ]
+              },
+              "else": {
+                "not": {
+                  "required": [
+                    "question"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "host"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "to"
+              ]
+            }
+          },
+          "else": {
+            "required": [
+              "to"
+            ]
+          }
+        }
+      ]
     }
   },
   "x-attach-version": 1,
@@ -18182,7 +18775,13 @@
         "key",
         "to",
         "body",
-        "conversation"
+        "conversation",
+        "kind",
+        "type",
+        "question",
+        "thread_status",
+        "subject",
+        "in_reply_to"
       ],
       "required-nullable": [
         "conversation"
@@ -18237,7 +18836,14 @@
         "claim_generation",
         "failure",
         "operation",
-        "raid"
+        "raid",
+        "kind",
+        "type",
+        "question",
+        "thread_status",
+        "subject",
+        "read_at",
+        "raid_name"
       ],
       "required-nullable": [
         "in_reply_to",
@@ -18741,6 +19347,20 @@
       "schema": {
         "$ref": "#/definitions/CommSessionExitedData"
       }
+    },
+    {
+      "kind": "message.read",
+      "x-rust-name": "MessageRead",
+      "schema": {
+        "$ref": "#/definitions/MessageReadParams"
+      }
+    },
+    {
+      "kind": "thread.status",
+      "x-rust-name": "ThreadStatusChanged",
+      "schema": {
+        "$ref": "#/definitions/ThreadStatusParams"
+      }
     }
   ],
   "x-communication-string-readers": [
@@ -18805,7 +19425,9 @@
         "MessageReplied",
         "MessageCompleted",
         "MessageRequeued",
-        "RecipientStopped"
+        "RecipientStopped",
+        "MessageRead",
+        "ThreadStatusChanged"
       ],
       "functions": {
         "notify_resumed": [
@@ -18823,7 +19445,9 @@
           "InboxEmpty",
           "MessageReplied",
           "MessageCompleted",
-          "MessageRequeued"
+          "MessageRequeued",
+          "MessageRead",
+          "ThreadStatusChanged"
         ],
         "stop_recipient": [
           "RecipientStopped"
@@ -18926,7 +19550,14 @@
         "body",
         "created_at",
         "state",
-        "failure"
+        "failure",
+        "kind",
+        "type",
+        "question",
+        "thread_status",
+        "subject",
+        "read_at",
+        "raid_name"
       ],
       "legacy-fields": {
         "sender_path": "Older ownership-tree logs used a path rather than sender_name.",
@@ -19450,7 +20081,7 @@
       },
       "MailboxSendParamsPropertiesToParameter": {
         "name": "to",
-        "required": true,
+        "required": false,
         "schema": {
           "$ref": "common.json#/definitions/MailboxSendParams/properties/to"
         }
@@ -19615,6 +20246,150 @@
         "schema": {
           "$ref": "common.json#/definitions/HostTerminalTargetParams/properties/terminal"
         }
+      },
+      "MailboxSendParamsPropertiesKindParameter": {
+        "name": "kind",
+        "schema": {
+          "$ref": "common.json#/definitions/MailboxSendParams/properties/kind"
+        },
+        "required": false
+      },
+      "MailboxSendParamsPropertiesTypeParameter": {
+        "name": "type",
+        "schema": {
+          "$ref": "common.json#/definitions/MailboxSendParams/properties/type"
+        },
+        "required": false
+      },
+      "MailboxSendParamsPropertiesQuestionParameter": {
+        "name": "question",
+        "schema": {
+          "$ref": "common.json#/definitions/MailboxSendParams/properties/question"
+        },
+        "required": false
+      },
+      "MailboxSendParamsPropertiesThread_StatusParameter": {
+        "name": "thread_status",
+        "schema": {
+          "$ref": "common.json#/definitions/MailboxSendParams/properties/thread_status"
+        },
+        "required": false
+      },
+      "MailboxSendParamsPropertiesSubjectParameter": {
+        "name": "subject",
+        "schema": {
+          "$ref": "common.json#/definitions/MailboxSendParams/properties/subject"
+        },
+        "required": false
+      },
+      "MailboxSendParamsPropertiesIn_Reply_ToParameter": {
+        "name": "in_reply_to",
+        "schema": {
+          "$ref": "common.json#/definitions/MailboxSendParams/properties/in_reply_to"
+        },
+        "required": false
+      },
+      "ThreadListParamsPropertiesAfterParameter": {
+        "name": "after",
+        "schema": {
+          "$ref": "common.json#/definitions/ThreadListParams/properties/after"
+        },
+        "required": false
+      },
+      "ThreadListParamsPropertiesStatusParameter": {
+        "name": "status",
+        "schema": {
+          "$ref": "common.json#/definitions/ThreadListParams/properties/status"
+        },
+        "required": false
+      },
+      "ThreadListParamsPropertiesSessionParameter": {
+        "name": "session",
+        "schema": {
+          "$ref": "common.json#/definitions/ThreadListParams/properties/session"
+        },
+        "required": false
+      },
+      "ThreadListParamsPropertiesUnreadParameter": {
+        "name": "unread",
+        "schema": {
+          "$ref": "common.json#/definitions/ThreadListParams/properties/unread"
+        },
+        "required": false
+      },
+      "ThreadPageResultDescriptor": {
+        "name": "result",
+        "schema": {
+          "$ref": "common.json#/definitions/ThreadPage"
+        }
+      },
+      "ThreadGetParamsPropertiesConversationParameter": {
+        "name": "conversation",
+        "schema": {
+          "$ref": "common.json#/definitions/ThreadGetParams/properties/conversation"
+        },
+        "required": true
+      },
+      "ThreadRecordResultDescriptor": {
+        "name": "result",
+        "schema": {
+          "$ref": "common.json#/definitions/ThreadRecord"
+        }
+      },
+      "MessageListParamsPropertiesConversationParameter": {
+        "name": "conversation",
+        "schema": {
+          "$ref": "common.json#/definitions/MessageListParams/properties/conversation"
+        },
+        "required": true
+      },
+      "MessageListParamsPropertiesAfterParameter": {
+        "name": "after",
+        "schema": {
+          "$ref": "common.json#/definitions/MessageListParams/properties/after"
+        },
+        "required": false
+      },
+      "MessagePageResultDescriptor": {
+        "name": "result",
+        "schema": {
+          "$ref": "common.json#/definitions/MessagePage"
+        }
+      },
+      "MessageReadParamsPropertiesKeyParameter": {
+        "name": "key",
+        "schema": {
+          "$ref": "common.json#/definitions/MessageReadParams/properties/key"
+        },
+        "required": true
+      },
+      "MessageReadParamsPropertiesMessageParameter": {
+        "name": "message",
+        "schema": {
+          "$ref": "common.json#/definitions/MessageReadParams/properties/message"
+        },
+        "required": true
+      },
+      "ThreadStatusParamsPropertiesKeyParameter": {
+        "name": "key",
+        "schema": {
+          "$ref": "common.json#/definitions/ThreadStatusParams/properties/key"
+        },
+        "required": true
+      },
+      "ThreadStatusParamsPropertiesConversationParameter": {
+        "name": "conversation",
+        "schema": {
+          "$ref": "common.json#/definitions/ThreadStatusParams/properties/conversation"
+        },
+        "required": true
+      },
+      "ThreadStatusParamsPropertiesStatusParameter": {
+        "name": "status",
+        "schema": {
+          "$ref": "common.json#/definitions/ThreadStatusParams/properties/status"
+        },
+        "required": true
       }
     }
   },
@@ -19658,6 +20433,197 @@
         ],
         "minItems": 1,
         "maxItems": 1
+      }
+    },
+    "ThreadsList": {
+      "name": "threads.list",
+      "description": "Page through host conversations visible to this participant.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "$ref": "common.json#/components/contentDescriptors/ThreadListParamsPropertiesAfterParameter"
+        },
+        {
+          "$ref": "common.json#/components/contentDescriptors/ThreadListParamsPropertiesStatusParameter"
+        },
+        {
+          "$ref": "common.json#/components/contentDescriptors/ThreadListParamsPropertiesSessionParameter"
+        },
+        {
+          "$ref": "common.json#/components/contentDescriptors/ThreadListParamsPropertiesUnreadParameter"
+        }
+      ],
+      "result": {
+        "$ref": "common.json#/components/contentDescriptors/ThreadPageResultDescriptor"
+      },
+      "errors": [
+        {
+          "$ref": "common.json#/components/errors/InvalidMutationParametersOrSemanticValues"
+        },
+        {
+          "$ref": "common.json#/components/errors/RecordAbsentOrUnavailable"
+        },
+        {
+          "$ref": "common.json#/components/errors/StaleConflictingClaimRefusedRoutingOrAuditFailure"
+        },
+        {
+          "$ref": "common.json#/components/errors/MailboxAuditCapacityReached"
+        }
+      ],
+      "x-rust-name": "ThreadsList",
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/ThreadListParams"
+      },
+      "x-positional-schema": {
+        "not": {}
+      }
+    },
+    "ThreadsGet": {
+      "name": "threads.get",
+      "description": "Get a host conversation by its opaque conversation ID.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "$ref": "common.json#/components/contentDescriptors/ThreadGetParamsPropertiesConversationParameter"
+        }
+      ],
+      "result": {
+        "$ref": "common.json#/components/contentDescriptors/ThreadRecordResultDescriptor"
+      },
+      "errors": [
+        {
+          "$ref": "common.json#/components/errors/InvalidMutationParametersOrSemanticValues"
+        },
+        {
+          "$ref": "common.json#/components/errors/RecordAbsentOrUnavailable"
+        },
+        {
+          "$ref": "common.json#/components/errors/StaleConflictingClaimRefusedRoutingOrAuditFailure"
+        },
+        {
+          "$ref": "common.json#/components/errors/MailboxAuditCapacityReached"
+        }
+      ],
+      "x-rust-name": "ThreadsGet",
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/ThreadGetParams"
+      },
+      "x-positional-schema": {
+        "not": {}
+      }
+    },
+    "MessagesList": {
+      "name": "messages.list",
+      "description": "Page through the messages in one host conversation.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "$ref": "common.json#/components/contentDescriptors/MessageListParamsPropertiesConversationParameter"
+        },
+        {
+          "$ref": "common.json#/components/contentDescriptors/MessageListParamsPropertiesAfterParameter"
+        }
+      ],
+      "result": {
+        "$ref": "common.json#/components/contentDescriptors/MessagePageResultDescriptor"
+      },
+      "errors": [
+        {
+          "$ref": "common.json#/components/errors/InvalidMutationParametersOrSemanticValues"
+        },
+        {
+          "$ref": "common.json#/components/errors/RecordAbsentOrUnavailable"
+        },
+        {
+          "$ref": "common.json#/components/errors/StaleConflictingClaimRefusedRoutingOrAuditFailure"
+        },
+        {
+          "$ref": "common.json#/components/errors/MailboxAuditCapacityReached"
+        }
+      ],
+      "x-rust-name": "MessagesList",
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/MessageListParams"
+      },
+      "x-positional-schema": {
+        "not": {}
+      }
+    },
+    "MessagesRead": {
+      "name": "messages.read",
+      "description": "Record the first read by the recipient independently of delivery.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "$ref": "common.json#/components/contentDescriptors/MessageReadParamsPropertiesKeyParameter"
+        },
+        {
+          "$ref": "common.json#/components/contentDescriptors/MessageReadParamsPropertiesMessageParameter"
+        }
+      ],
+      "result": {
+        "$ref": "common.json#/components/contentDescriptors/MailboxMessageResultDescriptor"
+      },
+      "errors": [
+        {
+          "$ref": "common.json#/components/errors/InvalidMutationParametersOrSemanticValues"
+        },
+        {
+          "$ref": "common.json#/components/errors/RecordAbsentOrUnavailable"
+        },
+        {
+          "$ref": "common.json#/components/errors/StaleConflictingClaimRefusedRoutingOrAuditFailure"
+        },
+        {
+          "$ref": "common.json#/components/errors/MailboxAuditCapacityReached"
+        }
+      ],
+      "x-rust-name": "MessagesRead",
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/MessageReadParams"
+      },
+      "x-positional-schema": {
+        "not": {}
+      }
+    },
+    "ThreadsSetStatus": {
+      "name": "threads.set-status",
+      "description": "Change the status independently of messages and claims.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "$ref": "common.json#/components/contentDescriptors/ThreadStatusParamsPropertiesKeyParameter"
+        },
+        {
+          "$ref": "common.json#/components/contentDescriptors/ThreadStatusParamsPropertiesConversationParameter"
+        },
+        {
+          "$ref": "common.json#/components/contentDescriptors/ThreadStatusParamsPropertiesStatusParameter"
+        }
+      ],
+      "result": {
+        "$ref": "common.json#/components/contentDescriptors/ThreadRecordResultDescriptor"
+      },
+      "errors": [
+        {
+          "$ref": "common.json#/components/errors/InvalidMutationParametersOrSemanticValues"
+        },
+        {
+          "$ref": "common.json#/components/errors/RecordAbsentOrUnavailable"
+        },
+        {
+          "$ref": "common.json#/components/errors/StaleConflictingClaimRefusedRoutingOrAuditFailure"
+        },
+        {
+          "$ref": "common.json#/components/errors/MailboxAuditCapacityReached"
+        }
+      ],
+      "x-rust-name": "ThreadsSetStatus",
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/ThreadStatusParams"
+      },
+      "x-positional-schema": {
+        "not": {}
       }
     }
   }

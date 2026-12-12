@@ -1032,6 +1032,9 @@ fn generated_mutation_result_producers_match_original_wire_expressions() {
             .prepare(actor, &command, &f.directory, 123, 456)
             .unwrap();
         let old = match command {
+            Mutation::Read(_) | Mutation::Status(_) => {
+                unreachable!("new operations have no legacy wire shape")
+            }
             Mutation::Send(_) => json!(change.messages[0]),
             Mutation::Next(_) => match change.messages.first() {
                 Some(message) => {
@@ -1549,4 +1552,284 @@ fn a_goblin_lists_its_own_queued_items_unclaimed_in_delivery_order() {
     let after = list(&f);
     assert_eq!(after.items.len(), 2);
     assert_eq!(f.mailbox.status("c")["claim"], claimed);
+}
+
+#[test]
+fn only_the_host_can_resolve_host_initiated_conversations() {
+    let mut f = Fixture::new();
+    let hello = f
+        .call(
+            "host",
+            "messages.send",
+            json!({"key":"hello","to":"c","kind":"host","body":"Hello"}),
+        )
+        .unwrap();
+    let id = hello["conversation"].as_str().unwrap();
+    assert_eq!(hello["thread_status"], "open");
+    let claim = f.next("c", "next")["message"].clone();
+    let reply = f.reply("c", &claim, "reply").unwrap();
+    for status in ["blocking", "open"] {
+        f.call(
+            "c",
+            "threads.set-status",
+            json!({"key":status,"conversation":id,"status":status}),
+        )
+        .unwrap();
+    }
+    let resolve = json!({"key":"close","conversation":id,"status":"resolved"});
+    let count = f.audit.events.len();
+    assert_eq!(
+        f.call("c", "threads.set-status", resolve.clone())
+            .unwrap_err()
+            .0,
+        -32009
+    );
+    assert_eq!(
+        f.call(
+            "c",
+            "messages.send",
+            json!({"key":"bye","kind":"host","conversation":id,"body":"Bye","thread_status":"resolved"}),
+        )
+        .unwrap_err()
+        .0,
+        -32009
+    );
+    assert_eq!(f.audit.events.len(), count);
+    let thread = f.mailbox.thread("host", id).unwrap();
+    assert_eq!(thread.status, ThreadStatus::Open);
+    assert_eq!(thread.last_message, reply["reply"]["id"]);
+    assert_eq!(thread.unread, 1);
+    let closed = f.call("host", "threads.set-status", resolve).unwrap();
+    assert_eq!(closed["status"], "resolved");
+    let followup = f
+        .call(
+            "c",
+            "messages.send",
+            json!({"key":"again","kind":"host","conversation":id,"body":"One more thing"}),
+        )
+        .unwrap();
+    assert_eq!(followup["thread_status"], "open");
+    assert_eq!(f.mailbox.thread("c", id).unwrap().created_by, "host");
+}
+
+#[test]
+fn questions_are_private_answerable_out_of_order_and_independent_of_claims() {
+    let mut f = Fixture::new();
+    let ask = json!({"key":"ask","kind":"host","type":"question","body":"Keep key?",
+        "question":{"context":"Used by examples","options":["Yes"]},"thread_status":"blocking"});
+    f.call("p", "messages.send", ask.clone()).unwrap();
+    let question = f.call("c", "messages.send", ask).unwrap();
+    assert_eq!(question["recipient"], "host");
+    assert_eq!(f.mailbox.status("host")["queued"], 0);
+    let mut params = json!({"key":"chat","kind":"host","to":"c","conversation":question["conversation"],"in_reply_to":question["id"],"body":"Why?"});
+    for actor in ["p", "c"] {
+        assert!(f.call(actor, "messages.send", params.clone()).is_err());
+    }
+    params["to"] = json!("p");
+    assert!(f.call("host", "messages.send", params.clone()).is_err());
+    params["to"] = json!("c");
+    let chat = f.call("host", "messages.send", params.clone()).unwrap();
+    let claim = f.next("c", "next")["message"].clone();
+    assert_eq!(claim["id"], chat["id"]);
+    assert_eq!(
+        f.call(
+            "c",
+            "messages.reply",
+            json!({"key":"blank","message":claim["id"],
+                "claim_generation":claim["claim_generation"],"body":"  "}),
+        )
+        .unwrap_err()
+        .0,
+        -32602
+    );
+    let reply = f.reply("c", &claim, "reply").unwrap();
+    assert_eq!(reply["reply"]["conversation"], question["conversation"]);
+    assert_eq!(f.mailbox.status("host")["queued"], 0);
+    params["key"] = json!("decision");
+    assert_eq!(reply["reply"]["thread_status"], "blocking");
+    params["body"] = json!("Yes");
+    params["thread_status"] = json!("resolved");
+    let answer = f.call("host", "messages.send", params.clone()).unwrap();
+    assert_eq!(answer["in_reply_to"], question["id"]);
+    assert_eq!(
+        f.call("host", "messages.send", params.clone()).unwrap(),
+        answer
+    );
+    assert_eq!(answer["thread_status"], "resolved");
+    assert_eq!(f.mailbox.status("c")["queued"], 1);
+    let thread = question["conversation"].as_str().unwrap();
+    assert_eq!(
+        f.mailbox.thread("host", thread).unwrap().status,
+        ThreadStatus::Resolved
+    );
+    assert_eq!(f.mailbox.thread("host", thread).unwrap().unread, 2);
+    let read = f
+        .call(
+            "host",
+            "messages.read",
+            json!({"key":"seen","message":question["id"]}),
+        )
+        .unwrap();
+    assert_eq!(read["read_at"], 1000);
+    assert_eq!(f.mailbox.thread("host", thread).unwrap().unread, 1);
+    assert_eq!(
+        f.mailbox.thread("host", thread).unwrap().status,
+        ThreadStatus::Resolved
+    );
+    assert_eq!(claim["read_at"], 1000);
+    params["key"] = json!("other");
+    params["body"] = json!("Actually reconsider");
+    params.as_object_mut().unwrap().remove("thread_status");
+    let again = f.call("host", "messages.send", params).unwrap();
+    assert_eq!(again["thread_status"], "open");
+    let status = json!({"key":"done","conversation":thread,"status":"resolved"});
+    assert!(f.call("p", "threads.set-status", status.clone()).is_err());
+    let closed = f.call("c", "threads.set-status", status.clone()).unwrap();
+    assert_eq!(closed["status"], "resolved");
+    assert_eq!(f.call("c", "threads.set-status", status).unwrap(), closed);
+    let retry = f.audit.events.last().unwrap();
+    assert_eq!(retry.kind, "operation.retried");
+    assert_eq!(retry.data.get("message"), Some(&Value::Null));
+    assert!(f.mailbox.thread("p", thread).is_err());
+    let list = f
+        .mailbox
+        .thread_messages(
+            "host",
+            serde_json::from_value(json!({"conversation":thread})).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(list.messages.len(), 5);
+    assert_eq!(list.messages[0].read_at, Some(1000));
+}
+
+#[test]
+fn host_pages_respect_visibility_filters_and_exclusive_cursors() {
+    let mut f = Fixture::new();
+    let mut ids = Vec::new();
+    for i in 0..65 {
+        let mut params = json!({"key":format!("thread-{i}"), "kind":"host", "body":"Hello"});
+        let actor = match i {
+            0 => {
+                params["thread_status"] = json!("blocking");
+                "p"
+            }
+            1 => {
+                params["to"] = json!("c");
+                "host"
+            }
+            _ => "c",
+        };
+        let result = f.call(actor, "messages.send", params).unwrap();
+        ids.push(result["conversation"].as_str().unwrap().to_owned());
+    }
+    let threads = |actor, params| {
+        f.mailbox
+            .threads(actor, serde_json::from_value(params).unwrap())
+    };
+    let first = threads("host", json!({}));
+    assert_eq!(first.threads.len(), 64);
+    assert_eq!(first.threads[63].id, ids[63]);
+    assert_eq!(first.cursor, first.threads[63].created_sequence);
+    let second = threads("host", json!({"after":first.cursor}));
+    assert_eq!(second.threads.len(), 1);
+    assert_eq!(second.threads[0].id, ids[64]);
+    let empty = threads("host", json!({"after":second.cursor}));
+    assert!(empty.threads.is_empty());
+    assert_eq!(empty.cursor, second.cursor);
+
+    for (actor, filter, expected) in [
+        ("p", json!({}), 0),
+        ("host", json!({"session":"p"}), 0),
+        ("host", json!({"status":"blocking"}), 0),
+        ("host", json!({"unread":false}), 1),
+        ("c", json!({"unread":true}), 1),
+    ] {
+        let page = threads(actor, filter);
+        assert_eq!(page.threads.len(), 1);
+        assert_eq!(page.threads[0].id, ids[expected]);
+    }
+    assert!(threads("c", json!({"session":"p"})).threads.is_empty());
+    assert!(
+        threads("host", json!({"session":"c","status":"blocking"}))
+            .threads
+            .is_empty()
+    );
+
+    for i in 1..=12 {
+        f.call(
+            "p",
+            "messages.send",
+            json!({"key":format!("msg-{i}"),
+            "kind":"host","conversation":ids[0],"body":format!("Reply {i}")}),
+        )
+        .unwrap();
+    }
+    let messages = |actor, after: u64| {
+        f.mailbox.thread_messages(
+            actor,
+            serde_json::from_value(json!({"conversation":ids[0],"after":after})).unwrap(),
+        )
+    };
+    assert!(messages("c", 0).is_err());
+    let first = messages("p", 0).unwrap();
+    assert_eq!(first.messages.len(), 12);
+    assert_eq!(first.messages[11].body, "Reply 11");
+    assert_eq!(first.cursor, first.messages[11].created_sequence);
+    let second = messages("p", first.cursor).unwrap();
+    assert_eq!(second.messages.len(), 1);
+    assert_eq!(second.messages[0].body, "Reply 12");
+    let empty = messages("p", second.cursor).unwrap();
+    assert!(empty.messages.is_empty());
+    assert_eq!(empty.cursor, second.cursor);
+}
+
+#[test]
+fn host_name_never_selects_the_user_and_threads_cannot_be_hijacked() {
+    let mut f = Fixture::new();
+    f.directory.get_mut("g").unwrap().agent_name = "host".into();
+    assert_eq!(f.send("c", "host", "raid", "hi")["recipient"], "g");
+    let mut p = json!({"key":"user","kind":"host","body":"Answer: literal text","to":"host"});
+    assert!(f.call("c", "messages.send", p.clone()).is_err());
+    p.as_object_mut().unwrap().remove("to");
+    assert!(f.call("host", "messages.send", p.clone()).is_err());
+    let m = f.call("c", "messages.send", p.clone()).unwrap();
+    assert_eq!(m["recipient"], "host");
+    assert_eq!(m["type"], "text");
+    assert_eq!(m["thread_status"], "open");
+    p["conversation"] = m["conversation"].clone();
+    assert!(f.call("p", "messages.send", p.clone()).is_err());
+    assert!(
+        f.call(
+            "c",
+            "messages.send",
+            json!({"to":"g","key":"cross","body":"x","conversation":m["conversation"]})
+        )
+        .is_err()
+    );
+    let other = f
+        .call(
+            "host",
+            "messages.send",
+            json!({"kind":"host","to":"host","body":"Hi","key":"name"}),
+        )
+        .unwrap();
+    assert_eq!(other["recipient"], "g");
+    p["key"] = json!("follow");
+    p["in_reply_to"] = other["id"].clone();
+    assert!(f.call("c", "messages.send", p.clone()).is_err());
+    p["in_reply_to"] = m["id"].clone();
+    p["type"] = json!("question");
+    p["question"] = json!({"context":"New details","options":[]});
+    assert_eq!(
+        f.call("c", "messages.send", p).unwrap()["question"]["context"],
+        "New details"
+    );
+    assert!(
+        f.call(
+            "c",
+            "messages.read",
+            json!({"key":"read","message":m["id"]})
+        )
+        .is_err()
+    );
 }

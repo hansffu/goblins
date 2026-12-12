@@ -201,6 +201,14 @@ fn main() {
         [].into_iter(),
     );
     settings.with_replacement("CommunicationsLimit", "usize", [].into_iter());
+    for name in ["MessageQuestion", "MessageReadParams", "ThreadStatusParams"] {
+        settings.with_patch(
+            name,
+            typify::TypeSpacePatch::default()
+                .with_derive("PartialEq")
+                .with_derive("Eq"),
+        );
+    }
     for name in ["CommRaidLeaveReason", "CommRaidDissolveReason"] {
         settings.with_replacement(name, "String", [].into_iter());
     }
@@ -461,7 +469,7 @@ fn main() {
         for key in record["order"].as_array().unwrap() {
             let key = key.as_str().unwrap();
             let mut field = by_name
-                .remove(key)
+                .remove(if key == "type" { "type_" } else { key })
                 .unwrap_or_else(|| panic!("unknown Serde field {name}.{key}"));
             if record["required-nullable"]
                 .as_array()

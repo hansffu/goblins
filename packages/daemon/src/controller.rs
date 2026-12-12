@@ -3365,7 +3365,12 @@ impl Controller {
         let outcome = (|| -> std::result::Result<Option<Value>, Fault> {
             let messaging = matches!(
                 call.method.as_str(),
-                "messages.send"
+                "threads.list"
+                    | "threads.get"
+                    | "threads.set-status"
+                    | "messages.list"
+                    | "messages.read"
+                    | "messages.send"
                     | "messages.get"
                     | "messages.reply"
                     | "inbox.next"

@@ -94,7 +94,7 @@ checks = ["rust"]
 paths = ["libs/runtime/src/worktrees.rs", "libs/supervisor/src/worktrees.rs", "packages/sandbox-cli/src/worktree.rs", "skills/goblins-worktrees/*"]
 
 [features.messaging]
-description = "Mailboxes, the communications log and operation completion notices"
+description = "Host conversations, questions, mailboxes, the communications log and operation completion notices"
 python = ["test_raids.CrewWorkflow", "test_raids.OwnerWorkflow", "test_raids.CrewCarriesOnWorkflow", "test_operation_notices"]
 checks = ["rust"]
 paths = ["packages/daemon/src/mailbox*", "packages/daemon/src/messaging.rs", "packages/daemon/src/operation.rs", "skills/goblins-messaging/*"]

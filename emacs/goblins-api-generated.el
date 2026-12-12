@@ -111,6 +111,34 @@
   "Read failure from the compatible message view RECORD."
   (plist-get (goblins-api-message-raw record) :failure))
 
+(defun goblins-api-message-kind (record)
+  "Read kind from the compatible message view RECORD."
+  (plist-get (goblins-api-message-raw record) :kind))
+
+(defun goblins-api-message-type (record)
+  "Read type from the compatible message view RECORD."
+  (plist-get (goblins-api-message-raw record) :type))
+
+(defun goblins-api-message-question (record)
+  "Read question from the compatible message view RECORD."
+  (plist-get (goblins-api-message-raw record) :question))
+
+(defun goblins-api-message-thread-status (record)
+  "Read thread_status from the compatible message view RECORD."
+  (plist-get (goblins-api-message-raw record) :thread_status))
+
+(defun goblins-api-message-subject (record)
+  "Read subject from the compatible message view RECORD."
+  (plist-get (goblins-api-message-raw record) :subject))
+
+(defun goblins-api-message-read-at (record)
+  "Read read_at from the compatible message view RECORD."
+  (plist-get (goblins-api-message-raw record) :read_at))
+
+(defun goblins-api-message-raid-name (record)
+  "Read raid_name from the compatible message view RECORD."
+  (plist-get (goblins-api-message-raw record) :raid_name))
+
 (cl-defstruct (goblins-api-history-list (:constructor goblins-api-history-list (raw))) raw)
 
 (defun goblins-api-history-list-records (record)

@@ -24,6 +24,10 @@ pub use crate::contract::{
 pub enum Mutation {
     #[serde(rename = "messages.send")]
     Send(Send),
+    #[serde(rename = "messages.read")]
+    Read(contract::MessageReadParams),
+    #[serde(rename = "threads.set-status")]
+    Status(contract::ThreadStatusParams),
     #[serde(rename = "inbox.next")]
     Next(Next),
     #[serde(rename = "messages.reply")]
@@ -36,6 +40,30 @@ pub enum Mutation {
 
 impl Mutation {
     pub fn parse(method: &str, params: Value) -> Result<Self, String> {
+        if matches!(method, "messages.read" | "threads.set-status") && !params.is_object() {
+            return Err("expected named parameters".into());
+        }
+        if method == "messages.send"
+            && (params.get("to").is_some_and(Value::is_null)
+                || params.get("question").is_some_and(|q| {
+                    !q.is_object() || q.get("recommendation").is_some_and(Value::is_null)
+                })
+                || params
+                    .as_array()
+                    .is_some_and(|a| a.len() > 4 || a.iter().take(3).any(Value::is_null))
+                || [
+                    "kind",
+                    "type",
+                    "question",
+                    "thread_status",
+                    "subject",
+                    "in_reply_to",
+                ]
+                .iter()
+                .any(|name| params.get(name).is_some_and(Value::is_null)))
+        {
+            return Err("invalid positional or null message parameters".into());
+        }
         let mutation: Self = serde_json::from_value(serde_json::json!({
             "method": method, "params": params,
         }))
@@ -46,6 +74,8 @@ impl Mutation {
 
     pub fn method(&self) -> &'static str {
         match self {
+            Self::Read(_) => contract::host::MessagesRead::NAME,
+            Self::Status(_) => contract::host::ThreadsSetStatus::NAME,
             Self::Send(_) => contract::host::MessagesSend::NAME,
             Self::Next(_) => contract::host::InboxNext::NAME,
             Self::Reply(_) => contract::host::MessagesReply::NAME,
@@ -57,6 +87,8 @@ impl Mutation {
     pub fn key(&self) -> &str {
         match self {
             Self::Send(p) => &p.key,
+            Self::Read(p) => &p.key,
+            Self::Status(p) => &p.key,
             Self::Next(p) => &p.key,
             Self::Reply(p) => &p.key,
             Self::Complete(p) => &p.key,
@@ -70,8 +102,10 @@ impl Mutation {
         }
         match self {
             Self::Send(p) => {
-                if p.to.is_empty()
-                    || p.to.len() > 512
+                if p.to
+                    .as_ref()
+                    .is_some_and(|to| to.is_empty() || to.len() > 512)
+                    || (p.kind != Some(contract::ThreadKind::Host) && p.to.is_none())
                     || p.conversation
                         .as_ref()
                         .is_some_and(|id| !crate::identifier(id))
@@ -79,6 +113,47 @@ impl Mutation {
                     return Err("invalid recipient or conversation".into());
                 }
                 validate_body(&p.body)?;
+                if p.kind != Some(contract::ThreadKind::Host) {
+                    if p.type_.is_some()
+                        || p.question.is_some()
+                        || p.thread_status.is_some()
+                        || p.subject.is_some()
+                        || p.in_reply_to.is_some()
+                    {
+                        return Err("host conversation fields require kind host".into());
+                    }
+                } else {
+                    let invalid_line = |s: &str| s.trim().is_empty() || s.contains(['\r', '\n']);
+                    if p.body.trim().is_empty()
+                        || p.subject.as_ref().is_some_and(|s| {
+                            invalid_line(s) || s.len() > 256 || p.conversation.is_some()
+                        })
+                        || p.in_reply_to
+                            .as_ref()
+                            .is_some_and(|id| !crate::identifier(id) || p.conversation.is_none())
+                    {
+                        return Err("invalid host message, subject or parent".into());
+                    }
+                    if (p.type_ == Some(contract::MessageType::Question)) != p.question.is_some() {
+                        return Err(
+                            "question metadata requires type question and vice versa".into()
+                        );
+                    }
+                    if let Some(q) = &p.question {
+                        if invalid_line(&p.body)
+                            || q.context.trim().is_empty()
+                            || q.options.len() > 9
+                            || q.options.iter().any(|s| invalid_line(s))
+                            || p.body.len()
+                                + q.context.len()
+                                + q.options.iter().map(String::len).sum::<usize>()
+                                + q.recommendation.as_ref().map_or(0, String::len)
+                                > MAX_BODY
+                        {
+                            return Err("provide a single-line question, context and up to nine single-line options within 8 KiB".into());
+                        }
+                    }
+                }
             }
             Self::Reply(p) => {
                 validate_claim(&p.message, p.claim_generation)?;
@@ -91,7 +166,11 @@ impl Mutation {
                     return Err("requeue reason must contain 1..512 UTF-8 bytes".into());
                 }
             }
-            Self::Next(_) => (),
+            Self::Status(p) if !crate::identifier(&p.conversation) => {
+                return Err("invalid conversation".into());
+            }
+            Self::Read(p) if !crate::identifier(&p.message) => return Err("invalid message".into()),
+            Self::Status(_) | Self::Read(_) | Self::Next(_) => (),
         }
         Ok(())
     }
@@ -223,9 +302,15 @@ pub const NOTICE_SENDER: &str = "goblins";
 pub fn send_request(key: String, to: String, body: String) -> serde_json::Result<Value> {
     let mut params = serde_json::to_value(Send {
         key,
-        to,
+        to: Some(to),
         body,
         conversation: None,
+        kind: None,
+        type_: None,
+        question: None,
+        thread_status: None,
+        subject: None,
+        in_reply_to: None,
     })?;
     params.as_object_mut().unwrap().remove("conversation");
     Ok(params)
@@ -235,6 +320,12 @@ pub fn send_request(key: String, to: String, body: String) -> serde_json::Result
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn positional_send_only_accepts_the_legacy_fields() {
+        assert!(Mutation::parse("messages.send", json!(["k", "c", "hi", null])).is_ok());
+        assert!(Mutation::parse("messages.send", json!(["k", "c", "hi", null, "host"])).is_err());
+    }
 
     #[test]
     fn sender_identity_and_file_paths_are_not_wire_parameters() {
