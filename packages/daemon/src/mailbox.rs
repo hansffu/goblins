@@ -241,14 +241,14 @@ impl Mailbox {
         &mut self,
         actor: &str,
         sessions: Vec<String>,
-        payload: contract::CommunicationPayload,
+        kind: &str,
+        data: Value,
         now: u64,
         audit: &mut impl Audit,
     ) -> Result<()> {
         if self.audit_failed {
             return Err((-32009, "mailbox audit unavailable".into()));
         }
-        let (kind, data) = payload.into_parts();
         let event = Event {
             instance: self.instance.clone(),
             sequence: self.sequence + 1,
@@ -269,17 +269,13 @@ impl Mailbox {
     pub fn record_typed<K: contract::CommunicationKind>(
         &mut self,
         actor: &str,
+        sessions: Vec<String>,
         data: K::Data,
         now: u64,
         audit: &mut impl Audit,
     ) -> Result<()> {
-        self.record(
-            actor,
-            vec![actor.into()],
-            contract::CommunicationPayload::new::<K>(data),
-            now,
-            audit,
-        )
+        let (kind, data) = contract::CommunicationPayload::new::<K>(data).into_parts();
+        self.record(actor, sessions, kind, data, now, audit)
     }
 
     /// Log space kept for every unresolved message: a fetch and a completion
@@ -447,6 +443,7 @@ impl Mailbox {
             if let Some(reason) = undelivered {
                 let _ = self.record_typed::<contract::communication_events::RaidNotice>(
                     &session,
+                    vec![session.clone()],
                     contract::CommRaidNoticeData {
                         raid: view.id.clone(),
                         notice: None,
@@ -531,6 +528,7 @@ impl Mailbox {
                         let _ = self
                             .record_typed::<contract::communication_events::OperationDuplicate>(
                                 session,
+                                vec![session.clone()],
                                 contract::CommOperationDuplicateData {
                                     request: request.clone(),
                                     status: status.clone(),
@@ -767,14 +765,17 @@ impl Mailbox {
                 || vec![actor.into()],
                 |m| vec![m.sender.clone(), m.recipient.clone()],
             );
-            let payload = contract::CommunicationPayload::new::<
-                contract::communication_events::OperationRetried,
-            >(contract::CommOperationRetriedData {
-                key: command.key().into(),
-                method: command.method().into(),
-                message: message.map(|m| m.id.clone()),
-            });
-            let _ = self.record(actor, sessions, payload, now, audit);
+            let _ = self.record_typed::<contract::communication_events::OperationRetried>(
+                actor,
+                sessions,
+                contract::CommOperationRetriedData {
+                    key: command.key().into(),
+                    method: command.method().into(),
+                    message: message.map(|m| m.id.clone()),
+                },
+                now,
+                audit,
+            );
             return Ok(result);
         }
         if self.audit_failed {

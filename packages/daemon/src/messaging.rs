@@ -316,6 +316,7 @@ impl<L: Log> State<L> {
         for (id, session) in directory.iter().filter(|(id, _)| !known.contains_key(*id)) {
             let _ = mailbox.record_typed::<contract::communication_events::SessionStarted>(
                 id,
+                vec![id.clone()],
                 contract::CommSessionStartedData {
                     agent_name: session.agent_name.clone(),
                 },
@@ -334,6 +335,7 @@ impl<L: Log> State<L> {
             let reason = directory.get(&id).and_then(|s| s.stop_reason.clone());
             let _ = mailbox.record_typed::<contract::communication_events::SessionExited>(
                 &id,
+                vec![id.clone()],
                 contract::CommSessionExitedData { reason },
                 now(),
                 journal,
