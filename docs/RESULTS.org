@@ -1,5 +1,26 @@
 #+title: Goblins implementation and verification results
-#+date: 2026-10-19
+#+date: 2026-12-13
+
+* Full test suite on the 32-CPU host (2026-12-13)
+
+We timed each command inside =nix develop=, excluding shell startup. The Nix store already held the required outputs, so these measurements exclude the cost of rebuilding Nix packages. Each run used the full set of merge checks.
+
+| Commit    | Python workers | Command                  | Cargo target         | Wall time |
+|-----------+----------------+--------------------------+----------------------+-----------|
+| =c924686= |              8 | =just test-merge=        | Existing, rebuilt    | 400.817 s |
+| =bdd4624= |              8 | =just test-feature full= | Existing, rebuilt    | 125.875 s |
+| =bdd4624= |              8 | =just test-merge=        | Warm                 |  70.318 s |
+| =4f52ccd= |             12 | =just test-merge=        | Empty                | 115.202 s |
+| =4f52ccd= |             12 | =just test-feature full= | Warm                 |  56.197 s |
+| =4f52ccd= |             12 | =just test-merge=        | Warm                 |  57.615 s |
+
+Both runs at =bdd4624= and all three consecutive runs at =4f52ccd= passed. The Python runner shares Nix fixture resolutions within a run and pools independent Docker, scope and run-target workflows. At =4f52ccd= the pool grew to twelve workers, the Emacs workspace and TRAMP workflows could run separately and the dev-shell Docker workflow joined the pool. Cleanup, host Docker acceptance and the external slow tier still run exclusively. Fixture builds still use one Nix job.
+
+The Rust and Python stages reuse the same Cargo workspace build. The five runs at =bdd4624= and =4f52ccd= and a separate =just test-rust= run each passed all 968 regular Rust tests with up to 16 Nextest processes, without retries or timeouts. Cargo ran doctests separately. The full runs also passed 30 Rust host tests, 342 Emacs tests, the Nix checks and six packaged smoke tests.
+
+At =4f52ccd=, 135 of 160 Python tests passed and the same 25 opt-in cases as the baseline were skipped. These cover real Codex, nested host Docker acceptance, Compose, Gradle and Testcontainers. The ordinary Docker workflows and live Emacs and TRAMP tests ran.
+
+We measured one gate at a time on this host. Smaller machines and simultaneous gates were unmeasured. Even in separate checkouts, two shared-scope Docker tests in one network namespace can contend for the same host address, =127.0.0.1:18083=.
 
 * Nix check stage after a Rust change (2026-11-13)
 
