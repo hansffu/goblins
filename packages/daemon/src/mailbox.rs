@@ -145,6 +145,7 @@ pub trait Audit {
 type ReceiptKey = (String, String, String);
 
 struct CapacityPlan {
+    evict_messages: Vec<usize>,
     reserved_operations: usize,
     evict_receipts: usize,
 }
@@ -435,8 +436,7 @@ impl Mailbox {
                     match audit.append(&event, plan.reserved_operations * 2048) {
                         Ok(()) => {
                             self.sequence = sequence;
-                            self.apply_capacity(plan);
-                            self.apply(vec![notice]);
+                            self.commit_messages(vec![notice], plan);
                             None
                         }
                         Err(AuditError::Capacity) => Some("communications log capacity reached"),
@@ -602,8 +602,7 @@ impl Mailbox {
                             match audit.append(&event, plan.reserved_operations * 2048) {
                                 Ok(()) => {
                                     self.sequence += 1;
-                                    self.apply_capacity(plan);
-                                    self.apply(vec![notice]);
+                                    self.commit_messages(vec![notice], plan);
                                     None
                                 }
                                 // The compact outcome may still fit.
@@ -817,7 +816,6 @@ impl Mailbox {
         if let Err(error) = audit.append(&event, plan.reserved_operations * 2048) {
             return Err(self.audit_error(error));
         }
-        self.apply_capacity(plan);
         self.apply_thread(actor, &command, &change.messages, now);
         // Only these result shapes embed a Message in the retry event.
         let message = match command {
@@ -830,7 +828,7 @@ impl Mailbox {
             }
             _ => None,
         };
-        self.apply(change.messages);
+        self.commit_messages(change.messages, plan);
         self.sequence = sequence;
         let result = change.result;
         self.receipt_order.push_back(receipt_key.clone());
@@ -925,23 +923,33 @@ impl Mailbox {
 
     pub fn threads(&self, actor: &str, p: contract::ThreadListParams) -> contract::ThreadPage {
         let after = p.after.unwrap_or_default();
-        let threads: Vec<_> = self
-            .messages
-            .iter()
-            .filter(|m| {
-                m.created_sequence > after
-                    && self
-                        .threads
-                        .get(&m.conversation)
-                        .is_some_and(|t| t.created_sequence == m.created_sequence)
-            })
-            .filter_map(|m| self.thread(actor, &m.conversation).ok())
+        let mut unread = BTreeMap::new();
+        for m in &self.messages {
+            if m.kind == Some(ThreadKind::Host) && m.recipient == actor && m.read_at.is_none() {
+                *unread.entry(m.conversation.as_str()).or_insert(0u64) += 1;
+            }
+        }
+        let mut visible: Vec<_> = self
+            .threads
+            .values()
             .filter(|t| {
-                p.session.as_ref().is_none_or(|s| s == &t.session)
+                t.created_sequence > after
+                    && (actor == "host" || actor == t.session)
+                    && p.session.as_ref().is_none_or(|s| s == &t.session)
                     && p.status.is_none_or(|s| s == t.status)
-                    && p.unread.is_none_or(|u| u == (t.unread > 0))
+                    && p.unread
+                        .is_none_or(|u| u == unread.contains_key(t.id.as_str()))
             })
+            .collect();
+        visible.sort_unstable_by_key(|t| t.created_sequence);
+        let threads: Vec<_> = visible
+            .into_iter()
             .take(64)
+            .map(|t| {
+                let mut thread = t.clone();
+                thread.unread = unread.get(t.id.as_str()).copied().unwrap_or_default();
+                thread
+            })
             .collect();
         contract::ThreadPage {
             cursor: threads.last().map_or(after, |t| t.created_sequence),
@@ -1377,22 +1385,33 @@ impl Mailbox {
     }
 
     fn check_capacity(&self, changes: &[Message], receipt: bool) -> Result<CapacityPlan> {
-        let updated = || {
-            self.messages
-                .iter()
-                .map(|old| changes.iter().find(|m| m.id == old.id).unwrap_or(old))
-                .chain(
-                    changes
-                        .iter()
-                        .filter(|m| !self.messages.iter().any(|old| old.id == m.id)),
-                )
-        };
-        if updated().count() > self.limits.messages {
+        let existing = self
+            .messages
+            .iter()
+            .map(|old| changes.iter().find(|m| m.id == old.id).unwrap_or(old));
+        let added = changes
+            .iter()
+            .filter(|m| !self.messages.iter().any(|old| old.id == m.id));
+        let needed =
+            (self.messages.len() + added.clone().count()).saturating_sub(self.limits.messages);
+        // An atomic reply may complete the very message that makes room for it.
+        let evict_messages: Vec<_> = existing
+            .clone()
+            .enumerate()
+            .filter(|(_, m)| match m.state {
+                State::Queued | State::Claimed => false,
+                State::Completed => m.kind != Some(ThreadKind::Host) || m.read_at.is_some(),
+                State::Failed => true,
+            })
+            .take(needed)
+            .map(|(index, _)| index)
+            .collect();
+        if evict_messages.len() != needed {
             return Err(capacity());
         }
         let mut counts = BTreeMap::<&str, usize>::new();
         let mut reserved_operations = 0;
-        for message in updated().filter(|m| m.state.unresolved()) {
+        for message in existing.chain(added).filter(|m| m.state.unresolved()) {
             let count = counts.entry(&message.recipient).or_default();
             *count += 1;
             if *count > self.limits.inbox {
@@ -1408,12 +1427,32 @@ impl Mailbox {
             .checked_sub(reserved_operations + usize::from(receipt))
             .ok_or_else(capacity)?;
         Ok(CapacityPlan {
+            evict_messages,
             reserved_operations,
             evict_receipts: self.receipts.len().saturating_sub(available),
         })
     }
 
-    fn apply_capacity(&mut self, plan: CapacityPlan) {
+    fn commit_messages(&mut self, changes: Vec<Message>, plan: CapacityPlan) {
+        // Updates preserve vector positions and new messages append at the end.
+        self.apply(changes);
+        for index in plan.evict_messages.into_iter().rev() {
+            let old = self.messages.remove(index);
+            if let Some(thread) = self.threads.get_mut(&old.conversation)
+                && thread.last_message == old.id
+            {
+                if let Some(last) = self
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.conversation == old.conversation)
+                {
+                    thread.last_message = last.id.clone();
+                } else {
+                    self.threads.remove(&old.conversation);
+                }
+            }
+        }
         for key in self.receipt_order.drain(..plan.evict_receipts) {
             self.receipts.remove(&key);
         }

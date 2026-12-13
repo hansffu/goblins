@@ -282,6 +282,8 @@ per daemon. Auxiliary lifecycle/retry audit events are capped at 16384. Host
 log pages contain at most 100 events and 512 KiB. Terminal consumers retain
 existing limits.
 
+When a delivery needs space, the daemon evicts the oldest eligible messages. Ordinary completed messages and notices, read and completed host messages, and deliveries failed on recipient exit are eligible. Unresolved items stay protected. The reservation covers two operations per queued item and one per claim. Receipts and messages expire independently, and a retained receipt still identifies an evicted message for retry auditing. [[file:../adr/0026-bounded-messaging.md][ADR 0026]] describes the retention policy.
+
 * Communications log
 
 The host-private append-only JSONL file is

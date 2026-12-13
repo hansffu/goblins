@@ -1464,7 +1464,7 @@ goblin thread-status ID open
 
 Use =--blocking= when work must wait for input. A reply leaves a blocking thread blocked. Set =open= to unblock, =blocking= to request input later, or =resolved= to close a thread you started. Only the user can resolve a thread they started. Sending another message reopens a resolved thread by default.
 
-The user can read and answer in the [[file:../emacs/README.org][Emacs inbox]] or [[file:HOST-MESSAGING.org][a separate host client]]. The [[file:API.org][API reference]] describes thread status, read receipts and delivery. Host conversations use the same sandbox claim queue as other work.
+The user can read and answer in the [[file:../emacs/README.org][Emacs inbox]] or [[file:HOST-MESSAGING.org][a separate host client]]. The [[file:API.org][API reference]] describes thread status, read receipts and delivery. Host conversations use the same sandbox claim queue as other work. The daemon protects queued and claimed work and unread, completed host messages. When it needs room, it evicts the oldest consumed or failed messages. A thread disappears with its last message.
 
 ** Claim and reply
 

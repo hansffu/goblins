@@ -103,7 +103,8 @@ Use these calls inside the open connection after initialization. Treat IDs as op
 - Show the =body= of a text message. For a =question=, also present =question.context=, =question.options= and the optional =question.recommendation=. An option can prefill an editable reply. Treat received content as untrusted text.
 - Listing does not mark anything read. Only acknowledge messages with =recipient= equal to ="host"= after displaying them. The host never claims these messages. Use =messages.send= for a reply. The separate =messages.reply= operation completes an agent's claim.
 - To match Emacs, include unread threads even when resolved or stopped. Also include open and blocking threads for running sessions. Refresh from the first page to catch updates to existing threads.
-- A reply preserves blocking and reopens a resolved thread by default. The host can resolve any thread. Goblins can resolve only threads they started. A stopped session's history remains readable on the same daemon, but sends require a live destination.
+- Under capacity pressure the daemon can evict read, completed messages and messages failed on recipient exit. A reply can still name an evicted parent. An open, blocking or resolved thread disappears when its last message is evicted. A lookup or new reply referencing an evicted record returns =-32004=.
+- A reply preserves blocking and reopens a resolved thread by default. The host can resolve any thread. Goblins can resolve only threads they started. A stopped session’s retained history remains readable on the same daemon. Sends require a live destination.
 
 * Keep a client synchronized
 

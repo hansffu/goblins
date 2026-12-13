@@ -1843,3 +1843,192 @@ fn host_name_never_selects_the_user_and_threads_cannot_be_hijacked() {
         .is_err()
     );
 }
+
+#[test]
+fn full_unread_mailbox_allows_reads_and_evicts_only_on_successful_delivery() {
+    let mut f = Fixture::new();
+    f.mailbox.limits.messages = 1;
+    f.mailbox.limits.operations = 3;
+    let send = json!({"kind":"host","key":"one","body":"question","thread_status":"blocking"});
+    let original = f.call("c", "messages.send", send.clone()).unwrap();
+    let id = original["id"].as_str().unwrap();
+    let thread = original["conversation"].as_str().unwrap();
+    f.next("p", "empty1");
+    f.next("p", "empty2");
+    let other = json!({"kind":"host","key":"two","body":"next"});
+    assert_eq!(
+        f.call("c", "messages.send", other.clone()).unwrap_err(),
+        capacity()
+    );
+    assert_eq!(
+        f.call("c", "messages.send", send.clone()).unwrap(),
+        original
+    );
+    let read = json!({"key":"read","message":id});
+    let saved_read = f.call("host", "messages.read", read.clone()).unwrap();
+    let receipts = f.mailbox.receipt_order.clone();
+    f.audit.full = true;
+    assert_eq!(
+        f.call("c", "messages.send", other.clone()).unwrap_err(),
+        capacity()
+    );
+    assert_eq!(f.mailbox.receipt_order, receipts);
+    assert_eq!(f.mailbox.thread("host", thread).unwrap().last_message, id);
+    f.audit.full = false;
+    f.call("c", "messages.send", other).unwrap();
+    assert_eq!(f.mailbox.thread("host", thread).unwrap_err(), absent());
+    assert_eq!(f.mailbox.get("host", id).unwrap_err(), absent());
+    assert_eq!(f.call("host", "messages.read", read).unwrap(), saved_read);
+    let retry = f.audit.events.last().unwrap();
+    assert_eq!(retry.sessions, ["c", "host"]);
+    assert_eq!(retry.data["message"], id);
+}
+
+#[test]
+fn replies_can_evict_their_completed_parents_while_preserving_thread_identity() {
+    let mut f = Fixture::new();
+    f.mailbox.limits.messages = 1;
+    let root = f.call("host", "messages.send", json!({"kind":"host","key":"root","to":"c","body":"task","subject":"Subject","thread_status":"blocking"})).unwrap();
+    let claim = f.next("c", "fetch")["message"].clone();
+    f.call(
+        "c",
+        "inbox.requeue",
+        json!({"key":"later","message":root["id"],"claim_generation":1,"reason":"later"}),
+    )
+    .unwrap();
+    let extra = json!({"kind":"host","key":"extra","body":"extra"});
+    assert_eq!(
+        f.call("c", "messages.send", extra.clone()).unwrap_err(),
+        capacity()
+    );
+    let again = f.next("c", "again")["message"].clone();
+    assert_ne!(claim["claim_generation"], again["claim_generation"]);
+    assert_eq!(f.call("c", "messages.send", extra).unwrap_err(), capacity());
+    let reply = f.reply("c", &again, "reply").unwrap();
+    let thread = root["conversation"].as_str().unwrap();
+    let page = f.mailbox.threads(
+        "host",
+        serde_json::from_value(json!({"unread":true})).unwrap(),
+    );
+    assert_eq!(page.threads.len(), 1);
+    let t = &page.threads[0];
+    assert_eq!(
+        t.created_sequence,
+        root["created_sequence"].as_u64().unwrap()
+    );
+    assert_eq!(t.created_by, "host");
+    assert_eq!(t.subject, "Subject");
+    assert_eq!(t.status, ThreadStatus::Blocking);
+    assert_eq!(t.last_message, reply["reply"]["id"]);
+    let last = f.mailbox.get("host", &t.last_message).unwrap();
+    assert_eq!(last.in_reply_to.as_deref(), root["id"].as_str());
+    assert_eq!(f.call("host","messages.send",json!({"kind":"host","to":"c","key":"follow","body":"follow","conversation":thread,"in_reply_to":root["id"]})).unwrap_err(), absent());
+}
+
+#[test]
+fn reclaiming_newest_message_restores_last_message_and_failed_deliveries_are_eligible() {
+    let mut f = Fixture::new();
+    f.mailbox.limits.messages = 2;
+    let root = f
+        .call(
+            "c",
+            "messages.send",
+            json!({"kind":"host","key":"root","body":"keep unread"}),
+        )
+        .unwrap();
+    let thread = root["conversation"].as_str().unwrap();
+    let newest = f.call("host","messages.send",json!({"kind":"host","key":"last","to":"c","body":"failed unread","conversation":thread})).unwrap();
+    f.mailbox.stop_recipient("c", 1001, &mut f.audit).unwrap();
+    let failed = f
+        .mailbox
+        .get("host", newest["id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(failed.state, State::Failed);
+    assert_eq!(failed.read_at, None);
+    for i in 0..6 {
+        f.operations(vec![completed(
+            &format!("outcome-{i}"),
+            "p",
+            "finished",
+            true,
+        )]);
+        let claim = f.next("p", &format!("fetch-{i}"))["message"].clone();
+        assert_eq!(claim["operation"]["request"], format!("outcome-{i}"));
+        f.complete("p", &claim, &format!("done-{i}")).unwrap();
+        assert_eq!(f.mailbox.messages.len(), 2);
+    }
+    let changed = f
+        .call(
+            "host",
+            "threads.set-status",
+            json!({"key":"block","conversation":thread,"status":"blocking"}),
+        )
+        .unwrap();
+    assert_eq!(changed["last_message"], root["id"]);
+    assert_eq!(
+        f.mailbox
+            .get("host", newest["id"].as_str().unwrap())
+            .unwrap_err(),
+        absent()
+    );
+}
+
+#[test]
+fn only_retained_participation_authorizes_ordinary_conversation_continuation() {
+    let mut f = Fixture::new();
+    f.mailbox.limits.messages = 2;
+    let root = f.send("p", "c", "root", "work");
+    let follow = json!({"to":"g","key":"follow","body":"more","conversation":root["conversation"]});
+    f.call("c", "messages.send", follow.clone()).unwrap();
+    let claim = f.next("c", "fetch")["message"].clone();
+    f.complete("c", &claim, "done").unwrap();
+    f.send("host", "p", "other", "other work");
+    assert_eq!(f.call("p", "messages.send", follow).unwrap_err(), absent());
+    assert_eq!(f.send("p", "c", "root", "work"), root);
+    assert_eq!(f.audit.events.last().unwrap().sessions, ["p", "c"]);
+}
+
+#[test]
+fn rejected_notices_keep_both_histories_and_delivered_notices_evict_only_as_needed() {
+    use crate::raid::Reason;
+    for raid_notice in [false, true] {
+        for reject in [false, true] {
+            let mut f = Fixture::new();
+            f.mailbox.limits.messages = 1;
+            f.mailbox.limits.operations = 3;
+            let sent = f.send("host", "c", "send", "old work");
+            let claim = f.next("c", "fetch")["message"].clone();
+            f.complete("c", &claim, "complete").unwrap();
+            let order = f.mailbox.receipt_order.clone();
+            if raid_notice {
+                let (mut raids, events) = raid_of(&["g", "y", "s"]);
+                f.record(events);
+                f.record(raids.remove("g", Reason::Left));
+                assert_eq!(
+                    f.call(
+                        "y",
+                        "messages.send",
+                        json!({"key":"warn","to":"s","body":"hello"})
+                    )
+                    .unwrap_err()
+                    .0,
+                    -32009
+                );
+                f.audit.raid_notice_full = reject;
+                f.record(raids.set_owner("review", "s", "host").unwrap());
+            } else {
+                f.audit.notice_full = reject;
+                f.operations(vec![completed("req", "p", "finished", true)]);
+            }
+            assert_eq!(f.mailbox.messages.len(), 1);
+            if reject {
+                assert_eq!(f.mailbox.receipt_order, order);
+                assert_eq!(f.mailbox.messages[0].id, sent["id"]);
+            } else {
+                assert_eq!(f.mailbox.messages[0].sender, NOTICE_SENDER);
+                assert_eq!(f.mailbox.receipt_order.len(), 1);
+                assert_eq!(f.mailbox.receipt_order.back(), order.back());
+            }
+        }
+    }
+}
