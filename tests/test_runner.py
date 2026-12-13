@@ -19,7 +19,7 @@ class RunnerTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.directory = Path(directory.name)
         # Put the runner beside synthetic modules so its script directory
-        # cannot shadow stand-ins such as the exclusive test_docker group.
+        # cannot shadow stand-ins such as the test_docker workflows.
         self.runner = self.directory / "run.py"
         self.runner.write_text((HERE / "tests/run.py").read_text())
         self.cache = self.directory / "cache"
@@ -44,11 +44,11 @@ class RunnerTests(unittest.TestCase):
         cargo.chmod(0o755)
         self.env["CARGO"] = str(cargo)
 
-    def module(self, name, body):
+    def module(self, name, body, class_name="Probe"):
         (self.directory / (name + ".py")).write_text(
             "import os,time,unittest\nfrom pathlib import Path\n"
             "root=Path(os.environ['PROBE_DIRECTORY'])\n"
-            "class Probe(unittest.TestCase):\n    def test_probe(self):\n" +
+            f"class {class_name}(unittest.TestCase):\n    def test_probe(self):\n" +
             "\n".join("        " + line for line in body.splitlines()) + "\n")
 
     def run_runner(self, *args, code=0):
@@ -70,6 +70,28 @@ class RunnerTests(unittest.TestCase):
             log = (self.cache / "last-run" / (name + ".log")).read_text()
             self.assertIn(name + "-child-output", log)
             self.assertIn("OK", log)
+
+    def test_workers_share_a_fixture_but_the_next_run_resolves_it_again(self):
+        nix = self.directory / "nix"
+        nix.write_text('#!/bin/sh\necho built >> "$PROBE_DIRECTORY/builds"\necho "$PROBE_OUTPUT"\n')
+        nix.chmod(0o755)
+        self.env["PATH"] = str(self.directory) + os.pathsep + self.env["PATH"]
+        # Both workflows need the same fixture and must run in separate workers.
+        self.module("test_docker", "from build_support import fixture_path\n"
+                    "(root/type(self).__name__).touch()\n"
+                    "deadline=time.monotonic()+10\n"
+                    "while len(list(root.glob('Docker*'))) < 2 and time.monotonic()<deadline: time.sleep(.01)\n"
+                    "self.assertEqual(len(list(root.glob('Docker*'))),2)\n"
+                    "self.assertEqual(fixture_path('flake#app'), Path(os.environ['PROBE_OUTPUT']))",
+                    "DockerOnDemandWorkflow")
+        with (self.directory / "test_docker.py").open("a") as module:
+            module.write("class DockerSharedScopeWorkflow(DockerOnDemandWorkflow): pass\n")
+        for version in (1, 2):
+            self.env["PROBE_OUTPUT"] = str(self.directory / f"output-{version}")
+            self.run_runner("--jobs", "2", "test_docker")
+            self.assertEqual((self.directory / "builds").read_text().splitlines(), ["built"] * version)
+            for name in ("DockerOnDemandWorkflow", "DockerSharedScopeWorkflow"):
+                (self.directory / name).unlink()
 
     def test_parallel_runs_record_and_merge_timings(self):
         self.module("probe_a", "self.assertTrue(True)")
@@ -110,22 +132,19 @@ class RunnerTests(unittest.TestCase):
                 self.assertIn("FAILED", result.stdout)
 
     def test_four_workers_overlap_before_exclusive_groups_run(self):
-        names = [f"probe_{i}" for i in range(4)]
+        names = ["test_emacs", "test_scopes", "test_run_targets", "probe"]
         for name in names:
             self.module(name, f"(root/'started_{name}').touch()\n"
                         "deadline=time.monotonic()+10\n"
                         "while len(list(root.glob('started_*'))) < 4 and time.monotonic()<deadline: time.sleep(.01)\n"
                         "self.assertEqual(len(list(root.glob('started_*'))),4)\n"
                         f"(root/'finished_{name}').touch()")
-        # This synthetic module is classified as exclusive without using an
-        # engine. Selecting it first verifies scheduling, not selector order.
-        self.module("test_docker", "self.assertEqual(len(list(root.glob('finished_*'))),4)")
-        self.module("test_host_commands", "self.assertEqual(len(list(root.glob('finished_*'))),4)")
-        host = self.directory / "test_host_commands.py"
-        host.write_text(host.read_text().replace("class Probe(", "class HostDockerAcceptance("))
+        # Select both exclusive classes first to verify scheduling, not selector order.
+        self.module("test_docker", "self.assertEqual(len(list(root.glob('finished_*'))),4)", "DockerSlowTier")
+        self.module("test_host_commands", "self.assertEqual(len(list(root.glob('finished_*'))),4)", "HostDockerAcceptance")
         result = self.run_runner("--jobs", "4", "test_docker", "test_host_commands", *names)
         self.assertIn("Ran 6 tests", result.stdout)
-        self.assertIn("[PASS] test_docker", result.stdout)
+        self.assertIn("[PASS] test_docker.DockerSlowTier", result.stdout)
         self.assertIn("[PASS] test_host_commands.HostDockerAcceptance", result.stdout)
 
     def test_long_groups_are_submitted_first(self):

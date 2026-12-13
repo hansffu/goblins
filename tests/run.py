@@ -13,24 +13,23 @@ import sys
 import time
 import unittest
 
+import build_support
 from build_support import cache_directory, fixture_timings
 from support import HERE, cargo_artifacts, cases
 
-# Keep engines and Emacs exclusive; the Codex frontend modules share the pool
-# (five full runs at eight workers, docs/RESULTS.org). Ordinary modules stay intact;
-# classes of CLASS_GROUPED_MODULES use private projects/daemons and may overlap,
-# while their engine classes remain exclusive. Class fixtures always stay in
-# one worker.
-EXCLUSIVE_MODULES = {
-    "test_docker", "test_scopes", "test_cleanup",
-    "test_emacs",
-}
+# The live Emacs tests have their own init directory and sockets. Docker
+# workflows use private daemons, networks and storage, including for crashes.
+# Keep each class fixture together and isolate the nested host suite, external
+# tools, dev-shell engine refresh and GC from the pool.
+EXCLUSIVE_MODULES = {"test_cleanup"}
 EXCLUSIVE_CLASSES = {
     "test_devshell.DevShellDockerWorkflow", "test_host_commands.HostDockerAcceptance",
-    "test_run_targets.CoordinatorWorkflow", "test_run_targets.DevShellMemberWorkflow",
-    "test_run_targets.RunTargetDockerTests",
+    "test_docker.DockerSlowTier", "test_scopes.ScopeSlowTier",
 }
-CLASS_GROUPED_MODULES = {"test_devshell", "test_run_targets", "test_raids", "test_history", "test_operation_notices"}
+CLASS_GROUPED_MODULES = {
+    "test_devshell", "test_docker", "test_exec", "test_run_targets", "test_raids", "test_history",
+    "test_operation_notices",
+}
 
 
 def exclusive(group):
@@ -63,6 +62,7 @@ def unique_suite(suite):
 
 def run_group(group, names, log_path, failfast):
     """Executed in a spawned process; native child output goes to its log too."""
+    build_support.run_fixtures = Path(log_path).parent / "fixtures"
     fixture_timings.clear()
     with open(log_path, "w", buffering=1) as log:
         sys.stdout.flush()
@@ -104,8 +104,8 @@ def parallel_suite(suite, jobs, cache, failfast):
     logs = cache / "last-run"
     if logs.exists():
         shutil.rmtree(logs)
-    logs.mkdir()
-    print(f"Running test groups with {jobs} workers; engine and Emacs suites run exclusively. Logs: {logs}", flush=True)
+    (logs / "fixtures").mkdir(parents=True)
+    print(f"Running test groups with {jobs} workers. Logs: {logs}", flush=True)
     results = []
     stopped = False
 
@@ -150,8 +150,7 @@ def parallel_suite(suite, jobs, cache, failfast):
             if not stopped:
                 for _ in done:
                     submit_next()
-        # Nothing else runs alongside these groups, including Docker engines
-        # started by scope/dev-shell/run-target tests and native frontends.
+        # Wait for the entire pool before starting each exclusive group.
         for module, names in groups.items():
             if stopped:
                 break

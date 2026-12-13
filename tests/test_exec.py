@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import signal
 import subprocess
-import time
 import unittest
 
 from build_support import fixture_app
@@ -37,7 +36,9 @@ class ExecFixture(unittest.TestCase):
         self.d = Daemon(fixture_app("exec-goblins"))
         self.addCleanup(self.d.close)
         self.agent = self.d.start(agent_name="gribble")
-        self.marker = str(time.time_ns() % 10**9)
+        # Concurrent workflows scan the same host /proc by prefix. Give each
+        # live daemon a distinct fixed-width prefix for its sleep arguments.
+        self.marker = f"9{self.d.process.pid:07d}"
 
     def command(self, *args):
         return [str(self.d.app), "--state-dir", str(self.d.state), "exec", *args]

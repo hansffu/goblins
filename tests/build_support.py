@@ -16,6 +16,8 @@ import time
 from support import FLAKE, HERE, command
 
 fixture_timings = []
+# Set only in spawned workers, under the runner's freshly created last-run/.
+run_fixtures = None
 
 
 @contextmanager
@@ -57,17 +59,22 @@ def daemon_environment(env=None, *, tool_path=None):
 
 @cache
 def fixture_path(installable):
-    """Build once per process, retaining an indirect GC root between runs."""
+    """Resolve once per run, retaining only the GC root across runs."""
     root = cache_directory() / "roots" / hashlib.sha256(installable.encode()).hexdigest()[:20]
     root.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     # Worker processes share roots. Keep fixture builds serial even when test
     # execution overlaps, to bound Nix work and avoid competing out-link writes.
     with fixture_lock(cache_directory() / "fixture-build.lock"):
+        resolved = run_fixtures / root.name if run_fixtures else None
+        if resolved and resolved.exists():
+            return Path(resolved.read_text())
         output = command(["nix", "build", "--no-write-lock-file", "--print-out-paths",
                           "--max-jobs", "1", "--cores", "2", "--out-link", root, installable])
-    if len(output.splitlines()) != 1:
-        raise RuntimeError(f"expected one fixture output for {installable}; select an explicit output with ^out")
+        if len(output.splitlines()) != 1:
+            raise RuntimeError(f"expected one fixture output for {installable}; select an explicit output with ^out")
+        if resolved:
+            atomic_write(resolved, output)
     fixture_timings.append((time.monotonic() - started, installable))
     return Path(output)
 
