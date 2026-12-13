@@ -2,7 +2,9 @@
 
 Date: 2026-12-13
 
-Status: Accepted. Amends the history guarantees of [ADR 0025](0025-host-conversations.md) and the audit and retry behavior of [ADR 0001](0001-daemon-inboxes-for-agent-communication.md).
+Status: Accepted. Amends the history guarantees of [ADR 0025](0025-host-conversations.md) and the audit and retry behavior of [ADR 0001](0001-daemon-inboxes-for-agent-communication.md). The plan is [long-running-messaging.org](../specs/long-running-messaging.org).
+
+## Context
 
 Goblins supports short conversations while the user is away from the terminal. A busy daemon that keeps every receipt, message and audit event eventually refuses new work.
 

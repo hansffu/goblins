@@ -2,7 +2,7 @@
 
 Date: 2026-09-19
 
-Status: Accepted [ADR 0026](0026-bounded-messaging.md) bounds audit history and retry receipts. An evicted key can repeat a mutation.
+Status: Accepted. [ADR 0026](0026-bounded-messaging.md) bounds audit history and retry receipts. An evicted key can repeat a mutation.
 
 ## Context
 
