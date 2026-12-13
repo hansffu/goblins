@@ -1449,10 +1449,24 @@ Exactly one of =--message= or =--file= is required. The sending CLI reads the
 file in its own filesystem and submits its UTF-8 contents, limited to 8 KiB.
 The daemon stores those contents; the recipient needs no access to the source
 pathname. The source can be removed after acceptance. Host sends use sender
-=host=. A sandbox can address the members of its unpaused [[*Raids][raid]] by agent name
-or immutable session ID, and reply to the host; the host can address any live
-session.
-Starting sessions can receive queued work before their payload is ready.
+=host=. A sandbox can address the members of its unpaused [[*Raids][raid]] by agent name or immutable session ID. It can also start a conversation with the host or reply to the host. The host can address any live session. Starting sessions can receive queued work before their payload is ready.
+
+** Conversations with the user
+
+Inside a sandbox, use =--host= to reach the user even outside a raid. A positional recipient named =host= refers to a goblin with that name. Each of the first two commands starts a separate thread. To continue an existing thread, add =--thread ID= to either command using the returned =conversation= ID.
+
+#+begin_src sh
+goblin send --host --message "The migration is ready to review."
+goblin ask --question "Keep the old key?" --context "Two clients still use it." --option Yes --option No --blocking
+goblin send --host --thread ID --in-reply-to MESSAGE_ID --message "Both clients have now migrated."
+goblin thread-status ID open
+#+end_src
+
+Use =--blocking= when work must wait for input. A reply leaves a blocking thread blocked. Set =open= to unblock, =blocking= to request input later, or =resolved= to close a thread you started. Only the user can resolve a thread they started. Sending another message reopens a resolved thread by default.
+
+The user can read and answer in the [[file:../emacs/README.org][Emacs inbox]] or [[file:HOST-MESSAGING.org][a separate host client]]. The [[file:API.org][API reference]] describes thread status, read receipts and delivery. Host conversations use the same sandbox claim queue as other work.
+
+** Claim and reply
 
 Inside the receiving sandbox, claim and answer an item:
 

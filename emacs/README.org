@@ -270,6 +270,43 @@ In the permissions view the current request is focused: =a= accepts, =d= denies,
 =RET= folds a request, =q= goes back.  Add sections to the info view with
 =goblins-info-section-functions=.
 
+** User inbox
+
+=M-x goblins-send-message= chooses a running goblin and sends text from the minibuffer. In the sidebar, =m s= targets the goblin at point. Both start a host conversation without visiting the terminal.
+
+=M-x goblins-inbox= (also =M-x goblins-questions=) or sidebar =m Q= lists active conversations across raids on the current daemon, blocking first. Threads with unread messages for you stay in the inbox even after resolution or when the goblin stops. Once read, those threads move to the archive. =●= indicates unread messages. The sidebar shows =?N= beside each goblin with active conversations, red when any is blocking. Click the badge or use =m q= for that goblin. In the list, =j= and =k= move, =a= toggles the archive of resolved conversations and threads from stopped goblins and =w= clears the goblin filter.
+
+Both =*Goblins Inbox*= and =*Goblins Conversation*= use normal Emacs buffer display rules. Use =display-buffer-alist= to choose a window for either buffer.
+
+=RET= opens one scrollable conversation, oldest messages first. Use the mouse wheel or =M-v= and =C-v= to scroll. New messages follow at the end and leave your position alone while you read earlier messages. The conversation uses normal Emacs navigation and Evil motion state, including numeric counts. Opening the conversation marks its messages read. New messages are marked read when you are at the end of the selected conversation with no active selection.
+
+The full conversation stays visible. Press =RET= on an earlier message to reply to it, or on a suggested answer to edit it before sending. Use =r= from anywhere to reply to the latest message. Incoming messages leave your selection in place.
+
+| Action                                      | Emacs          | Evil motion state |
+|---------------------------------------------+----------------+-------------------|
+| Reply at point or edit a suggested answer   | =RET=          | =RET=             |
+| Reply to the latest message                 | =r=            | =r= or =i=        |
+| Next or previous message                    | =M-n= / =M-p=  | =gj= / =gk=       |
+| Set thread status                           | =s=            | =C-c s=           |
+| Return to the inbox                         | =i=            | =gi=              |
+| Toggle Markdown delimiters and link targets | =u=            | =u=               |
+| Close the conversation                      | =q=            | =q=               |
+
+In Evil, =s= remains available for evil-snipe, =m= sets a mark, and =j= and =k= retain their normal motions. Use visual selection and =y= to copy, or use =C-SPC= and =M-w= in Emacs.
+
+In the draft, =RET= or =C-c C-c= sends, =Shift-RET= or =C-j= adds a newline and =C-c C-k= cancels. Use =C-j= in terminals that send the same key for =Shift-RET= and =RET=. If a new message arrives while you type, the header tells you and your draft stays attached to the original message. Sending or cancelling shows the updated conversation. A reply leaves a blocking thread blocking and reopens a resolved thread. You can resolve any thread. A goblin can unblock any of its threads and resolve only those it started.
+
+Set =goblins-chat-markdown-mode= to choose a formatter. The default is =markdown-mode=. Set it to =nil= for plain text. Both tree-sitter alternatives were tested with Emacs 31.1 and need the =markdown= and =markdown-inline= grammars. Install the selected mode and its grammars separately. Reopen the conversation to render existing messages with the new setting.
+
+#+begin_src emacs-lisp
+(setq goblins-chat-markdown-mode 'markdown-ts-mode)
+;; Or use 'markdown-modern-mode with the markdown-modern package.
+#+end_src
+
+Each message is formatted in a temporary buffer. Goblins copies faces and hidden markup into the chat, keeping its own reply keys and scrolling. Goblins aligns pipe tables using visible cell widths. Copying preserves the original Markdown, and =u= shows its original spacing. Formatter commands, interactive overlays, images and layout features stay in the temporary buffer. For the three supported renderers, fenced code uses an allowlist of installed Emacs language modes. Python uses the built-in =python-mode= and Rust needs =rust-mode=. If formatting is unavailable, messages remain readable as plain text.
+
+Emacs follows the communications log every two seconds while the sidebar, inbox or reader is visible. Conversation history belongs to the daemon instance. The main goblin terminal and the full communications view remain available.
+
 ** Messages
 
 =M-x goblins-messages= lists the messages the goblins, you and Goblins itself sent each other, as the daemon's communications log recorded them.  Each thread takes one line, folded: its first message's time, sender → recipient and first line, and =+N= for the replies folded away.  =TAB= unfolds the thread at point (=▸= folded, =▾= unfolded; a thread of one message has no arrow) and its replies hang below it with =├= and =└=; =S-TAB= unfolds every thread, or folds them all.  A failed message is marked =✗=.  The list follows the log by itself: new messages and their claims and replies appear as they happen.  It reads the log on every new state from the server and, while a window shows it, every =goblins-messages-poll-interval= seconds (2), since the server announces only some log events: a goblin's answer to you, say, changes no state.  Redrawing keeps each window's place, in the list and in the reader.
@@ -546,7 +583,7 @@ the daemon of =goblins-state-directory=.
 
 * Checks
 
-Enter =nix develop= once.  The tests run the dev shell's own Emacs, =$GOBLINS_TEST_EMACS=: a current Emacs from nixos-unstable with =magit-section=, Transient, Ghostel, Evil, Consult, Embark and Marginalia, so they do not depend on your Emacs or its packages; it is not put on =PATH=, so =just emacs= still runs yours.  Each test Emacs gets a temporary Emacs directory (=--init-directory=), so nothing is written to yours.  =just test-emacs= runs the ERT suite; =just test-python test_emacs= runs the integration tests with the incremental Cargo controller.  The direct commands are:
+Enter =nix develop= once.  The tests run the dev shell's own Emacs, =$GOBLINS_TEST_EMACS=: a current Emacs from nixos-unstable with =magit-section=, =markdown-mode=, =rust-mode=, Transient, Ghostel, Evil, Consult, Embark and Marginalia, so they do not depend on your Emacs or its packages; it is not put on =PATH=, so =just emacs= still runs yours.  Each test Emacs gets a temporary Emacs directory (=--init-directory=), so nothing is written to yours.  =just test-emacs= runs the ERT suite; =just test-python test_emacs= runs the integration tests with the incremental Cargo controller.  The direct commands are:
 
 #+begin_src sh
 home=$(mktemp -d)

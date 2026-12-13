@@ -1,10 +1,50 @@
 ---
 name: goblins-messaging
-description: MUST use whenever the user explicitly requests Goblins daemon messaging or communication with a Goblin. Send tasks, guesses, follow-ups, and replies as separate goblin CLI daemon messages; never substitute native SendMessage/team tools. Also process Goblins inbox notifications and announcements, including operation notices for requests Goblins carries out such as Docker attachment, and use it when waiting for such a request to finish. No inbox check is needed for unrelated requests.
+description: Use when asking the user for a decision in Goblins. MUST use whenever the user explicitly requests Goblins daemon messaging or communication with a Goblin. Send tasks, guesses, follow-ups, and replies as separate goblin CLI daemon messages; never substitute native SendMessage/team tools. Also process Goblins inbox notifications and announcements, including operation notices for requests Goblins carries out such as Docker attachment, and use it when waiting for such a request to finish. No inbox check is needed for unrelated requests.
 ---
 
 Use the sandbox's `goblin` CLI for agent communication. To create a recipient
 first, use [goblins-spawn](../goblins-spawn/SKILL.md).
+
+## Asking the user
+
+When working in a raid, check existing decisions and ask the owner about
+implementation details. For a decision only the user can make, use
+`goblin ask` to put it in the user's Emacs questions inbox. Respect requests
+to proceed independently. Avoid duplicate questions and status updates here.
+
+```sh
+goblin ask --question "Keep the old config key for one release?" \
+  --context "Three examples use it. Parser work depends on this choice." \
+  --option "Keep for one release" --option "Remove now" \
+  --recommendation "Keep it and warn once per run." --blocking
+```
+
+Ask one short question. Include enough context to decide without opening a
+terminal. Options (up to nine), recommendation and blocking are optional.
+Use `--blocking` only when work depends on the answer. Keep the returned
+message ID and conversation. Continue independent work while waiting.
+
+Use `goblin send --host --message "text"` for a new user conversation.
+To continue one, add `--thread ID` to that command or to `goblin ask`.
+For a specific parent, use `goblin send --host --thread ID --in-reply-to MESSAGE_ID --message "text"`.
+A positional recipient named `host` always means a goblin with that name.
+
+Check the authenticated sender ID, kind and conversation, not the display name.
+For a claimed item use `goblin reply` to reply and complete it, or complete it
+without a reply. Reading, claiming and replying leave blocking in place.
+When work can continue, use `goblin thread-status ID open` to unblock.
+Resolve only threads you started. Once you have enough information, send
+any final reply before running `goblin thread-status ID resolved` because
+new messages reopen resolved threads. Leave resolution of user-started
+threads to the user. If the user's message has `thread_status` set to
+`resolved`, complete it silently unless you need to ask something or
+deliver a substantive update. Even a courtesy reply reopens the thread.
+Use `goblin thread-status ID blocking` when input becomes necessary.
+
+Relay relevant decisions to the raid owner. Silence gives no permission.
+A decision never replaces a required permission request. Apply the same
+retry rules below to asks, sends and status changes.
 
 ## Send and receive
 
