@@ -6734,7 +6734,7 @@ m2, and m3, which failed when beta stopped."
 
 (defun goblins-test-messages-live ()
   "Read a real daemon's messages, then see a message and an answer to you arrive."
-  (let (source list initial-count claimed-sequence)
+  (let (source list initial-count claimed-revision)
     (unwind-protect
         (progn
           (goblins-status (getenv "GOBLINS_TEST_STATE"))
@@ -6762,8 +6762,7 @@ m2, and m3, which failed when beta stopped."
             (goblins-test--wait
              (lambda () (string-match-p "host → chief +Second question" (buffer-string))))
             (should (string-match-p (format "%d messages" (1+ initial-count)) (format "%s" header-line-format))))
-          ;; The goblin's answer to you changes no snapshot: the list reads
-          ;; the log by itself.
+          ;; The goblin's answer advances the messaging revision.
           (write-region "" nil (getenv "GOBLINS_TEST_READY"))
           (with-current-buffer source
             (goblins-test--wait
@@ -6779,13 +6778,17 @@ m2, and m3, which failed when beta stopped."
                                     (and (equal (plist-get item :body) "Second question")
                                          (equal (plist-get item :state) "claimed"))))
                                 goblins--messages-order))))
-          (setq claimed-sequence (buffer-local-value 'goblins--sequence source))
+          (setq claimed-revision (with-current-buffer source
+                                   (plist-get (plist-get goblins--snapshot :messaging) :revision)))
           (write-region "" nil (getenv "GOBLINS_TEST_CLAIMED"))
           (with-current-buffer list
             (goblins-test--wait
              (lambda () (string-match-p "host → chief +Second question +\\+1" (buffer-string))))
             (should (string-match-p (format "%d messages" (+ initial-count 2)) (format "%s" header-line-format))))
-          (should (= claimed-sequence (buffer-local-value 'goblins--sequence source))))
+          (with-current-buffer source
+            (goblins-test--wait
+             (lambda () (> (plist-get (plist-get goblins--snapshot :messaging) :revision)
+                           claimed-revision)))))
       (dolist (buffer (list list (get-buffer goblins--message-buffer-name) source))
         (when (buffer-live-p buffer) (kill-buffer buffer))))))
 

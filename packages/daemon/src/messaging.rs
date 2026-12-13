@@ -14,7 +14,10 @@ use std::{
     io::Write,
     os::unix::fs::OpenOptionsExt,
     path::Path,
-    sync::mpsc::{self, Receiver, SyncSender},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, SyncSender},
+    },
     thread,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -79,9 +82,8 @@ pub struct Report {
 pub struct Service {
     pub commands: SyncSender<Work>,
     pub results: Receiver<Completed>,
-    /// Queued inbox counts per recipient and the log's health, sent
-    /// whenever either changes.
-    pub inbox: Receiver<Report>,
+    /// Full replacement report. The worker overwrites any unread report.
+    pending_report: Arc<Mutex<Option<Report>>>,
     worker: Option<thread::JoinHandle<()>>,
 }
 
@@ -108,8 +110,8 @@ impl Service {
         let mailbox = Mailbox::new(instance.into(), Limits::default()).map_err(|(_, e)| e)?;
         let (commands, input) = mpsc::sync_channel(64);
         let (output, results) = mpsc::sync_channel(64);
-        // Unbounded but sent only on change, and drained every tick.
-        let (counts, inbox) = mpsc::channel();
+        let pending_report = Arc::new(Mutex::new(None));
+        let reports = Arc::clone(&pending_report);
         let worker = thread::Builder::new()
             .name("goblins-mailbox".into())
             .spawn(move || {
@@ -124,7 +126,7 @@ impl Service {
                 while let Ok(work) = input.recv() {
                     let completed = worker.handle(work);
                     if let Some(report) = worker.changed_report() {
-                        let _ = counts.send(report);
+                        *reports.lock().unwrap() = Some(report);
                     }
                     if let Some(completed) = completed
                         && output.send(completed).is_err()
@@ -137,22 +139,26 @@ impl Service {
         Ok(Self {
             commands,
             results,
-            inbox,
+            pending_report,
             worker: Some(worker),
         })
     }
+    pub fn take_report(&self) -> Option<Report> {
+        self.pending_report.lock().unwrap().take()
+    }
+
     /// A service whose work nobody consumes, for controller tests that
     /// inspect or fill the queue.
     #[cfg(test)]
     pub fn detached(capacity: usize) -> (Self, Receiver<Work>) {
         let (commands, input) = mpsc::sync_channel(capacity);
         let (_, results) = mpsc::sync_channel(1);
-        let (_, inbox) = mpsc::channel();
+        let pending_report = Arc::default();
         (
             Self {
                 commands,
                 results,
-                inbox,
+                pending_report,
                 worker: None,
             },
             input,
@@ -176,7 +182,7 @@ struct State<L> {
     mailbox: Mailbox,
     journal: L,
     known: Directory,
-    /// Queued inbox counts as last reported to the controller.
+    /// Latest report offered to the controller.
     reported: Report,
 }
 impl<L: Log> State<L> {
@@ -192,8 +198,7 @@ impl<L: Log> State<L> {
         }
     }
 
-    /// The queued inbox counts and health, when either differs from what
-    /// was last reported.
+    /// Report changes in queued counts, log health or committed sequence.
     fn changed_report(&mut self) -> Option<Report> {
         let report = Report {
             queued: self.mailbox.queued(),
@@ -741,6 +746,41 @@ mod tests {
     }
 
     #[test]
+    fn unread_reports_coalesce_to_the_latest_committed_revision() {
+        let path = goblins_unix::temp_directory().unwrap();
+        let service = Service::new(&path, INSTANCE).unwrap();
+        let execute = |work| {
+            service.commands.send(work).unwrap();
+            service.results.recv().unwrap().result.unwrap()
+        };
+        let message = execute(call(
+            "host",
+            "messages.send",
+            json!({"key":"one","to":"scout","kind":"host","body":"hello"}),
+            vec![],
+        ));
+        let first = service.take_report().unwrap();
+        for status in ["blocking", "open"] {
+            execute(call(
+                "host",
+                "threads.set-status",
+                json!({"key":status,"conversation":message["conversation"],"status":status}),
+                vec![],
+            ));
+        }
+        let status = execute(call("host", "inbox.status", json!({}), vec![]));
+        let page = execute(call("host", "communications.list", json!({}), vec![]));
+        let report = service.take_report().unwrap();
+        assert_eq!(report.queued, first.queued);
+        assert_eq!(report.health.revision, first.health.revision + 2);
+        assert_eq!(status["revision"], report.health.revision);
+        assert_eq!(page["latest"], report.health.revision);
+        assert!(service.take_report().is_none());
+        drop(service);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn a_join_that_fails_to_write_authorizes_no_send() {
         let mut w = state();
         w.journal.raid = Some(|| AuditError::Unavailable);
@@ -765,7 +805,11 @@ mod tests {
             .result
             .unwrap();
         let before = w.changed_report().unwrap();
-        assert_eq!(before.health, mailbox::Health::default());
+        assert!(!before.health.audit_failed && !before.health.raid_audit_failed);
+        assert_eq!(
+            before.health.revision,
+            w.journal.events.last().unwrap().sequence
+        );
         w.journal.raid = Some(|| AuditError::Capacity);
         let role = raids.set_role("x", "builder", "x").unwrap();
         let done = w.handle(send("x", "scout", "second", role)).unwrap();

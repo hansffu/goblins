@@ -10227,6 +10227,13 @@
     "StateMessagingHealth": {
       "type": "object",
       "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "format": "uint64",
+          "x-json-integer": true
+        },
         "audit_failed": {
           "type": "boolean"
         },
@@ -10236,7 +10243,8 @@
       },
       "required": [
         "audit_failed",
-        "raid_audit_failed"
+        "raid_audit_failed",
+        "revision"
       ],
       "additionalProperties": true
     },
@@ -18995,7 +19003,8 @@
       "name": "Health",
       "order": [
         "audit_failed",
-        "raid_audit_failed"
+        "raid_audit_failed",
+        "revision"
       ]
     },
     "StateSnapshotReply": {
@@ -19653,7 +19662,17 @@
         "StateSnapshot"
       ],
       "fields": [
-        "instance"
+        "instance",
+        "messaging"
+      ]
+    },
+    {
+      "name": "state-messaging",
+      "schemas": [
+        "StateMessagingHealth"
+      ],
+      "fields": [
+        "revision"
       ]
     }
   ],

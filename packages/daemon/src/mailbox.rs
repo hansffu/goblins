@@ -76,6 +76,8 @@ fn capacity() -> Fault {
 pub struct Health {
     pub audit_failed: bool,
     pub raid_audit_failed: bool,
+    /// Latest committed communications sequence.
+    pub revision: u64,
 }
 /// Host metadata, never deserialized from an agent request.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -644,11 +646,12 @@ impl Mailbox {
         Ok(())
     }
 
-    /// Whether the log can still be written, for the host to see.
+    /// The log health and committed sequence for the host snapshot.
     pub fn health(&self) -> Health {
         Health {
             audit_failed: self.audit_failed,
             raid_audit_failed: self.raid_audit_failed,
+            revision: self.sequence,
         }
     }
 

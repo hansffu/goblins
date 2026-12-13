@@ -1005,7 +1005,7 @@ mod tests {
         assert_eq!(peer.read(&mut [0; 1]).unwrap(), 0);
     }
     fn c15_snapshot() -> Snapshot {
-        serde_json::from_value(json!({"instance":"i","sessions":[],"permissions":[],"raids":[],"messaging":{"audit_failed":false,"raid_audit_failed":false}})).unwrap()
+        serde_json::from_value(json!({"instance":"i","sessions":[],"permissions":[],"raids":[],"messaging":{"audit_failed":false,"raid_audit_failed":false,"revision":0}})).unwrap()
     }
     fn c15_subscription() -> (Subscription, UnixStream) {
         let (stream, peer) = UnixStream::pair().unwrap();
@@ -1030,7 +1030,7 @@ mod tests {
     #[test]
     fn c15_subscribe_preserves_outbound_request_and_initial_errors() {
         let _no_forks = goblins_unix::no_forks();
-        let snapshot = json!({"instance":"i","sessions":[],"permissions":[],"raids":[],"messaging":{"audit_failed":false,"raid_audit_failed":false}});
+        let snapshot = json!({"instance":"i","sessions":[],"permissions":[],"raids":[],"messaging":{"audit_failed":false,"raid_audit_failed":false,"revision":0}});
         for (reply, error) in [
             (
                 json!({"subscription":"sub","sequence":0,"snapshot":snapshot,"future":true}),
@@ -1041,7 +1041,7 @@ mod tests {
                 None,
             ),
             (
-                json!({"subscription":"sub","sequence":0,"snapshot":{"instance":"other","sessions":[],"permissions":[],"raids":[],"messaging":{"audit_failed":false,"raid_audit_failed":false}}}),
+                json!({"subscription":"sub","sequence":0,"snapshot":{"instance":"other","sessions":[],"permissions":[],"raids":[],"messaging":{"audit_failed":false,"raid_audit_failed":false,"revision":0}}}),
                 None,
             ),
             (
@@ -1061,7 +1061,7 @@ mod tests {
                 Some("missing sequence"),
             ),
             (
-                json!({"subscription":"sub","sequence":0,"snapshot":{"sessions":[],"permissions":[],"raids":[],"messaging":{"audit_failed":false,"raid_audit_failed":false}}}),
+                json!({"subscription":"sub","sequence":0,"snapshot":{"sessions":[],"permissions":[],"raids":[],"messaging":{"audit_failed":false,"raid_audit_failed":false,"revision":0}}}),
                 Some("missing field `instance`"),
             ),
         ] {
@@ -1094,7 +1094,7 @@ mod tests {
                         assert_eq!(Some(subscription.sequence), sequence);
                         assert_eq!(
                             json!(subscription.snapshot),
-                            json!({"instance":expected_instance.unwrap(),"sessions":[],"permissions":[],"raids":[],"messaging":{"audit_failed":false,"raid_audit_failed":false},"scopes":[]})
+                            json!({"instance":expected_instance.unwrap(),"sessions":[],"permissions":[],"raids":[],"messaging":{"audit_failed":false,"raid_audit_failed":false,"revision":0},"scopes":[]})
                         );
                         drop(subscription);
                     }

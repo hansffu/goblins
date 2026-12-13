@@ -755,8 +755,10 @@ Optional values are JSON null. Timestamps are Unix milliseconds.
 | =sessions=    | =[Session]=                                                     |
 | =permissions= | =[Permission]=                                                  |
 | =raids=       | =[Raid]=                                                        |
-| =messaging=   | ={"audit_failed", "raid_audit_failed"}=: messaging stops while the log fails |
+| =messaging=   | ={"audit_failed", "raid_audit_failed", "revision"}= for the communications log |
 | =scopes=      | =[{"name", "ports"}]=: scopes whose scope process holds live port mappings (=[PortMapping]=), the forwards and reverses their =mkScope= declares |
+
+In initial and replacement snapshots, =messaging.revision= is a required unsigned 64-bit integer. It starts at zero for each daemon instance and reflects the latest committed communications sequence in the worker report the controller processed, the same counter as =communications.list.latest= and =inbox.status.revision=. A commit after that report triggers a later publication even when inbox counts and audit health stay the same. Coalescing can advance the revision by several events in one publication. Each publication advances =state.changed.sequence= by one.
 
 Current snapshot producers emit all six fields. Rust readers require the first five; an absent =scopes=, from an older daemon, reads as empty, and a present malformed one is an error. A present malformed array or health object remains an error; unknown top-level fields are accepted. Sessions, permission and raid row validation occurs during each field's deserialization, retaining original error precedence; a missing session field or an invalid AgentState is an error. Messaging audit_failed stops mailbox operations; raid_audit_failed stops raid routes while existing control/cleanup authority remains in the state machine.
 
