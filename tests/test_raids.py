@@ -272,7 +272,13 @@ class CrewWorkflow(RaidWorkflow):
             self.assertEqual(joined, [alpha])
             offline = self.cli("communications-log", "--log", str(self.log_file()), "--json")
             self.assertEqual([json.loads(line) for line in offline.stdout.splitlines()], records)
-            # Offline selection by a goblin needs its session.started record.
+            self.assertNotIn("communications history gap", offline.stderr)
+            suffix = self.d.state / "suffix.jsonl"
+            suffix.write_text("".join(json.dumps(record) + "\n" for record in records[2:]))
+            partial = self.cli("communications-log", "--log", str(suffix), "--json")
+            self.assertIn("communications history gap: events 1 through 2 ", partial.stderr)
+            self.assertEqual([json.loads(line) for line in partial.stdout.splitlines()], records[2:])
+            # Offline selection by a goblin name needs its session.started record.
             scoped = self.cli("communications-log", "--log", str(self.log_file()), "--session", late, "--json")
             self.assertIn("raid.created", [json.loads(line)["kind"] for line in scoped.stdout.splitlines()])
             self.assertEqual(self.log_file().stat().st_mode & 0o777, 0o600)
