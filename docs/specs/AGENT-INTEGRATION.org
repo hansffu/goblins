@@ -69,11 +69,7 @@ invalidates the previous claim generation. Reply atomically completes the claim
 and queues a correlated reply to the original sender. Recipient exit fails
 queued/claimed messages. Empty fetches are receipts too.
 
-Mutations use operation keys. Retrying identical arguments with the same key
-returns the original result, even after a name is reused; changed arguments
-conflict. A new operation needs a new key. CLI omission generates a fresh key
-and prints it before submission. Exit 0 means accepted, 1 means known failure,
-and 2 means uncertain outcome. An accepted send does not mean consumed.
+Mutations use operation keys. While a receipt is retained, retrying identical arguments with the same key returns the original result, even after a name is reused. Changed arguments conflict. Under capacity pressure the daemon evicts its oldest receipts, and a reused key can cause a new mutation. A new operation needs a new key. CLI omission generates a fresh key and prints it before submission. Exit 0 means accepted, 1 means known failure, and 2 means uncertain outcome. An accepted send does not mean consumed.
 
 File input is read in the sending CLI's own namespace and transmitted as text:
 

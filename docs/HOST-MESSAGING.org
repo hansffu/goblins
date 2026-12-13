@@ -118,6 +118,6 @@ Use =threads.list= and =messages.list= for current conversations. A protected un
 
 * Recover from a lost response
 
-A JSON-RPC =id= matches a response on one connection. A mutation =key= identifies one action across connections. A persistent client should save the daemon =instance=, method and exact parameters including the key before sending. After a timeout, reconnect and initialize. On the same instance, retry the identical request with the same key to recover its original result. Running the example again generates a new key and can send a duplicate.
+A JSON-RPC =id= matches a response on one connection. A mutation =key= identifies one action across connections. A persistent client should save the daemon =instance=, method and exact parameters including the key before sending. After a timeout, reconnect and initialize. On the same instance, an identical retry recovers its original result while the daemon retains the receipt. Under capacity pressure the oldest receipts expire. Reusing an expired key can send a duplicate. Running the example again generates a new key and can send a duplicate.
 
 If the instance changed, discard cached cursors and rediscover sessions and conversations. Ask the user before resending work to another session. A successful send means the message was accepted. Read receipts and subsequent replies are separate events.

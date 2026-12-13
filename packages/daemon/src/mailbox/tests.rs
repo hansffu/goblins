@@ -405,23 +405,33 @@ fn audit_failure_never_publishes_a_partial_reply_and_freezes_mutations() {
 }
 
 #[test]
-fn capacity_reserves_fetch_and_completion_but_rejects_unbounded_empty_reads() {
+fn receipt_eviction_preserves_reservations_and_retries_do_not_refresh_keys() {
     let mut f = Fixture::new();
     f.mailbox.limits.operations = 3;
-    let sent = f.send("p", "c", "one", "work"); // reserves fetch + complete
+    let sent = f.send("p", "c", "one", "work");
+    // Another delivery needs four reserved slots and cannot displace the send.
     assert_eq!(
-        f.call("p", "inbox.next", json!({"key":"empty"}))
-            .unwrap_err(),
+        f.call(
+            "p",
+            "messages.send",
+            json!({"to":"c","key":"two","body":"more"})
+        )
+        .unwrap_err(),
         capacity()
     );
-    let claim = f.next("c", "fetch")["message"].clone();
-    f.complete("c", &claim, "done").unwrap();
     assert_eq!(f.send("p", "c", "one", "work"), sent);
+    let claim = f.next("c", "fetch")["message"].clone();
+    assert_eq!(f.send("p", "c", "one", "work"), sent);
+    f.complete("c", &claim, "done").unwrap();
+    f.next("p", "later");
     assert_eq!(
-        f.call("c", "inbox.next", json!({"key":"later"}))
-            .unwrap_err(),
-        capacity()
+        f.complete("c", &claim, "done").unwrap()["message"],
+        sent["id"]
     );
+    let duplicate = f.send("p", "c", "one", "work");
+    assert_ne!(sent["id"], duplicate["id"]);
+    assert_eq!(f.mailbox.receipts.len(), 1);
+    assert_eq!(f.mailbox.receipt_order.len(), 1);
 }
 
 #[test]

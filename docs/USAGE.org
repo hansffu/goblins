@@ -1490,7 +1490,7 @@ to stderr before submission. Exit 0 means the daemon accepted the operation;
 exit 1 means a known rejection or local input error; exit 2 means the submitted
 operation's outcome is unknown. Retry an uncertain mutation with the same key
 and identical arguments. An empty fetch is also a retained result: use a new
-key to check for later arrivals. Keys and inboxes last for one daemon instance.
+key to check for later arrivals. The daemon evicts its oldest receipts under pressure. After eviction the same key can send a duplicate.
 
 Inspect exchanges from the host, without consuming inbox items:
 
@@ -1503,7 +1503,7 @@ The log includes acceptance, claims, replies, completion, requeue, recipient
 exit and raid membership changes (=raid.created=, =raid.joined=, =raid.role=,
 =raid.left=, =raid.paused=, =raid.owner=, =raid.dissolved=, and =raid.notice=
 for a resume notice). A =message.accepted= record's =route= is =raid= (with the
-raid's ID) for messages between goblins, and =host= for the host's. Identical retries return the original receipt without another acceptance
+raid's ID) for messages between goblins, and =host= for the host's. While the receipt is retained, identical retries return the original result without another acceptance
 record. =--session= shows that session's events; omit it to inspect
 all exchanges. Follow currently polls the daemon. Audit files are private
 =STATE/communications-INSTANCE.jsonl= files and survive normal session cleanup.

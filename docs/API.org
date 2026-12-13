@@ -469,6 +469,8 @@ Mailbox mutations use generated endpoint bindings and closed parameter DTOs. Ori
 
 The host has its own legacy inbox. Host conversations are a separate view of the same mailbox as described in [[file:adr/0025-host-conversations.md][ADR 0025]]. Every mutation takes a caller-chosen =key=. An identical retry returns the original result even after the thread changes. For the methods below invalid parameters return =-32602=, missing or inaccessible records and stopped destinations =-32004=, conflicting keys, ambiguous names or audit failure =-32009=, and exhausted mutation capacity =-32010=. The five new methods use named objects only.
 
+The daemon retains up to 16,384 mailbox mutation receipts across actors and methods. It evicts the oldest receipts on demand to admit a mutation and reserve one fetch and one completion per queued item, or one completion per claim. An identical retry returns its retained result, even after an audit failure. Reusing a retained key with different parameters returns =-32009=. A retry leaves insertion order unchanged. Once the receipt expires, the same key can perform a new mutation, including a duplicate send.
+
 *** =messages.send=
 
 - Input :: ={"key", "to"?, "body", "conversation"?, "kind"?, "type"?, "question"?, "thread_status"?, "subject"?, "in_reply_to"?}=.
