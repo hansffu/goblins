@@ -30,7 +30,7 @@ EMACS_HOME = "--init-directory=" + _emacs_home.name
 
 
 @unittest.skipUnless(shutil.which(EMACS), "Emacs is not installed")
-class EmacsTests(unittest.TestCase):
+class EmacsFixture(unittest.TestCase):
     maxDiff = None
 
     @classmethod
@@ -44,6 +44,7 @@ class EmacsTests(unittest.TestCase):
             raise unittest.SkipTest("magit-section is not on Emacs load-path")
 
 
+class EmacsTests(EmacsFixture):
     def test_a_status_workspace_shows_activity_messages_decisions_and_resume(self):
         daemon = Daemon(); self.addCleanup(daemon.close)
         with step("record a conversation with an approved package"):
@@ -220,6 +221,8 @@ class EmacsTests(unittest.TestCase):
         self.assertIsNone(daemon.get(ids["alpha"])["raid"])
         self.assertIsNone(daemon.get(ids["beta"])["raid"])
 
+
+class TrampWorkflow(EmacsFixture):
     def test_tramp_shell_and_editor_in_a_terminal_emacs(self):
         """/goblins: TRAMP, goblins-shell and goblins-editor in a real
         `emacs -nw`, against isolated daemons built with editor.emacs.enable."""

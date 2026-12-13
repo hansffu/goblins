@@ -20,15 +20,15 @@ from support import HERE, cargo_artifacts, cases
 # The live Emacs tests have their own init directory and sockets. Docker
 # workflows use private daemons, networks and storage, including for crashes.
 # Keep each class fixture together and isolate the nested host suite, external
-# tools, dev-shell engine refresh and GC from the pool.
+# tools and GC from the pool.
 EXCLUSIVE_MODULES = {"test_cleanup"}
 EXCLUSIVE_CLASSES = {
-    "test_devshell.DevShellDockerWorkflow", "test_host_commands.HostDockerAcceptance",
-    "test_docker.DockerSlowTier", "test_scopes.ScopeSlowTier",
+    "test_host_commands.HostDockerAcceptance", "test_docker.DockerSlowTier",
+    "test_scopes.ScopeSlowTier",
 }
 CLASS_GROUPED_MODULES = {
-    "test_devshell", "test_docker", "test_exec", "test_run_targets", "test_raids", "test_history",
-    "test_operation_notices",
+    "test_devshell", "test_docker", "test_emacs", "test_exec", "test_history",
+    "test_operation_notices", "test_raids", "test_run_targets",
 }
 
 
@@ -198,8 +198,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-f", "--failfast", action="store_true", help="stop on the first failure")
     parser.add_argument("--packaged", action="store_true", help="use Nix-built controllers too")
-    parser.add_argument("-j", "--jobs", type=int, choices=(1, 2, 4, 8), default=8,
-                        help="test workers (default: 8); use 1 for serial verbose execution")
+    parser.add_argument("-j", "--jobs", type=int, choices=(1, 2, 4, 8, 12), default=12,
+                        help="test workers (default: 12); use 1 for serial verbose execution")
     parser.add_argument("--clean-cache", action="store_true",
                         help="release fixture roots and remove cached launchers/logs; never run Nix GC")
     parser.add_argument("--durations", type=int, default=15, help="number of slow tests to report")

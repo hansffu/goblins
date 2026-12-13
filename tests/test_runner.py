@@ -117,7 +117,7 @@ class RunnerTests(unittest.TestCase):
     def test_parallel_failfast_does_not_schedule_another_module(self):
         self.module("probe_fail", "os.write(1,b'\\xff')\nself.fail('deliberate-worker-failure')")
         self.module("probe_later", "(root/'unexpected').touch()")
-        for jobs in (2, 4, 8):
+        for jobs in (2, 4, 8, 12):
             with self.subTest(jobs=jobs):
                 waiting = [f"probe_wait_{i}" for i in range(jobs - 1)]
                 for name in waiting:
@@ -132,13 +132,14 @@ class RunnerTests(unittest.TestCase):
                 self.assertIn("FAILED", result.stdout)
 
     def test_four_workers_overlap_before_exclusive_groups_run(self):
-        names = ["test_emacs", "test_scopes", "test_run_targets", "probe"]
+        names = ["test_emacs", "test_scopes", "test_run_targets", "test_devshell"]
         for name in names:
             self.module(name, f"(root/'started_{name}').touch()\n"
                         "deadline=time.monotonic()+10\n"
                         "while len(list(root.glob('started_*'))) < 4 and time.monotonic()<deadline: time.sleep(.01)\n"
                         "self.assertEqual(len(list(root.glob('started_*'))),4)\n"
-                        f"(root/'finished_{name}').touch()")
+                        f"(root/'finished_{name}').touch()",
+                        "DevShellDockerWorkflow" if name == "test_devshell" else "Probe")
         # Select both exclusive classes first to verify scheduling, not selector order.
         self.module("test_docker", "self.assertEqual(len(list(root.glob('finished_*'))),4)", "DockerSlowTier")
         self.module("test_host_commands", "self.assertEqual(len(list(root.glob('finished_*'))),4)", "HostDockerAcceptance")
@@ -173,7 +174,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_exclusive_classes_of_a_class_grouped_module_run_alone(self):
         names = [f"probe_{i}" for i in range(3)]
-        # Three ordinary groups and the pooled refresh class must all be
+        # Three ordinary groups and the pooled Docker class must all be
         # running at once; the exclusive class of the same module only after.
         for name in names:
             self.module(name, f"(root/'started_{name}').touch()\n"
@@ -181,21 +182,21 @@ class RunnerTests(unittest.TestCase):
                         "while len(list(root.glob('started_*'))) < 4 and time.monotonic()<deadline: time.sleep(.01)\n"
                         "self.assertEqual(len(list(root.glob('started_*'))),4)\n"
                         f"(root/'finished_{name}').touch()")
-        (self.directory / "test_devshell.py").write_text(
+        (self.directory / "test_docker.py").write_text(
             "import os,time,unittest\nfrom pathlib import Path\n"
             "root=Path(os.environ['PROBE_DIRECTORY'])\n"
-            "class DevShellRefreshWorkflow(unittest.TestCase):\n    def test_probe(self):\n"
-            "        (root/'started_refresh').touch()\n"
+            "class DockerOnDemandWorkflow(unittest.TestCase):\n    def test_probe(self):\n"
+            "        (root/'started_docker').touch()\n"
             "        deadline=time.monotonic()+10\n"
             "        while len(list(root.glob('started_*'))) < 4 and time.monotonic()<deadline: time.sleep(.01)\n"
             "        self.assertEqual(len(list(root.glob('started_*'))),4)\n"
-            "        (root/'finished_refresh').touch()\n"
-            "class DevShellDockerWorkflow(unittest.TestCase):\n    def test_probe(self):\n"
+            "        (root/'finished_docker').touch()\n"
+            "class DockerSlowTier(unittest.TestCase):\n    def test_probe(self):\n"
             "        self.assertEqual(len(list(root.glob('finished_*'))),4)\n")
-        result = self.run_runner("--jobs", "4", "test_devshell", *names)
+        result = self.run_runner("--jobs", "4", "test_docker", *names)
         self.assertIn("Ran 5 tests", result.stdout)
-        self.assertIn("[PASS] test_devshell.DevShellRefreshWorkflow", result.stdout)
-        self.assertIn("[PASS] test_devshell.DevShellDockerWorkflow", result.stdout)
+        self.assertIn("[PASS] test_docker.DockerOnDemandWorkflow", result.stdout)
+        self.assertIn("[PASS] test_docker.DockerSlowTier", result.stdout)
 
     def test_cleanup_releases_only_fixture_cache_and_keeps_lock_inode(self):
         for name in ("roots", "apps", "last-run"):
