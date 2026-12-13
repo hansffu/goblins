@@ -1505,6 +1505,8 @@ all exchanges. Follow currently polls the daemon. Audit files are private
 Use =goblins communications-log --log FILE --json= after daemon shutdown. Records contain message text, so handle them as
 conversation data. Queued and claimed items fail when their recipient stops.
 
+Each instance retains up to 128 MiB of audit history and 16,384 auxiliary events. When an append needs space, the daemon replaces the file with its newest contiguous records. The CLI reports missing sequences on stderr, including in JSON mode. Offline, =--session= accepts an ID appearing in the retained events. Looking up an agent by name requires its =session.started= event.
+
 The Codex adapter queues inbox reminders at idle boundaries; Claude uses its
 existing hooks and notification monitor. Both retain the messaging skill.
 Existing terminal attachment remains available independently of inbox commands.

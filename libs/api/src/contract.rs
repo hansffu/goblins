@@ -40,6 +40,7 @@ impl Response for CommunicationsPageReply {
                 .get("session")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
+            oldest: value.get("oldest").and_then(Value::as_u64),
             latest: value.get("latest").and_then(Value::as_u64),
         })
     }

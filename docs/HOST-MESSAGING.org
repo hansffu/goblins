@@ -117,6 +117,8 @@ For a long-lived client, run =goblins rpc --stdio= over the existing SSH connect
 
 Use =threads.list= and =messages.list= for current conversations. A protected unread question can outlive the audit event that announced it. See [[file:API.org][the API reference]] for audit pagination and retention.
 
+The audit log retains a contiguous suffix independently of unread messages. Compare the exclusive cursor with =oldest= on every page, including filtered pages. When =oldest= is positive and the cursor is below =oldest - 1=, rebuild the history view from retained events and refresh actionable conversations with =threads.list= and =messages.list=.
+
 * Recover from a lost response
 
 A JSON-RPC =id= matches a response on one connection. A mutation =key= identifies one action across connections. A persistent client should save the daemon =instance=, method and exact parameters including the key before sending. After a timeout, reconnect and initialize. On the same instance, an identical retry recovers its original result while the daemon retains the receipt. Under capacity pressure the oldest receipts expire. Reusing an expired key can send a duplicate. Running the example again generates a new key and can send a duplicate.

@@ -135,10 +135,13 @@ pub enum AuditError {
 /// An uncertain write returns Unavailable and disables subsequent mutations.
 /// Capacity rejects only that operation, preserving room for terminal outcomes.
 pub trait Audit {
+    /// Keep room for outstanding outcomes and charge auxiliary records against
+    /// their separate retained count. An error leaves the event unpublished.
     fn append(
         &mut self,
         event: &Event,
         reserved_bytes: usize,
+        auxiliary: bool,
     ) -> std::result::Result<(), AuditError>;
 }
 
@@ -171,7 +174,6 @@ pub struct Mailbox {
     receipts: BTreeMap<ReceiptKey, Receipt>,
     receipt_order: VecDeque<ReceiptKey>,
     audit_failed: bool,
-    auxiliary_events: usize,
     raids: Logged,
     /// A raid event could not be recorded for lack of log capacity. Raid
     /// routes stay closed from then on; host routes are unaffected.
@@ -219,7 +221,6 @@ impl Mailbox {
             receipts: BTreeMap::new(),
             receipt_order: VecDeque::new(),
             audit_failed: false,
-            auxiliary_events: 0,
             raids: Logged::new(),
             raid_audit_failed: false,
             warned: BTreeMap::new(),
@@ -247,9 +248,6 @@ impl Mailbox {
         if self.audit_failed {
             return Err((-32009, "mailbox audit unavailable".into()));
         }
-        if self.auxiliary_events >= 16384 {
-            return Err(capacity());
-        }
         let (kind, data) = payload.into_parts();
         let event = Event {
             instance: self.instance.clone(),
@@ -261,11 +259,10 @@ impl Mailbox {
             data,
         };
         let reserved = self.reserved_bytes();
-        if let Err(e) = audit.append(&event, reserved) {
+        if let Err(e) = audit.append(&event, reserved, true) {
             return Err(self.audit_error(e));
         }
         self.sequence += 1;
-        self.auxiliary_events += 1;
         Ok(())
     }
 
@@ -331,7 +328,7 @@ impl Mailbox {
                     data,
                 };
                 let reserved = self.reserved_bytes();
-                match audit.append(&event, reserved) {
+                match audit.append(&event, reserved, false) {
                     Ok(()) => {
                         self.sequence += 1;
                         true
@@ -433,7 +430,7 @@ impl Mailbox {
                         sessions: vec![session.clone()],
                         data,
                     };
-                    match audit.append(&event, plan.reserved_operations * 2048) {
+                    match audit.append(&event, plan.reserved_operations * 2048, false) {
                         Ok(()) => {
                             self.sequence = sequence;
                             self.commit_messages(vec![notice], plan);
@@ -599,7 +596,7 @@ impl Mailbox {
                                 sessions: vec![session.clone()],
                                 data,
                             };
-                            match audit.append(&event, plan.reserved_operations * 2048) {
+                            match audit.append(&event, plan.reserved_operations * 2048, false) {
                                 Ok(()) => {
                                     self.sequence += 1;
                                     self.commit_messages(vec![notice], plan);
@@ -629,7 +626,7 @@ impl Mailbox {
     }
 
     /// An operation event attributed to its requesting session. `counted`
-    /// events are auxiliary and stop at the auxiliary-event limit.
+    /// events count toward the retained auxiliary-event limit.
     fn operation_event(
         &mut self,
         operation: &crate::operation::Event,
@@ -640,9 +637,6 @@ impl Mailbox {
     ) -> Result<()> {
         if self.audit_failed {
             return Err((-32009, "mailbox audit unavailable".into()));
-        }
-        if counted && self.auxiliary_events >= 16384 {
-            return Err(capacity());
         }
         let (kind, data) = payload.into_parts();
         let event = Event {
@@ -655,11 +649,10 @@ impl Mailbox {
             data,
         };
         let reserved = self.reserved_bytes();
-        if let Err(e) = audit.append(&event, reserved) {
+        if let Err(e) = audit.append(&event, reserved, counted) {
             return Err(self.audit_error(e));
         }
         self.sequence += 1;
-        self.auxiliary_events += usize::from(counted);
         Ok(())
     }
 
@@ -813,7 +806,7 @@ impl Mailbox {
                 .collect(),
             data,
         };
-        if let Err(error) = audit.append(&event, plan.reserved_operations * 2048) {
+        if let Err(error) = audit.append(&event, plan.reserved_operations * 2048, false) {
             return Err(self.audit_error(error));
         }
         self.apply_thread(actor, &command, &change.messages, now);
@@ -1528,7 +1521,7 @@ impl Mailbox {
             .filter(|m| m.recipient != recipient && m.state.unresolved())
             .map(|m| if m.state == State::Queued { 2 } else { 1 })
             .sum();
-        if let Err(error) = audit.append(&event, reserved * 2048) {
+        if let Err(error) = audit.append(&event, reserved * 2048, false) {
             return Err(self.audit_error(error));
         }
         self.apply(messages);

@@ -3940,7 +3940,8 @@
       ],
       "cursor": 1,
       "session": null,
-      "latest": 1
+      "latest": 1,
+      "oldest": 1
     },
     {},
     null,

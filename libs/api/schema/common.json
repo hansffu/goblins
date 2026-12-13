@@ -8645,13 +8645,21 @@
           "maximum": 18446744073709551615,
           "format": "uint64",
           "x-json-integer": true
+        },
+        "oldest": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615,
+          "format": "uint64",
+          "x-json-integer": true
         }
       },
       "required": [
         "events",
         "cursor",
         "session",
-        "latest"
+        "latest",
+        "oldest"
       ],
       "additionalProperties": true
     },
@@ -8706,13 +8714,28 @@
               "type": "null"
             }
           ]
+        },
+        "oldest": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709551615,
+              "format": "uint64",
+              "x-json-integer": true
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "events",
         "cursor",
         "session",
-        "latest"
+        "latest",
+        "oldest"
       ],
       "additionalProperties": true
     },

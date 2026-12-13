@@ -516,6 +516,7 @@ mod tests {
                 assert_eq!(result.events.as_ref(), page["events"].as_array());
                 assert_eq!(result.cursor, page["cursor"].as_u64());
                 assert_eq!(result.latest, page["latest"].as_u64());
+                assert_eq!(result.oldest, page["oldest"].as_u64());
                 assert_eq!(result.session.as_deref(), page["session"].as_str());
             }
             server.join().unwrap();

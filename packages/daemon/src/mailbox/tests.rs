@@ -18,14 +18,25 @@ struct MemoryAudit {
     /// A byte limit enforced like the journal's, with the bytes written.
     limit: Option<usize>,
     bytes: usize,
+    auxiliary_full: bool,
+    rejected_auxiliary: usize,
 }
 impl Audit for MemoryAudit {
-    fn append(&mut self, event: &Event, reserved: usize) -> std::result::Result<(), AuditError> {
+    fn append(
+        &mut self,
+        event: &Event,
+        reserved: usize,
+        auxiliary: bool,
+    ) -> std::result::Result<(), AuditError> {
         if event.kind == "raid.notice" {
             self.raid_notice_attempts.push(event.clone());
         }
         if self.fail {
             return Err(AuditError::Unavailable);
+        }
+        if auxiliary && self.auxiliary_full {
+            self.rejected_auxiliary += 1;
+            return Err(AuditError::Capacity);
         }
         if self.full && event.kind == "message.accepted"
             || self.raid_full && event.kind.starts_with("raid.")
@@ -974,13 +985,13 @@ fn a_notice_the_log_cannot_hold_still_records_its_outcome() {
 #[test]
 fn outcomes_are_recorded_after_the_auxiliary_budget_is_spent() {
     let mut f = Fixture::new();
-    f.mailbox.auxiliary_events = 16384;
+    f.audit.auxiliary_full = true;
     f.operations(vec![
         requested("r1", "c"),
         completed("r1", "c", "denied", false),
     ]);
     assert_eq!(f.kinds(), ["operation.completed"]);
-    assert_eq!(f.mailbox.auxiliary_events, 16384);
+    assert_eq!(f.audit.rejected_auxiliary, 1);
 }
 
 #[test]

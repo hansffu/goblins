@@ -13,7 +13,7 @@ use std::{
     fs::{File, OpenOptions},
     io::Write,
     os::unix::fs::OpenOptionsExt,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         mpsc::{self, Receiver, SyncSender},
@@ -23,27 +23,120 @@ use std::{
 };
 
 const LOG_LIMIT: usize = 128 * 1024 * 1024;
+const AUXILIARY_LIMIT: usize = 16_384;
 
 struct Journal {
+    path: PathBuf,
     file: File,
     bytes: usize,
+    auxiliary: usize,
+    byte_limit: usize,
+    auxiliary_limit: usize,
     events: Vec<Event>,
+    // One entry per retained event, used to plan a prefix removal without IO.
+    records: Vec<(usize, bool)>,
 }
+
+fn private_file(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+}
+
+impl Journal {
+    fn create(path: PathBuf) -> std::io::Result<Self> {
+        Ok(Self {
+            file: private_file(&path)?,
+            path,
+            bytes: 0,
+            auxiliary: 0,
+            byte_limit: LOG_LIMIT,
+            auxiliary_limit: AUXILIARY_LIMIT,
+            events: Vec::new(),
+            records: Vec::new(),
+        })
+    }
+
+    // Publish the replacement only once the suffix and its new event are
+    // completely written. Keep its open descriptor for subsequent appends.
+    fn replace(&self, remove: usize, line: &[u8]) -> std::io::Result<File> {
+        let temp = self.path.with_extension("compacting");
+        let file = private_file(&temp)?;
+        let write = || -> std::io::Result<()> {
+            let mut out = std::io::BufWriter::new(&file);
+            for event in &self.events[remove..] {
+                serde_json::to_writer(&mut out, event)?;
+                out.write_all(b"\n")?;
+            }
+            out.write_all(line)?;
+            out.flush()?;
+            std::fs::rename(&temp, &self.path)
+        };
+        if let Err(err) = write() {
+            let _ = std::fs::remove_file(&temp);
+            return Err(err);
+        }
+        Ok(file)
+    }
+}
+
 impl Audit for Journal {
     fn append(
         &mut self,
         event: &Event,
         reserved_bytes: usize,
+        auxiliary: bool,
     ) -> std::result::Result<(), AuditError> {
         let mut line = serde_json::to_vec(event).map_err(|_| AuditError::Unavailable)?;
         line.push(b'\n');
-        if self.bytes + line.len() + reserved_bytes > LOG_LIMIT {
-            return Err(AuditError::Capacity);
+        let byte_room = self
+            .byte_limit
+            .checked_sub(reserved_bytes)
+            .and_then(|room| room.checked_sub(line.len()))
+            .ok_or(AuditError::Capacity)?;
+        let auxiliary_room = self
+            .auxiliary_limit
+            .checked_sub(usize::from(auxiliary))
+            .ok_or(AuditError::Capacity)?;
+        if self.bytes > byte_room || self.auxiliary > auxiliary_room {
+            // Reclaim a quarter of the pressured budget as headroom, so each
+            // subsequent write need not rewrite the entire file.
+            let byte_target = if self.bytes > byte_room {
+                byte_room - byte_room / 4
+            } else {
+                byte_room
+            };
+            let aux_target = if self.auxiliary > auxiliary_room {
+                auxiliary_room - auxiliary_room / 4
+            } else {
+                auxiliary_room
+            };
+            let (mut bytes, mut count) = (self.bytes, self.auxiliary);
+            let mut remove = 0;
+            while bytes > byte_target || count > aux_target {
+                let (size, counted) = self.records[remove];
+                bytes -= size;
+                count -= usize::from(counted);
+                remove += 1;
+            }
+            self.file = self
+                .replace(remove, &line)
+                .map_err(|_| AuditError::Unavailable)?;
+            self.events.drain(..remove);
+            self.records.drain(..remove);
+            self.bytes = bytes;
+            self.auxiliary = count;
+        } else if self.file.write_all(&line).is_err() {
+            // Discard a partial last line if the filesystem still allows it.
+            let _ = self.file.set_len(self.bytes as u64);
+            return Err(AuditError::Unavailable);
         }
-        self.file
-            .write_all(&line)
-            .map_err(|_| AuditError::Unavailable)?;
         self.bytes += line.len();
+        self.auxiliary += usize::from(auxiliary);
+        self.records.push((line.len(), auxiliary));
         self.events.push(event.clone());
         Ok(())
     }
@@ -101,12 +194,7 @@ pub fn now() -> u64 {
 
 impl Service {
     pub fn new(state: &Path, instance: &str) -> crate::Result<Self> {
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(state.join(format!("communications-{instance}.jsonl")))?;
+        let journal = Journal::create(state.join(format!("communications-{instance}.jsonl")))?;
         let mailbox = Mailbox::new(instance.into(), Limits::default()).map_err(|(_, e)| e)?;
         let (commands, input) = mpsc::sync_channel(64);
         let (output, results) = mpsc::sync_channel(64);
@@ -115,14 +203,7 @@ impl Service {
         let worker = thread::Builder::new()
             .name("goblins-mailbox".into())
             .spawn(move || {
-                let mut worker = State::new(
-                    mailbox,
-                    Journal {
-                        file,
-                        bytes: 0,
-                        events: vec![],
-                    },
-                );
+                let mut worker = State::new(mailbox, journal);
                 while let Ok(work) = input.recv() {
                     let completed = worker.handle(work);
                     if let Some(report) = worker.changed_report() {
@@ -177,7 +258,7 @@ impl Log for Journal {
 }
 
 /// The worker's serialized state: the mailbox and its logged raid view,
-/// and the sessions it has seen.
+/// and the latest session directory supplied by the controller.
 struct State<L> {
     mailbox: Mailbox,
     journal: L,
@@ -225,8 +306,8 @@ impl<L: Log> State<L> {
                 operations,
             } => (directory, raids, operations),
         };
-        // Session metadata is supplied only by the host controller. Retain
-        // ancestry for log filtering after its bounded UI records expire.
+        // Keep only the current controller snapshot to detect lifecycle changes.
+        // Historical ID filters use the retained events themselves.
         let stopped: Vec<_> = known
             .values()
             .filter(|s| s.running && !directory.get(&s.id).is_some_and(|s| s.running))
@@ -242,12 +323,7 @@ impl<L: Log> State<L> {
                 journal,
             );
         }
-        known.extend(directory.iter().map(|(id, s)| (id.clone(), s.clone())));
-        for session in known.values_mut() {
-            if !directory.contains_key(&session.id) {
-                session.running = false;
-            }
-        }
+        known.clone_from(directory);
         // Membership is recorded before the call it arrived with, so a
         // message is always logged after the membership that allowed it.
         mailbox.record_raid(raids, directory, now(), journal);
@@ -341,6 +417,44 @@ impl Drop for Service {
     }
 }
 
+fn concerns(event: &Event, id: &str) -> bool {
+    event.actor == id || event.sessions.iter().any(|s| s == id)
+}
+
+fn resolve_session(
+    directory: &Directory,
+    events: &[Event],
+    target: &str,
+) -> mailbox::Result<String> {
+    // A compacted log may have lost every reference to a previously
+    // resolved ID between two pages. Keep that exact filter usable.
+    let historical_id = events.first().is_some_and(|first| {
+        first.sequence > 1
+            && target
+                .strip_prefix(&first.instance)
+                .and_then(|rest| rest.strip_prefix("-s"))
+                .is_some_and(|serial| {
+                    serial.starts_with(|c: char| matches!(c, '1'..='9')) && serial.parse::<u64>().is_ok()
+                })
+    });
+    if directory.contains_key(target)
+        || historical_id
+        || (!matches!(target, "host" | "goblins") && events.iter().any(|e| concerns(e, target)))
+    {
+        return Ok(target.to_owned());
+    }
+    let mut found = directory
+        .values()
+        .filter(|s| s.running && s.agent_name == target);
+    let first = found
+        .next()
+        .ok_or_else(|| (-32004, "session absent".into()))?;
+    if found.next().is_some() {
+        return Err((-32009, "ambiguous session; use its ID".into()));
+    }
+    Ok(first.id.clone())
+}
+
 fn page(
     journal: &[Event],
     directory: &Directory,
@@ -351,29 +465,14 @@ fn page(
     }
     let scope = p
         .session
-        .as_ref()
-        .map(|target| {
-            if directory.contains_key(target) {
-                return Ok(target.clone());
-            }
-            let mut found = directory
-                .values()
-                .filter(|s| s.running && s.agent_name == *target);
-            let first = found
-                .next()
-                .ok_or_else(|| (-32004, "session absent".into()))?;
-            if found.next().is_some() {
-                return Err((-32009, "ambiguous session; use its ID".into()));
-            }
-            Ok(first.id.clone())
-        })
+        .as_deref()
+        .map(|target| resolve_session(directory, journal, target))
         .transpose()?;
-    let contains = |id: &str| scope.as_ref().is_none_or(|scope| id == scope);
     let mut events = vec![];
     let mut bytes = 0;
     let mut cursor = p.after;
-    for event in journal.iter().filter(|e| e.sequence > p.after) {
-        if contains(&event.actor) || event.sessions.iter().any(|id| contains(id)) {
+    for event in &journal[journal.partition_point(|event| event.sequence <= p.after)..] {
+        if scope.as_ref().is_none_or(|id| concerns(event, id)) {
             let size = serde_json::to_vec(event)
                 .map_err(|e| (-32009, e.to_string()))?
                 .len();
@@ -389,13 +488,22 @@ fn page(
         events,
         cursor,
         session: scope,
+        oldest: journal.first().map_or(0, |e| e.sequence),
         latest: journal.last().map_or(0, |e| e.sequence),
     })
 }
 
-/// Offline inspection uses the same cursor and session filter as the live
-/// endpoint.
+/// Retained file history with its global lower bound before session filtering.
+pub struct OfflineLog {
+    pub oldest: u64,
+    pub events: Vec<Value>,
+}
+
 pub fn offline_log(path: &Path, session: Option<String>) -> crate::Result<Vec<Value>> {
+    Ok(read_offline_log(path, session)?.events)
+}
+
+pub fn read_offline_log(path: &Path, session: Option<String>) -> crate::Result<OfflineLog> {
     use std::io::Read;
     let mut file = File::open(path)?;
     if !file.metadata()?.is_file() {
@@ -412,7 +520,10 @@ pub fn offline_log(path: &Path, session: Option<String>) -> crate::Result<Vec<Va
     let mut known = Directory::new();
     for line in bytes.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
         let event: Event = serde_json::from_slice(line)?;
-        if event.sequence != events.len() as u64 + 1
+        if event.sequence == 0
+            || events
+                .last()
+                .is_some_and(|last| last.sequence.checked_add(1) != Some(event.sequence))
             || events
                 .first()
                 .is_some_and(|first| first.instance != event.instance)
@@ -435,36 +546,24 @@ pub fn offline_log(path: &Path, session: Option<String>) -> crate::Result<Vec<Va
         }
         events.push(event);
     }
-    if session.as_ref().is_some_and(|id| !known.contains_key(id))
-        && !known
-            .values()
-            .any(|s| session.as_ref() == Some(&s.agent_name))
-    {
-        return Err(
-            "offline session selection requires a session ID or agent name from session.started"
-                .into(),
-        );
-    }
-    let mut after = 0;
-    let mut result = Vec::new();
-    loop {
-        let p = page(
-            &events,
-            &known,
-            List {
-                after,
-                limit: 100,
-                session: session.clone(),
-            },
-        )
-        .map_err(|(_, e)| e)?;
-        result.extend(p.events.into_iter().map(|event|json!(event)));
-        after = p.cursor;
-        if after >= p.latest {
-            break;
-        }
-    }
-    Ok(result)
+    let oldest = events.first().map_or(0, |e| e.sequence);
+    let scope = session
+        .as_deref()
+        .map(|target| resolve_session(&known, &events, target))
+        .transpose()
+        .map_err(|(code, error)| {
+            if code == -32004 {
+                "offline session selection requires a retained session ID or an agent name from session.started".to_owned()
+            } else {
+                error
+            }
+        })?;
+    let events = events
+        .into_iter()
+        .filter(|e| scope.as_ref().is_none_or(|id| concerns(e, id)))
+        .map(|e| json!(e))
+        .collect();
+    Ok(OfflineLog { oldest, events })
 }
 
 #[cfg(test)]
@@ -510,7 +609,7 @@ mod tests {
             cursor = event.sequence;
         }
         Ok(json!({"events":events,"cursor":cursor,"session":scope,
-        "latest":journal.last().map_or(0,|e|e.sequence)}))
+        "oldest":journal.first().map_or(0,|e|e.sequence),"latest":journal.last().map_or(0,|e|e.sequence)}))
     }
     #[test]
     fn generated_pages_match_original_filters_cursor_order_and_byte_budget() {
@@ -586,6 +685,7 @@ mod tests {
     }
 
     use super::*;
+
     use crate::raid::Raids;
 
     const INSTANCE: &str = "0123456789abcdef0123456789abcdef";
@@ -597,7 +697,7 @@ mod tests {
         raid: Option<fn() -> AuditError>,
     }
     impl Audit for Faulty {
-        fn append(&mut self, event: &Event, _: usize) -> std::result::Result<(), AuditError> {
+        fn append(&mut self, event: &Event, _: usize, _: bool) -> std::result::Result<(), AuditError> {
             if let Some(error) = self.raid.filter(|_| event.kind.starts_with("raid.")) {
                 return Err(error());
             }
@@ -1014,6 +1114,11 @@ mod tests {
                     session.stop_reason = reason.map(str::to_owned);
                 }
                 w.handle(sync(stopped.clone()));
+                assert_eq!(w.known, stopped);
+                let history = page(w.journal.events(), &w.known, List {
+                    after: 0, limit: 100, session: Some("b".into()),
+                }).unwrap();
+                assert_eq!(history.events.len(), 2);
                 assert_eq!(w.journal.events.len(), 4);
                 let exited = &w.journal.events[3];
                 assert_eq!(
@@ -1054,6 +1159,150 @@ mod tests {
                 "kind":kind,"actor":actor,"sessions":[actor],"data":data})
     }
 
+    fn retained_event(sequence: u64) -> Event {
+        serde_json::from_value(c13b3_event(sequence, "future.event", "a", json!({}))).unwrap()
+    }
+
+    #[test]
+    fn compaction_preserves_a_private_contiguous_suffix_and_reserved_bytes() {
+        use std::os::unix::fs::PermissionsExt;
+        for (bytes, auxiliary) in [(1024, 64), (65536, 5)] {
+            let root = C13b3Log::new(&[]);
+            let path = root.0.with_extension("journal");
+            let mut journal = Journal::create(path.clone()).unwrap();
+            journal.byte_limit = bytes;
+            journal.auxiliary_limit = auxiliary;
+            let mut replacements = 0;
+            let mut reader_cursor = 0;
+            for sequence in 1..=80 {
+                let previous = journal.events.first().map(|e| e.sequence);
+                journal
+                    .append(&retained_event(sequence), 256, sequence % 2 == 0)
+                    .unwrap();
+                if sequence == 2 {
+                    let first_page = page(
+                        &journal.events,
+                        &directory(),
+                        List {
+                            after: 0,
+                            limit: 1,
+                            session: None,
+                        },
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        (first_page.oldest, first_page.cursor, first_page.latest),
+                        (1, 1, 2)
+                    );
+                    reader_cursor = first_page.cursor;
+                }
+                let first = journal.events[0].sequence;
+                replacements += usize::from(previous.is_some_and(|old| old < first));
+                assert_eq!(
+                    journal.bytes,
+                    std::fs::metadata(&path).unwrap().len() as usize
+                );
+                assert!(journal.bytes + 256 <= bytes);
+                assert_eq!(
+                    journal.auxiliary,
+                    (first..=sequence).filter(|n| n % 2 == 0).count()
+                );
+                assert!(journal.auxiliary <= auxiliary);
+                let on_disk = read_offline_log(&path, Some("a".into())).unwrap();
+                assert_eq!(on_disk.oldest, first);
+                assert_eq!(json!(on_disk.events), json!(journal.events));
+                assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+            }
+            assert!(replacements > 2);
+            // A cursor from the previous history still advances across a filter
+            // with no matches, carrying both global bounds.
+            let page = page(
+                &journal.events,
+                &directory(),
+                List {
+                    after: reader_cursor,
+                    limit: 1,
+                    session: Some("b".into()),
+                },
+            )
+            .unwrap();
+            assert!(page.events.is_empty());
+            assert!(page.oldest > 2);
+            assert_eq!((page.cursor, page.latest), (80, 80));
+            let scoped = read_offline_log(&path, Some(format!("{INSTANCE}-s9"))).unwrap();
+            assert!(scoped.events.is_empty());
+            assert_eq!(scoped.oldest, page.oldest);
+        }
+    }
+
+    #[test]
+    fn failed_replacement_and_impossible_reservation_preserve_history() {
+        let root = C13b3Log::new(&[]);
+        let path = root.0.with_extension("journal");
+        let mut journal = Journal::create(path.clone()).unwrap();
+        journal.auxiliary_limit = 1;
+        journal.append(&retained_event(1), 0, true).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            journal.append(&retained_event(2), usize::MAX, false),
+            Err(AuditError::Capacity)
+        ));
+        let temp = path.with_extension("compacting");
+        std::os::unix::fs::symlink(&path, &temp).unwrap();
+        assert!(matches!(
+            journal.append(&retained_event(2), 0, true),
+            Err(AuditError::Unavailable)
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!((journal.bytes, journal.auxiliary), (before.len(), 1));
+        assert_eq!(journal.events.len(), 1);
+        assert_eq!(journal.events[0].sequence, 1);
+        assert!(temp.is_symlink());
+
+        // A rename failure after writing the temporary suffix cleans it up.
+        std::fs::remove_file(&temp).unwrap();
+        let saved = path.with_extension("original");
+        std::fs::rename(&path, &saved).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(matches!(
+            journal.append(&retained_event(2), 0, true),
+            Err(AuditError::Unavailable)
+        ));
+        assert_eq!(std::fs::read(&saved).unwrap(), before);
+        assert!(!temp.exists());
+        assert_eq!(journal.events[0].sequence, 1);
+    }
+
+    #[test]
+    fn a_queued_delivery_outlives_its_audit_event_and_can_be_completed() {
+        let root = C13b3Log::new(&[]);
+        let mut journal = Journal::create(root.0.with_extension("journal")).unwrap();
+        journal.byte_limit = 6144;
+        journal.auxiliary_limit = 3;
+        let mut worker = State::new(
+            Mailbox::new(INSTANCE.into(), Limits::default()).unwrap(),
+            journal,
+        );
+        let send_work = || send("host", "b", "delivery", vec![]);
+        let delivered = worker.handle(send_work()).unwrap().result.unwrap();
+        for _ in 0..20 {
+            assert_eq!(
+                worker.handle(send_work()).unwrap().result.unwrap(),
+                delivered
+            );
+        }
+        assert!(
+            worker.journal.events[0].sequence > delivered["created_sequence"].as_u64().unwrap()
+        );
+        let claim = worker
+            .handle(call("b", "inbox.next", json!({"key":"fetch"}), vec![]))
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(claim["message"]["id"], delivered["id"]);
+        worker.handle(call("b", "inbox.complete", json!({"key":"done", "message":delivered["id"], "claim_generation":claim["claim_generation"]}), vec![])).unwrap().result.unwrap();
+    }
+
     #[test]
     fn c13b3_offline_session_name_fallbacks_preserve_original_events() {
         for (data, name) in [
@@ -1085,7 +1334,7 @@ mod tests {
                 offline_log(&log.0, Some("absent".into()))
                     .unwrap_err()
                     .to_string(),
-                "offline session selection requires a session ID or agent name from session.started"
+                "offline session selection requires a retained session ID or an agent name from session.started"
             );
         }
         // An exact ID wins over a name; historical duplicate names remain ambiguous.

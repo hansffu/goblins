@@ -10,6 +10,7 @@ mod tests {
             let new = decode_reply::<host::CommunicationsList>(value.clone()).unwrap();
             assert_eq!(new.events.as_ref(), value["events"].as_array());
             assert_eq!(new.cursor, value["cursor"].as_u64());
+            assert_eq!(new.oldest, value["oldest"].as_u64());
             assert_eq!(new.latest, value["latest"].as_u64());
             assert_eq!(new.session.as_deref(), value["session"].as_str());
         }

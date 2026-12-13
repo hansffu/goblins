@@ -518,11 +518,16 @@ class ContractTests(unittest.TestCase):
             valid=structural and (not isinstance(value,dict) or 1<=value.get("limit",100)<=100)
             self.assertEqual(accepts(lambda: contract.validate_params("host","communications.list",value)),valid,str(value))
         self.assertTrue(contract.validate_params("host","communications.list",dict(after=0,limit=100)))
-        page=dict(events=[fixtures["communications_event"]],cursor=1,latest=1,session=None)
+        page=dict(events=[fixtures["communications_event"]],cursor=1,latest=1,oldest=1,session=None)
         self.assertTrue(contract.validate_reply("host","communications.list",dict(jsonrpc="2.0",id=1,result=page)))
+        for oldest in [None, -1, 1.0, True, 2**64]:
+            malformed = {**page, "oldest": oldest}
+            self.assertFalse(accepts(lambda: contract.validate_reply("host", "communications.list", dict(jsonrpc="2.0", id=1, result=malformed))))
+        del page["oldest"]
+        self.assertFalse(accepts(lambda: contract.validate_reply("host", "communications.list", dict(jsonrpc="2.0", id=1, result=page))))
         for case in fixtures["communication_payload_cases"]:
             event=dict(instance="i",sequence=1,timestamp=9,kind=case["kind"],actor="host",sessions=["s"],data=case["data"])
-            page=dict(events=[event],cursor=1,session=None,latest=1)
+            page=dict(events=[event],cursor=1,session=None,latest=1,oldest=1)
             self.assertEqual(accepts(lambda: contract.validate_reply("host","communications.list",dict(jsonrpc="2.0",id=1,result=page))),case["valid"],str(case))
 
     def test_raid_owner_requests_use_their_client_profile(self):
