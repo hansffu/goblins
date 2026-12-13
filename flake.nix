@@ -110,6 +110,8 @@
         in
         (pkgs.emacsPackagesFor pkgs.emacs-nox).emacsWithPackages (e: [
           e.magit-section
+          e.markdown-mode
+          e.rust-mode
           e.transient
           (ghostel e)
           e.evil
@@ -118,8 +120,13 @@
           e.embark-consult
           e.marginalia
         ]);
+      testGrammars = (pkgs.emacsPackagesFor pkgs.emacs-nox).treesit-grammars.with-grammars (g: [
+        g.tree-sitter-markdown
+        g.tree-sitter-markdown-inline
+      ]);
       devShell = pkgs.mkShell {
         # Not on PATH: `just emacs` keeps running the developer's own Emacs.
+        GOBLINS_TEST_GRAMMARS = "${testGrammars}/lib";
         GOBLINS_TEST_EMACS = "${testEmacs}/bin/emacs";
         buildInputs = [ ghostty-vt ];
         packages = [

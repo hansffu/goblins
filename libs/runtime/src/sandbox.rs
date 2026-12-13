@@ -40,7 +40,12 @@ struct Empty {}
 pub fn messaging(method: &str) -> bool {
     matches!(
         method,
-        contract::sandbox::MessagesSend::NAME
+        contract::sandbox::ThreadsList::NAME
+            | contract::sandbox::ThreadsGet::NAME
+            | contract::sandbox::ThreadsSetStatus::NAME
+            | contract::sandbox::MessagesList::NAME
+            | contract::sandbox::MessagesRead::NAME
+            | contract::sandbox::MessagesSend::NAME
             | contract::sandbox::MessagesGet::NAME
             | contract::sandbox::MessagesReply::NAME
             | contract::sandbox::InboxNext::NAME

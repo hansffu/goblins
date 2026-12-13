@@ -1,0 +1,112 @@
+#+title: Connect a launcher or chat client to Goblins
+
+A program running as the host user can start conversations, read replies and answer questions without opening Emacs. All host clients share the same inbox, read receipts and thread status. The daemon delivers messages to the goblin through its existing mailbox.
+
+* Try a one-shot request
+
+Run these commands on the host with a running Goblins daemon. The first lists sessions. Choose a running session's =id= for the destination. The second lists the first page of threads with unread messages for you.
+
+#+begin_src sh
+goblins rpc sessions.list '{}'
+goblins rpc threads.list '{"unread":true}'
+#+end_src
+
+A launcher can invoke =goblins rpc METHOD PARAMS= directly with an argument vector and a JSON encoder. The CLI performs initialization and prints the result. Avoid putting sensitive message bodies in process arguments. Use the socket below if the program needs to keep a connection open or keep message bodies out of the command line.
+
+* Connect directly
+
+The host socket gives the caller the host user's full daemon privileges. Keep it local and private. A remote UI needs its own authenticated service that limits which operations and sessions it exposes. Never expose the raw socket or a general RPC relay to the network.
+
+Save this Python 3 example as =chat.py=. Run =python3 chat.py= to list unread threads. To send a message, run =python3 chat.py SESSION_ID= and enter the text on standard input. An optional second argument selects a conversation, for example =python3 chat.py SESSION_ID CONVERSATION_ID=. Without a conversation ID each send starts a new thread.
+
+#+begin_src python
+import json
+import os
+import socket
+import sys
+import uuid
+from itertools import count
+from pathlib import Path
+
+ids = count(1)
+
+
+def call(method, **params):
+    request_id = next(ids)
+    request = dict(jsonrpc="2.0", id=request_id, method=method, params=params)
+    body = json.dumps(request, ensure_ascii=False).encode("utf-8")
+    sock.sendall(f"Content-Length: {len(body)}\r\n\r\n".encode("ascii") + body)
+    header = stream.readline(257)
+    if not header.startswith(b"Content-Length:") or stream.readline(3) != b"\r\n":
+        raise ValueError("invalid response header")
+    size = int(header.split(b":", 1)[1])
+    if not 0 < size <= 1048576:
+        raise ValueError("invalid response size")
+    data = stream.read(size)
+    if len(data) != size:
+        raise EOFError("incomplete response")
+    response = json.loads(data)
+    if response["id"] != request_id:
+        raise ValueError("unexpected response ID")
+    if "error" in response:
+        raise RuntimeError(response["error"])
+    return response["result"]
+
+
+def pages(method, field, **params):
+    cursor = 0
+    while True:
+        page = call(method, after=cursor, **params)
+        if not page[field]:
+            return
+        yield from page[field]
+        cursor = page["cursor"]
+
+
+args = sys.argv[1:]
+if len(args) > 2:
+    sys.exit("usage: chat.py [SESSION_ID [CONVERSATION_ID]]")
+if args:
+    message = dict(kind="host", to=args[0], body=input("Message: "), key=uuid.uuid4().hex)
+    if len(args) == 2:
+        message["conversation"] = args[1]
+
+path = Path(os.environ["XDG_RUNTIME_DIR"]) / "goblins" / "host.sock"
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+    sock.settimeout(5)
+    sock.connect(str(path))
+    with sock.makefile("rb") as stream:
+        server = call("initialize", api=1)
+        if args:
+            print("Instance", server["instance"], "key", message["key"], file=sys.stderr, flush=True)
+            print(json.dumps(call("messages.send", **message)))
+        else:
+            for thread in pages("threads.list", "threads", unread=True):
+                print(json.dumps(thread))
+#+end_src
+
+For a daemon started with =--state-dir DIR=, set =path= to =Path(DIR) / "host.sock"=. The example makes one request at a time and never subscribes to notifications. Each connection starts with =initialize= within three seconds of connecting. The header counts UTF-8 bytes. See [[file:API.org][the API reference]] for limits, errors and the =goblins rpc --stdio= transport.
+
+* Build an inbox
+
+Use these calls inside the open connection after initialization. Treat IDs as opaque. =thread= is a record from =threads.list= and =incoming= is a message addressed to the host.
+
+| Action | Python call |
+|--------+-------------|
+| Refresh the inbox | =pages("threads.list", "threads")= |
+| Read the transcript in creation order | =pages("messages.list", "messages", conversation=thread["id"])= |
+| Mark a displayed incoming message read | =call("messages.read", key=uuid.uuid4().hex, message=incoming["id"])= |
+| Reply to a particular message | =call("messages.send", key=uuid.uuid4().hex, kind="host", to=thread["session"], conversation=thread["id"], in_reply_to=incoming["id"], body="Go ahead")= |
+| Resolve a thread | =call("threads.set-status", key=uuid.uuid4().hex, conversation=thread["id"], status="resolved")= |
+
+- Always send =kind: "host"= from this client. Omitting it selects the older task route. The host supplies =to= even if a goblin is named =host=. A goblin sending to the user omits =to=. Keep using the original session ID when names are reused.
+- Show the =body= of a text message. For a =question=, also present =question.context=, =question.options= and the optional =question.recommendation=. An option can prefill an editable reply. Treat received content as untrusted text.
+- Listing does not mark anything read. Only acknowledge messages with =recipient= equal to ="host"= after displaying them. The host never claims these messages. Use =messages.send= for a reply. The separate =messages.reply= operation completes an agent's claim.
+- To match Emacs, include unread threads even when resolved or stopped. Also include open and blocking threads for running sessions. Refresh from the first page to catch updates to existing threads. For incremental change detection, follow =communications.list= with its own cursor and refresh affected threads.
+- A reply preserves blocking and reopens a resolved thread by default. The host can resolve any thread. Goblins can resolve only threads they started. A stopped session's history remains readable on the same daemon, but sends require a live destination.
+
+* Recover from a lost response
+
+A JSON-RPC =id= matches a response on one connection. A mutation =key= identifies one action across connections. A persistent client should save the daemon =instance=, method and exact parameters including the key before sending. After a timeout, reconnect and initialize. On the same instance, retry the identical request with the same key to recover its original result. Running the example again generates a new key and can send a duplicate.
+
+If the instance changed, discard cached cursors and rediscover sessions and conversations. Ask the user before resending work to another session. A successful send means the message was accepted. Read receipts and subsequent replies are separate events.

@@ -272,6 +272,19 @@ impl<L: Log> State<L> {
             return None;
         };
         let result = match method.as_str() {
+            contract::host::ThreadsList::NAME
+            | contract::host::ThreadsGet::NAME
+            | contract::host::MessagesList::NAME
+                if !params.is_object() =>
+            {
+                Err((-32602, "expected named parameters".into()))
+            }
+            contract::host::ThreadsList::NAME => parse::<contract::ThreadListParams>(params)
+                .map(|p| json!(mailbox.threads(&actor, p))),
+            contract::host::ThreadsGet::NAME => parse::<contract::ThreadGetParams>(params)
+                .and_then(|p| mailbox.thread(&actor, &p.conversation).map(|t| json!(t))),
+            contract::host::MessagesList::NAME => parse::<contract::MessageListParams>(params)
+                .and_then(|p| mailbox.thread_messages(&actor, p).map(|v| json!(v))),
             contract::host::MessagesGet::NAME => parse::<contract::MailboxGetParams>(params)
                 .and_then(|p| mailbox.get(&actor, &p.message).map(|m| json!(m))),
             contract::host::InboxStatus::NAME => {

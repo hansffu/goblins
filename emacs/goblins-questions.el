@@ -1,0 +1,515 @@
+;;; goblins-questions.el --- Host conversations -*- lexical-binding: t; -*-
+
+;;; Commentary:
+;; Keep only explicit host conversations from the communications log, per daemon.
+;; A discussion message is never a decision.
+
+;;; Code:
+
+(require 'goblins-chat)
+(declare-function goblins--sidebar-ensure-source "goblins-workspace" ())
+(declare-function goblins--sidebar-messages-goblin "goblins-workspace" ())
+(declare-function goblins--sidebar-render-for "goblins-workspace" (source))
+
+(defvar-local goblins--questions nil "Host threads newest first in this status buffer.")
+(defvar-local goblins--questions-instance nil)
+(defvar-local goblins--questions-cursor 0)
+(defvar-local goblins--questions-fetching nil)
+(defvar-local goblins--questions-error nil)
+(defvar goblins--questions-timer nil)
+(defconst goblins--questions-list "*Goblins Inbox*")
+(defconst goblins--question-reader "*Goblins Conversation*")
+
+(defun goblins--find-thread (id)
+  (cl-find id goblins--questions :key (lambda (r) (plist-get r :id)) :test #'equal))
+
+(defun goblins--questions-ingest (event)
+  "Apply one host conversation EVENT in journal order."
+  (let* ((data (plist-get event :data))
+         (change (plist-get data :change)))
+    (pcase (plist-get event :kind)
+      ((or "message.accepted" "message.replied")
+       (let* ((m (plist-get change :message))
+              (id (plist-get m :conversation))
+              (out (equal "host" (plist-get m :sender))))
+         (when (equal (plist-get m :kind) "host")
+           (let ((thread (or (goblins--find-thread id)
+                             (car (push (list :id id
+                                              :sender (plist-get m (if out :recipient :sender))
+                                              :name (plist-get m (if out :recipient_name :sender_name))
+                                              :raid (plist-get m :raid_name)
+                                              :subject (or (plist-get m :subject)
+                                                           (truncate-string-to-width
+                                                            (goblins--messages-summary m) 64))
+                                              :status nil :created nil :messages nil)
+                                        goblins--questions)))))
+             (setf (plist-get thread :status) (plist-get m :thread_status)
+                   (plist-get thread :created) (plist-get m :created_at))
+             ;; Keep a stable record when a later receipt fills in read_at.
+             (push (plist-put (plist-put (copy-sequence m) :read_at (plist-get m :read_at))
+                              :read-pending nil)
+                   (plist-get thread :messages))
+             t))))
+      ("thread.status"
+       (when-let* ((thread (goblins--find-thread (plist-get data :conversation))))
+         (setf (plist-get thread :status) (plist-get data :status))))
+      ((or "message.read" "message.claimed")
+       (let ((id (or (plist-get data :message) (plist-get change :message))))
+         (cl-loop for thread in goblins--questions
+                  thereis (when-let* ((m (cl-find id (plist-get thread :messages)
+                                                  :key (lambda (row) (plist-get row :id))
+                                                  :test #'equal)))
+                            (unless (plist-get m :read_at)
+                              (setf (plist-get m :read_at) (plist-get event :timestamp))))))))))
+
+(defun goblins--unread-p (m)
+  (and (equal "host" (plist-get m :recipient)) (not (plist-get m :read_at))))
+
+(defun goblins--thread-unread-p (q)
+  (cl-some #'goblins--unread-p (plist-get q :messages)))
+
+(defun goblins--questions-changed ()
+  (when (fboundp 'goblins--sidebar-render-for)
+    (goblins--sidebar-render-for (current-buffer)))
+  (let ((source (current-buffer)))
+    (dolist (name (list goblins--questions-list goblins--question-reader))
+      (when-let* ((buffer (get-buffer name)))
+        (with-current-buffer buffer
+          (when (eq source goblins--view-source)
+            (cond ((derived-mode-p 'goblins-questions-mode) (goblins--questions-render))
+                  ((derived-mode-p 'goblins-question-draft-mode) (force-mode-line-update))
+                  ((derived-mode-p 'goblins-question-mode) (goblins--question-render)))))))))
+
+(defun goblins--questions-fetch ()
+  "Follow the log without claiming the host inbox or displaying Messages."
+  (when (and goblins--connection goblins--subscription goblins--instance
+             (not goblins--questions-fetching))
+    (unless (equal goblins--questions-instance goblins--instance)
+      (setq goblins--questions-instance goblins--instance goblins--questions nil
+            goblins--questions-cursor 0 goblins--questions-error nil)
+      (goblins--questions-changed))
+    (let* ((source (current-buffer)) (instance goblins--instance)
+           (after goblins--questions-cursor)
+           (finish
+            (lambda (page)
+              (when (buffer-live-p source)
+                (with-current-buffer source
+                  (setq goblins--questions-fetching nil)
+                  (when (equal instance goblins--instance)
+                    (let ((changed goblins--questions-error))
+                      (setq goblins--questions-error (unless page "Cannot read questions"))
+                      (mapc (lambda (event)
+                              (when (goblins--questions-ingest event) (setq changed t)))
+                            (plist-get page :events))
+                      (setq goblins--questions-cursor (or (plist-get page :cursor) after))
+                      (when (or changed goblins--questions-error (= after 0))
+                        (goblins--questions-changed))
+                      (when (and page (< after goblins--questions-cursor (plist-get page :latest)))
+                        (goblins--questions-fetch)))))))))
+      (setq goblins--questions-fetching t)
+      (jsonrpc-async-request goblins--connection 'communications.list
+                             (list :after after :limit 100) :timeout 10
+                             :success-fn finish :error-fn (lambda (_) (funcall finish nil))
+                             :timeout-fn (lambda () (funcall finish nil))))))
+
+(defun goblins--questions-tick ()
+  (let ((sources (goblins--connected-sources)))
+    (unless sources
+      (cancel-timer goblins--questions-timer)
+      (setq goblins--questions-timer nil))
+    (when (or (get-buffer-window goblins--sidebar-buffer-name t)
+              (get-buffer-window goblins--questions-list t)
+              (get-buffer-window goblins--question-reader t))
+      (dolist (source sources)
+        (with-current-buffer source (goblins--questions-fetch))))))
+
+(defun goblins--questions-watch ()
+  (when (and goblins--subscription (not goblins--questions-timer))
+    (setq goblins--questions-timer (run-with-timer 0 2 #'goblins--questions-tick))))
+
+(add-hook 'goblins-snapshot-hook #'goblins--questions-watch)
+
+(defun goblins--questions-for (source &optional sender archive)
+  "Return SOURCE's host threads, blocking first, oldest first within a group."
+  (when (buffer-live-p source)
+    (with-current-buffer source
+      (when (and goblins--questions (equal goblins--questions-instance goblins--instance))
+        (let ((live (mapcar (lambda (s) (plist-get s :id))
+                            (goblins--running-sessions goblins--snapshot)))
+              blocked open)
+          (dolist (q goblins--questions)
+            (let ((pending (or (goblins--thread-unread-p q)
+                               (and (not (equal (plist-get q :status) "resolved"))
+                                    (member (plist-get q :sender) live)))))
+              (when (and (or (not sender) (equal sender (plist-get q :sender)))
+                         (if archive (not pending) pending))
+                (if (equal (plist-get q :status) "blocking") (push q blocked) (push q open)))))
+          (append blocked open))))))
+
+(defun goblins--question-status (q)
+  (pcase (plist-get q :status)
+    ("resolved" (propertize "Resolved" 'face 'success))
+    ("blocking" (propertize "Blocking" 'face 'error))
+    (_ (propertize "Open" 'face 'warning))))
+
+(defvar-local goblins--question-sender nil)
+(defvar-local goblins--questions-archive nil)
+(defvar-local goblins--question nil)
+(defvar-local goblins--question-rows nil "Message starts and records, newest first.")
+(defvar-local goblins--question-receipts nil "Unread records and their receipt positions.")
+(defvar-local goblins--question-draft-head nil)
+(defvar-local goblins--question-start nil)
+(defvar-local goblins--question-attempt nil)
+(defvar-local goblins--question-parent nil)
+
+(defun goblins--questions-render ()
+  (let* ((inhibit-read-only t)
+         (selected (get-text-property (line-beginning-position) 'question))
+         (rows (goblins--questions-for goblins--view-source goblins--question-sender
+                                       goblins--questions-archive)))
+    (erase-buffer)
+    (setq header-line-format
+          (format " %-10s %-15s %-15s %-6s Subject     [a] %s   [w] All goblins"
+                  "Status" "Raid" "Goblin" "Age" (if goblins--questions-archive "Pending" "Archive")))
+    (dolist (q rows)
+      (let ((start (point)))
+        (insert (format " %-10s %-15s %-15s %5dm %s\n"
+                        (goblins--question-status q)
+                        (truncate-string-to-width (goblins--safe (plist-get q :raid)) 15)
+                        (truncate-string-to-width (goblins--safe (plist-get q :name)) 15)
+                        (max 0 (floor (- (float-time) (/ (plist-get q :created) 1000.0)) 60))
+                        (concat (if (goblins--thread-unread-p q) "● " "  ")
+                                (goblins--safe (plist-get q :subject)))))
+        (put-text-property start (point) 'question q)))
+    (when-let* ((error (buffer-local-value 'goblins--questions-error goblins--view-source)))
+      (insert (propertize error 'face 'error)))
+    (when (bobp) (insert " No conversations"))
+    (goto-char (or (and selected (text-property-any (point-min) (point-max) 'question selected))
+                   (point-min)))))
+
+(defun goblins--questions-show (source &optional sender)
+  (with-current-buffer source
+    (goblins--questions-watch)
+    (goblins--questions-fetch))
+  (let ((buffer (get-buffer-create goblins--questions-list)))
+    (with-current-buffer buffer
+      (goblins-questions-mode)
+      (setq goblins--view-source source goblins--question-sender sender
+            goblins--view-render #'goblins--questions-render)
+      (goblins--questions-render))
+    (pop-to-buffer buffer)))
+
+;;;###autoload
+(defun goblins-questions ()
+  "Show open host conversations across raids on the current daemon."
+  (interactive)
+  (goblins--questions-show (goblins--default-source)))
+
+;;;###autoload
+(defun goblins-inbox ()
+  "Open the user inbox for this daemon."
+  (interactive)
+  (goblins-questions))
+
+;;;###autoload
+(defun goblins-send-message (source session text)
+  "Send TEXT to SESSION on SOURCE without visiting its terminal."
+  (interactive
+   (let* ((sidebar (derived-mode-p 'goblins-sidebar-mode))
+          (source (if sidebar (goblins--sidebar-ensure-source) (goblins--default-source)))
+          (target (if sidebar (goblins--sidebar-messages-goblin)
+                    (cdr (goblins--read-goblin "Message goblin: " source)))))
+     (list source target (read-string "Message: "))))
+  (when (string-blank-p text) (user-error "Write a message first"))
+  (let ((sent (goblins--host-call source 'messages.send
+                                  (list :kind "host" :type "text" :key (goblins--launch-key)
+                                        :to session :body text))))
+    (with-current-buffer source (goblins--questions-fetch))
+    (message "Queued for %s" (goblins--safe (plist-get sent :recipient_name)))
+    sent))
+
+(defun goblins--question-mark-read (messages)
+  "Mark displayed MESSAGES read without taking a mailbox claim."
+  (let ((source goblins--view-source))
+    (when (and (buffer-live-p source) (buffer-local-value 'goblins--connection source))
+      (dolist (m messages)
+        (when (and (goblins--unread-p m) (not (plist-get m :read-pending)))
+          ;; Leave read_at to the journal so its event refreshes the inbox.
+          (let* ((record m)
+                 (retry (lambda ()
+                          (setf (plist-get record :read-pending) nil)
+                          (message "Could not mark message read"))))
+            (jsonrpc-async-request
+             (buffer-local-value 'goblins--connection source) 'messages.read
+             (list :key (goblins--launch-key) :message (plist-get record :id))
+             :timeout 10 :success-fn #'ignore
+             :error-fn (lambda (_) (funcall retry)) :timeout-fn retry)
+            (setf (plist-get record :read-pending) t)))))))
+
+(defun goblins-question-set-status (status)
+  "Change the current thread's STATUS without sending a message."
+  (interactive (list (completing-read "Thread status: " '("open" "blocking" "resolved") nil t)))
+  (let ((source goblins--view-source))
+    (goblins--host-call source 'threads.set-status
+                        (list :key (goblins--launch-key) :conversation (plist-get goblins--question :id)
+                              :status status))
+    (with-current-buffer source (goblins--questions-fetch))))
+
+(defun goblins--chat-insert-message (m)
+  "Append M and remember its position for navigation and replies."
+  (push (cons (point) m) goblins--question-rows)
+  (let ((question (plist-get m :question)) (mine (equal (plist-get m :sender) "host")))
+    (insert (propertize (if mine "You" (goblins--safe (plist-get goblins--question :name)))
+                        'face (if mine 'font-lock-type-face 'font-lock-function-name-face))
+            (propertize (concat "   " (goblins--messages-time (plist-get m :created_at) t))
+                        'face 'shadow))
+    (unless (plist-get m :read_at)
+      (push (cons m (point)) goblins--question-receipts))
+    (insert (propertize (if (plist-get m :read_at) "  Read" "      ") 'face 'shadow) "\n")
+    (let ((begin (point)))
+      (insert (goblins--chat-text (plist-get m :body)))
+      (when question (add-face-text-property begin (point) 'bold t)))
+    (insert "\n\n")
+    (when question
+      (insert (goblins--chat-text (plist-get question :context)) "\n\n")
+      (when-let* ((rec (plist-get question :recommendation)) ((stringp rec)))
+        (insert (propertize "Recommendation\n" 'face 'success)
+                (goblins--chat-text rec) "\n\n"))
+      (cl-loop for option across (vconcat (plist-get question :options)) do
+               (let ((start (point)))
+                 (insert "  • " (goblins--chat-text option) "\n")
+                 (add-text-properties start (point)
+                                      (list 'goblins-answer option 'mouse-face 'highlight
+                                            'help-echo "RET to edit this answer"))))
+      (insert "\n"))))
+
+(defun goblins--question-render (&optional reset)
+  "Append new messages without moving marks.  RESET rebuilds the full chat."
+  (let* ((q goblins--question)
+         (inhibit-read-only t)
+         (deactivate-mark nil)
+         (win (get-buffer-window (current-buffer) t))
+         (pos (if win (window-point win) (point)))
+         (follow (or reset (and (not mark-active) (= pos (point-max)))))
+         (top (and win (window-start win))))
+    (when reset
+      (erase-buffer)
+      (setq goblins--question-rows nil goblins--question-receipts nil))
+    (setq header-line-format
+          (list " " (goblins--safe (plist-get q :name))
+                (when (plist-get q :raid) (concat " / " (goblins--safe (plist-get q :raid))))
+                "    " (goblins--question-status q)
+                "    RET Reply here   r Reply to latest"))
+    ;; Only read receipts can change in an already displayed message.
+    (setq goblins--question-receipts
+          (cl-delete-if
+           (lambda (entry)
+             (when (plist-get (car entry) :read_at)
+               (goto-char (cdr entry))
+               (delete-char 6)
+               (insert (propertize "  Read" 'face 'shadow))
+               t))
+           goblins--question-receipts))
+    (goto-char (point-max))
+    (let ((new nil))
+      (cl-loop for m in (plist-get q :messages)
+               until (eq m (cdar goblins--question-rows)) do (push m new))
+      (dolist (m new) (goblins--chat-insert-message m))
+      ;; Opening the reader marks the full transcript after display.
+      (when (and new (not reset) follow (eq win (selected-window)))
+        (goblins--question-mark-read new)))
+    (goto-char (if follow (point-max) pos))
+    (when win
+      (set-window-point win (point))
+      (unless follow (set-window-start win top t)))))
+
+(defun goblins--question-row ()
+  "Return the message at point, including its preceding header."
+  (cl-find-if (lambda (row) (<= (car row) (point))) goblins--question-rows))
+
+(defun goblins-question-next ()
+  "Move to the next message."
+  (interactive)
+  (let (next)
+    (cl-loop for (start . _) in goblins--question-rows
+             while (> start (point)) do (setq next start))
+    (if next (goto-char next) (user-error "Last message"))))
+
+(defun goblins-question-previous ()
+  "Move to the previous message."
+  (interactive)
+  (let ((previous (cl-loop for (row older) on goblins--question-rows
+                           when (<= (car row) (point)) return older)))
+    (if previous (goto-char (car previous)) (user-error "First message"))))
+
+(defun goblins--question-open (source q)
+  (let ((buffer (get-buffer-create goblins--question-reader)))
+    (with-current-buffer buffer
+      (when (derived-mode-p 'goblins-question-draft-mode)
+        (user-error "Send or cancel the current draft first"))
+      (goblins-question-mode)
+      (setq goblins--view-source source goblins--question q goblins--chat-cache nil)
+      (goblins--question-render t))
+    (when-let* ((window (get-buffer-window goblins--questions-list)))
+      (quit-window nil window))
+    (pop-to-buffer buffer)
+    (goblins--question-mark-read (plist-get q :messages))))
+
+(defun goblins-question-reply-here ()
+  "Reply to the message at point, prefilling a suggested answer if selected."
+  (interactive)
+  (goblins-question-compose (cdr (goblins--question-row))
+                            (get-text-property (point) 'goblins-answer)))
+
+(defun goblins--question-switch-mode (mode)
+  "Switch between reading and drafting without losing the transcript index."
+  (let ((source goblins--view-source) (q goblins--question)
+        (rows goblins--question-rows) (receipts goblins--question-receipts))
+    (funcall mode)
+    (setq goblins--view-source source goblins--question q
+          goblins--question-rows rows goblins--question-receipts receipts)))
+
+(defun goblins-question-compose (&optional parent option)
+  "Draft a reply to PARENT or the latest message, optionally starting with OPTION."
+  (interactive)
+  (let ((latest (car (plist-get goblins--question :messages)))
+        (inhibit-read-only t))
+    (goto-char (point-max))
+    (insert (propertize "❯  " 'face 'success))
+    (goblins--question-switch-mode #'goblins-question-draft-mode)
+    (setq goblins--question-draft-head latest
+          goblins--question-parent (plist-get (or parent latest) :id) goblins--question-start (point))
+    (add-text-properties (point-min) (point) '(read-only t rear-nonsticky t front-sticky (read-only)))
+    (when option (insert option))
+    (buffer-disable-undo)
+    (buffer-enable-undo)))
+
+(defun goblins-question-cancel ()
+  "Return to the question or its discussion."
+  (interactive)
+  (let ((inhibit-read-only t))
+    (goto-char goblins--question-start)
+    (delete-region (line-beginning-position) (point-max))
+    (remove-text-properties (point-min) (point-max)
+                            '(read-only nil rear-nonsticky nil front-sticky nil)))
+  (deactivate-mark t)
+  (goblins--question-switch-mode #'goblins-question-mode)
+  (goblins--question-render))
+
+(defun goblins-question-send ()
+  "Submit this draft to the original session, keeping uncertain retries identical."
+  (interactive)
+  (let* ((q goblins--question)
+         (source goblins--view-source)
+         (body (buffer-substring-no-properties goblins--question-start (point-max))))
+    (when (string-blank-p body) (user-error "Write a message first"))
+    (unless (or (memq q (goblins--questions-for source))
+                (memq q (goblins--questions-for source nil t)))
+      (user-error "Conversation is no longer available"))
+    (when (and goblins--question-attempt (not (equal body (plist-get goblins--question-attempt :body))))
+      (user-error "Delivery uncertain. Retry unchanged or cancel and check the discussion"))
+    (unless goblins--question-attempt
+      (setq goblins--question-attempt
+            (list :key (goblins--launch-key) :to (plist-get q :sender)
+                  :kind "host" :type "text" :in_reply_to goblins--question-parent
+                  :conversation (plist-get q :id) :body body)))
+    (let ((params goblins--question-attempt))
+      (condition-case err
+          (with-current-buffer source
+            (jsonrpc-request goblins--connection 'messages.send params :timeout 10))
+        (jsonrpc-error
+         (unless (goblins--uncertain-p err) (setq goblins--question-attempt nil))
+         (signal (car err) (cdr err)))))
+    (goblins-question-cancel)
+    (with-current-buffer source
+      (goblins--questions-changed)
+      (goblins--questions-fetch))
+    (message "Queued for %s" (goblins--safe (plist-get q :name)))))
+
+(defun goblins--chat-without-padding (text)
+  "Remove table display padding from copied TEXT before it reaches the kill ring."
+  (remove-text-properties 0 (length text) '(display nil) text)
+  text)
+
+(define-derived-mode goblins-question-draft-mode text-mode "Reply draft"
+  (add-function :filter-return (local 'filter-buffer-substring-function)
+                #'goblins--chat-without-padding)
+  (setq buffer-read-only nil)
+  (setq header-line-format
+        '(:eval
+          (cond ((not (eq goblins--question-draft-head (car (plist-get goblins--question :messages))))
+                 " New message · replying to earlier message")
+                ((not (equal goblins--question-parent (plist-get goblins--question-draft-head :id)))
+                 " Replying to earlier message   RET Send   C-c C-k Cancel")
+                (t " RET Send   S-RET / C-j Newline   C-c C-k Cancel"))))
+  (visual-line-mode 1))
+(define-key goblins-question-draft-mode-map (kbd "RET") #'goblins-question-send)
+(dolist (key '("C-j" "S-<return>" "S-RET"))
+  (define-key goblins-question-draft-mode-map (kbd key) #'newline))
+(define-key goblins-question-draft-mode-map (kbd "C-c C-c") #'goblins-question-send)
+(define-key goblins-question-draft-mode-map (kbd "C-c C-k") #'goblins-question-cancel)
+
+(define-derived-mode goblins-question-mode special-mode "Conversation"
+  (add-function :filter-return (local 'filter-buffer-substring-function)
+                #'goblins--chat-without-padding)
+  (visual-line-mode 1))
+(defun goblins-question-toggle-markup ()
+  "Show or hide formatting delimiters in the conversation."
+  (interactive)
+  (setq-local buffer-invisibility-spec (unless buffer-invisibility-spec t))
+  (force-window-update (current-buffer)))
+
+(defun goblins-question-inbox ()
+  "Return to the inbox for this conversation's daemon."
+  (interactive)
+  (let ((source goblins--view-source))
+    (quit-window)
+    (goblins--questions-show source)))
+
+(define-key goblins-question-mode-map (kbd "RET") #'goblins-question-reply-here)
+(define-key goblins-question-mode-map "r" #'goblins-question-compose)
+(define-key goblins-question-mode-map "i" #'goblins-question-inbox)
+(define-key goblins-question-mode-map "s"
+            '(menu-item "" goblins-question-set-status
+                        :filter (lambda (command)
+                                  (unless (eq (bound-and-true-p evil-state) 'motion) command))))
+(define-key goblins-question-mode-map "u" #'goblins-question-toggle-markup)
+(define-key goblins-question-mode-map (kbd "M-n") #'goblins-question-next)
+(define-key goblins-question-mode-map (kbd "M-p") #'goblins-question-previous)
+
+(define-derived-mode goblins-questions-mode special-mode "Inbox"
+  (setq truncate-lines t))
+(define-key goblins-questions-mode-map "j" #'goblins-messages-next)
+(define-key goblins-questions-mode-map "k" #'goblins-messages-previous)
+(define-key goblins-questions-mode-map "a"
+            (lambda () (interactive)
+              (setq goblins--questions-archive (not goblins--questions-archive))
+              (goblins--questions-render)))
+(define-key goblins-questions-mode-map "w"
+            (lambda () (interactive)
+              (setq goblins--question-sender nil)
+              (goblins--questions-render)))
+(define-key goblins-questions-mode-map (kbd "RET")
+            (lambda () (interactive)
+              (goblins--question-open goblins--view-source
+                                      (or (get-text-property (line-beginning-position) 'question)
+                                          (user-error "Select a question")))))
+
+(declare-function evil-set-marker "evil-commands")
+(declare-function evil-define-key* "evil-core" (state keymap key def &rest bindings))
+(declare-function evil-set-initial-state "evil-core" (mode state))
+(with-eval-after-load 'evil
+  (evil-set-initial-state 'goblins-questions-mode 'emacs)
+  (evil-set-initial-state 'goblins-question-mode 'motion)
+  (evil-set-initial-state 'goblins-question-draft-mode 'insert)
+  (evil-define-key* 'motion goblins-question-mode-map
+    (kbd "RET") #'goblins-question-reply-here
+    "i" #'goblins-question-compose
+    "gi" #'goblins-question-inbox
+    (kbd "C-c s") #'goblins-question-set-status
+    "gj" #'goblins-question-next
+    "gk" #'goblins-question-previous
+    "m" #'evil-set-marker))
+
+(provide 'goblins-questions)
+;;; goblins-questions.el ends here

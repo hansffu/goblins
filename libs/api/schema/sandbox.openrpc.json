@@ -1325,7 +1325,7 @@
     {
       "name": "messages.send",
       "x-rust-name": "MessagesSend",
-      "description": "Authenticated sandbox mailbox mutation. Closed named parameters and original positional forms; null params refused. The caller-chosen key identifies an exact retry, recovered before target/liveness resolution. Caller identity never comes from parameters. Existing semantic validation keeps 1..64 ASCII identifier keys/IDs, positive claim generations, recipient/reason limits of 512 UTF-8 bytes, and bodies (including empty strings) up to 8192 UTF-8 bytes (schema x-max-bytes records these limits; runtime semantic enforcement stays handwritten, including escaped JSON). Each request uses the existing 65536-byte frame limit. Shared unpaused logged raid membership authorizes goblin routes, while host routes remain independent. Audit acceptance precedes publication; stale claims, capacity, audit failures, no-reply notices, name reuse, and deterministic retry behavior stay in the state machine. Successful CLI bodies remain uninterpreted and are printed unchanged, with the local operation key added only by the CLI. Send CLI omits absent conversation; raw API accepts absent/null conversation.",
+      "description": "Authenticated sandbox mailbox mutation. Closed named parameters and original positional forms; null params refused. The caller-chosen key identifies an exact retry, recovered before target/liveness resolution. Caller identity never comes from parameters. Existing semantic validation keeps 1..64 ASCII identifier keys/IDs, positive claim generations, recipient/reason limits of 512 UTF-8 bytes, and bodies (including empty strings) up to 8192 UTF-8 bytes (schema x-max-bytes records these limits; runtime semantic enforcement stays handwritten, including escaped JSON). Each request uses the existing 65536-byte frame limit. Shared unpaused logged raid membership authorizes goblin routes, while host routes remain independent. Audit acceptance precedes publication; stale claims, capacity, audit failures, no-reply notices, name reuse, and deterministic retry behavior stay in the state machine. Successful CLI bodies remain uninterpreted and are printed unchanged, with the local operation key added only by the CLI. Send CLI omits absent conversation; raw API accepts absent/null conversation. Explicit kind host starts or continues a private conversation. The sandbox omits to, the host supplies the goblin. Type is text by default. A question carries structured question metadata.",
       "paramStructure": "either",
       "params": [
         {
@@ -1339,6 +1339,24 @@
         },
         {
           "$ref": "common.json#/components/contentDescriptors/MailboxSendParamsPropertiesConversationParameter"
+        },
+        {
+          "$ref": "common.json#/components/contentDescriptors/MailboxSendParamsPropertiesKindParameter"
+        },
+        {
+          "$ref": "common.json#/components/contentDescriptors/MailboxSendParamsPropertiesTypeParameter"
+        },
+        {
+          "$ref": "common.json#/components/contentDescriptors/MailboxSendParamsPropertiesQuestionParameter"
+        },
+        {
+          "$ref": "common.json#/components/contentDescriptors/MailboxSendParamsPropertiesThread_StatusParameter"
+        },
+        {
+          "$ref": "common.json#/components/contentDescriptors/MailboxSendParamsPropertiesSubjectParameter"
+        },
+        {
+          "$ref": "common.json#/components/contentDescriptors/MailboxSendParamsPropertiesIn_Reply_ToParameter"
         }
       ],
       "result": {
@@ -1362,40 +1380,33 @@
         "$ref": "common.json#/definitions/MailboxSendParams"
       },
       "x-positional-schema": {
-        "type": "array",
-        "items": [
-          {
-            "type": "string"
-          },
-          {
-            "type": "string"
-          },
-          {
-            "type": "string"
-          },
-          {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        ],
-        "minItems": 4,
-        "maxItems": 4
+        "$ref": "common.json#/x-positional-schemas/MailboxSendParams"
       },
       "x-request-constraints": {
-        "$ref": "common.json#/x-request-constraints/MailboxSendParams"
+        "$ref": "common.json#/x-request-constraints/SandboxSend"
       },
       "x-client-result-schema": {
         "$ref": "common.json#/definitions/IgnoredResult"
       },
+      "x-positional-count": 4,
       "x-positional-required": [
         "conversation"
       ]
+    },
+    {
+      "$ref": "common.json#/x-methods/ThreadsList"
+    },
+    {
+      "$ref": "common.json#/x-methods/ThreadsGet"
+    },
+    {
+      "$ref": "common.json#/x-methods/MessagesList"
+    },
+    {
+      "$ref": "common.json#/x-methods/MessagesRead"
+    },
+    {
+      "$ref": "common.json#/x-methods/ThreadsSetStatus"
     },
     {
       "name": "messages.reply",

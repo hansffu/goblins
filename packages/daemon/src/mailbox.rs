@@ -3,11 +3,53 @@
 //! The caller supplies authenticated identity and trusted session metadata.
 //! Execute this core on a serialized host worker: its audit sink may block.
 //! A transition is published only after the sink accepts its audit record.
-use goblins_protocol::contract;
+use goblins_protocol::contract::{self, MessageType, ThreadKind, ThreadStatus};
+
 use goblins_protocol::messages::{Message, Mutation, NOTICE_SENDER, Operation, RaidNotice, State};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+fn reopen(status: ThreadStatus) -> ThreadStatus {
+    if status == ThreadStatus::Resolved {
+        ThreadStatus::Open
+    } else {
+        status
+    }
+}
+
+fn check_thread_status(
+    thread: &contract::ThreadRecord,
+    actor: &str,
+    status: ThreadStatus,
+) -> Result<()> {
+    if status == ThreadStatus::Resolved && actor != "host" && actor != thread.created_by {
+        return Err((
+            -32009,
+            "only the host can resolve a host-initiated conversation".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn update_status(t: &mut contract::ThreadRecord, actor: &str, status: ThreadStatus, now: u64) {
+    t.updated_at = now;
+    if status != t.status {
+        t.status = status;
+        t.status_changed_by = actor.into();
+        t.status_changed_at = now;
+    }
+}
+
+fn set_host_delivery(message: &mut Message, status: ThreadStatus) {
+    message.kind = Some(ThreadKind::Host);
+    message.thread_status = Some(status);
+    message.type_.get_or_insert(MessageType::Text);
+    if message.recipient == "host" {
+        // The host reads via the conversation view, outside the claim queue.
+        message.state = State::Completed;
+    }
+}
 
 /// Recently finished requests remembered to discard a resent outcome. The
 /// controller resends only a batch the worker never accepted, so duplicates
@@ -108,6 +150,7 @@ pub struct Mailbox {
     limits: Limits,
     sequence: u64,
     messages: Vec<Message>,
+    threads: BTreeMap<String, contract::ThreadRecord>,
     receipts: BTreeMap<(String, String, String), Receipt>,
     audit_failed: bool,
     auxiliary_events: usize,
@@ -154,6 +197,7 @@ impl Mailbox {
             limits,
             sequence: 0,
             messages: vec![],
+            threads: BTreeMap::new(),
             receipts: BTreeMap::new(),
             audit_failed: false,
             auxiliary_events: 0,
@@ -705,13 +749,17 @@ impl Mailbox {
             let result = receipt.result.clone();
             // A previously committed receipt remains recoverable even when
             // audit IO has failed. No mailbox transition is repeated.
-            let message = result
-                .get("id")
-                .or_else(|| result.get("reply").and_then(|m| m.get("id")))
-                .or_else(|| result.get("message").and_then(|m| m.get("id")))
-                .or_else(|| result.get("completed"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+            let message = match command {
+                // A status receipt identifies a thread, not a message.
+                Mutation::Status(_) => None,
+                _ => result
+                    .get("id")
+                    .or_else(|| result.get("reply").and_then(|m| m.get("id")))
+                    .or_else(|| result.get("message").and_then(|m| m.get("id")))
+                    .or_else(|| result.get("completed"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            };
             let _ = self.record_typed::<contract::communication_events::OperationRetried>(
                 actor,
                 contract::CommOperationRetriedData {
@@ -756,6 +804,7 @@ impl Mailbox {
         if let Err(error) = audit.append(&event, reserved * 2048) {
             return Err(self.audit_error(error));
         }
+        self.apply_thread(actor, &command, &change.messages, now);
         self.apply(change.messages);
         self.sequence = sequence;
         let result = change.result;
@@ -769,6 +818,180 @@ impl Mailbox {
         Ok(result)
     }
 
+    fn host_message(
+        &self,
+        actor: &str,
+        p: &goblins_protocol::messages::Send,
+        directory: &Directory,
+        sequence: u64,
+        now: u64,
+    ) -> Result<Message> {
+        // "host" in a name slot always means a goblin. Only the authenticated
+        // side of the connection selects the implicit host destination.
+        let (session, recipient) = match (actor, p.to.as_deref()) {
+            ("host", Some(target)) => {
+                let id = resolve(directory, &self.raids, actor, target)?.0;
+                (id, id)
+            }
+            ("host", None) | (_, Some(_)) => {
+                return Err((
+                    -32602,
+                    "only the host supplies a destination for host messages".into(),
+                ));
+            }
+            (_, None) => (actor, "host"),
+        };
+        let (conversation, previous) = match &p.conversation {
+            Some(id) => {
+                let thread = self
+                    .threads
+                    .get(id)
+                    .filter(|t| t.session == session)
+                    .ok_or_else(absent)?;
+                if let Some(parent) = &p.in_reply_to {
+                    if self.get(actor, parent)?.conversation != *id {
+                        return Err(absent());
+                    }
+                }
+                if let Some(status) = p.thread_status {
+                    check_thread_status(thread, actor, status)?;
+                }
+                (id.clone(), thread.status)
+            }
+            None => (format!("{}-c{sequence}", self.instance), ThreadStatus::Open),
+        };
+        let mut message = self.new_message(
+            actor,
+            recipient,
+            &p.body,
+            conversation,
+            p.in_reply_to.clone(),
+            directory,
+            sequence,
+            now,
+        );
+        message.subject = p.subject.clone();
+        message.type_ = Some(p.type_.unwrap_or(MessageType::Text));
+        message.question = p.question.clone();
+        message.raid_name = self.raids.get(session).map(|r| r.name.clone());
+        set_host_delivery(
+            &mut message,
+            p.thread_status.unwrap_or_else(|| reopen(previous)),
+        );
+        Ok(message)
+    }
+
+    pub fn thread(&self, actor: &str, id: &str) -> Result<contract::ThreadRecord> {
+        let mut thread = self
+            .threads
+            .get(id)
+            .filter(|t| actor == "host" || actor == t.session)
+            .ok_or_else(absent)?
+            .clone();
+        thread.unread = self
+            .messages
+            .iter()
+            .filter(|m| m.conversation == id && m.recipient == actor && m.read_at.is_none())
+            .count() as u64;
+        Ok(thread)
+    }
+
+    pub fn threads(&self, actor: &str, p: contract::ThreadListParams) -> contract::ThreadPage {
+        let after = p.after.unwrap_or_default();
+        let threads: Vec<_> = self
+            .messages
+            .iter()
+            .filter(|m| {
+                m.created_sequence > after
+                    && self
+                        .threads
+                        .get(&m.conversation)
+                        .is_some_and(|t| t.created_sequence == m.created_sequence)
+            })
+            .filter_map(|m| self.thread(actor, &m.conversation).ok())
+            .filter(|t| {
+                p.session.as_ref().is_none_or(|s| s == &t.session)
+                    && p.status.is_none_or(|s| s == t.status)
+                    && p.unread.is_none_or(|u| u == (t.unread > 0))
+            })
+            .take(64)
+            .collect();
+        contract::ThreadPage {
+            cursor: threads.last().map_or(after, |t| t.created_sequence),
+            threads,
+        }
+    }
+
+    pub fn thread_messages(
+        &self,
+        actor: &str,
+        p: contract::MessageListParams,
+    ) -> Result<contract::MessagePage> {
+        self.thread(actor, &p.conversation)?;
+        let after = p.after.unwrap_or_default();
+        // Even control characters can expand to six bytes each in JSON.
+        let messages: Vec<_> = self
+            .messages
+            .iter()
+            .filter(|m| m.conversation == p.conversation && m.created_sequence > after)
+            .take(12)
+            .cloned()
+            .collect();
+        Ok(contract::MessagePage {
+            cursor: messages.last().map_or(after, |m| m.created_sequence),
+            messages,
+        })
+    }
+
+    // Called only after a successful journal append. Old messages carry
+    // the status at send time; claiming them cannot change today's status.
+    fn apply_thread(&mut self, actor: &str, command: &Mutation, messages: &[Message], now: u64) {
+        if let Mutation::Status(p) = command {
+            update_status(
+                self.threads.get_mut(&p.conversation).unwrap(),
+                actor,
+                p.status,
+                now,
+            );
+        } else if matches!(command, Mutation::Send(_) | Mutation::Reply(_))
+            && let Some(m) = messages.last()
+            && let Some(status) = m.thread_status
+        {
+            let thread = self
+                .threads
+                .entry(m.conversation.clone())
+                .or_insert_with(|| contract::ThreadRecord {
+                    id: m.conversation.clone(),
+                    kind: ThreadKind::Host,
+                    session: if actor == "host" {
+                        m.recipient.clone()
+                    } else {
+                        m.sender.clone()
+                    },
+                    created_by: actor.into(),
+                    created_at: now,
+                    created_sequence: m.created_sequence,
+                    subject: m.subject.clone().unwrap_or_else(|| {
+                        m.body
+                            .lines()
+                            .find(|s| !s.trim().is_empty())
+                            .unwrap_or("")
+                            .chars()
+                            .take(64)
+                            .collect()
+                    }),
+                    status,
+                    status_changed_by: actor.into(),
+                    status_changed_at: now,
+                    updated_at: now,
+                    last_message: m.id.clone(),
+                    unread: 0,
+                });
+            update_status(thread, actor, status, now);
+            thread.last_message = m.id.clone();
+        }
+    }
+
     fn prepare(
         &self,
         actor: &str,
@@ -779,37 +1002,53 @@ impl Mailbox {
     ) -> Result<Change> {
         match command {
             Mutation::Send(p) => {
-                let (recipient, raid) = resolve(directory, &self.raids, actor, &p.to)?;
-                if let Some(view) = raid {
-                    if view.paused {
-                        return Err(paused(&view.name));
+                let (message, raid) = if p.kind == Some(ThreadKind::Host) {
+                    (self.host_message(actor, p, directory, sequence, now)?, None)
+                } else {
+                    if actor == "host" && p.kind == Some(ThreadKind::Goblin) {
+                        return Err((-32602, "goblin messages require a goblin sender".into()));
                     }
-                    if self.raid_audit_failed {
-                        return Err(raid_unrecorded());
+                    let (recipient, raid) = resolve(
+                        directory,
+                        &self.raids,
+                        actor,
+                        p.to.as_deref().ok_or_else(absent)?,
+                    )?;
+                    if let Some(view) = raid {
+                        if view.paused {
+                            return Err(paused(&view.name));
+                        }
+                        if self.raid_audit_failed {
+                            return Err(raid_unrecorded());
+                        }
                     }
-                }
-                let raid = raid.map(|v| v.id.as_str());
-                let conversation = match &p.conversation {
-                    Some(id)
-                        if self.messages.iter().any(|m| {
-                            m.conversation == *id && (m.sender == actor || m.recipient == actor)
-                        }) =>
-                    {
-                        id.clone()
-                    }
-                    Some(_) => return Err(absent()),
-                    None => format!("{}-c{sequence}", self.instance),
+                    let raid = raid.map(|v| v.id.as_str());
+                    let conversation = match &p.conversation {
+                        Some(id)
+                            if !self.threads.contains_key(id)
+                                && self.messages.iter().any(|m| {
+                                    m.conversation == *id
+                                        && (m.sender == actor || m.recipient == actor)
+                                }) =>
+                        {
+                            id.clone()
+                        }
+                        Some(_) => return Err(absent()),
+                        None => format!("{}-c{sequence}", self.instance),
+                    };
+                    let mut message = self.new_message(
+                        actor,
+                        recipient,
+                        &p.body,
+                        conversation,
+                        None,
+                        directory,
+                        sequence,
+                        now,
+                    );
+                    message.kind = p.kind;
+                    (message, raid)
                 };
-                let message = self.new_message(
-                    actor,
-                    recipient,
-                    &p.body,
-                    conversation,
-                    None,
-                    directory,
-                    sequence,
-                    now,
-                );
                 // A raid route is one only logged membership authorized.
                 Ok(Change {
                     result: json!(message),
@@ -827,6 +1066,33 @@ impl Mailbox {
                     messages: vec![message],
                 })
             }
+            Mutation::Read(p) => {
+                let mut m = self.get(actor, &p.message)?.clone();
+                if m.kind != Some(ThreadKind::Host) || m.recipient != actor {
+                    return Err(absent());
+                }
+                m.read_at.get_or_insert(now);
+                Ok(Change {
+                    result: json!(m),
+                    messages: vec![m],
+                    payload: contract::CommunicationPayload::new::<
+                        contract::communication_events::MessageRead,
+                    >(p.clone()),
+                })
+            }
+            Mutation::Status(p) => {
+                let mut thread = self.thread(actor, &p.conversation)?;
+                check_thread_status(&thread, actor, p.status)?;
+                update_status(&mut thread, actor, p.status, now);
+                let last = self.get(actor, &thread.last_message)?.clone();
+                Ok(Change {
+                    result: json!(thread),
+                    messages: vec![last],
+                    payload: contract::CommunicationPayload::new::<
+                        contract::communication_events::ThreadStatusChanged,
+                    >(p.clone()),
+                })
+            }
             Mutation::Next(_) => {
                 let current = self
                     .messages
@@ -840,6 +1106,9 @@ impl Mailbox {
                 if let Some(current) = current {
                     let mut message = current.clone();
                     message.state = State::Claimed;
+                    if message.kind == Some(ThreadKind::Host) {
+                        message.read_at.get_or_insert(now);
+                    }
                     if message.claim_generation == 0 {
                         message.claim_generation = 1;
                     }
@@ -909,7 +1178,7 @@ impl Mailbox {
                         return Err(raid_unrecorded());
                     }
                 }
-                let reply = self.new_message(
+                let mut reply = self.new_message(
                     actor,
                     &original.sender,
                     &p.body,
@@ -919,6 +1188,14 @@ impl Mailbox {
                     sequence,
                     now,
                 );
+                reply.kind = original.kind;
+                if let Some(thread) = self.threads.get(&original.conversation) {
+                    if p.body.trim().is_empty() {
+                        return Err((-32602, "host replies must be nonblank".into()));
+                    }
+                    set_host_delivery(&mut reply, reopen(thread.status));
+                    reply.raid_name = self.raids.get(actor).map(|r| r.name.clone());
+                }
                 original.state = State::Completed;
                 Ok(Change {
                     result: json!(contract::MailboxReplyResult {
@@ -1004,7 +1281,11 @@ impl Mailbox {
         directory: &Directory,
     ) -> Option<String> {
         let view = match command {
-            Mutation::Send(p) => resolve(directory, &self.raids, actor, &p.to).ok()?.1?,
+            Mutation::Send(p) if p.kind != Some(ThreadKind::Host) => {
+                resolve(directory, &self.raids, actor, p.to.as_deref()?)
+                    .ok()?
+                    .1?
+            }
             Mutation::Reply(p) => {
                 let sender = &self.get(actor, &p.message).ok()?.sender;
                 shared_raid(&self.raids, actor, sender)?
@@ -1055,6 +1336,13 @@ impl Mailbox {
             created_at: now,
             state: State::Queued,
             claim_generation: 0,
+            kind: None,
+            type_: None,
+            question: None,
+            thread_status: None,
+            subject: None,
+            read_at: None,
+            raid_name: None,
             failure: None,
             operation: None,
             raid: None,

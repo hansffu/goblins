@@ -437,6 +437,9 @@ goblin worktree NAME                  # work in a Git worktree on its own branch
 goblin list | stop NAME               # as owner: the members you can stop
 goblin detach                         # detach this goblin's terminal
 goblin send NAME --message TEXT       # message a raid member
+goblin send --host --message TEXT     # start a conversation with the user
+goblin ask --question TEXT --context TEXT [--blocking]  # ask the user for a decision
+goblin thread-status ID open|blocking|resolved          # update a conversation
 goblin inbox status | next            # read messages
 goblin editor open FILE               # open a file in your Emacs
 goblin terminal create|list|read|send|run|wait|close ...  # named terminals you and the human share
@@ -535,4 +538,5 @@ See [[file:emacs/README.org][the Emacs guide]] for all keys, the workspace layou
 
 - [[file:docs/USAGE.org][docs/USAGE.org]]: the detailed command and configuration reference.
 - [[file:emacs/README.org][emacs/README.org]]: the Emacs guide.
+- [[file:docs/HOST-MESSAGING.org][Connect a launcher or chat client to Goblins]].
 - [[file:docs/README.org][docs/]]: developer documentation: architecture, design, decisions, building and testing.

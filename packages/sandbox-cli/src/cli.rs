@@ -187,9 +187,42 @@ pub enum Command {
         #[command(subcommand)]
         command: VariableCommand,
     },
-    /// Send text contents through the daemon to another agent
+    /// Ask the user for a decision in the Emacs questions inbox
+    Ask {
+        #[arg(long)]
+        question: String,
+        #[arg(long)]
+        context: String,
+        #[arg(long)]
+        recommendation: Option<String>,
+        #[arg(long = "option")]
+        options: Vec<String>,
+        /// Work cannot proceed without this decision
+        #[arg(long)]
+        blocking: bool,
+        #[arg(long)]
+        thread: Option<String>,
+        #[arg(long)]
+        key: Option<String>,
+    },
+    /// Change status without sending a message. You can resolve only conversations you started
+    ThreadStatus {
+        thread: String,
+        #[arg(value_parser = ["open", "blocking", "resolved"])]
+        status: String,
+        #[arg(long)]
+        key: Option<String>,
+    },
+    /// Message another agent by name, or the user with --host
     Send {
-        recipient: String,
+        #[arg(required_unless_present = "host", conflicts_with = "host")]
+        recipient: Option<String>,
+        #[arg(long)]
+        host: bool,
+        #[arg(long, requires = "host")]
+        thread: Option<String>,
+        #[arg(long, requires = "thread")]
+        in_reply_to: Option<String>,
         #[command(flatten)]
         source: MessageSource,
         #[arg(long)]

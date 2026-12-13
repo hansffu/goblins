@@ -21,6 +21,7 @@
 (require 'goblins-views)
 (require 'goblins-raids)
 (require 'goblins-messages)
+(require 'goblins-questions)
 (require 'project)
 (require 'hl-line)
 (require 'transient)
@@ -754,7 +755,29 @@ the role is cut with … first, then the name, so the badges keep their place."
                         badges)
               ""))))
 
-(defun goblins--sidebar-insert-goblin (session depth group-key permissions shells folds)
+(defun goblins-sidebar-questions ()
+  "Open this goblin's sole pending question or its filtered list."
+  (interactive)
+  (let* ((source (goblins--sidebar-ensure-source))
+         (id (goblins--sidebar-messages-goblin))
+         (rows (goblins--questions-for source id)))
+    (if (length= rows 1)
+        (goblins--question-open source (car rows))
+      (goblins--questions-show source id))))
+
+(defun goblins--sidebar-question-badge (questions)
+  (when questions
+    (propertize (format "?%d" (length questions))
+                'face (if (equal (plist-get (car questions) :status) "blocking") 'error 'warning)
+                'mouse-face 'highlight 'help-echo "Open conversations (m q)"
+                'keymap (let ((map (make-sparse-keymap)))
+                          (define-key map [mouse-1]
+                                      (lambda (event) (interactive "e")
+                                        (mouse-set-point event)
+                                        (goblins-sidebar-questions)))
+                          map))))
+
+(defun goblins--sidebar-insert-goblin (session depth group-key permissions shells folds source)
   "Insert the block of SESSION's goblin at DEPTH.
 Unfolded in FOLDS, the block is the goblin's icon, name and role, then,
 under its name, its activity, pending requests, queued messages and what it
@@ -769,6 +792,8 @@ the shells follow it.  Only the name and the shells are stops for movement."
                                      (equal (plist-get r :state) "pending")))
                     permissions))
          (own (gethash id shells))
+         (questions (goblins--sidebar-question-badge (goblins--questions-for source id)))
+         (badges (and folded (goblins--sidebar-badges session own)))
          ;; Detail lines start under the name, past the icon.
          (lead (goblins--sidebar-blank (concat (goblins--agent-icon session) " "))))
     (let ((start (point)))
@@ -776,7 +801,9 @@ the shells follow it.  Only the name and the shells are stops for movement."
               (if finished
                   (goblins--sidebar-finished-line session)
                 (goblins--sidebar-name-line session
-                                            (and folded (goblins--sidebar-badges session own))
+                                            (cond ((and questions badges) (concat questions " " badges))
+                                                  (questions questions)
+                                                  (t badges))
                                             depth))
               "\n")
       (add-text-properties start (point) (list 'goblins-id id 'goblins-in-group group-key))
@@ -883,6 +910,8 @@ sidebar's own daemon."
   "Insert the goblins of SOURCE's snapshot, and the EXTERNALS agents, folded
 as FOLDS says, indented by BASE columns.  TAG is the daemon's, see
 `goblins--sidebar-daemon-tag'."
+  (when (buffer-live-p source)
+    (with-current-buffer source (goblins--questions-watch)))
   (let* ((snapshot (and (buffer-live-p source)
                         (buffer-local-value 'goblins--snapshot source)))
          (sessions (and snapshot (goblins--sidebar-sessions snapshot)))
@@ -956,7 +985,7 @@ as FOLDS says, indented by BASE columns.  TAG is the daemon's, see
                           (goblins--sidebar-insert-external
                            session (1+ (/ indent 2)) gkey)
                         (goblins--sidebar-insert-goblin
-                         session (1+ (/ indent 2)) gkey permissions shells folds)))))))))))))
+                         session (1+ (/ indent 2)) gkey permissions shells folds source)))))))))))))
 
 (defun goblins--sidebar-text (source folds)
   "Return the sidebar text for SOURCE's daemon, folded as FOLDS says.
@@ -1773,7 +1802,10 @@ running; with a prefix argument STOP, they are stopped too."
               ("i" . "invite the goblin to a raid; on a raid, invite into it")
               ("RET" . "on a raid: open its page")
               ("D" . "on a raid: dissolve it; C-u D also stops its members"))
-     ("Messages" ("m m" . "the goblin's messages; on a raid, those sent within it")
+     ("Messages" ("m s" . "send a message")
+                 ("m q" . "this goblin's conversations")
+                 ("m Q" . "user inbox across raids")
+                 ("m m" . "the goblin's messages; on a raid, those sent within it")
                  ("m f" . "the messages the goblin sent")
                  ("m t" . "the messages the goblin received"))
      ("Run" ("c" . "run a goblin in the project at point")
@@ -2037,6 +2069,10 @@ On a raid, show those sent within it."
 
 (defvar goblins-sidebar-messages-map
   (let ((map (make-sparse-keymap)))
+    (define-key map "s" #'goblins-send-message)
+    (define-key map "q" #'goblins-sidebar-questions)
+    (define-key map "Q" (lambda () (interactive)
+                          (goblins--questions-show (goblins--sidebar-ensure-source))))
     (define-key map "m" #'goblins-sidebar-messages)
     (define-key map "f" #'goblins-sidebar-messages-from)
     (define-key map "t" #'goblins-sidebar-messages-to)
