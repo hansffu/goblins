@@ -1464,7 +1464,7 @@ goblin thread-status ID open
 
 Use =--blocking= when work must wait for input. A reply leaves a blocking thread blocked. Set =open= to unblock, =blocking= to request input later, or =resolved= to close a thread you started. Only the user can resolve a thread they started. Sending another message reopens a resolved thread by default.
 
-The user can read and answer in the [[file:../emacs/README.org][Emacs inbox]] or [[file:HOST-MESSAGING.org][a separate host client]]. The [[file:API.org][API reference]] describes thread status, read receipts and delivery. Host conversations use the same sandbox claim queue as other work.
+The user can read and answer in the [[file:../emacs/README.org][Emacs inbox]] or [[file:HOST-MESSAGING.org][a separate host client]]. The [[file:API.org][API reference]] describes thread status, read receipts and delivery. Host conversations use the same sandbox claim queue as other work. The daemon protects queued and claimed work and unread, completed host messages. When it needs room, it evicts the oldest consumed or failed messages. A thread disappears with its last message.
 
 ** Claim and reply
 
@@ -1485,12 +1485,7 @@ a claim to its queue, use =goblin inbox requeue MESSAGE_ID
 generation. An inbox has at most one outstanding claim; another fetch returns
 that claim until it is completed, replied to, or requeued.
 
-Commands print JSON. Mutations generate a key when omitted and print the key
-to stderr before submission. Exit 0 means the daemon accepted the operation;
-exit 1 means a known rejection or local input error; exit 2 means the submitted
-operation's outcome is unknown. Retry an uncertain mutation with the same key
-and identical arguments. An empty fetch is also a retained result: use a new
-key to check for later arrivals. Keys and inboxes last for one daemon instance.
+Commands print JSON. Mutations generate a key when omitted and print the key to stderr before submission. Exit 0 means the daemon accepted the operation; exit 1 means a known rejection or local input error; exit 2 means the submitted operation's outcome is unknown. Retry an uncertain mutation with the same key and identical arguments. An empty fetch is also a retained result: use a new key to check for later arrivals. Receipts and inboxes are local to one daemon instance. The daemon evicts its oldest receipts under pressure. After eviction the same key can send a duplicate.
 
 Inspect exchanges from the host, without consuming inbox items:
 
@@ -1503,12 +1498,14 @@ The log includes acceptance, claims, replies, completion, requeue, recipient
 exit and raid membership changes (=raid.created=, =raid.joined=, =raid.role=,
 =raid.left=, =raid.paused=, =raid.owner=, =raid.dissolved=, and =raid.notice=
 for a resume notice). A =message.accepted= record's =route= is =raid= (with the
-raid's ID) for messages between goblins, and =host= for the host's. Identical retries return the original receipt without another acceptance
+raid's ID) for messages between goblins, and =host= for the host's. While the receipt is retained, identical retries return the original result without another acceptance
 record. =--session= shows that session's events; omit it to inspect
 all exchanges. Follow currently polls the daemon. Audit files are private
 =STATE/communications-INSTANCE.jsonl= files and survive normal session cleanup.
 Use =goblins communications-log --log FILE --json= after daemon shutdown. Records contain message text, so handle them as
 conversation data. Queued and claimed items fail when their recipient stops.
+
+Each instance retains up to 128 MiB of audit history and 16,384 auxiliary events. When an append needs space, the daemon replaces the file with its newest contiguous records. The CLI reports missing sequences on stderr, including in JSON mode. Offline, =--session= accepts an ID appearing in the retained events. Looking up an agent by name requires its =session.started= event.
 
 The Codex adapter queues inbox reminders at idle boundaries; Claude uses its
 existing hooks and notification monitor. Both retain the messaging skill.

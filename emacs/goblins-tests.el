@@ -873,7 +873,8 @@ history, without a terminal; print the new goblin's ID."
       (puthash "a" t goblins--decisions)
       (let ((goblins--connection 'test)
             callback)
-        (cl-letf (((symbol-function 'jsonrpc-async-request)
+        (cl-letf ((goblins--rpc-lanes (make-hash-table :test #'eq))
+                  ((symbol-function 'jsonrpc-async-request)
                    (lambda (_connection _method _params &rest args)
                      (setq callback (plist-get args :error-fn))))
                   ((symbol-function 'jsonrpc-running-p) (lambda (_) running))
@@ -5177,7 +5178,8 @@ request as (METHOD PARAMS SUCCESS ERROR), newest first."
                    goblins--connection 'connection))
            (with-current-buffer agent
              (setq-local goblins--session-key '("/tmp/goblins-test" "daemon-a" "session-a")))
-           (cl-letf (((symbol-function 'jsonrpc-async-request)
+           (cl-letf ((goblins--rpc-lanes (make-hash-table :test #'eq))
+                     ((symbol-function 'jsonrpc-async-request)
                       (lambda (connection method params &rest args)
                         (should (eq connection 'connection))
                         (push (list method params (plist-get args :success-fn)
@@ -5230,7 +5232,9 @@ request as (METHOD PARAMS SUCCESS ERROR), newest first."
       (goblins--terminal-exited agent "finished\n")
       (goblins-tramp--shell-exited terminal "finished\n")
       (with-current-buffer status (setq goblins--connection connection))
-      (funcall (nth 2 (nth 1 requests)) (goblins-test--session "session-a"))
+      (should (length= requests 1))
+      (funcall (nth 2 (car requests)) (goblins-test--session "session-a"))
+      (should (length= requests 2))
       (funcall (nth 2 (car requests))
                (list :terminals (vector (goblins-test--terminal-record
                                          "t1" "app" "host" :attached :json-false))))
@@ -5468,6 +5472,7 @@ whose bridge is `process', a live process, waiting for its snapshot frame."
           requests replies made)
       (unwind-protect
           (cl-letf (((symbol-function 'jsonrpc-running-p) (lambda (_) t))
+                    (goblins--rpc-lanes (make-hash-table :test #'eq))
                     ((symbol-function 'jsonrpc-async-request)
                      (lambda (_connection method params &rest keys)
                        (push (list method params) requests)
@@ -5515,7 +5520,8 @@ whose bridge is `process', a live process, waiting for its snapshot frame."
                 (should (equal calls '((size (100 . 30)))))
                 ;; A request whose sending fails does not block later ones.
                 (setq calls nil requests nil)
-                (cl-letf (((symbol-function 'jsonrpc-async-request)
+                (cl-letf ((goblins--rpc-lanes (make-hash-table :test #'eq))
+                          ((symbol-function 'jsonrpc-async-request)
                            (lambda (&rest _) (error "Process goblins not running"))))
                   (goblins--bridge-resize source resize '(90 . 20)))
                 (should-not goblins--bridge-resizing)
@@ -5544,6 +5550,7 @@ arguments, newest first, `messages' and `execs' what was shown and run."
            (cl-letf (((symbol-function 'ghostel-restore-snapshot)
                       (lambda (_) (error "UnsupportedVersion")))
                      ((symbol-function 'jsonrpc-running-p) (lambda (_) t))
+                     (goblins--rpc-lanes (make-hash-table :test #'eq))
                      ((symbol-function 'jsonrpc-async-request)
                       (lambda (_connection method params &rest keys)
                         (push (list method params) requests)
@@ -5753,6 +5760,7 @@ arguments, newest first, `messages' and `execs' what was shown and run."
                  (lambda (buffer &rest keys) (setq made keys) buffer))
                 ((symbol-function 'ghostel-terminal-size) (lambda () '(120 . 40)))
                 ((symbol-function 'jsonrpc-running-p) (lambda (_) t))
+                (goblins--rpc-lanes (make-hash-table :test #'eq))
                 ((symbol-function 'jsonrpc-async-request)
                  (lambda (_connection method params &rest _) (push (list method params) requests)))
                 ((symbol-function 'make-process)
@@ -6734,7 +6742,7 @@ m2, and m3, which failed when beta stopped."
 
 (defun goblins-test-messages-live ()
   "Read a real daemon's messages, then see a message and an answer to you arrive."
-  (let (source list initial-count claimed-sequence)
+  (let (source list initial-count claimed-revision)
     (unwind-protect
         (progn
           (goblins-status (getenv "GOBLINS_TEST_STATE"))
@@ -6762,8 +6770,7 @@ m2, and m3, which failed when beta stopped."
             (goblins-test--wait
              (lambda () (string-match-p "host → chief +Second question" (buffer-string))))
             (should (string-match-p (format "%d messages" (1+ initial-count)) (format "%s" header-line-format))))
-          ;; The goblin's answer to you changes no snapshot: the list reads
-          ;; the log by itself.
+          ;; The goblin's answer advances the messaging revision.
           (write-region "" nil (getenv "GOBLINS_TEST_READY"))
           (with-current-buffer source
             (goblins-test--wait
@@ -6779,13 +6786,17 @@ m2, and m3, which failed when beta stopped."
                                     (and (equal (plist-get item :body) "Second question")
                                          (equal (plist-get item :state) "claimed"))))
                                 goblins--messages-order))))
-          (setq claimed-sequence (buffer-local-value 'goblins--sequence source))
+          (setq claimed-revision (with-current-buffer source
+                                   (plist-get (plist-get goblins--snapshot :messaging) :revision)))
           (write-region "" nil (getenv "GOBLINS_TEST_CLAIMED"))
           (with-current-buffer list
             (goblins-test--wait
              (lambda () (string-match-p "host → chief +Second question +\\+1" (buffer-string))))
             (should (string-match-p (format "%d messages" (+ initial-count 2)) (format "%s" header-line-format))))
-          (should (= claimed-sequence (buffer-local-value 'goblins--sequence source))))
+          (with-current-buffer source
+            (goblins-test--wait
+             (lambda () (> (plist-get (plist-get goblins--snapshot :messaging) :revision)
+                           claimed-revision)))))
       (dolist (buffer (list list (get-buffer goblins--message-buffer-name) source))
         (when (buffer-live-p buffer) (kill-buffer buffer))))))
 
@@ -6855,7 +6866,7 @@ m2, and m3, which failed when beta stopped."
       (goblins-message-show (copy-sequence "i-x2"))
       (should (equal (goblins--messages-id-at) "i-x2")))))
 
-(ert-deftest goblins-messages-tick-reads-the-log-and-expires-the-last-minutes ()
+(ert-deftest goblins-messages-tick-expires-the-last-minutes-without-reading ()
   (goblins-test--messages
     (let ((fetched 0))
       (cl-letf (((symbol-function 'goblins--messages-fetch) (lambda () (cl-incf fetched))))
@@ -6865,7 +6876,7 @@ m2, and m3, which failed when beta stopped."
         ;; m2 was just sent: the next tick shows it without any log event.
         (goblins--messages-update "i-m2" :created (* 1000 (float-time)))
         (goblins--messages-tick)
-        (should (= fetched 1))
+        (should (= fetched 0))
         (should (string-match-p "Hi alpha" (buffer-string)))
         (goblins--messages-update "i-m2" :created 4000)
         (goblins--messages-tick)
@@ -7004,6 +7015,116 @@ m2, and m3, which failed when beta stopped."
         ;; Not a real connection: nothing to close when the test ends.
         (with-current-buffer source (setq-local goblins--connection nil)))))))
 
+(ert-deftest goblins-messaging-resumes-the-same-log-and-discards-old-connection-replies ()
+  (with-temp-buffer
+    (let ((source (current-buffer)))
+      (setq goblins--instance "a" goblins--subscription "s" goblins--connection 'first)
+      (with-temp-buffer
+        (setq goblins--view-source source)
+        (let (requests)
+          (cl-letf (((symbol-function 'goblins--rpc-async)
+                     (lambda (connection _method params &rest options)
+                       (push (list connection (plist-get params :after)
+                                   (plist-get options :success-fn))
+                             requests)))
+                    ((symbol-function 'goblins--messages-render) #'ignore)
+                    ((symbol-function 'get-buffer-window) (lambda (&rest _) t)))
+            (goblins--messages-refresh)
+            (funcall (nth 2 (car requests)) '(:events [] :oldest 1 :cursor 9 :latest 9))
+            (goblins--messages-refresh)
+            (should (length= requests 1))
+            (with-current-buffer source (setq goblins--snapshot '(:messaging (:revision 10))))
+            (goblins--messages-refresh)
+            (let ((old (nth 2 (car requests))))
+              (with-current-buffer source (setq goblins--connection 'second))
+              (goblins--messages-refresh)
+              (should (equal (seq-take (car requests) 2) '(second 9)))
+              (funcall old '(:events [] :oldest 1 :cursor 99 :latest 99))
+              (should (= goblins--messages-cursor 9))
+              (funcall (nth 2 (car requests)) '(:events [] :oldest 1 :cursor 10 :latest 10)))
+            (with-current-buffer source
+              (setq goblins--connection 'third goblins--instance "b" goblins--snapshot nil))
+            (goblins--messages-refresh)
+            (should (equal (seq-take (car requests) 2) '(third 0)))
+            (should (= goblins--messages-cursor 0))))))))
+
+(ert-deftest goblins-messaging-serializes-reads-and-display-receipts ()
+  (let ((connection (make-symbol "host")) sent)
+    (cl-letf ((goblins--rpc-lanes (make-hash-table :test #'eq))
+              ((symbol-function 'jsonrpc-async-request)
+               (lambda (_ method _params &rest options) (push (cons method options) sent))))
+      (goblins--rpc-async connection 'threads.list nil)
+      (goblins--rpc-async connection 'messages.read nil)
+      (goblins--rpc-async connection 'server.status nil)
+      (should (equal (mapcar #'car sent) '(threads.list)))
+      (funcall (plist-get (cdar sent) :success-fn) nil)
+      (should (eq (caar sent) 'messages.read))
+      (funcall (plist-get (cdar sent) :error-fn) nil)
+      (should (eq (caar sent) 'server.status))
+      (funcall (plist-get (cdar sent) :success-fn) nil)
+      (should-not (goblins--rpc-lane-active (goblins--rpc-lane connection))))))
+
+(ert-deftest goblins-messaging-visible-threads-restart-at-the-observed-revision ()
+  (with-temp-buffer
+    (let ((goblins--connection (make-symbol "first"))
+          (goblins--subscription "s") (goblins--instance "i")
+          (goblins--snapshot '(:messaging (:revision 4)))
+          (thread '(:id "c" :session "stopped" :status "resolved" :unread 1))
+          (visible t) pending)
+      (cl-letf (((symbol-function 'goblins--questions-selection) (lambda () (and visible "c")))
+                ((symbol-function 'goblins--rpc-async)
+                 (lambda (_ method params &rest options)
+                   (should-not pending)
+                   (setq pending (list method params (plist-get options :success-fn))))))
+        (cl-flet ((answer (method after result)
+                    (should (eq (car pending) method))
+                    (should (= after (plist-get (cadr pending) :after)))
+                    (let ((done (nth 2 pending))) (setq pending nil) (funcall done result))))
+          (goblins--questions-watch)
+          (setq goblins--snapshot '(:messaging (:revision 6)))
+          (goblins--questions-watch)
+          (answer 'threads.list 0 (list :threads (vector thread) :cursor 10))
+          (answer 'threads.list 10 '(:threads [] :cursor 10))
+          (answer 'messages.list 0 '(:messages [(:id "old" :recipient "host")] :cursor 11))
+          (answer 'messages.list 11 '(:messages [] :cursor 11))
+          (should (equal (cadr goblins--questions-loaded) 4))
+          (should (equal "old" (plist-get (car (plist-get (goblins--find-thread "c") :messages)) :id)))
+          (answer 'threads.list 0 (list :threads (vector thread) :cursor 10))
+          (answer 'threads.list 10 '(:threads [] :cursor 10))
+          (answer 'messages.list 0 '(:messages [] :cursor 0))
+          (should (equal (cadr goblins--questions-loaded) 6))
+          (goblins--questions-watch)
+          (should-not pending)
+          (setq visible nil goblins--snapshot '(:messaging (:revision 7)))
+          (goblins--questions-watch)
+          (should-not pending)
+          (setq visible t)
+          (goblins--questions-watch)
+          (let ((stale (nth 2 pending)))
+            (setq pending nil goblins--connection (make-symbol "second") goblins--instance "j")
+            (goblins--questions-watch)
+            (funcall stale (list :threads (vector thread) :cursor 10))
+            (answer 'threads.list 0 '(:threads [] :cursor 0))
+            (should-not pending)
+            (should-not goblins--questions)))))))
+
+(ert-deftest goblins-messaging-rebuilds-after-compaction-during-a-filtered-page ()
+  (with-temp-buffer
+    (let ((source (current-buffer)) (goblins--connection 'connected)
+          (goblins--snapshot '(:messaging (:revision 15))) reads)
+      (goblins--messages-reset source "i")
+      (cl-letf (((symbol-function 'goblins--messages-render) #'ignore)
+                ((symbol-function 'goblins--messages-fetch)
+                 (lambda () (push goblins--messages-cursor reads))))
+        (goblins--messages-page '(:events [] :oldest 1 :cursor 5 :latest 15) source "i" 0)
+        (goblins--messages-add '(:id "evicted") nil)
+        (goblins--messages-page '(:events [] :oldest 12 :cursor 15 :latest 15) source "i" 5)
+        (should (equal reads '(0 5)))
+        (should-not (goblins--messages-get "evicted"))
+        (goblins--messages-page '(:events [] :oldest 12 :cursor 15 :latest 15) source "i" 0)
+        (should (= goblins--messages-cursor 15))
+        (should (equal reads '(0 5)))))))
+
 (ert-deftest goblins-communications-page-contract-and-stale-replies ()
   (require 'goblins-messages)
   (let* ((file (expand-file-name "../libs/api/tests/fixtures.json"
@@ -7019,7 +7140,8 @@ m2, and m3, which failed when beta stopped."
           (with-temp-buffer
             (setq-local goblins--view-source source goblins--messages-cache-source source
                         goblins--messages-instance "i" goblins--messages-cursor 0)
-            (cl-letf (((symbol-function 'jsonrpc-async-request)
+            (cl-letf ((goblins--rpc-lanes (make-hash-table :test #'eq))
+                      ((symbol-function 'jsonrpc-async-request)
                        (lambda (connection method params &rest options)
                          (push (list connection method params) calls)
                          (setq done (plist-get options :success-fn))))
@@ -7031,9 +7153,9 @@ m2, and m3, which failed when beta stopped."
               (should (= goblins--messages-cursor 1))
               (should (equal ingested (list event)))
               (should-not goblins--messages-fetching)
-              ;; A stale response schedules a new read without reapplying rows.
+              ;; A stale response cannot update the cache or enqueue more work.
               (goblins--messages-page (list :events (vector event) :cursor 1 :latest 1) source "i" 0)
-              (should (equal (car calls) '(connection communications.list (:after 1 :limit 100))))
+              (should (length= calls 1))
               (should (equal ingested (list event))))))
       (kill-buffer source))))
 
@@ -7334,6 +7456,11 @@ m2, and m3, which failed when beta stopped."
                  (lambda (method params success)
                    (push (list method params success) requests)
                    (push (list 'request method) events)))
+                ;; Status details arrive separately after the initial snapshot.
+                ((symbol-function 'goblins--rpc-async)
+                 (lambda (connection method _params &rest _)
+                   (should (eq connection 'c15-connection))
+                   (should (eq method 'server.status))))
                 ((symbol-function 'goblins--note-requests)
                  (lambda () (push (list 'note goblins--subscription goblins--sequence goblins--snapshot) events)))
                 ((symbol-function 'goblins--render)
@@ -7347,7 +7474,7 @@ m2, and m3, which failed when beta stopped."
                  (list :api (if invalid-initialize 2 1) :role "host" :instance "i"
                        :configuration nil :features ["state-subscribe"]
                        :limits '(:header 256 :body 65536 :frame_seconds 3 :depth 32
-                                 :response_body 1048576 :calls 4096 :connections 32
+                                 :response_body 1048576 :calls 0 :connections 32
                                  :sessions 16 :output_queue 2097152 :snapshot 921600
                                  :terminal_buffer 65536)))
         (unless invalid-initialize
@@ -8274,6 +8401,7 @@ status buffer that could not connect; second and big have none.  `remote' and
                    (push (cons program arguments) commands)
                    (insert "[]")
                    0))
+                (goblins--rpc-lanes (make-hash-table :test #'eq))
                 ((symbol-function 'jsonrpc-async-request)
                  (lambda (_connection _method _params &rest arguments)
                    (push (plist-get arguments :timeout) commands))))
@@ -8296,7 +8424,8 @@ status buffer that could not connect; second and big have none.  `remote' and
     (with-temp-buffer
       (setq goblins--directory "/tmp/goblins-unit" goblins--connection 'connection)
       (let (failure)
-        (cl-letf (((symbol-function 'jsonrpc-async-request)
+        (cl-letf ((goblins--rpc-lanes (make-hash-table :test #'eq))
+                  ((symbol-function 'jsonrpc-async-request)
                    (lambda (_connection _method _params &rest arguments)
                      (funcall (plist-get arguments :error-fn)
                               (list :code (nth 1 case)
@@ -10337,7 +10466,8 @@ FOCUS, if given, is the index of the member with :focus t."
 (ert-deftest goblins-status-server-section-follows-the-server ()
   (goblins-test--buffer
     (let ((goblins--connection 'test) answers)
-      (cl-letf (((symbol-function 'jsonrpc-async-request)
+      (cl-letf ((goblins--rpc-lanes (make-hash-table :test #'eq))
+                ((symbol-function 'jsonrpc-async-request)
                  (lambda (_connection method _params &rest handlers)
                    (should (eq method 'server.status))
                    (push handlers answers))))
@@ -10347,9 +10477,7 @@ FOCUS, if given, is the index of the member with :focus t."
         (should (= 1 (length answers)))
         (funcall (plist-get (car answers) :error-fn) '(:code -32009 :message "stopping"))
         (should (string-match-p "server.status failed: stopping" (buffer-string)))
-        ;; A change without a new goblin does not ask again: a host
-        ;; connection may make only so many calls.  A launch does, and
-        ;; shows the new manifest.
+        ;; Only a launch can change the manifest shown here.
         (goblins--refresh-server-status '(:sessions [(:id "a")]) '(:sessions [(:id "a")]))
         (should (= 1 (length answers)))
         (goblins--refresh-server-status '(:sessions [(:id "a")]) '(:sessions [(:id "a") (:id "b")]))
@@ -10375,7 +10503,8 @@ what `history.list' answers: a list of records, or an error plist."
   `(let ((goblins-test--cli-answers
           (list (cons '("configurations") (cons t goblins-test--configurations-json))))
          (answer ,history))
-     (cl-letf (((symbol-function 'jsonrpc-async-request)
+     (cl-letf ((goblins--rpc-lanes (make-hash-table :test #'eq))
+               ((symbol-function 'jsonrpc-async-request)
                 (lambda (_connection method _params &rest handlers)
                   (pcase method
                     ('history.list
@@ -10556,7 +10685,8 @@ what `history.list' answers: a list of records, or an error plist."
 
 (ert-deftest goblins-status-a-late-reply-never-fills-a-newer-view ()
   (let (replies)
-    (cl-letf (((symbol-function 'jsonrpc-async-request)
+    ;; Deliver view callbacks out of order independently of the transport queue.
+    (cl-letf (((symbol-function 'goblins--rpc-async)
                (lambda (_connection method _params &rest handlers)
                  (when (eq method 'history.list) (push handlers replies)))))
       (goblins-test--buffer
@@ -10709,21 +10839,14 @@ what `history.list' answers: a list of records, or an error plist."
 (ert-deftest goblins-questions-separate-decisions-and-discussion ()
   (with-temp-buffer
     (setq goblins--snapshot '(:sessions [(:id "s" :state "running")]))
-    (cl-flet ((deliver (id sender body &optional question)
-                (goblins--questions-ingest
-                 (list :kind "message.accepted"
-                       :data (list :change (list :message
-                                                (list :conversation id :id body :sender sender
-                                                      :recipient (if (equal sender "host") "s" "host")
-                                                      :kind "host" :question question
-                                                      :thread_status (if question "blocking" "open")
-                                                      :created_at 123 :body body)))))))
-      (goblins--questions-ingest '(:kind "message.accepted" :data (:change (:message (:body "noise")))))
-      (deliver "d-c2" "s" "Other?")
-      (deliver "d-c3" "s" "Old topic")
-      (deliver "d-c3" "host" "Discuss: Why?")
-      (deliver "d-c3" "s" "Answer: literal text")
-      (deliver "d-c3" "s" "Keep?" '(:context "Old users" :options ["Keep"]))
+    (let ((threads (list (list :id "d-c3" :session "s" :status "blocking" :unread 3)
+                         (list :id "d-c2" :session "s" :status "open" :unread 1)))
+          (messages (list '(:id "Keep?" :sender "s" :recipient "host" :body "Keep?"
+                            :question (:context "Old users" :options ["Keep"]))
+                          '(:id "answer" :sender "s" :recipient "host" :body "Answer: literal text")
+                          '(:id "discussion" :sender "host" :body "Discuss: Why?")
+                          '(:id "topic" :sender "s" :recipient "host" :body "Old topic"))))
+      (goblins--questions-apply threads "d-c3" messages)
       (let* ((source (current-buffer)) (rows (goblins--questions-for source))
              (q (car rows)) (badge (goblins--sidebar-question-badge rows)) sent)
         (should (equal badge "?2"))
@@ -10751,38 +10874,35 @@ what `history.list' answers: a list of records, or an error plist."
           (should (equal (plist-get sent :conversation) "d-c3")))
         (should (equal (plist-get q :status) "blocking"))
         (should (length= (goblins--questions-for source) 2))
-        (dolist (id '("Other?" "Old topic" "Answer: literal text" "Keep?"))
-          (goblins--questions-ingest
-           (list :kind "message.read" :timestamp 124 :data (list :message id))))
+        (dolist (thread threads) (setf (plist-get thread :unread) 0))
+        (goblins--questions-apply threads nil nil)
         (let ((goblins--snapshot '(:sessions [(:id "s" :state "stopped")])))
           (should-not (goblins--questions-for source))
           (should (memq q (goblins--questions-for source nil t))))
-        (goblins--questions-ingest '(:kind "thread.status" :data (:conversation "d-c3" :status "resolved")))
+        (setf (plist-get (nth 0 threads) :status) "resolved")
+        (goblins--questions-apply threads nil nil)
         (should (length= (goblins--questions-for source) 1))
-        (deliver "d-c2" "host" "Answer: Later")
+        (goblins--questions-apply threads "d-c2" (list '(:id "reply" :body "Answer: Later" :sender "host")))
         (should (length= (goblins--questions-for source) 1))
-        (goblins--questions-ingest '(:kind "thread.status" :data (:conversation "d-c2" :status "resolved")))
+        (setf (plist-get (nth 1 threads) :status) "resolved")
+        (goblins--questions-apply threads nil nil)
         (should-not (goblins--questions-for source))
         (should (length= (goblins--questions-for source nil t) 2))))))
 
 (ert-deftest goblins-inbox-keeps-resolved-threads-until-last-incoming-read ()
   (with-temp-buffer
     (setq goblins--snapshot '(:sessions [(:id "s" :state "running")]))
-    (let ((source (current-buffer)))
-      (dolist (id '("ask" "thanks"))
-        (goblins--questions-ingest
-         (list :kind "message.accepted"
-               :data (list :change (list :message
-                                         (list :conversation "c" :id id :sender "s"
-                                               :recipient "host" :kind "host"
-                                               :thread_status "open" :body id))))))
-      (goblins--questions-ingest '(:kind "thread.status" :data (:conversation "c" :status "resolved")))
+    (let ((source (current-buffer))
+          (thread (list :id "c" :session "s" :unread 2 :status "resolved")))
+      (goblins--questions-apply (list thread) nil nil)
       (should (equal (plist-get (car (goblins--questions-for source)) :status) "resolved"))
       (should-not (goblins--questions-for source nil t))
-      (goblins--questions-ingest '(:kind "message.read" :timestamp 1 :data (:message "ask")))
+      (setf (plist-get thread :unread) 1)
+      (goblins--questions-apply (list thread) nil nil)
       (let ((goblins--snapshot '(:sessions [(:id "s" :state "stopped")])))
         (should (length= (goblins--questions-for source) 1)))
-      (goblins--questions-ingest '(:kind "message.read" :timestamp 2 :data (:message "thanks")))
+      (setf (plist-get thread :unread) 0)
+      (goblins--questions-apply (list thread) nil nil)
       (should-not (goblins--questions-for source))
       (should (length= (goblins--questions-for source nil t) 1)))))
 
@@ -10941,9 +11061,8 @@ what `history.list' answers: a list of records, or an error plist."
   (with-temp-buffer
     (goblins-question-mode)
     (let ((kill-ring nil) (transient-mark-mode t))
-      (goblins--questions-ingest
-       '(:kind "message.accepted" :data (:change (:message (:id "old" :sender "s" :kind "host"
-                                                          :body "Copy these words" :conversation "c")))))
+      (goblins--questions-apply '((:id "c" :session "s")) "c"
+                               (list '(:id "old" :sender "s" :body "Copy these words")))
       (setq goblins--question (car goblins--questions))
       (goblins--question-render t)
       (goto-char (point-min))
@@ -10951,8 +11070,9 @@ what `history.list' answers: a list of records, or an error plist."
       (set-mark (point))
       (search-forward "words")
       (let ((bookmark (point-marker)))
-        (goblins--questions-ingest '(:kind "message.read" :timestamp 123 :data (:message "old")))
-        (push '(:id "new" :body "Incoming") (plist-get goblins--question :messages))
+        (goblins--questions-apply '((:id "c" :session "s")) "c"
+                                 (list '(:id "new" :body "Incoming")
+                                       '(:id "old" :body "Copy these words" :read_at 123)))
         (goblins--question-render)
         (should (string-match-p "Read" (buffer-string)))
         (should (use-region-p))
@@ -10966,13 +11086,12 @@ what `history.list' answers: a list of records, or an error plist."
            (goblins--view-source (current-buffer))
            (goblins--questions nil)
            messages m requests)
-      (goblins--questions-ingest
-       '(:kind "message.accepted" :data (:change (:message (:id "one" :conversation "c"
-                                                           :kind "host" :body "Hello"
-                                                           :sender "s" :recipient "host")))))
+      (goblins--questions-apply '((:id "c" :session "s")) "c"
+                               (list (list :id "one" :recipient "host" :body "Hello")))
       (setq messages (plist-get (car goblins--questions) :messages)
             m (car messages))
-      (cl-letf (((symbol-function 'jsonrpc-async-request)
+      (cl-letf ((goblins--rpc-lanes (make-hash-table :test #'eq))
+                ((symbol-function 'jsonrpc-async-request)
                  (lambda (_ _method _params &rest callbacks) (push callbacks requests))))
         (goblins--question-mark-read messages)
         (goblins--question-mark-read messages)
@@ -10982,11 +11101,14 @@ what `history.list' answers: a list of records, or an error plist."
         (should (length= requests 2))
         (funcall (plist-get (car requests) :timeout-fn))
         (goblins--question-mark-read messages)
+        (should (length= requests 2))
+        (goblins--question-mark-read messages t)
         (should (length= requests 3))
         (funcall (plist-get (car requests) :success-fn) '(:read_at 23))
         (goblins--question-mark-read messages)
         (should (length= requests 3))
-        (should (goblins--questions-ingest '(:kind "message.read" :timestamp 23 :data (:message "one"))))
+        (goblins--questions-apply '((:id "c" :session "s")) "c"
+                                 (list '(:id "one" :recipient "host" :read_at 23)))
         (should (equal (plist-get m :read_at) 23))
         (goblins--question-mark-read messages)
         (should (length= requests 3))))))
@@ -11000,10 +11122,12 @@ what `history.list' answers: a list of records, or an error plist."
           (switch-to-buffer (current-buffer))
           (goblins-question-mode)
           (setq goblins--view-source source goblins--question (list :messages nil))
-          (cl-letf (((symbol-function 'jsonrpc-async-request)
-                     (lambda (_ method params &rest _)
+          (cl-letf ((goblins--rpc-lanes (make-hash-table :test #'eq))
+                    ((symbol-function 'jsonrpc-async-request)
+                     (lambda (_ method params &rest callbacks)
                        (should (eq method 'messages.read))
-                       (push (plist-get params :message) reads))))
+                       (push (plist-get params :message) reads)
+                       (funcall (plist-get callbacks :success-fn) nil))))
             (cl-flet ((receive (id)
                         (push (list :id id :recipient "host" :body id)
                               (plist-get goblins--question :messages))

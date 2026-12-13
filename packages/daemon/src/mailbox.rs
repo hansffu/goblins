@@ -76,6 +76,8 @@ fn capacity() -> Fault {
 pub struct Health {
     pub audit_failed: bool,
     pub raid_audit_failed: bool,
+    /// Latest committed communications sequence.
+    pub revision: u64,
 }
 /// Host metadata, never deserialized from an agent request.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -133,14 +135,32 @@ pub enum AuditError {
 /// An uncertain write returns Unavailable and disables subsequent mutations.
 /// Capacity rejects only that operation, preserving room for terminal outcomes.
 pub trait Audit {
+    /// Keep room for outstanding outcomes and charge auxiliary records against
+    /// their separate retained count. An error leaves the event unpublished.
     fn append(
         &mut self,
         event: &Event,
         reserved_bytes: usize,
+        auxiliary: bool,
     ) -> std::result::Result<(), AuditError>;
 }
 
+type ReceiptKey = (String, String, String);
+
+struct CapacityPlan {
+    evict_messages: Vec<usize>,
+    reserved_operations: usize,
+    evict_receipts: usize,
+}
+
+struct RetryMessage {
+    id: String,
+    sender: String,
+    recipient: String,
+}
+
 struct Receipt {
+    message: Option<RetryMessage>,
     command: Mutation,
     result: Value,
 }
@@ -151,9 +171,9 @@ pub struct Mailbox {
     sequence: u64,
     messages: Vec<Message>,
     threads: BTreeMap<String, contract::ThreadRecord>,
-    receipts: BTreeMap<(String, String, String), Receipt>,
+    receipts: BTreeMap<ReceiptKey, Receipt>,
+    receipt_order: VecDeque<ReceiptKey>,
     audit_failed: bool,
-    auxiliary_events: usize,
     raids: Logged,
     /// A raid event could not be recorded for lack of log capacity. Raid
     /// routes stay closed from then on; host routes are unaffected.
@@ -199,8 +219,8 @@ impl Mailbox {
             messages: vec![],
             threads: BTreeMap::new(),
             receipts: BTreeMap::new(),
+            receipt_order: VecDeque::new(),
             audit_failed: false,
-            auxiliary_events: 0,
             raids: Logged::new(),
             raid_audit_failed: false,
             warned: BTreeMap::new(),
@@ -220,6 +240,7 @@ impl Mailbox {
     fn record(
         &mut self,
         actor: &str,
+        sessions: Vec<String>,
         kind: &str,
         data: Value,
         now: u64,
@@ -228,42 +249,33 @@ impl Mailbox {
         if self.audit_failed {
             return Err((-32009, "mailbox audit unavailable".into()));
         }
-        if self.auxiliary_events >= 16384 {
-            return Err(capacity());
-        }
         let event = Event {
             instance: self.instance.clone(),
             sequence: self.sequence + 1,
             timestamp: now,
             kind: kind.into(),
             actor: actor.into(),
-            sessions: data["message"]
-                .as_str()
-                .and_then(|id| self.messages.iter().find(|m| m.id == id))
-                .map_or_else(
-                    || vec![actor.into()],
-                    |m| vec![m.sender.clone(), m.recipient.clone()],
-                ),
+            sessions,
             data,
         };
         let reserved = self.reserved_bytes();
-        if let Err(e) = audit.append(&event, reserved) {
+        if let Err(e) = audit.append(&event, reserved, true) {
             return Err(self.audit_error(e));
         }
         self.sequence += 1;
-        self.auxiliary_events += 1;
         Ok(())
     }
 
     pub fn record_typed<K: contract::CommunicationKind>(
         &mut self,
         actor: &str,
+        sessions: Vec<String>,
         data: K::Data,
         now: u64,
         audit: &mut impl Audit,
     ) -> Result<()> {
         let (kind, data) = contract::CommunicationPayload::new::<K>(data).into_parts();
-        self.record(actor, kind, data, now, audit)
+        self.record(actor, sessions, kind, data, now, audit)
     }
 
     /// Log space kept for every unresolved message: a fetch and a completion
@@ -312,7 +324,7 @@ impl Mailbox {
                     data,
                 };
                 let reserved = self.reserved_bytes();
-                match audit.append(&event, reserved) {
+                match audit.append(&event, reserved, false) {
                     Ok(()) => {
                         self.sequence += 1;
                         true
@@ -394,9 +406,9 @@ impl Mailbox {
                 event: "resumed".into(),
                 owner,
             });
-            let undelivered = match self.check_capacity(std::slice::from_ref(&notice)) {
+            let undelivered = match self.check_capacity(std::slice::from_ref(&notice), false) {
                 Err(_) => Some("mailbox capacity reached"),
-                Ok(reserved) => {
+                Ok(plan) => {
                     let (kind, data) = contract::CommunicationPayload::new::<
                         contract::communication_events::RaidNotice,
                     >(contract::CommRaidNoticeData {
@@ -414,10 +426,10 @@ impl Mailbox {
                         sessions: vec![session.clone()],
                         data,
                     };
-                    match audit.append(&event, reserved * 2048) {
+                    match audit.append(&event, plan.reserved_operations * 2048, false) {
                         Ok(()) => {
                             self.sequence = sequence;
-                            self.apply(vec![notice]);
+                            self.commit_messages(vec![notice], plan);
                             None
                         }
                         Err(AuditError::Capacity) => Some("communications log capacity reached"),
@@ -431,6 +443,7 @@ impl Mailbox {
             if let Some(reason) = undelivered {
                 let _ = self.record_typed::<contract::communication_events::RaidNotice>(
                     &session,
+                    vec![session.clone()],
                     contract::CommRaidNoticeData {
                         raid: view.id.clone(),
                         notice: None,
@@ -515,6 +528,7 @@ impl Mailbox {
                         let _ = self
                             .record_typed::<contract::communication_events::OperationDuplicate>(
                                 session,
+                                vec![session.clone()],
                                 contract::CommOperationDuplicateData {
                                     request: request.clone(),
                                     status: status.clone(),
@@ -561,14 +575,14 @@ impl Mailbox {
                                 status: status.clone(),
                                 message: message.clone(),
                             });
-                            match self.check_capacity(std::slice::from_ref(&notice)) {
-                                Ok(reserved) => Ok((notice, reserved)),
+                            match self.check_capacity(std::slice::from_ref(&notice), false) {
+                                Ok(plan) => Ok((notice, plan)),
                                 Err(_) => Err("mailbox capacity reached"),
                             }
                         }
                     };
                     let undelivered = match notice {
-                        Ok((notice, reserved)) => {
+                        Ok((notice, plan)) => {
                             let (kind, data) =
                                 operation.payload(Some(notice.clone()), None).into_parts();
                             let event = Event {
@@ -580,10 +594,10 @@ impl Mailbox {
                                 sessions: vec![session.clone()],
                                 data,
                             };
-                            match audit.append(&event, reserved * 2048) {
+                            match audit.append(&event, plan.reserved_operations * 2048, false) {
                                 Ok(()) => {
                                     self.sequence += 1;
-                                    self.apply(vec![notice]);
+                                    self.commit_messages(vec![notice], plan);
                                     None
                                 }
                                 // The compact outcome may still fit.
@@ -610,7 +624,7 @@ impl Mailbox {
     }
 
     /// An operation event attributed to its requesting session. `counted`
-    /// events are auxiliary and stop at the auxiliary-event limit.
+    /// events count toward the retained auxiliary-event limit.
     fn operation_event(
         &mut self,
         operation: &crate::operation::Event,
@@ -621,9 +635,6 @@ impl Mailbox {
     ) -> Result<()> {
         if self.audit_failed {
             return Err((-32009, "mailbox audit unavailable".into()));
-        }
-        if counted && self.auxiliary_events >= 16384 {
-            return Err(capacity());
         }
         let (kind, data) = payload.into_parts();
         let event = Event {
@@ -636,19 +647,19 @@ impl Mailbox {
             data,
         };
         let reserved = self.reserved_bytes();
-        if let Err(e) = audit.append(&event, reserved) {
+        if let Err(e) = audit.append(&event, reserved, counted) {
             return Err(self.audit_error(e));
         }
         self.sequence += 1;
-        self.auxiliary_events += usize::from(counted);
         Ok(())
     }
 
-    /// Whether the log can still be written, for the host to see.
+    /// The log health and committed sequence for the host snapshot.
     pub fn health(&self) -> Health {
         Health {
             audit_failed: self.audit_failed,
             raid_audit_failed: self.raid_audit_failed,
+            revision: self.sequence,
         }
     }
 
@@ -749,23 +760,18 @@ impl Mailbox {
             let result = receipt.result.clone();
             // A previously committed receipt remains recoverable even when
             // audit IO has failed. No mailbox transition is repeated.
-            let message = match command {
-                // A status receipt identifies a thread, not a message.
-                Mutation::Status(_) => None,
-                _ => result
-                    .get("id")
-                    .or_else(|| result.get("reply").and_then(|m| m.get("id")))
-                    .or_else(|| result.get("message").and_then(|m| m.get("id")))
-                    .or_else(|| result.get("completed"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-            };
+            let message = receipt.message.as_ref();
+            let sessions = message.map_or_else(
+                || vec![actor.into()],
+                |m| vec![m.sender.clone(), m.recipient.clone()],
+            );
             let _ = self.record_typed::<contract::communication_events::OperationRetried>(
                 actor,
+                sessions,
                 contract::CommOperationRetriedData {
                     key: command.key().into(),
                     method: command.method().into(),
-                    message,
+                    message: message.map(|m| m.id.clone()),
                 },
                 now,
                 audit,
@@ -786,7 +792,7 @@ impl Mailbox {
                 return Err(fault);
             }
         };
-        let reserved = self.check_capacity(&change.messages)?;
+        let plan = self.check_capacity(&change.messages, true)?;
         let (kind, data) = change.payload.into_parts();
         let event = Event {
             instance: self.instance.clone(),
@@ -801,16 +807,29 @@ impl Mailbox {
                 .collect(),
             data,
         };
-        if let Err(error) = audit.append(&event, reserved * 2048) {
+        if let Err(error) = audit.append(&event, plan.reserved_operations * 2048, false) {
             return Err(self.audit_error(error));
         }
         self.apply_thread(actor, &command, &change.messages, now);
-        self.apply(change.messages);
+        // Only these result shapes embed a Message in the retry event.
+        let message = match command {
+            Mutation::Send(_) | Mutation::Read(_) | Mutation::Reply(_) | Mutation::Next(_) => {
+                change.messages.last().map(|m| RetryMessage {
+                    id: m.id.clone(),
+                    sender: m.sender.clone(),
+                    recipient: m.recipient.clone(),
+                })
+            }
+            _ => None,
+        };
+        self.commit_messages(change.messages, plan);
         self.sequence = sequence;
         let result = change.result;
+        self.receipt_order.push_back(receipt_key.clone());
         self.receipts.insert(
             receipt_key,
             Receipt {
+                message,
                 command,
                 result: result.clone(),
             },
@@ -898,23 +917,33 @@ impl Mailbox {
 
     pub fn threads(&self, actor: &str, p: contract::ThreadListParams) -> contract::ThreadPage {
         let after = p.after.unwrap_or_default();
-        let threads: Vec<_> = self
-            .messages
-            .iter()
-            .filter(|m| {
-                m.created_sequence > after
-                    && self
-                        .threads
-                        .get(&m.conversation)
-                        .is_some_and(|t| t.created_sequence == m.created_sequence)
-            })
-            .filter_map(|m| self.thread(actor, &m.conversation).ok())
+        let mut unread = BTreeMap::new();
+        for m in &self.messages {
+            if m.kind == Some(ThreadKind::Host) && m.recipient == actor && m.read_at.is_none() {
+                *unread.entry(m.conversation.as_str()).or_insert(0u64) += 1;
+            }
+        }
+        let mut visible: Vec<_> = self
+            .threads
+            .values()
             .filter(|t| {
-                p.session.as_ref().is_none_or(|s| s == &t.session)
+                t.created_sequence > after
+                    && (actor == "host" || actor == t.session)
+                    && p.session.as_ref().is_none_or(|s| s == &t.session)
                     && p.status.is_none_or(|s| s == t.status)
-                    && p.unread.is_none_or(|u| u == (t.unread > 0))
+                    && p.unread
+                        .is_none_or(|u| u == unread.contains_key(t.id.as_str()))
             })
+            .collect();
+        visible.sort_unstable_by_key(|t| t.created_sequence);
+        let threads: Vec<_> = visible
+            .into_iter()
             .take(64)
+            .map(|t| {
+                let mut thread = t.clone();
+                thread.unread = unread.get(t.id.as_str()).copied().unwrap_or_default();
+                thread
+            })
             .collect();
         contract::ThreadPage {
             cursor: threads.last().map_or(after, |t| t.created_sequence),
@@ -1349,23 +1378,34 @@ impl Mailbox {
         }
     }
 
-    fn check_capacity(&self, changes: &[Message]) -> Result<usize> {
-        let updated = || {
-            self.messages
-                .iter()
-                .map(|old| changes.iter().find(|m| m.id == old.id).unwrap_or(old))
-                .chain(
-                    changes
-                        .iter()
-                        .filter(|m| !self.messages.iter().any(|old| old.id == m.id)),
-                )
-        };
-        if updated().count() > self.limits.messages {
+    fn check_capacity(&self, changes: &[Message], receipt: bool) -> Result<CapacityPlan> {
+        let existing = self
+            .messages
+            .iter()
+            .map(|old| changes.iter().find(|m| m.id == old.id).unwrap_or(old));
+        let added = changes
+            .iter()
+            .filter(|m| !self.messages.iter().any(|old| old.id == m.id));
+        let needed =
+            (self.messages.len() + added.clone().count()).saturating_sub(self.limits.messages);
+        // An atomic reply may complete the very message that makes room for it.
+        let evict_messages: Vec<_> = existing
+            .clone()
+            .enumerate()
+            .filter(|(_, m)| match m.state {
+                State::Queued | State::Claimed => false,
+                State::Completed => m.kind != Some(ThreadKind::Host) || m.read_at.is_some(),
+                State::Failed => true,
+            })
+            .take(needed)
+            .map(|(index, _)| index)
+            .collect();
+        if evict_messages.len() != needed {
             return Err(capacity());
         }
         let mut counts = BTreeMap::<&str, usize>::new();
         let mut reserved_operations = 0;
-        for message in updated().filter(|m| m.state.unresolved()) {
+        for message in existing.chain(added).filter(|m| m.state.unresolved()) {
             let count = counts.entry(&message.recipient).or_default();
             *count += 1;
             if *count > self.limits.inbox {
@@ -1375,10 +1415,41 @@ impl Mailbox {
             // completion for an existing claim, even after ordinary key capacity.
             reserved_operations += if message.state == State::Queued { 2 } else { 1 };
         }
-        if self.receipts.len() + 1 + reserved_operations > self.limits.operations {
-            return Err(capacity());
+        let available = self
+            .limits
+            .operations
+            .checked_sub(reserved_operations + usize::from(receipt))
+            .ok_or_else(capacity)?;
+        Ok(CapacityPlan {
+            evict_messages,
+            reserved_operations,
+            evict_receipts: self.receipts.len().saturating_sub(available),
+        })
+    }
+
+    fn commit_messages(&mut self, changes: Vec<Message>, plan: CapacityPlan) {
+        // Updates preserve vector positions and new messages append at the end.
+        self.apply(changes);
+        for index in plan.evict_messages.into_iter().rev() {
+            let old = self.messages.remove(index);
+            if let Some(thread) = self.threads.get_mut(&old.conversation)
+                && thread.last_message == old.id
+            {
+                if let Some(last) = self
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.conversation == old.conversation)
+                {
+                    thread.last_message = last.id.clone();
+                } else {
+                    self.threads.remove(&old.conversation);
+                }
+            }
         }
-        Ok(reserved_operations)
+        for key in self.receipt_order.drain(..plan.evict_receipts) {
+            self.receipts.remove(&key);
+        }
     }
 
     fn audit_error(&mut self, error: AuditError) -> Fault {
@@ -1451,7 +1522,7 @@ impl Mailbox {
             .filter(|m| m.recipient != recipient && m.state.unresolved())
             .map(|m| if m.state == State::Queued { 2 } else { 1 })
             .sum();
-        if let Err(error) = audit.append(&event, reserved * 2048) {
+        if let Err(error) = audit.append(&event, reserved * 2048, false) {
             return Err(self.audit_error(error));
         }
         self.apply(messages);

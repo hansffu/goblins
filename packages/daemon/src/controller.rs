@@ -471,6 +471,7 @@ impl<'de> Deserialize<'de> for Snapshot {
             messaging: crate::mailbox::Health {
                 audit_failed: value.messaging.audit_failed,
                 raid_audit_failed: value.messaging.raid_audit_failed,
+                revision: value.messaging.revision,
             },
             scopes: value
                 .scopes
@@ -503,6 +504,7 @@ impl From<&Snapshot> for contract::StateSnapshot {
             messaging: contract::StateMessagingHealth {
                 audit_failed: value.messaging.audit_failed,
                 raid_audit_failed: value.messaging.raid_audit_failed,
+                revision: value.messaging.revision,
             },
             scopes: value
                 .scopes
@@ -781,7 +783,6 @@ struct Connection {
     waiting: Option<(String, Value)>,
     close: bool,
     dead: bool,
-    calls: usize,
     body_bytes: usize,
     subscription: Option<String>,
     /// Descriptors received with the pending frame, for `sessions.exec`.
@@ -831,7 +832,6 @@ impl Connection {
             waiting: None,
             close: false,
             dead: false,
-            calls: 0,
             body_bytes: 0,
             subscription: None,
             fds: Vec::new(),
@@ -923,11 +923,6 @@ impl Connection {
                 self.input.drain(..n);
                 if let Some(body) = body {
                     self.body_bytes = body.len();
-                    self.calls += 1;
-                    if self.calls > 4096 {
-                        self.dead = true;
-                        return None;
-                    }
                     let limit = goblins_protocol::messages::MAX_REQUEST;
                     self.decoder = Decoder::new(
                         limit,
@@ -3461,7 +3456,7 @@ impl Controller {
                         frame_seconds: 3,
                         depth: 32,
                         response_body: rpc::MAX_BODY as u64,
-                        calls: if host { 4096 } else { 2 },
+                        calls: if host { 0 } else { 2 },
                         connections: if host { HOSTS as u64 } else { 8 },
                         sessions: SESSIONS as u64,
                         output_queue: QUEUE as u64,
@@ -3892,7 +3887,7 @@ impl Controller {
             c.fds.clear();
         }
     }
-    /// The messaging worker's latest report: inbox counts and log health.
+    /// The messaging worker's latest inbox counts, log health and committed sequence.
     fn messaging_report(&mut self, report: &crate::messaging::Report) {
         self.inbox_counts(&report.queued);
         if self.messaging_health != report.health {
@@ -3955,7 +3950,7 @@ impl Controller {
         self.expire_activity(Instant::now());
         self.poll_history();
         self.poll_deletes();
-        if let Some(report) = self.messaging.inbox.try_iter().last() {
+        if let Some(report) = self.messaging.take_report() {
             self.messaging_report(&report);
         }
         let responses: Vec<_> = self.messaging.results.try_iter().collect();
@@ -4896,7 +4891,7 @@ mod tests {
         for case in fixtures["raid_record_cases"].as_array().unwrap() {
             let snapshot = serde_json::from_value::<Snapshot>(json!({"instance":"test",
                 "sessions":[],"permissions":[],"raids":[case["result"]],
-                "messaging":{"audit_failed":false,"raid_audit_failed":false}}));
+                "messaging":{"audit_failed":false,"raid_audit_failed":false,"revision":0}}));
             assert_eq!(snapshot.is_ok(), case["reader"].as_bool().unwrap(), "{case}");
             if let Ok(snapshot) = snapshot {
                 let reply =
@@ -5156,7 +5151,7 @@ mod tests {
         for case in fixtures["permission_record_cases"].as_array().unwrap() {
             let snapshot = serde_json::from_value::<Snapshot>(json!({"instance":"test",
                 "sessions":[],"permissions":[case["result"]],"raids":[],
-                "messaging":{"audit_failed":false,"raid_audit_failed":false}}));
+                "messaging":{"audit_failed":false,"raid_audit_failed":false,"revision":0}}));
             assert_eq!(snapshot.is_ok(), case["reader"].as_bool().unwrap(), "{case}");
             if let Ok(snapshot) = snapshot {
                 let reply = <contract::PermissionRecordReply as contract::Response>::decode(
@@ -6549,6 +6544,7 @@ mod tests {
         let health = crate::mailbox::Health {
             audit_failed: false,
             raid_audit_failed: true,
+            revision: 0,
         };
         d.messaging_report(&crate::messaging::Report {
             queued: BTreeMap::new(),
@@ -6577,7 +6573,7 @@ mod tests {
             fixtures["sandbox_session"]
         );
         let wire = json!({"instance":"fixture","sessions":[fixtures["host_session"]],"permissions":[],
-            "raids":[],"messaging":{"audit_failed":false,"raid_audit_failed":false}});
+            "raids":[],"messaging":{"audit_failed":false,"raid_audit_failed":false,"revision":0}});
         let snapshot: Snapshot = serde_json::from_value(wire.clone()).unwrap();
         assert_eq!(json!(snapshot.sessions[0]), fixtures["host_session"]);
         for field in ["agent_name", "agent_state", "inbox"] {
@@ -9371,6 +9367,10 @@ mod tests {
     fn attach_handlers_wait_start_refuse_and_detach_a_client() {
         use goblins_runtime::Stdio;
         let mut d = daemon();
+        // Keep the asynchronous session.started report out of the attachment's
+        // unchanged-tick assertion. The initial directory sync can still queue.
+        let (messaging, _commands) = crate::messaging::Service::detached(1);
+        d.messaging = messaging;
         let path = d.state.clone();
         let _results = live(&mut d, "a");
         let (runtime, _events, received) = goblins_runtime::Fake::new();
@@ -11138,6 +11138,23 @@ mod tests {
                 event,
                 json!({"jsonrpc":"2.0","method":"state.changed","params":{"subscription":id,"sequence":3,"snapshot":d.snapshot()}})
             );
+        }
+        // Revision-only updates reach both subscribers in one publication.
+        assert_eq!(initial["result"]["snapshot"]["messaging"]["revision"], 0);
+        for revision in [4, 9] {
+            d.messaging_report(&crate::messaging::Report {
+                queued: BTreeMap::new(),
+                health: crate::mailbox::Health {
+                    revision,
+                    ..Default::default()
+                },
+            });
+        }
+        d.publish();
+        for c in &mut d.connections {
+            let event = c15_frame(&c.output.pop_front().unwrap());
+            assert_eq!(event["params"]["sequence"], 4);
+            assert_eq!(event["params"]["snapshot"]["messaging"]["revision"], 9);
         }
         d.publish();
         assert!(d.connections.iter().all(|c| c.output.is_empty()));

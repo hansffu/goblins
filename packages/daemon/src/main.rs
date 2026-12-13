@@ -199,7 +199,9 @@ fn execute(cli: Cli) -> Result<i32> {
             json,
         } => {
             if let Some(path) = log {
-                for event in goblins_controller::messaging::offline_log(&path, session)? {
+                let log = goblins_controller::messaging::read_offline_log(&path, session)?;
+                report_log_gap(0, log.oldest);
+                for event in log.events {
                     print_event(&event, json)?;
                 }
                 return Ok(0);
@@ -216,6 +218,9 @@ fn execute(cli: Cli) -> Result<i32> {
                 }
                 instance = Some(client.instance.clone());
                 let page = client.call_profile::<goblins_protocol::contract::host_param_profiles::CommunicationsCli>(goblins_protocol::contract::CommunicationsCliParams {session,after:cursor})?;
+                if let Some(oldest) = page.oldest {
+                    report_log_gap(cursor, oldest);
+                }
                 session = page.session;
                 for event in page.events.as_ref().ok_or("invalid communications page")? {
                     print_event(event, json)?;
@@ -569,6 +574,16 @@ fn sessions_detach(client: &mut Client, session: String) -> Result<serde_json::V
             goblins_protocol::contract::SessionSelectorParams { session },
         )?
         .1)
+}
+
+fn report_log_gap(after: u64, oldest: u64) {
+    if after < oldest.saturating_sub(1) {
+        eprintln!(
+            "communications history gap: events {} through {} are no longer retained",
+            after + 1,
+            oldest - 1
+        );
+    }
 }
 
 fn print_event(event: &serde_json::Value, json: bool) -> Result<()> {

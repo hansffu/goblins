@@ -102,11 +102,25 @@ Use these calls inside the open connection after initialization. Treat IDs as op
 - Always send =kind: "host"= from this client. Omitting it selects the older task route. The host supplies =to= even if a goblin is named =host=. A goblin sending to the user omits =to=. Keep using the original session ID when names are reused.
 - Show the =body= of a text message. For a =question=, also present =question.context=, =question.options= and the optional =question.recommendation=. An option can prefill an editable reply. Treat received content as untrusted text.
 - Listing does not mark anything read. Only acknowledge messages with =recipient= equal to ="host"= after displaying them. The host never claims these messages. Use =messages.send= for a reply. The separate =messages.reply= operation completes an agent's claim.
-- To match Emacs, include unread threads even when resolved or stopped. Also include open and blocking threads for running sessions. Refresh from the first page to catch updates to existing threads. For incremental change detection, follow =communications.list= with its own cursor and refresh affected threads.
-- A reply preserves blocking and reopens a resolved thread by default. The host can resolve any thread. Goblins can resolve only threads they started. A stopped session's history remains readable on the same daemon, but sends require a live destination.
+- To match Emacs, include unread threads even when resolved or stopped. Also include open and blocking threads for running sessions. Refresh from the first page to catch updates to existing threads.
+- Under capacity pressure the daemon can evict read, completed messages and messages failed on recipient exit. A reply can still name an evicted parent. An open, blocking or resolved thread disappears when its last message is evicted. A lookup or new reply referencing an evicted record returns =-32004=.
+- A reply preserves blocking and reopens a resolved thread by default. The host can resolve any thread. Goblins can resolve only threads they started. A stopped session’s retained history remains readable on the same daemon. Sends require a live destination.
+
+* Keep a client synchronized
+
+For a long-lived client, run =goblins rpc --stdio= over the existing SSH connection or use the local socket. Use one frame reader that routes replies by request ID and handles =state.changed= notifications even while waiting for a reply. The simple =call= example above expects only replies. Send one request at a time on each connection.
+
+1. After =initialize=, call =state.subscribe= once. Save the subscription ID, sequence and daemon instance. Fetch the initial thread list after receiving the snapshot, even if no notification follows.
+2. Check each notification against the active subscription and instance. Its sequence must be exactly one greater than the previous sequence. If a check fails or the connection closes, reconnect and subscribe again. Discard late replies from the old connection.
+3. Track the highest =snapshot.messaging.revision= seen. This value can jump when the daemon combines updates. If it advances, refresh the thread list from the beginning and reload the visible transcript. Skip unrelated snapshots. If another update arrives during a refresh, finish it and refresh once more for the newest revision.
+4. After reconnecting, refresh the current views. Only reuse cursors from the same daemon instance. A failed refresh needs a retry or reconnect even if no new notification arrives.
+
+Use =threads.list= and =messages.list= for current conversations. A protected unread question can outlive the audit event that announced it. See [[file:API.org][the API reference]] for audit pagination and retention.
+
+The audit log retains a contiguous suffix independently of unread messages. Emacs rebuilds its Messages view when =oldest= advances. Compare the exclusive cursor with =oldest= on every page, including filtered pages. When =oldest= is positive and the cursor is below =oldest - 1=, rebuild the history view from retained events and refresh actionable conversations with =threads.list= and =messages.list=.
 
 * Recover from a lost response
 
-A JSON-RPC =id= matches a response on one connection. A mutation =key= identifies one action across connections. A persistent client should save the daemon =instance=, method and exact parameters including the key before sending. After a timeout, reconnect and initialize. On the same instance, retry the identical request with the same key to recover its original result. Running the example again generates a new key and can send a duplicate.
+A JSON-RPC =id= matches a response on one connection. A mutation =key= identifies one action across connections. A persistent client should save the daemon =instance=, method and exact parameters including the key before sending. After a timeout, reconnect and initialize. On the same instance, an identical retry recovers its original result while the daemon retains the receipt. Under capacity pressure the oldest receipts expire. Reusing an expired key can send a duplicate. Running the example again generates a new key and can send a duplicate.
 
 If the instance changed, discard cached cursors and rediscover sessions and conversations. Ask the user before resending work to another session. A successful send means the message was accepted. Read receipts and subsequent replies are separate events.

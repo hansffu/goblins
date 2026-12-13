@@ -247,6 +247,16 @@
   "Read instance from the compatible state-snapshot view RECORD."
   (plist-get (goblins-api-state-snapshot-raw record) :instance))
 
+(defun goblins-api-state-snapshot-messaging (record)
+  "Read messaging from the compatible state-snapshot view RECORD."
+  (plist-get (goblins-api-state-snapshot-raw record) :messaging))
+
+(cl-defstruct (goblins-api-state-messaging (:constructor goblins-api-state-messaging (raw))) raw)
+
+(defun goblins-api-state-messaging-revision (record)
+  "Read revision from the compatible state-messaging view RECORD."
+  (plist-get (goblins-api-state-messaging-raw record) :revision))
+
 (defconst goblins-api-state-subscribe 'state.subscribe)
 
 (defconst goblins-api-state-unsubscribe 'state.unsubscribe)

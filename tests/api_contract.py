@@ -755,7 +755,7 @@ def check_communication_construction(catalog,read_source):
     if len(wrappers)!=1:raise ValueError('typed communication wrapper missing')
     _,_,start,end=wrappers[0];body=mailbox_tokens[start+1:end]
     if not rust_contains(body,['contract','::','CommunicationPayload','::','new','::','<','K','>','(','data',')','.','into_parts','(',')']):raise ValueError('typed communication wrapper does not bind payload')
-    if not rust_contains(body,['self','.','record','(','actor',',','kind',',','data',',','now',',','audit',')']):raise ValueError('typed communication wrapper does not publish its bound pair')
+    if not rust_contains(body,['self','.','record','(','actor',',','sessions',',','kind',',','data',',','now',',','audit',')']):raise ValueError('typed communication wrapper does not publish its bound pair')
 
 
 

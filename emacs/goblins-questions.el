@@ -1,7 +1,7 @@
 ;;; goblins-questions.el --- Host conversations -*- lexical-binding: t; -*-
 
 ;;; Commentary:
-;; Keep only explicit host conversations from the communications log, per daemon.
+;; Load host conversations from the subscribed daemon's thread and message lists.
 ;; A discussion message is never a decision.
 
 ;;; Code:
@@ -13,60 +13,20 @@
 
 (defvar-local goblins--questions nil "Host threads newest first in this status buffer.")
 (defvar-local goblins--questions-instance nil)
-(defvar-local goblins--questions-cursor 0)
+(defvar-local goblins--questions-loaded nil)
 (defvar-local goblins--questions-fetching nil)
-(defvar-local goblins--questions-error nil)
-(defvar goblins--questions-timer nil)
 (defconst goblins--questions-list "*Goblins Inbox*")
 (defconst goblins--question-reader "*Goblins Conversation*")
 
 (defun goblins--find-thread (id)
   (cl-find id goblins--questions :key (lambda (r) (plist-get r :id)) :test #'equal))
 
-(defun goblins--questions-ingest (event)
-  "Apply one host conversation EVENT in journal order."
-  (let* ((data (plist-get event :data))
-         (change (plist-get data :change)))
-    (pcase (plist-get event :kind)
-      ((or "message.accepted" "message.replied")
-       (let* ((m (plist-get change :message))
-              (id (plist-get m :conversation))
-              (out (equal "host" (plist-get m :sender))))
-         (when (equal (plist-get m :kind) "host")
-           (let ((thread (or (goblins--find-thread id)
-                             (car (push (list :id id
-                                              :sender (plist-get m (if out :recipient :sender))
-                                              :name (plist-get m (if out :recipient_name :sender_name))
-                                              :raid (plist-get m :raid_name)
-                                              :subject (or (plist-get m :subject)
-                                                           (truncate-string-to-width
-                                                            (goblins--messages-summary m) 64))
-                                              :status nil :created nil :messages nil)
-                                        goblins--questions)))))
-             (setf (plist-get thread :status) (plist-get m :thread_status)
-                   (plist-get thread :created) (plist-get m :created_at))
-             ;; Keep a stable record when a later receipt fills in read_at.
-             (push (plist-put (plist-put (copy-sequence m) :read_at (plist-get m :read_at))
-                              :read-pending nil)
-                   (plist-get thread :messages))
-             t))))
-      ("thread.status"
-       (when-let* ((thread (goblins--find-thread (plist-get data :conversation))))
-         (setf (plist-get thread :status) (plist-get data :status))))
-      ((or "message.read" "message.claimed")
-       (let ((id (or (plist-get data :message) (plist-get change :message))))
-         (cl-loop for thread in goblins--questions
-                  thereis (when-let* ((m (cl-find id (plist-get thread :messages)
-                                                  :key (lambda (row) (plist-get row :id))
-                                                  :test #'equal)))
-                            (unless (plist-get m :read_at)
-                              (setf (plist-get m :read_at) (plist-get event :timestamp))))))))))
-
 (defun goblins--unread-p (m)
   (and (equal "host" (plist-get m :recipient)) (not (plist-get m :read_at))))
 
 (defun goblins--thread-unread-p (q)
-  (cl-some #'goblins--unread-p (plist-get q :messages)))
+  (if (numberp (plist-get q :unread)) (> (plist-get q :unread) 0)
+    (cl-some #'goblins--unread-p (plist-get q :messages))))
 
 (defun goblins--questions-changed ()
   (when (fboundp 'goblins--sidebar-render-for)
@@ -76,57 +36,126 @@
       (when-let* ((buffer (get-buffer name)))
         (with-current-buffer buffer
           (when (eq source goblins--view-source)
-            (cond ((derived-mode-p 'goblins-questions-mode) (goblins--questions-render))
-                  ((derived-mode-p 'goblins-question-draft-mode) (force-mode-line-update))
-                  ((derived-mode-p 'goblins-question-mode) (goblins--question-render)))))))))
+            (if (derived-mode-p 'goblins-questions-mode)
+                (goblins--questions-render)
+              (let ((id (plist-get goblins--question :id)))
+                (unless (with-current-buffer source (goblins--find-thread id))
+                  (setf (plist-get goblins--question :messages) nil)))
+              (if (derived-mode-p 'goblins-question-draft-mode)
+                  (force-mode-line-update)
+                (goblins--question-render)))))))))
+
+(defun goblins--questions-selection ()
+  (when-let* ((reader (get-buffer goblins--question-reader))
+              ((get-buffer-window reader t))
+              ((eq (current-buffer) (buffer-local-value 'goblins--view-source reader))))
+    (plist-get (buffer-local-value 'goblins--question reader) :id)))
+
+(defun goblins--questions-pages (connection method params key done)
+  "Read pages into a private list.  Publish only the complete result."
+  (let ((source (current-buffer)) rows)
+    (cl-labels
+        ((page (after)
+           (goblins--rpc-async
+            connection method (append params (list :after after)) :timeout 10
+            :success-fn
+            (lambda (result)
+              (when (and (buffer-live-p source)
+                         (eq connection (buffer-local-value 'goblins--connection source)))
+                (with-current-buffer source
+                  (if (seq-empty-p (plist-get result key))
+                      (funcall done rows)
+                    (dolist (row (append (plist-get result key) nil)) (push row rows))
+                    (page (plist-get result :cursor))))))
+            :error-fn (lambda (err)
+                        (if (and (eq method 'messages.list) (eql -32004 (plist-get err :code))
+                                 (buffer-live-p source)
+                                 (eq connection (buffer-local-value 'goblins--connection source)))
+                            (with-current-buffer source (funcall done nil))
+                          (goblins--messaging-read-failed source connection)))
+            :timeout-fn (lambda () (goblins--messaging-read-failed source connection)))))
+      (page 0))))
+
+(defun goblins--question-update-transcript (q messages)
+  "Keep row and receipt markers for messages retained in Q."
+  (let ((old (make-hash-table :test #'equal)))
+    (dolist (m (plist-get q :messages)) (puthash (plist-get m :id) m old))
+    (setf (plist-get q :messages)
+          (mapcar (lambda (m)
+                    (let* ((id (plist-get m :id)) (record (gethash id old)))
+                      (if record
+                          (progn
+                            (remhash id old)
+                            (setf (plist-get record :read_at) (plist-get m :read_at))
+                            record)
+                        ;; Initialize mutable fields so all views share one plist.
+                        (append (list :read-key nil :read-pending nil)
+                                (plist-put m :read_at (plist-get m :read_at))))))
+                  messages))
+    (when (> (hash-table-count old) 0) (setf (plist-get q :rebuild) t))))
+
+(defun goblins--questions-apply (threads selected messages)
+  (let ((previous (make-hash-table :test #'equal)))
+    (dolist (q goblins--questions) (puthash (plist-get q :id) q previous))
+    (setq goblins--questions
+          (mapcar
+           (lambda (thread)
+             (let* ((id (plist-get thread :id))
+                    (q (or (gethash id previous) (list :id id :rebuild nil :messages nil)))
+                    (sender (plist-get thread :session))
+                    (session (goblins--snapshot-session goblins--snapshot sender)))
+               (setf (plist-get q :sender) sender
+                     (plist-get q :name) (or (plist-get session :agent_name) sender)
+                     (plist-get q :raid) (plist-get (plist-get session :raid) :name)
+                     (plist-get q :subject) (plist-get thread :subject)
+                     (plist-get q :status) (plist-get thread :status)
+                     (plist-get q :created) (plist-get thread :created_at)
+                     (plist-get q :unread) (plist-get thread :unread))
+               (goblins--question-update-transcript q (and (equal selected id) messages))
+               q))
+           threads)))
+  (goblins--questions-changed))
 
 (defun goblins--questions-fetch ()
-  "Follow the log without claiming the host inbox or displaying Messages."
-  (when (and goblins--connection goblins--subscription goblins--instance
-             (not goblins--questions-fetching))
+  "Refresh visible conversation data from a single observed revision."
+  (when (and goblins--connection goblins--subscription goblins--instance)
     (unless (equal goblins--questions-instance goblins--instance)
-      (setq goblins--questions-instance goblins--instance goblins--questions nil
-            goblins--questions-cursor 0 goblins--questions-error nil)
-      (goblins--questions-changed))
-    (let* ((source (current-buffer)) (instance goblins--instance)
-           (after goblins--questions-cursor)
-           (finish
-            (lambda (page)
-              (when (buffer-live-p source)
-                (with-current-buffer source
-                  (setq goblins--questions-fetching nil)
-                  (when (equal instance goblins--instance)
-                    (let ((changed goblins--questions-error))
-                      (setq goblins--questions-error (unless page "Cannot read questions"))
-                      (mapc (lambda (event)
-                              (when (goblins--questions-ingest event) (setq changed t)))
-                            (plist-get page :events))
-                      (setq goblins--questions-cursor (or (plist-get page :cursor) after))
-                      (when (or changed goblins--questions-error (= after 0))
-                        (goblins--questions-changed))
-                      (when (and page (< after goblins--questions-cursor (plist-get page :latest)))
-                        (goblins--questions-fetch)))))))))
-      (setq goblins--questions-fetching t)
-      (jsonrpc-async-request goblins--connection 'communications.list
-                             (list :after after :limit 100) :timeout 10
-                             :success-fn finish :error-fn (lambda (_) (funcall finish nil))
-                             :timeout-fn (lambda () (funcall finish nil))))))
-
-(defun goblins--questions-tick ()
-  (let ((sources (goblins--connected-sources)))
-    (unless sources
-      (cancel-timer goblins--questions-timer)
-      (setq goblins--questions-timer nil))
-    (when (or (get-buffer-window goblins--sidebar-buffer-name t)
-              (get-buffer-window goblins--questions-list t)
-              (get-buffer-window goblins--question-reader t))
-      (dolist (source sources)
-        (with-current-buffer source (goblins--questions-fetch))))))
+      (setq goblins--questions nil goblins--questions-instance goblins--instance
+            goblins--questions-loaded nil))
+    (let* ((connection goblins--connection)
+           (selected (goblins--questions-selection))
+           (target (list connection (goblins--messaging-revision) selected)))
+      (unless (or (eq connection goblins--questions-fetching)
+                  (equal target goblins--questions-loaded))
+        (setq goblins--questions-fetching connection)
+        (goblins--questions-pages
+         connection 'threads.list nil :threads
+         (lambda (threads)
+           (let ((finish (lambda (messages)
+                           (setq goblins--questions-loaded target goblins--questions-fetching nil)
+                           (goblins--questions-apply threads selected messages)
+                           (goblins--questions-watch))))
+             (if (and selected (cl-find selected threads :test #'equal
+                                         :key (lambda (thread) (plist-get thread :id))))
+                 (goblins--questions-pages connection 'messages.list (list :conversation selected)
+                                           :messages finish)
+               (funcall finish nil)))))))))
 
 (defun goblins--questions-watch ()
-  (when (and goblins--subscription (not goblins--questions-timer))
-    (setq goblins--questions-timer (run-with-timer 0 2 #'goblins--questions-tick))))
+  (when (or (get-buffer-window goblins--sidebar-buffer-name t)
+            (goblins--questions-selection)
+            (when-let* ((list (get-buffer goblins--questions-list))
+                        ((get-buffer-window list t)))
+              (eq (current-buffer) (buffer-local-value 'goblins--view-source list))))
+    (goblins--questions-fetch)))
 
+(defun goblins--messaging-windows-changed (&rest _)
+  (dolist (source (goblins--connected-sources))
+    (with-current-buffer source (goblins--questions-watch)))
+  (when-let* ((list (get-buffer goblins--messages-buffer-name)))
+    (with-current-buffer list (goblins--messages-refresh))))
+
+(add-hook 'window-state-change-functions #'goblins--messaging-windows-changed)
 (add-hook 'goblins-snapshot-hook #'goblins--questions-watch)
 
 (defun goblins--questions-for (source &optional sender archive)
@@ -181,8 +210,6 @@
                         (concat (if (goblins--thread-unread-p q) "● " "  ")
                                 (goblins--safe (plist-get q :subject)))))
         (put-text-property start (point) 'question q)))
-    (when-let* ((error (buffer-local-value 'goblins--questions-error goblins--view-source)))
-      (insert (propertize error 'face 'error)))
     (when (bobp) (insert " No conversations"))
     (goto-char (or (and selected (text-property-any (point-min) (point-max) 'question selected))
                    (point-min)))))
@@ -228,23 +255,28 @@
     (message "Queued for %s" (goblins--safe (plist-get sent :recipient_name)))
     sent))
 
-(defun goblins--question-mark-read (messages)
-  "Mark displayed MESSAGES read without taking a mailbox claim."
+(defun goblins--question-mark-read (messages &optional reopen)
+  "Acknowledge displayed MESSAGES.  REOPEN allows retrying an uncertain receipt."
   (let ((source goblins--view-source))
     (when (and (buffer-live-p source) (buffer-local-value 'goblins--connection source))
       (dolist (m messages)
-        (when (and (goblins--unread-p m) (not (plist-get m :read-pending)))
-          ;; Leave read_at to the journal so its event refreshes the inbox.
+        (when (and (goblins--unread-p m)
+                   (or (not (plist-get m :read-pending))
+                       (and reopen (eq (plist-get m :read-pending) 'uncertain))))
+          ;; Reuse the receipt key if the user reopens an uncertain read.
           (let* ((record m)
-                 (retry (lambda ()
-                          (setf (plist-get record :read-pending) nil)
-                          (message "Could not mark message read"))))
-            (jsonrpc-async-request
+                 (failed (lambda (uncertain)
+                           (setf (plist-get record :read-pending) (and uncertain 'uncertain))
+                           (message "Could not mark message read"))))
+            (unless (plist-get record :read-key)
+              (setf (plist-get record :read-key) (goblins--launch-key)))
+            (setf (plist-get record :read-pending) t)
+            (goblins--rpc-async
              (buffer-local-value 'goblins--connection source) 'messages.read
-             (list :key (goblins--launch-key) :message (plist-get record :id))
+             (list :key (plist-get record :read-key) :message (plist-get record :id))
              :timeout 10 :success-fn #'ignore
-             :error-fn (lambda (_) (funcall retry)) :timeout-fn retry)
-            (setf (plist-get record :read-pending) t)))))))
+             :error-fn (lambda (err) (funcall failed (equal (plist-get err :code) -1)))
+             :timeout-fn (lambda () (funcall failed t)))))))))
 
 (defun goblins-question-set-status (status)
   "Change the current thread's STATUS without sending a message."
@@ -288,10 +320,15 @@
   (let* ((q goblins--question)
          (inhibit-read-only t)
          (deactivate-mark nil)
+         (opening reset)
          (win (get-buffer-window (current-buffer) t))
          (pos (if win (window-point win) (point)))
          (follow (or reset (and (not mark-active) (= pos (point-max)))))
          (top (and win (window-start win))))
+    (when (or (plist-get q :rebuild)
+              (and goblins--question-rows (null (plist-get q :messages))))
+      (setf (plist-get q :rebuild) nil)
+      (setq reset t goblins--chat-cache nil))
     (when reset
       (erase-buffer)
       (setq goblins--question-rows nil goblins--question-receipts nil))
@@ -316,7 +353,7 @@
                until (eq m (cdar goblins--question-rows)) do (push m new))
       (dolist (m new) (goblins--chat-insert-message m))
       ;; Opening the reader marks the full transcript after display.
-      (when (and new (not reset) follow (eq win (selected-window)))
+      (when (and new (not opening) follow (eq win (selected-window)))
         (goblins--question-mark-read new)))
     (goto-char (if follow (point-max) pos))
     (when win
@@ -353,7 +390,8 @@
     (when-let* ((window (get-buffer-window goblins--questions-list)))
       (quit-window nil window))
     (pop-to-buffer buffer)
-    (goblins--question-mark-read (plist-get q :messages))))
+    (with-current-buffer source (goblins--questions-fetch))
+    (goblins--question-mark-read (plist-get q :messages) t)))
 
 (defun goblins-question-reply-here ()
   "Reply to the message at point, prefilling a suggested answer if selected."
@@ -416,7 +454,7 @@
     (let ((params goblins--question-attempt))
       (condition-case err
           (with-current-buffer source
-            (jsonrpc-request goblins--connection 'messages.send params :timeout 10))
+            (goblins--rpc-sync goblins--connection 'messages.send params :timeout 10))
         (jsonrpc-error
          (unless (goblins--uncertain-p err) (setq goblins--question-attempt nil))
          (signal (car err) (cdr err)))))

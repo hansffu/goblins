@@ -40,8 +40,6 @@ Development notes:
 - =just test-feature devshell= runs the incremental Cargo controller against Nix-built fixtures. Direct unittest runs use packaged controllers. TUI and Emacs tests need =pyte=, which the dev shell provides. Avoid =path:.=, which copies ignored build artifacts into the store.
 - Test Emacs rendering with =emacs -nw= or =--batch= only. The host Emacs is
   pgtk and opens windows on the user's session even under Xvfb.
-- Host polling in tests: a host RPC connection allows 4096 calls; poll slowly
-  on fresh connections during long evaluations (see =pending_refresh=).
 - Nix silently fetches and uses inputs missing from =flake.lock= even with
   =--no-update-lock-file=; any new flake command must keep the completeness
   check in =snapshot= (=metadata.locks= must equal the file).

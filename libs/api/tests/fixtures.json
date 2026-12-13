@@ -11,7 +11,7 @@
       "frame_seconds": 3,
       "depth": 32,
       "response_body": 1048576,
-      "calls": 4096,
+      "calls": 0,
       "connections": 32,
       "sessions": 16,
       "output_queue": 2097152,
@@ -79,7 +79,7 @@
         "frame_seconds": 3,
         "depth": 32,
         "response_body": 1048576,
-        "calls": 4096,
+        "calls": 0,
         "connections": 32,
         "sessions": 16,
         "output_queue": 2097152,
@@ -3940,7 +3940,8 @@
       ],
       "cursor": 1,
       "session": null,
-      "latest": 1
+      "latest": 1,
+      "oldest": 1
     },
     {},
     null,
@@ -4379,7 +4380,7 @@
           "permissions": [],
           "raids": [],
           "scopes": [],
-          "messaging": {"audit_failed": false, "raid_audit_failed": false}
+          "messaging": {"audit_failed": false, "raid_audit_failed": false, "revision": 0}
         }
       },
       "valid": true
@@ -4396,7 +4397,7 @@
           "permissions": [],
           "raids": [],
           "scopes": [],
-          "messaging": {"audit_failed": false, "raid_audit_failed": false}
+          "messaging": {"audit_failed": false, "raid_audit_failed": false, "revision": 0}
         }
       },
       "valid": false
@@ -4411,7 +4412,7 @@
         "permissions": [],
         "raids": [],
         "scopes": [],
-        "messaging": {"audit_failed": false, "raid_audit_failed": false}
+        "messaging": {"audit_failed": false, "raid_audit_failed": false, "revision": 0}
       },
       "valid": true
     },
@@ -4422,13 +4423,21 @@
         "permissions": [],
         "raids": [],
         "scopes": [],
-        "messaging": {"audit_failed": false, "raid_audit_failed": false},
+        "messaging": {"audit_failed": false, "raid_audit_failed": false, "revision": 0},
         "future": [true, null]
       },
       "valid": true
     },
     {
-      "value": {"sessions": [], "permissions": [], "raids": [], "messaging": {"audit_failed": false, "raid_audit_failed": false}},
+      "value": {"sessions": [], "permissions": [], "raids": [], "messaging": {"audit_failed": false, "raid_audit_failed": false, "revision": 0}},
+      "valid": false
+    },
+    {
+      "value": {"instance": "i", "sessions": [], "permissions": [], "raids": [], "scopes": [], "messaging": {"audit_failed": false, "raid_audit_failed": false}},
+      "valid": false
+    },
+    {
+      "value": {"instance": "i", "sessions": [], "permissions": [], "raids": [], "scopes": [], "messaging": {"audit_failed": false, "raid_audit_failed": false, "revision": -1}},
       "valid": false
     }
   ],
@@ -4443,7 +4452,7 @@
           "permissions": [],
           "raids": [],
           "scopes": [],
-          "messaging": {"audit_failed": false, "raid_audit_failed": false}
+          "messaging": {"audit_failed": false, "raid_audit_failed": false, "revision": 0}
         }
       },
       "valid": true
@@ -4458,7 +4467,7 @@
           "permissions": [],
           "raids": [],
           "scopes": [],
-          "messaging": {"audit_failed": false, "raid_audit_failed": false}
+          "messaging": {"audit_failed": false, "raid_audit_failed": false, "revision": 0}
         }
       },
       "valid": false

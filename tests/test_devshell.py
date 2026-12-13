@@ -117,8 +117,6 @@ class DevShellWorkflow(unittest.TestCase):
 
     def pending_refresh(self, session):
         def ready():
-            # Evaluation takes a while; poll slowly on fresh connections so a
-            # long wait stays within the per-connection call limit.
             time.sleep(.25)
             rpc = self.d.host()
             try:

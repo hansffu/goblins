@@ -69,11 +69,7 @@ invalidates the previous claim generation. Reply atomically completes the claim
 and queues a correlated reply to the original sender. Recipient exit fails
 queued/claimed messages. Empty fetches are receipts too.
 
-Mutations use operation keys. Retrying identical arguments with the same key
-returns the original result, even after a name is reused; changed arguments
-conflict. A new operation needs a new key. CLI omission generates a fresh key
-and prints it before submission. Exit 0 means accepted, 1 means known failure,
-and 2 means uncertain outcome. An accepted send does not mean consumed.
+Mutations use operation keys. While a receipt is retained, retrying identical arguments with the same key returns the original result, even after a name is reused. Changed arguments conflict. Under capacity pressure the daemon evicts its oldest receipts, and a reused key can cause a new mutation. A new operation needs a new key. CLI omission generates a fresh key and prints it before submission. Exit 0 means accepted, 1 means known failure, and 2 means uncertain outcome. An accepted send does not mean consumed.
 
 File input is read in the sending CLI's own namespace and transmitted as text:
 
@@ -271,7 +267,7 @@ Initialize advertises =agent-inbox-v1=, =agent-activity-v1= and host-only
 | =inbox.complete= | ={key,message,claim_generation}= -> completion |
 | =inbox.requeue= | ={key,message,claim_generation,reason}= -> new generation |
 | =sessions.set-state= | sandbox-only ={state}= -> accepted; endpoint identity, running sessions only |
-| =communications.list= | host-only ={after?,limit?,session?}= -> events, cursor, latest, resolved session |
+| =communications.list= | host-only ={after?,limit?,session?}= -> events, cursor, global oldest and latest sequences, resolved session |
 
 Claude's managed hooks are turn boundaries only: SessionStart, UserPromptSubmit
 and Stop, and StopFailure and Interrupt, which end a turn that has no Stop (an
@@ -286,14 +282,11 @@ per daemon. Auxiliary lifecycle/retry audit events are capped at 16384. Host
 log pages contain at most 100 events and 512 KiB. Terminal consumers retain
 existing limits.
 
+When a delivery needs space, the daemon evicts the oldest eligible messages. Ordinary completed messages and notices, read and completed host messages, and deliveries failed on recipient exit are eligible. Unresolved items stay protected. The reservation covers two operations per queued item and one per claim. Receipts and messages expire independently, and a retained receipt still identifies an evicted message for retry auditing. [[file:../adr/0026-bounded-messaging.md][ADR 0026]] describes the retention policy.
+
 * Communications log
 
-The host-private append-only JSONL file is
-=STATE/communications-INSTANCE.jsonl=. It survives session cleanup and daemon
-shutdown, without promising restart recovery or power-loss/fsync durability.
-Mailbox transitions are appended before acceptance/publication. Audit errors
-freeze new messaging mutations, and the adapters suspend wakeups, leaving
-terminal control available. Already committed retry receipts remain recoverable.
+The host-private JSONL file at =STATE/communications-INSTANCE.jsonl= survives session cleanup and daemon shutdown. The worker retains a contiguous suffix in memory and on disk. When a write and its reservations would exceed 128 MiB, or the next auxiliary record would exceed 16,384 retained auxiliary events, it writes the suffix and new event to a private file and renames it over the old file. Audit acceptance precedes mailbox publication. An uncertain write freezes new messaging mutations and suspends wakeups. Terminal control and committed retry receipts remain available. The file provides no restart recovery or power-loss durability guarantee.
 
 Events include session identities/ancestry, accepted messages, claims, replies,
 completion/requeue/failure, duplicate operation retries, raid membership changes and the

@@ -183,7 +183,7 @@ connection alone."
                        (setq goblins--server-status status)
                        (goblins--render))))))))
         (condition-case err
-            (jsonrpc-async-request
+            (goblins--rpc-async
              connection 'server.status (make-hash-table)
              :success-fn answer
              :error-fn (lambda (error)
@@ -196,7 +196,7 @@ connection alone."
 (defun goblins--refresh-server-status (before after)
   "Ask for `server.status' again when snapshot AFTER has a goblin BEFORE did
 not: a launch can change the server's manifest and worktrees directory.
-Not on every change, as a host connection may make only so many calls."
+Other snapshot changes leave those fields alone."
   (let ((ids (lambda (snapshot)
                (mapcar (lambda (s) (plist-get s :id))
                        (append (plist-get snapshot :sessions) nil)))))
@@ -603,7 +603,7 @@ history store."
       ('connected)
       ('empty
           (condition-case err
-              (jsonrpc-async-request
+              (goblins--rpc-async
                connection 'history.list (make-hash-table)
                :success-fn (lambda (result)
                              (funcall store 'goblins--dashboard-history
