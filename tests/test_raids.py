@@ -77,6 +77,56 @@ class RaidWorkflow(unittest.TestCase):
 class CrewWorkflow(RaidWorkflow):
     """The host gathers goblins it started into a crew and talks with them."""
 
+    def test_host_conversations_reach_two_subscribers(self):
+        d = self.d
+        session = d.start(agent_name="alpha")["session"]
+
+        def subscribe():
+            client = d.host()
+            self.addCleanup(client.close)
+            state = client.call("state.subscribe", {})
+            self.assertEqual(state["snapshot"]["instance"], client.init["instance"])
+            return client, state
+
+        def catch_up(observer, target):
+            client, state = observer
+            while state["snapshot"]["messaging"]["revision"] < target:
+                event = receive(client.peer)
+                self.assertEqual(event["method"], "state.changed")
+                change = event["params"]
+                self.assertEqual(change["subscription"], state["subscription"])
+                self.assertEqual(change["sequence"], state["sequence"] + 1)
+                self.assertEqual(change["snapshot"]["instance"], client.init["instance"])
+                self.assertGreaterEqual(change["snapshot"]["messaging"]["revision"],
+                                        state["snapshot"]["messaging"]["revision"])
+                state.update(change)
+
+        first, second = subscribe(), subscribe()
+        with step("both clients learn about a direct message without an inbox count change"):
+            message = self.json(session, "goblin send --host --message private-question")
+            thread = {"conversation": message["conversation"]}
+            for observer in (first, second):
+                catch_up(observer, message["created_sequence"])
+                self.assertNotIn("private-question", json.dumps(observer[1]["snapshot"]))
+            self.assertEqual(d.rpc.call("threads.get", thread)["unread"], 1)
+
+        with step("a read from another connection reaches both subscribers"):
+            d.rpc.call("messages.read", {"message": message["id"], "key": "read"})
+            cursor = d.rpc.call("communications.list", {})["latest"]
+            for observer in (first, second):
+                catch_up(observer, cursor)
+            self.assertEqual(d.rpc.call("threads.get", thread)["unread"], 0)
+
+        with step("a returning client catches up on a status change from the same daemon"):
+            second[0].close()
+            d.rpc.call("threads.set-status", dict(thread, status="resolved", key="resolve"))
+            page = d.rpc.call("communications.list", {"after": cursor})
+            self.assertIn("thread.status", [e["kind"] for e in page["events"]])
+            catch_up(first, page["latest"])
+            returning = subscribe()
+            self.assertGreaterEqual(returning[1]["snapshot"]["messaging"]["revision"], page["latest"])
+            self.assertEqual(d.rpc.call("threads.get", thread)["status"], "resolved")
+
     def test_a_crew_of_host_goblins(self):
         d = self.d
         with step("the host gathers two goblins into a crew"):
