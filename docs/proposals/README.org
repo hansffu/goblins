@@ -7,3 +7,4 @@ A proposal is not a decision. Nothing here overrides an ADR in [[file:../adr/][a
 | Proposal                                         | Idea                                                                                         |
 |--------------------------------------------------+----------------------------------------------------------------------------------------------|
 | [[file:UNSANDBOXED-GOBLINS.org][UNSANDBOXED-GOBLINS.org]] | Goblins that run on the host without a sandbox but keep raids, messaging, skills and attach |
+| [[file:long-running-messaging.org][Long-running messaging]] | Push updates, long-lived host connections and bounded mailbox and audit history |

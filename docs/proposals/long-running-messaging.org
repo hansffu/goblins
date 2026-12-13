@@ -1,0 +1,86 @@
+#+title: Long-running daemons and messaging across host clients
+
+This draft implementation plan awaits approval. The retention decisions below are settled. No implementation has started.
+
+Goblins serves one person who may use several clients over SSH and JSON-RPC. Keep the terminal as the primary interface for active work. A client away from the terminal should be able to catch up, read a question and reply without keeping a terminal attached.
+
+* Design decisions
+
+- Retain a bounded suffix of the communications audit history, including the offline JSONL file. The oldest audit records can be lost under pressure.
+- Allow eviction of messages that failed when their recipient stopped, even if the recipient never read them.
+- Remove a conversation when its final message is evicted, even if it is open or blocking.
+
+Keep the existing delivery states, permissions and shared read state. Exclude separate messaging subscriptions, reply coordination, read-only terminal attachments, a client library and conversation recovery across daemon restarts. Reclaim space only on demand, with no timers or new settings.
+
+* Independently reviewable changes
+
+** 1. Remove the host connection lifetime limit
+
+In [[file:../../packages/daemon/src/controller.rs][Connection::read]], the daemon counts incoming frames and disconnects on frame 4097. Remove the counter and check. Define =initialize.limits.calls= as zero for unlimited host calls. Keep the sandbox value of two for initialization and one request.
+
+Keep the 32 host connections, eight connections per sandbox, one subscription per host connection, frame and descriptor limits, deadlines, pending-call restrictions and 2 MiB output queue. Leave the independent 4096 session launch keys alone.
+
+** 2. Publish the messaging revision through state.subscribe
+
+The [[file:../../packages/daemon/src/messaging.rs][messaging worker]] owns the journal and already reports changed inbox counts and audit health to the controller. A direct reply to the host or a read receipt can change neither. Include the latest committed journal sequence in that report and mark the controller dirty when it advances.
+
+Add one unsigned 64-bit field to the messaging object in the initial snapshot and every replacement snapshot.
+
+#+begin_src json
+{"messaging":{"audit_failed":false,"raid_audit_failed":false,"revision":1842}}
+#+end_src
+
+Use the same counter as =communications.list.latest= and =inbox.status.revision=, initially zero. A snapshot reflects the last worker report the controller processed. A later report must publish any intervening change. Reuse the controller's existing coalescing. The revision may jump while =state.changed.sequence= must advance by exactly one per publication. Keep message bodies and history out of snapshots.
+
+This extends [[file:../adr/0001-daemon-inboxes-for-agent-communication.md][ADR 0001]] and [[file:../adr/0025-host-conversations.md][ADR 0025]]. Some lifecycle and retry events will also trigger refreshes. Accept that cost to share one sequence across clients.
+
+** 3. Replace Emacs polling with subscription-driven refreshes
+
+[[file:../../emacs/goblins-messages.el][Messages]] and [[file:../../emacs/goblins-questions.el][Inbox]] currently poll =communications.list= independently. Keep paginated audit events for Messages. Use =threads.list= from the first page for Inbox and =messages.list= for the selected conversation. This keeps unread items visible even when the original audit events are gone. Preserve drafts, selection, display-triggered read acknowledgements and local time filter expiry.
+
+1. Subscribe before fetching. Record the daemon instance and highest observed revision per source. Load the initial view and catch up whenever a hidden view becomes visible.
+2. Serialize requests on the connection, including acknowledgements. The daemon can close it if new input arrives during a pending mailbox call. Coalesce refreshes and ignore unrelated snapshots.
+3. Drain audit pages using the returned cursor, including progress across filtered events. For a thread refresh, remember the revision at the start. If a newer revision arrives during the fetch, refresh again. Never advance past data actually fetched.
+4. On a sequence gap or disconnect, resubscribe. Resume valid cursors on the same instance and reset caches and cursors on an instance change. Ignore stale callbacks. Recover failed reads through retry or reconnect without waiting for another change. Avoid automatically repeating uncertain mutations.
+
+** 4. Evict operation receipts in insertion order
+
+The [[file:../../packages/daemon/src/mailbox.rs][mailbox]] indexes receipts by actor, method and key. Add a FIFO of those keys alongside the map. Look up retries before planning eviction. Return the original result for identical retained requests, including after audit failure, and reject conflicting reuse. A retry never refreshes FIFO position.
+
+Keep 16,384 receipt slots. Evict only enough old receipts to admit the operation and reserve two operations per queued item and one per claim. Keep the separate 1,024-entry finished-request deduplication queue. Once a receipt is gone, its key can cause a new mutation, including a duplicate send. A retained receipt can outlive its message. Preserve the original result and enough information to attribute retries in the audit log.
+
+** 5. Evict eligible messages and maintain conversations
+
+Keep 4096 messages globally and 256 unresolved items per inbox. Scan in creation order and reclaim only the slots needed.
+
+| Message                                       | Eviction rule                         |
+|-----------------------------------------------+---------------------------------------|
+| Queued or claimed, including requeued messages | Always protect                        |
+| Completed host conversation message           | Require a recipient read timestamp    |
+| Completed ordinary inbox message or notice    | Completion establishes consumption    |
+| Failed because the recipient stopped          | Eligible                              |
+
+A host-bound conversation message starts completed but unread. Ordinary inbox messages never acquire a read timestamp. If no eligible item exists, refuse new deliveries with =-32010=. Reading, claiming and completing existing work must still be possible.
+
+Plan receipt and message eviction against the proposed final state, including a reply completing its parent. Check per-inbox limits and preserve audit space for outstanding work. Append the audit event before applying any eviction or mutation. Share this logic with raid and operation notices. A refused request or failed append must leave existing messages and receipts intact.
+
+List threads by their original creation sequence directly from thread records. Today listing depends on retaining the first message and status changes dereference =last_message=. Keep the newest retained message as =last_message=, preserve ownership, subject and status, and remove empty threads. Keep historical =in_reply_to= IDs even if parents disappear. Return =-32004= for evicted records and new references to missing parents. Require retained participation evidence for ordinary conversation continuation. Never reuse IDs or renumber cursors.
+
+** 6. Bound the journal and recover from missing history
+
+The journal keeps events in memory and in an append-only private JSONL file. The 128 MiB budget eventually blocks mutations even if message slots are available. The 16,384 auxiliary event counter independently stops recording some events.
+
+On capacity pressure, discard an oldest batch and atomically replace the private file with a contiguous suffix including the newly accepted event. Keep the in-memory history consistent with the file. Count retained auxiliary events, preserve space for outstanding outcomes and keep existing audit failure handling. Batched compaction trades occasional worker latency and temporary disk space for simpler storage.
+
+Add =oldest= to =communications.list=, the first retained global event sequence or zero for an empty log. Keep =latest= global and =after= exclusive. Start at the oldest available event for =after= zero. If =after= is below =oldest - 1=, history is incomplete. Report the gap in the CLI, rebuild the Messages view from retained events and refresh actionable conversations from the thread APIs. Check every page because compaction may occur during catch-up.
+
+Allow offline inspection to start above sequence one while rejecting internal gaps and mixed instances. Preserve session ID filtering when a start event is gone and document when names can no longer be resolved. Bound the worker's historical session directory and Emacs caches by live and retained records. Keep audit retention independent of protected messages.
+
+* Verification and documentation
+
+- Exercise a subscribed host connection well beyond 4096 calls. Check stable memory and descriptor counts after warm-up, bounded queues, slow-reader disconnection, pending-call cleanup and unchanged sandbox restrictions.
+- Test two clients, initial synchronization races, coalesced changes, status and read updates, stale callbacks, reconnects, instance changes and hidden views. Verify idle views issue no periodic requests.
+- Cycle small limits repeatedly. Cover full receipt storage with all messages unread, requeues, replies at capacity, notices, receipt replay and expiry, evicted roots and parents, failed audit writes and preserved completion reservations.
+- Test compaction during pagination, stale and filtered cursors, offline inspection, client cache bounds and unread conversations older than the log.
+- Update [[file:../../libs/api/schema/][RPC schemas]], generated Emacs readers, fixtures, [[file:../API.org][API.org]], [[file:../HOST-MESSAGING.org][the host client guide]], usage, architecture and protocol specifications alongside each change. Record the retention trade-offs in an ADR before implementation.
+- Add Rust, Python and Emacs coverage to the existing suites and maintain =tests/features.toml=. Inside =nix develop=, run =just api-generate= and =just api-check= for contract changes. Select affected tasks with =just test-plan=, run them together with =just test-feature= and run =just test-merge= on the final implementation candidate.
