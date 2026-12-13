@@ -1485,12 +1485,7 @@ a claim to its queue, use =goblin inbox requeue MESSAGE_ID
 generation. An inbox has at most one outstanding claim; another fetch returns
 that claim until it is completed, replied to, or requeued.
 
-Commands print JSON. Mutations generate a key when omitted and print the key
-to stderr before submission. Exit 0 means the daemon accepted the operation;
-exit 1 means a known rejection or local input error; exit 2 means the submitted
-operation's outcome is unknown. Retry an uncertain mutation with the same key
-and identical arguments. An empty fetch is also a retained result: use a new
-key to check for later arrivals. The daemon evicts its oldest receipts under pressure. After eviction the same key can send a duplicate.
+Commands print JSON. Mutations generate a key when omitted and print the key to stderr before submission. Exit 0 means the daemon accepted the operation; exit 1 means a known rejection or local input error; exit 2 means the submitted operation's outcome is unknown. Retry an uncertain mutation with the same key and identical arguments. An empty fetch is also a retained result: use a new key to check for later arrivals. Receipts and inboxes are local to one daemon instance. The daemon evicts its oldest receipts under pressure. After eviction the same key can send a duplicate.
 
 Inspect exchanges from the host, without consuming inbox items:
 
