@@ -7456,6 +7456,11 @@ m2, and m3, which failed when beta stopped."
                  (lambda (method params success)
                    (push (list method params success) requests)
                    (push (list 'request method) events)))
+                ;; Status details arrive separately after the initial snapshot.
+                ((symbol-function 'goblins--rpc-async)
+                 (lambda (connection method _params &rest _)
+                   (should (eq connection 'c15-connection))
+                   (should (eq method 'server.status))))
                 ((symbol-function 'goblins--note-requests)
                  (lambda () (push (list 'note goblins--subscription goblins--sequence goblins--snapshot) events)))
                 ((symbol-function 'goblins--render)
@@ -10680,8 +10685,8 @@ what `history.list' answers: a list of records, or an error plist."
 
 (ert-deftest goblins-status-a-late-reply-never-fills-a-newer-view ()
   (let (replies)
-    (cl-letf ((goblins--rpc-lanes (make-hash-table :test #'eq))
-              ((symbol-function 'jsonrpc-async-request)
+    ;; Deliver view callbacks out of order independently of the transport queue.
+    (cl-letf (((symbol-function 'goblins--rpc-async)
                (lambda (_connection method _params &rest handlers)
                  (when (eq method 'history.list) (push handlers replies)))))
       (goblins-test--buffer
