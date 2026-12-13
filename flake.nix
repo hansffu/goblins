@@ -133,6 +133,7 @@
           pkgs.pkg-config
           pkgs.rustc
           pkgs.cargo
+          pkgs.cargo-nextest
           pkgs.rustfmt
           pkgs.clippy
           pkgs.just

@@ -207,7 +207,6 @@ def main():
     parser.add_argument("tests", nargs="*", help="unittest module, class or method names")
     args = parser.parse_args()
     os.chdir(HERE)
-    os.environ.setdefault("CARGO_BUILD_JOBS", "2")
     cache = cache_directory()
     cache.mkdir(parents=True, exist_ok=True)
     # One scheduler owns this checkout/cache, including explicit cache cleanup.

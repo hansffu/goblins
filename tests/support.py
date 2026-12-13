@@ -30,12 +30,21 @@ def cases(suite):
             yield test
 
 
+def cargo_environment():
+    # Keep debug assertions, omit debug symbols. Use the same profile for the
+    # actor binaries, test binaries and Python runner so Cargo can reuse them.
+    env = os.environ.copy()
+    env.setdefault("CARGO_BUILD_JOBS", "8")
+    env.setdefault("CARGO_PROFILE_DEV_DEBUG", "0")
+    return env
+
+
 def cargo_artifacts(*args):
     # Keep machine-readable artifact paths on stdout and compiler diagnostics
     # on inherited stderr, including when check_output raises on a failed build.
     output = subprocess.check_output([
         os.environ.get("CARGO", "cargo"), *args, "--message-format=json-render-diagnostics",
-    ], cwd=HERE, text=True)
+    ], cwd=HERE, text=True, env=cargo_environment())
     return [json.loads(line) for line in output.splitlines()]
 
 

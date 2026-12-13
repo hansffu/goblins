@@ -43,8 +43,7 @@ emacs-daemon *args:
     {{just_executable()}} --justfile {{justfile()}} emacs "$@"
 
 # Enter `nix develop` once, then run these commands directly.
-# Rust/Python/Emacs suites run one after another; Python defaults to eight workers
-# and Rust to four test threads.
+# Rust, Python and Emacs suites run one after another.
 test: test-rust test-python test-emacs
 
 test-rust:

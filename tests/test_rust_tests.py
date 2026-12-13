@@ -54,13 +54,24 @@ class RustRunnerTests(unittest.TestCase):
                     mock.patch.object(rust_tests.subprocess, "call", side_effect=lambda *args, **kwargs: sequence.append("test") or 7) as test:
                 self.assertEqual(rust_tests.main(args), 7)
                 self.assertEqual(sequence, ["build", "test"])
-                build.assert_called_once_with("build", "--locked", "-j", "2", "-p",
-                                              "goblins-supervisor-bwrap", "--bin", "goblins-supervisor-bwrap")
-                command = test.call_args.args[0]
-                self.assertEqual(command[1:3], ["test", "--locked"])
-                self.assertEqual(command[3:], args or ["--workspace", "-j", "2", "--", "--test-threads=4"])
+                command = test.call_args.args[0][1:]
+                if args:
+                    build.assert_called_once_with("build", "--locked", "-p",
+                                                  "goblins-supervisor-bwrap", "--bin", "goblins-supervisor-bwrap")
+                    self.assertEqual(command, ["test", "--locked", *args])
+                else:
+                    build.assert_called_once_with("build", "--locked", "--workspace")
+                    self.assertEqual(command, ["nextest", "run", "--locked", "--workspace",
+                                               "--test-threads", "16", "--retries", "0"])
                 self.assertEqual(test.call_args.kwargs["env"]["GOBLINS_TEST_SUPERVISOR_EXECUTABLE"],
                                  str(self.executable))
+
+    def test_a_doctest_failure_fails_the_workspace_after_nextest_passes(self):
+        with mock.patch.object(rust_tests, "cargo_artifacts", return_value=[artifact(self.executable)]), \
+                mock.patch.object(rust_tests.subprocess, "call", side_effect=[0, 7]) as test:
+            self.assertEqual(rust_tests.main([]), 7)
+        self.assertEqual(test.call_args_list[0].args[0][1:3], ["nextest", "run"])
+        self.assertEqual(test.call_args_list[1].args[0][1:], ["test", "--locked", "--workspace", "--doc"])
 
     def test_failed_fixture_build_cannot_run_tests_with_an_old_pin(self):
         with mock.patch.object(rust_tests, "cargo_artifacts", side_effect=RuntimeError("build failed")), \
@@ -79,12 +90,10 @@ class RustRunnerTests(unittest.TestCase):
                 mock.patch.object(rust_tests, "cargo_artifacts", return_value=artifacts) as build, \
                 mock.patch.object(rust_tests.subprocess, "call", return_value=0) as test:
             self.assertEqual(rust_tests.main(["--host"]), 0)
-        self.assertEqual(build.call_args_list, [
-            mock.call("build", "--locked", "-j", "2", "-p", "goblins-supervisor-bwrap", "--bin", "goblins-supervisor-bwrap"),
-            mock.call("build", "--locked", "-j", "2", "-p", "goblins-controller", "--bin", "goblins")])
+        build.assert_called_once_with("build", "--locked", "--workspace")
         self.assertEqual(built, [rust_tests.FLAKE + "#" + name for name in rust_tests.HOST_FIXTURES.values()])
         command = test.call_args.args[0]
-        self.assertEqual(command[1:], ["test", "--locked", "--workspace", "-j", "2", "--", "--ignored", "host::", "--test-threads=4"])
+        self.assertEqual(command[1:], ["test", "--locked", "--workspace", "--", "--ignored", "host::", "--test-threads=4"])
         environment = test.call_args.kwargs["env"]
         for variable, name in rust_tests.HOST_FIXTURES.items():
             self.assertEqual(environment[variable], "/nix/store/" + name)
