@@ -6282,7 +6282,11 @@ drops what was typed before it took over the terminal."
              (goblins--file-prefix-override "")
              (key (concat "/ssh:fake:" other))
              (started (float-time))
-             (remote (goblins--connect (goblins--endpoint-key (car goblins-endpoints)))))
+             ;; Only the connection tests the longer remote deadline. Don't
+             ;; make every subsequent file and terminal operation sleep.
+             (remote (let ((process-environment (copy-sequence process-environment)))
+                       (setenv "GOBLINS_FAKE_SSH_DELAY" "4")
+                       (goblins--connect (goblins--endpoint-key (car goblins-endpoints))))))
         (should (>= (- (float-time) started) 4))
         (with-current-buffer remote
           (should (equal goblins--directory key))

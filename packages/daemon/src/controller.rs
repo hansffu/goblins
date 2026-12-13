@@ -8196,6 +8196,8 @@ mod tests {
                 io::Error::from_raw_os_error(libc::ENOENT)
             )
         );
+        // End the fake owner before shutdown waits for its runtime to release.
+        drop(events);
         drop(d);
         fs::remove_dir_all(path).unwrap();
     }

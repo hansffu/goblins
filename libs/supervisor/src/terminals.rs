@@ -1035,10 +1035,15 @@ mod tests {
 
     /// Read a frontend's stream as a screen, after its handshake frame.
     fn frontend(stream: &mut UnixStream, rows: u16, cols: u16) -> crate::screen::Screen {
-        stream.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
         assert_eq!(goblins_jsonrpc::read(stream).unwrap()["result"]["attached"], true);
+        // tick wrote the replay synchronously. The stream stays open for live
+        // output, so drain what is queued without waiting for a timeout.
         let mut bytes = vec![];
-        let _ = stream.read_to_end(&mut bytes);
+        stream.set_nonblocking(true).unwrap();
+        if let Err(error) = stream.read_to_end(&mut bytes) {
+            assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+        }
+        stream.set_nonblocking(false).unwrap();
         let mut screen = crate::screen::Screen::new(rows, cols);
         screen.feed(&bytes);
         screen
