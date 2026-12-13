@@ -830,7 +830,7 @@ port, as the spec 0:GOBLIN; anything else goes as typed."
 Goblins take them in order of first appearance."
   :type '(repeat face) :group 'goblins)
 
-(defvar goblins--goblin-colors (make-hash-table :test #'equal)
+(defvar goblins--goblin-colors (make-hash-table :test #'equal :weakness 'key)
   "Session ID to its index in `goblins-messages-goblin-faces'.")
 
 (defun goblins--goblin-face (id)
@@ -1479,11 +1479,89 @@ reports in the echo area, so it suits init files and hooks."
           (goblins--refresh-server-status before goblins--snapshot))
       (goblins--fail "State stream changed or lost events"))))
 
+(defun goblins--messaging-revision ()
+  (let* ((snapshot (goblins-api-state-snapshot goblins--snapshot))
+         (messaging (goblins-api-state-snapshot-messaging snapshot)))
+    (or (goblins-api-state-messaging-revision (goblins-api-state-messaging messaging)) 0)))
+
+(defun goblins--messaging-read-failed (source connection)
+  (when (and (buffer-live-p source)
+             (eq connection (buffer-local-value 'goblins--connection source)))
+    (with-current-buffer source (goblins--fail "Could not refresh messages"))))
+
+;; The controller accepts no further input while a mailbox call is pending.
+;; All users of the shared status connection take turns, including UI actions.
+(cl-defstruct goblins--rpc-lane active waiting ready draining)
+(defvar goblins--rpc-lanes (make-hash-table :test #'eq :weakness 'key))
+
+(defun goblins--rpc-lane (connection)
+  (or (gethash connection goblins--rpc-lanes)
+      (puthash connection (make-goblins--rpc-lane) goblins--rpc-lanes)))
+
+(defun goblins--rpc-next (lane)
+  ;; A closed process can reject a whole queue immediately. Drain it without
+  ;; recursing through the callbacks for every unsent receipt.
+  (unless (goblins--rpc-lane-draining lane)
+    (setf (goblins--rpc-lane-draining lane) t)
+    (unwind-protect
+        (while (and (not (goblins--rpc-lane-active lane))
+                    (or (goblins--rpc-lane-ready lane) (goblins--rpc-lane-waiting lane)))
+          (unless (goblins--rpc-lane-ready lane)
+            (setf (goblins--rpc-lane-ready lane) (nreverse (goblins--rpc-lane-waiting lane))
+                  (goblins--rpc-lane-waiting lane) nil))
+          (funcall (pop (goblins--rpc-lane-ready lane))))
+      (setf (goblins--rpc-lane-draining lane) nil))))
+
+(defun goblins--rpc-close (connection)
+  (when (and (eieio-object-p connection) (jsonrpc-running-p connection))
+    (delete-process (jsonrpc--process connection))))
+
+(cl-defun goblins--rpc-async (connection method params &key success-fn error-fn timeout-fn
+                                         (timeout jsonrpc-default-request-timeout))
+  "Queue METHOD on CONNECTION.  Release its slot before calling the callback."
+  (let* ((lane (goblins--rpc-lane connection))
+         (finish (lambda (callback &rest args)
+                   (setf (goblins--rpc-lane-active lane) nil)
+                   (unwind-protect (when callback (apply callback args))
+                     (goblins--rpc-next lane)))))
+    (push (lambda ()
+            (setf (goblins--rpc-lane-active lane) 'async)
+            (condition-case err
+                (jsonrpc-async-request
+                 connection method params :timeout timeout
+                 :success-fn (apply-partially finish success-fn)
+                 :error-fn (apply-partially finish error-fn)
+                 :timeout-fn (lambda ()
+                               ;; The worker might still own the pending call.
+                               (goblins--rpc-close connection)
+                               (funcall finish timeout-fn)))
+              (error (funcall finish error-fn (list :message (error-message-string err))))))
+          (goblins--rpc-lane-waiting lane))
+    (goblins--rpc-next lane)))
+
+(defun goblins--rpc-sync (connection method params &rest options)
+  "Wait for the pending call before sending an interactive request."
+  (let ((lane (goblins--rpc-lane connection)))
+    (while (goblins--rpc-lane-active lane)
+      (when (eq (goblins--rpc-lane-active lane) 'sync)
+        (user-error "Another interactive request is in progress"))
+      (accept-process-output nil 0.05))
+    (setf (goblins--rpc-lane-active lane) 'sync)
+    (unwind-protect
+        (condition-case err
+            (apply #'jsonrpc-request connection method params options)
+          ((jsonrpc-error quit)
+           (when (or (eq (car err) 'quit) (goblins--uncertain-p err))
+             (goblins--rpc-close connection))
+           (signal (car err) (cdr err))))
+      (setf (goblins--rpc-lane-active lane) nil)
+      (goblins--rpc-next lane))))
+
 (defun goblins--request (method params success)
   "Send METHOD with PARAMS; call SUCCESS in the status buffer."
   (let ((buffer (current-buffer))
         (connection goblins--connection))
-    (jsonrpc-async-request
+    (goblins--rpc-async
      connection method params :timeout (goblins--wait-seconds)
      :success-fn (lambda (result)
                    (when (buffer-live-p buffer)
@@ -1621,7 +1699,7 @@ Daemon refusals become `user-error's and leave the connection alone."
     (unless (and goblins--connection goblins--subscription)
       (user-error "Disconnected from the Goblins server"))
     (condition-case err
-        (jsonrpc-request goblins--connection method params :timeout 5)
+        (goblins--rpc-sync goblins--connection method params :timeout 5)
       (jsonrpc-error
        (user-error "%s" (or (alist-get 'jsonrpc-error-message (cdr err)) "Request failed"))))))
 
@@ -2504,7 +2582,7 @@ have by then.  A refused or lost request keeps the old size."
           ;; The request is sent before its callbacks are installed, so a
           ;; lost transport signals here instead.
           (condition-case nil
-              (jsonrpc-async-request
+              (goblins--rpc-async
                connection method params :timeout 5
                :success-fn (lambda (_) (funcall settle t))
                :error-fn (lambda (_) (funcall settle nil))
@@ -2621,7 +2699,7 @@ attaching with a redraw instead.  Update Ghostel to restore snapshots."
                  (t
                   (pcase-let ((`(,method ,params ,test) (funcall attached)))
                     (condition-case nil
-                        (jsonrpc-async-request
+                        (goblins--rpc-async
                          connection method params :timeout 2
                          :success-fn (lambda (result) (funcall again (funcall test result)))
                          :error-fn (lambda (_) (funcall again t))
@@ -2662,7 +2740,7 @@ alone: the caller only learns whether to close a buffer."
               (connection (buffer-local-value 'goblins--connection status))
               ((equal (buffer-local-value 'goblins--instance status) instance)))
     (condition-case err
-        (jsonrpc-async-request
+        (goblins--rpc-async
          connection method params
          :timeout (with-current-buffer status (goblins--wait-seconds))
          :success-fn (lambda (result)
@@ -2815,7 +2893,7 @@ outcome is unknown.  A refusal signals the `jsonrpc-error'."
             (with-current-buffer status
               (unless goblins--connection
                 (signal 'jsonrpc-error '("Disconnected" (jsonrpc-error-message . "Disconnected"))))
-              (throw 'accepted (jsonrpc-request goblins--connection 'sessions.start params
+              (throw 'accepted (goblins--rpc-sync goblins--connection 'sessions.start params
                                                 :timeout 5)))
           (jsonrpc-error
            (unless (goblins--uncertain-p err) (signal (car err) (cdr err)))
@@ -2889,14 +2967,14 @@ before running gets none, and Emacs says so."
                                         display)
               (error
                (ignore-errors
-                 (jsonrpc-request goblins--connection 'sessions.stop (list :session session) :timeout 3))
+                 (goblins--rpc-sync goblins--connection 'sessions.stop (list :session session) :timeout 3))
                (signal (car err) (cdr err))))))
       (when-let* ((prompt (plist-get settings :prompt)))
         (goblins--when-started
          session
          (lambda (record)
            (if (equal (plist-get record :state) "running")
-               (jsonrpc-request goblins--connection 'messages.send
+               (goblins--rpc-sync goblins--connection 'messages.send
                                 (list :key (goblins--launch-key) :to session :body prompt)
                                 :timeout 3)
              (message "Goblin %s %s before running; its first prompt was not sent"

@@ -388,7 +388,7 @@ directory."
                                   display)
         (error
          (ignore-errors
-           (jsonrpc-request goblins--connection 'sessions.stop (list :session session) :timeout 3))
+           (goblins--rpc-sync goblins--connection 'sessions.stop (list :session session) :timeout 3))
          (signal (car err) (cdr err)))))))
 
 (defun goblins--resumed-message (session)

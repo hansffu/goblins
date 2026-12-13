@@ -117,7 +117,7 @@ For a long-lived client, run =goblins rpc --stdio= over the existing SSH connect
 
 Use =threads.list= and =messages.list= for current conversations. A protected unread question can outlive the audit event that announced it. See [[file:API.org][the API reference]] for audit pagination and retention.
 
-The audit log retains a contiguous suffix independently of unread messages. Compare the exclusive cursor with =oldest= on every page, including filtered pages. When =oldest= is positive and the cursor is below =oldest - 1=, rebuild the history view from retained events and refresh actionable conversations with =threads.list= and =messages.list=.
+The audit log retains a contiguous suffix independently of unread messages. Emacs rebuilds its Messages view when =oldest= advances. Compare the exclusive cursor with =oldest= on every page, including filtered pages. When =oldest= is positive and the cursor is below =oldest - 1=, rebuild the history view from retained events and refresh actionable conversations with =threads.list= and =messages.list=.
 
 * Recover from a lost response
 

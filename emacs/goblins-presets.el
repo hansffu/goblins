@@ -254,7 +254,7 @@ signal `jsonrpc-error'."
   (with-current-buffer status
     (unless goblins--connection
       (signal 'jsonrpc-error '("Disconnected" (jsonrpc-error-message . "Disconnected"))))
-    (jsonrpc-request goblins--connection method params :timeout 5)))
+    (goblins--rpc-sync goblins--connection method params :timeout 5)))
 
 (defun goblins--preset-stop-sequence (run member step reason)
   "Stop RUN at MEMBER's STEP for REASON; started goblins keep running."

@@ -66,8 +66,8 @@ In a narrower window the reader goes below the list."
   "Raid ID to its name, as the log recorded it.")
 (defvar-local goblins--messages-fetching nil
   "Non-nil while a page of the log is being read.")
-(defvar-local goblins--messages-again nil
-  "Non-nil to read the log again once the page being read arrives.")
+(defvar-local goblins--messages-oldest 0)
+(defvar-local goblins--messages-loaded nil)
 (defvar-local goblins--messages-error nil
   "Why the log could not be read, or nil.")
 
@@ -84,7 +84,8 @@ In a narrower window the reader goes below the list."
         goblins--messages-order nil
         goblins--messages-raids (make-hash-table :test #'equal)
         goblins--messages-error nil
-        goblins--messages-again nil))
+        goblins--messages-loaded nil goblins--messages-fetching nil
+        goblins--messages-oldest 0 goblins--messages-unfolded nil))
 
 (defun goblins--messages-get (id)
   (and goblins--messages (stringp id) (gethash id goblins--messages)))
@@ -167,79 +168,71 @@ A reply belongs to the raid of the message it answers."
   (mapcar #'goblins--messages-get (reverse goblins--messages-order)))
 
 (defun goblins--messages-fetch ()
-  "Read the log events after the cursor from the source's server, then render.
-Pages follow each other until the log is read to its end."
-  (let ((buffer (current-buffer))
-        (source goblins--view-source))
-    (cond
-     ((not (buffer-live-p source)))
-     (goblins--messages-fetching (setq goblins--messages-again t))
-     (t
-      (let ((connection (buffer-local-value 'goblins--connection source))
-            (instance (buffer-local-value 'goblins--instance source)))
-        (when (and connection instance (buffer-local-value 'goblins--subscription source))
-          (unless (and (eq source goblins--messages-cache-source)
-                       (equal instance goblins--messages-instance))
-            (goblins--messages-reset source instance))
-          (setq goblins--messages-fetching t goblins--messages-again nil)
-          (let ((after goblins--messages-cursor)
-                (failed (lambda (text)
-                          (when (buffer-live-p buffer)
-                            (with-current-buffer buffer
-                              (setq goblins--messages-fetching nil
-                                    goblins--messages-error text)
-                              (goblins--messages-render))))))
-            (jsonrpc-async-request
-             connection 'communications.list (list :after after :limit 100)
-             :timeout 10
-             :success-fn (lambda (page)
-                           (when (buffer-live-p buffer)
-                             (with-current-buffer buffer
-                               (goblins--messages-page page source instance after))))
-             :error-fn (lambda (error)
-                         (funcall failed (format "Cannot read the messages: %s"
-                                                 (plist-get error :message))))
-             :timeout-fn (lambda ()
-                           (funcall failed "Cannot read the messages: the server did not answer"))))))))))
+  "Read one page from the current subscription, coalescing concurrent reads."
+  (let* ((buffer (current-buffer)) (source goblins--view-source)
+         (connection (and (buffer-live-p source) (buffer-local-value 'goblins--connection source)))
+         (instance (and connection (buffer-local-value 'goblins--instance source))))
+    (when (and instance (buffer-local-value 'goblins--subscription source))
+      (unless (and (eq source goblins--messages-cache-source)
+                   (equal instance goblins--messages-instance))
+        (goblins--messages-reset source instance))
+      (unless (eq connection (car-safe goblins--messages-fetching))
+        (let ((after goblins--messages-cursor) (request (list connection)))
+          (setq goblins--messages-fetching request)
+          (goblins--rpc-async
+           connection 'communications.list (list :after after :limit 100)
+           :timeout 10
+           :success-fn
+           (lambda (page)
+             (when (and (buffer-live-p buffer) (buffer-live-p source)
+                        (eq connection (buffer-local-value 'goblins--connection source)))
+               (with-current-buffer buffer
+                 (when (and (eq source goblins--view-source)
+                            (eq request goblins--messages-fetching)
+                            (equal instance goblins--messages-instance))
+                   (setq goblins--messages-fetching nil)
+                   (goblins--messages-page page source instance after)))))
+           :error-fn (lambda (_) (goblins--messaging-read-failed source connection))
+           :timeout-fn (lambda () (goblins--messaging-read-failed source connection))))))))
 
 (defun goblins--messages-page (page source instance after)
-  "Apply PAGE, read AFTER a sequence from INSTANCE on SOURCE's server."
-  (setq goblins--messages-fetching nil)
-  (if (not (and (eq source goblins--messages-cache-source)
-                (equal instance goblins--messages-instance)
-                (= after goblins--messages-cursor)))
-      ;; The cache was emptied meanwhile: read it again from its start.
-      (goblins--messages-fetch)
-    (let ((events (append (plist-get page :events) nil))
-          (cursor (plist-get page :cursor))
-          (latest (plist-get page :latest)))
-      (mapc #'goblins--messages-ingest events)
-      (when (and (integerp cursor) (> cursor goblins--messages-cursor))
-        (setq goblins--messages-cursor cursor))
-      (when (or events goblins--messages-error (= after 0))
-        (setq goblins--messages-error nil)
-        (goblins--messages-render))
-      (when (or goblins--messages-again
-                (and (integerp latest) (integerp cursor) (> cursor after) (< cursor latest)))
-        (goblins--messages-fetch)))))
+  "Apply one current PAGE, rebuilding when the retained suffix changes."
+  (when (and (eq source goblins--messages-cache-source)
+             (equal instance goblins--messages-instance)
+             (= after goblins--messages-cursor))
+    (let ((oldest (or (plist-get page :oldest) 0))
+          (cursor (plist-get page :cursor)))
+      (if (and (> after 0) (> oldest (max 1 goblins--messages-oldest)))
+          (progn
+            (goblins--messages-reset source instance)
+            (goblins--messages-fetch))
+        (setq goblins--messages-oldest oldest)
+        (mapc #'goblins--messages-ingest (plist-get page :events))
+        (setq goblins--messages-cursor cursor goblins--messages-loaded (buffer-local-value 'goblins--connection source))
+        (goblins--messages-render)
+        (when (or (and (> cursor after) (< cursor (plist-get page :latest)))
+                  (> (with-current-buffer source (goblins--messaging-revision))
+                     (plist-get page :latest)))
+          (goblins--messages-fetch))))))
 
 (defun goblins--messages-refresh ()
-  "The list's view function: read what the log gained since it was last read.
-The server's every new snapshot calls it."
-  (goblins--messages-fetch)
+  (when (or (get-buffer-window (current-buffer) t)
+            (get-buffer-window goblins--message-buffer-name t))
+    (when (and (buffer-live-p goblins--view-source)
+               (or (not (eq goblins--messages-loaded
+                            (buffer-local-value 'goblins--connection goblins--view-source)))
+                   (not (eq goblins--messages-cache-source goblins--view-source))
+                   (not (equal goblins--messages-instance
+                               (buffer-local-value 'goblins--instance goblins--view-source)))
+                   (< goblins--messages-cursor
+                      (with-current-buffer goblins--view-source (goblins--messaging-revision)))))
+      (goblins--messages-fetch)))
   (when goblins--view-fresh
     (setq goblins--view-fresh nil)
     (goblins--messages-render)))
 
-(defcustom goblins-messages-poll-interval 2
-  "Seconds between reads of the log while a window shows the message list.
-The server's snapshots announce only some log events: not a goblin's reply
-to you, say, nor a claimed message being completed.  nil reads the log only
-on snapshots."
-  :type '(choice number (const :tag "Only on snapshots" nil)) :group 'goblins)
-
 (defvar goblins--messages-timer nil
-  "Timer that reads the log for the message list while the list exists.")
+  "Local display timer for the rolling time filter.")
 
 (defun goblins--messages-stop-timer ()
   (when goblins--messages-timer
@@ -247,14 +240,12 @@ on snapshots."
     (setq goblins--messages-timer nil)))
 
 (defun goblins--messages-start-timer ()
-  (when (and (numberp goblins-messages-poll-interval) (> goblins-messages-poll-interval 0)
-             (not goblins--messages-timer))
+  (unless goblins--messages-timer
     (setq goblins--messages-timer
-          (run-with-timer goblins-messages-poll-interval goblins-messages-poll-interval
-                          #'goblins--messages-tick))))
+          (run-with-timer 2 2 #'goblins--messages-tick))))
 
 (defun goblins--messages-tick ()
-  "Read the log while a window shows the list.  Redraw it when time took
+  "Redraw the visible list when time took
 messages out of the last-minutes filter."
   (let ((list (get-buffer goblins--messages-buffer-name)))
     (if (not list)
@@ -262,12 +253,10 @@ messages out of the last-minutes filter."
       (when (get-buffer-window list t)
         (with-current-buffer list
           (condition-case err
-              (progn
-                (goblins--messages-fetch)
-                (when (and (plist-get goblins--messages-filters :last) goblins--messages
-                           (/= (cl-count-if #'goblins--messages-match-p (goblins--messages-records))
-                               (or goblins--messages-matching 0)))
-                  (goblins--messages-render)))
+              (when (and (plist-get goblins--messages-filters :last) goblins--messages
+                         (/= (cl-count-if #'goblins--messages-match-p (goblins--messages-records))
+                             (or goblins--messages-matching 0)))
+                (goblins--messages-render))
             (error (message "goblins messages: %s" (error-message-string err)))))))))
 
 ;;;; Names
@@ -542,6 +531,9 @@ and each window's scroll position."
                         t)
       (set-window-point window (or (and at (goblins--messages-position 'goblins-message at))
                                    (point))))
+    (if (plist-get goblins--messages-filters :last)
+        (goblins--messages-start-timer)
+      (goblins--messages-stop-timer))
     (setq goblins--messages-matching (length shown))
     (goblins--messages-follow t)))
 
@@ -596,6 +588,7 @@ With KEEP, FILTERS join the filters already set; else they replace them."
         (setq goblins--messages-filters merged))
       (goblins--messages-render))
     (goblins--messages-display buffer)
+    (with-current-buffer buffer (goblins--messages-refresh))
     buffer))
 
 (defun goblins--messages-source ()
@@ -1270,7 +1263,6 @@ Return it in Unix seconds."
   (setq-local truncate-lines t
               revert-buffer-function (lambda (&rest _) (goblins-messages-reload)))
   (hl-line-mode 1)
-  (goblins--messages-start-timer)
   (add-hook 'kill-buffer-hook #'goblins--messages-stop-timer nil t)
   (add-hook 'post-command-hook #'goblins--messages-follow nil t)
   (add-hook 'window-size-change-functions
