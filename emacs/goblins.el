@@ -830,7 +830,7 @@ port, as the spec 0:GOBLIN; anything else goes as typed."
 Goblins take them in order of first appearance."
   :type '(repeat face) :group 'goblins)
 
-(defvar goblins--goblin-colors (make-hash-table :test #'equal :weakness 'key)
+(defvar goblins--goblin-colors (make-hash-table :test #'equal)
   "Session ID to its index in `goblins-messages-goblin-faces'.")
 
 (defun goblins--goblin-face (id)
