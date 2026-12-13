@@ -4406,14 +4406,6 @@
   ],
   "state_snapshot_cases": [
     {
-      "value": {"instance": "i", "sessions": [], "permissions": [], "raids": [], "scopes": [], "messaging": {"audit_failed": false, "raid_audit_failed": false}},
-      "valid": false
-    },
-    {
-      "value": {"instance": "i", "sessions": [], "permissions": [], "raids": [], "scopes": [], "messaging": {"audit_failed": false, "raid_audit_failed": false, "revision": -1}},
-      "valid": false
-    },
-    {
       "value": {
         "instance": "i",
         "sessions": [],
@@ -4438,6 +4430,14 @@
     },
     {
       "value": {"sessions": [], "permissions": [], "raids": [], "messaging": {"audit_failed": false, "raid_audit_failed": false, "revision": 0}},
+      "valid": false
+    },
+    {
+      "value": {"instance": "i", "sessions": [], "permissions": [], "raids": [], "scopes": [], "messaging": {"audit_failed": false, "raid_audit_failed": false}},
+      "valid": false
+    },
+    {
+      "value": {"instance": "i", "sessions": [], "permissions": [], "raids": [], "scopes": [], "messaging": {"audit_failed": false, "raid_audit_failed": false, "revision": -1}},
       "valid": false
     }
   ],
