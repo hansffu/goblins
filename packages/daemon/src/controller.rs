@@ -781,7 +781,6 @@ struct Connection {
     waiting: Option<(String, Value)>,
     close: bool,
     dead: bool,
-    calls: usize,
     body_bytes: usize,
     subscription: Option<String>,
     /// Descriptors received with the pending frame, for `sessions.exec`.
@@ -831,7 +830,6 @@ impl Connection {
             waiting: None,
             close: false,
             dead: false,
-            calls: 0,
             body_bytes: 0,
             subscription: None,
             fds: Vec::new(),
@@ -923,11 +921,6 @@ impl Connection {
                 self.input.drain(..n);
                 if let Some(body) = body {
                     self.body_bytes = body.len();
-                    self.calls += 1;
-                    if self.calls > 4096 {
-                        self.dead = true;
-                        return None;
-                    }
                     let limit = goblins_protocol::messages::MAX_REQUEST;
                     self.decoder = Decoder::new(
                         limit,
@@ -3461,7 +3454,7 @@ impl Controller {
                         frame_seconds: 3,
                         depth: 32,
                         response_body: rpc::MAX_BODY as u64,
-                        calls: if host { 4096 } else { 2 },
+                        calls: if host { 0 } else { 2 },
                         connections: if host { HOSTS as u64 } else { 8 },
                         sessions: SESSIONS as u64,
                         output_queue: QUEUE as u64,

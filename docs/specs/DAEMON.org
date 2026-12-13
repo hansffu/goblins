@@ -512,8 +512,7 @@ These choices settle the open details for API 1 before implementation.
   scope. Goblins a raid owner runs join its live scope and activation without a
   new Docker request, including anonymous scopes. =docker_enabled= is separate from
   package grant state.
-  Host connections permit sequential calls and ordered notifications; at most
-  4096 calls per connection. No automatic retry of uncertain mutations.
+  Host connections permit unlimited sequential calls and ordered notifications. No automatic retry of uncertain mutations.
 - Headers are ASCII, at most 256 bytes, one case-insensitive Content-Length and
   optionally Content-Type (UTF-8 JSON); no duplicate/other headers. Host input
   bodies are at most 16 KiB, sandbox input 4096 bytes, output 1 MiB, nesting 32.

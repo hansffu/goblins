@@ -7347,7 +7347,7 @@ m2, and m3, which failed when beta stopped."
                  (list :api (if invalid-initialize 2 1) :role "host" :instance "i"
                        :configuration nil :features ["state-subscribe"]
                        :limits '(:header 256 :body 65536 :frame_seconds 3 :depth 32
-                                 :response_body 1048576 :calls 4096 :connections 32
+                                 :response_body 1048576 :calls 0 :connections 32
                                  :sessions 16 :output_queue 2097152 :snapshot 921600
                                  :terminal_buffer 65536)))
         (unless invalid-initialize

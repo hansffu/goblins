@@ -76,6 +76,7 @@
           "x-json-integer": true
         },
         "calls": {
+          "description": "Maximum calls including initialize. Zero means unlimited.",
           "type": "integer",
           "minimum": 0,
           "maximum": 18446744073709551615,
@@ -16604,7 +16605,7 @@
     "framing": "Content-Length; 256-byte headers; duplicate keys and depth >32 rejected. See docs/API.org transport rules.",
     "request_id": "1–64 ASCII letters/digits/underscore/hyphen, or unsigned integer <=9007199254740991. No null/boolean/fractional IDs. Notifications omit ID.",
     "notification_policy": "Ordinary notifications are ignored; active exec and attach have their own exchanges.",
-    "connections": "Host: 4096 calls including initialize. Sandbox: initialize then one call, up to 8 connections.",
+    "connections": "Host: unlimited sequential calls (calls = 0). Sandbox: initialize then one call, up to 8 connections.",
     "initialization": "Parameters are checked before repeated-initialize conflict, then unsupported-version refusal. api accepts u32; supported version is 1. configuration is null on host and the configuration key on sandbox (null if unavailable).",
     "server_control": "Host only. Both remain available during shutdown. stop flushes acceptance then closes its connection and completes cleanup asynchronously.",
     "parameter_forms": "C01 methods accept named objects or positional arrays: initialize accepts {api:N} or [N], server methods accept {} or []. Omitted params default to {}. Preserve Serde refusal order.",

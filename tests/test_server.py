@@ -10,7 +10,7 @@ import tempfile
 import time
 import unittest
 import sys
-from daemon_support import RPC, app
+from daemon_support import Daemon, RPC, app
 
 
 class ServerTests(unittest.TestCase):
@@ -86,6 +86,28 @@ raise SystemExit(not result.wasSuccessful())
         self.assertEqual(second.call("sessions.list", {}), [])
         self.assertEqual(self.cli("server", "logs").count("daemon ready"), 2)
         print("EVIDENCE background server survives launching CLI, stops both agents, retains output and restarts with fresh identity", flush=True)
+
+    def test_subscribed_connection_has_no_lifetime_call_limit(self):
+        daemon = Daemon(self.app)
+        self.addCleanup(daemon.close)
+        client = daemon.rpc
+        self.assertEqual(client.init["limits"]["calls"], 0)
+        client.call("state.subscribe", {})
+        proc = Path("/proc") / str(daemon.process.pid)
+
+        def resources():
+            rss = re.search(r"^VmRSS:\s+(\d+) kB", (proc / "status").read_text(), re.M)
+            return len(list((proc / "fd").iterdir())), int(rss[1])
+
+        for _ in range(128):
+            self.assertEqual(client.call("sessions.list", {}), [])
+        fds, rss = resources()
+        for _ in range(8):
+            for _ in range(1024):
+                self.assertEqual(client.call("sessions.list", {}), [])
+            current_fds, current_rss = resources()
+            self.assertEqual(current_fds, fds)
+            self.assertLessEqual(current_rss, rss + 1024)
 
     def installed_completions(self):
         # Run identical assertions against Cargo's generated launcher/scripts

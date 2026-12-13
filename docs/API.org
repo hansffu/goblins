@@ -33,7 +33,7 @@ Content-Length: 61\r\n
 
 ** Connections
 
-Every connection starts with =initialize=. A host connection may make up to 4096 calls including =initialize=, and hold one state subscription; the daemon accepts up to 32 host connections. A sandbox connection makes one call after =initialize= and is then closed by the daemon (up to 8 connections per sandbox).
+Every connection starts with =initialize=. A host connection may make unlimited sequential calls (=limits.calls= is zero) and hold one state subscription. The daemon accepts up to 32 host connections. A sandbox connection makes one call after =initialize= and is then closed by the daemon (up to 8 connections per sandbox).
 
 =goblins rpc METHOD 'PARAMS'= opens a host connection, makes one call and prints the result. It cannot follow =state.subscribe=, and cannot call =sessions.exec=, which needs passed file descriptors.
 
