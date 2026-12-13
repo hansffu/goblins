@@ -1,6 +1,6 @@
 #+title: Long-running daemons and messaging across host clients
 
-This draft implementation plan awaits approval. The retention decisions below are settled. No implementation has started.
+Approved implementation plan. See [[file:../adr/0026-bounded-messaging.md][ADR 0026]] for the retention policy.
 
 Goblins serves one person who may use several clients over SSH and JSON-RPC. Keep the terminal as the primary interface for active work. A client away from the terminal should be able to catch up, read a question and reply without keeping a terminal attached.
 
@@ -82,5 +82,5 @@ Allow offline inspection to start above sequence one while rejecting internal ga
 - Test two clients, initial synchronization races, coalesced changes, status and read updates, stale callbacks, reconnects, instance changes and hidden views. Verify idle views issue no periodic requests.
 - Cycle small limits repeatedly. Cover full receipt storage with all messages unread, requeues, replies at capacity, notices, receipt replay and expiry, evicted roots and parents, failed audit writes and preserved completion reservations.
 - Test compaction during pagination, stale and filtered cursors, offline inspection, client cache bounds and unread conversations older than the log.
-- Update [[file:../../libs/api/schema/][RPC schemas]], generated Emacs readers, fixtures, [[file:../API.org][API.org]], [[file:../HOST-MESSAGING.org][the host client guide]], usage, architecture and protocol specifications alongside each change. Before implementation, write an ADR amending the history guarantees in ADR 0025. Resolution and session exit preserve history only while the messages remain retained.
+- Update [[file:../../libs/api/schema/][RPC schemas]], generated Emacs readers, fixtures, [[file:../API.org][API.org]], [[file:../HOST-MESSAGING.org][the host client guide]], usage, architecture and protocol specifications alongside each change. ADR 0026 amends the history guarantees in ADR 0025. Resolution and session exit preserve history only while the messages remain retained.
 - Add Rust, Python and Emacs coverage to the existing suites and maintain =tests/features.toml=. Inside =nix develop=, run =just api-generate= and =just api-check= for contract changes. Select affected tasks with =just test-plan=, run them together with =just test-feature= and run =just test-merge= on the final implementation candidate.
