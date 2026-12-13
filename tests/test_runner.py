@@ -140,11 +140,14 @@ class RunnerTests(unittest.TestCase):
                         "self.assertEqual(len(list(root.glob('started_*'))),4)\n"
                         f"(root/'finished_{name}').touch()",
                         "DevShellDockerWorkflow" if name == "test_devshell" else "Probe")
-        # Select both exclusive classes first to verify scheduling, not selector order.
-        self.module("test_docker", "self.assertEqual(len(list(root.glob('finished_*'))),4)", "DockerSlowTier")
-        self.module("test_host_commands", "self.assertEqual(len(list(root.glob('finished_*'))),4)", "HostDockerAcceptance")
-        result = self.run_runner("--jobs", "4", "test_docker", "test_host_commands", *names)
-        self.assertIn("Ran 6 tests", result.stdout)
+        # Select the exclusive module and classes first. All must wait for the pool.
+        pool_finished = "self.assertEqual(len(list(root.glob('finished_*'))),4)"
+        self.module("test_cleanup", pool_finished)
+        self.module("test_docker", pool_finished, "DockerSlowTier")
+        self.module("test_host_commands", pool_finished, "HostDockerAcceptance")
+        result = self.run_runner("--jobs", "4", "test_cleanup", "test_docker", "test_host_commands", *names)
+        self.assertIn("Ran 7 tests", result.stdout)
+        self.assertIn("[PASS] test_cleanup:", result.stdout)
         self.assertIn("[PASS] test_docker.DockerSlowTier", result.stdout)
         self.assertIn("[PASS] test_host_commands.HostDockerAcceptance", result.stdout)
 
