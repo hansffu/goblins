@@ -15,7 +15,7 @@ The [[file:../README.org][top-level README]] is for users. This directory holds 
 | [[file:specs/DESIGN.org][specs/DESIGN.org]]             | Runtime design and ownership/failure boundaries                         |
 | [[file:specs/DAEMON.org][specs/DAEMON.org]]             | Daemon and communication decisions; the host API 1 contract             |
 | [[file:specs/AGENT-INTEGRATION.org][specs/AGENT-INTEGRATION.org]]  | Inboxes, hooks, skills and Codex/Claude Code drivers                    |
-| [[file:specs/long-running-messaging.org][Long-running messaging]] | Implementation plan for subscriptions, host connections and bounded history |
+| [[file:specs/long-running-messaging.org][specs/long-running-messaging.org]] | Implementation plan for subscriptions, host connections and bounded history |
 | [[file:specs/SUPERVISOR-REFACTOR.org][specs/SUPERVISOR-REFACTOR.org]] | Completed runtime cutover, phased history and final gate evidence |
 | [[file:specs/SANDBOX-ACCESS.org][specs/SANDBOX-ACCESS.org]]     | =goblins exec=, TRAMP and the sandbox editor                            |
 | [[file:specs/CHILDREN-AND-RAIDS.org][specs/CHILDREN-AND-RAIDS.org]] | Child configurations and raids                                          |
