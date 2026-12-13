@@ -9367,6 +9367,10 @@ mod tests {
     fn attach_handlers_wait_start_refuse_and_detach_a_client() {
         use goblins_runtime::Stdio;
         let mut d = daemon();
+        // Keep the asynchronous session.started report out of the attachment's
+        // unchanged-tick assertion. The initial directory sync can still queue.
+        let (messaging, _commands) = crate::messaging::Service::detached(1);
+        d.messaging = messaging;
         let path = d.state.clone();
         let _results = live(&mut d, "a");
         let (runtime, _events, received) = goblins_runtime::Fake::new();
