@@ -59,7 +59,9 @@ Worker command/result channels remain internal to each supervisor; the messaging
 
 Host callers can choose root configurations, decide permissions and inspect the whole controller. Sandbox callers can request their own capabilities, and a raid owner can run permitted members and list and stop the members created in its raid. Sandbox records omit host paths, process IDs and private diagnostics. Raid membership alone grants only messaging.
 
-=state.subscribe= returns a snapshot with daemon instance, subscription ID and sequence. Dirty state is published as a replacement snapshot. Clients must reconnect/resubscribe after a sequence gap rather than applying guessed patches. Historical session/permission records are bounded and may be evicted; the communications log serves a different audit purpose.
+=state.subscribe= returns a snapshot with daemon instance, subscription ID and sequence. Dirty state is published as a replacement snapshot. Clients reconnect and resubscribe after a sequence gap. Historical session and permission records are bounded and may be evicted.
+
+The messaging worker leaves its latest inbox counts, audit health and committed journal sequence in a single slot. The controller takes the newest report on each tick. The snapshot's =messaging.revision= can therefore advance by several events in one publication. Clients use it to refresh active conversations through =threads.list= and =messages.list=. The audit log has its own retention window and can lose an event while the message is still unread. See [[file:../adr/0026-bounded-messaging.md][ADR 0026]].
 
 * Permission lifecycle
 
