@@ -14,6 +14,7 @@ let
     options
     // {
       allowedPackages = list "allowedPackages" commonTools;
+      allowedDevices = list "allowedDevices" [ ];
       rwDirs = list "rwDirs" [ ];
       rwFiles = list "rwFiles" [ ];
       roDirs = list "roDirs" [ ];

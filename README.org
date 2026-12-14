@@ -216,6 +216,7 @@ mkGoblins {
 - A goblin joins at most one scope, chosen when it starts: its =scope=, or =goblins run CONFIG --scope NAME= for a scope in its =allowedScopes=. Without either, it runs unscoped. Goblins a raid owner runs always join its scope.
 - A scope starts with its first member and stops after its last member exits. Persistent scopes keep their storage and Docker data under =~/.cache/goblins=; temporary ones (=persistent = false=) delete it.
 - Storage is a fresh directory managed by Goblins, mounted at =path=; it does not reuse what is already at that path on the host. Remove =rwDirs= entries for the same path when moving a cache into a scope.
+- Set =defaults.allowedDevices = [ "/dev/kvm" ];= in =mkScope= to grant KVM to every member. Each member also keeps its own device grants.
 - Every goblin that may join a scope must have the same online/offline network policy.
 - =namespaces.pid.enable = false= stops members seeing each other's processes.
 - =goblin status= inside a goblin shows its scope.

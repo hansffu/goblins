@@ -438,6 +438,10 @@ let
     scopes.work = mkScope {
       docker.enable = true;
       defaults.allowedPackages = [ firstTool ];
+      defaults.allowedDevices = [
+        "/dev/kvm"
+        "/dev/dri/renderD128"
+      ];
     };
     goblins = {
       plain = mkGoblin (
@@ -456,6 +460,10 @@ let
             pkgs.coreutils
             secondTool
             splitTool
+          ];
+          allowedDevices = [
+            "/dev/dri/renderD128"
+            "/dev/net/tun"
           ];
           allowNix = true;
           scope = "work";
@@ -1923,6 +1931,8 @@ in
           and $g.plain.env.SSL_CERT_DIR == env.certs
           and ($g.plain.env.PKG_CONFIG_PATH | split(":") | length) == 4
           and ($g.full.scopes.work.initial_roots != $g.full.initial_roots)
+          and $g.full.allowed_devices == ["/dev/dri/renderD128", "/dev/net/tun"]
+          and $g.full.scopes.work.allowed_devices == ["/dev/kvm", "/dev/dri/renderD128", "/dev/net/tun"]
           and $g.full.binds == {rw_dirs: [], rw_files: [], ro_dirs: [], ro_files: []}
           and all($g[] | ., .scopes[]; has("bwrap") and has("pasta") and (has("nix") | not) and (has("build_spec") | not))
         ' $manifest

@@ -162,6 +162,7 @@ let
     && builtins.all reverseSpec reverse;
   defaultKeys = [
     "allowedPackages"
+    "allowedDevices"
     "env"
     "rwDirs"
     "rwFiles"
