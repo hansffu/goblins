@@ -5,6 +5,7 @@
   agents,
   # More scopes the agents may join as children, such as the dev shell's.
   agentScopes ? [ ],
+  codexDevices ? [ ],
 }:
 let
   # Fish too, for a shell inside the agent goblins (goblins-shell-program).
@@ -25,6 +26,7 @@ in
   # scope.
   codex = builders.mkCodexGoblin {
     pkg = agents.codex;
+    allowedDevices = codexDevices;
     allowedPackages = tools;
     allowedScopes = [ "goblins-dev" ] ++ agentScopes;
     inherit allowedRunTargets;

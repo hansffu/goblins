@@ -76,6 +76,7 @@
             inherit (goblinsLib) builders commonTools;
             agents = llm-agents.packages.${system};
             agentScopes = [ "dev" ];
+            codexDevices = [ "/dev/kvm" ];
           }
           // {
             shell = dockerShell;

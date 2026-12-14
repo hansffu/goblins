@@ -661,6 +661,7 @@ in
           and all($g[]; .allowed_run_targets == ["claude", "codex"])
           and $g.shell.scope == "dev"
           and ($g.claude.scopes | has("dev")) and ($g.codex.scopes | has("dev"))
+          and all($g.codex | ., .scopes[]; .allowed_devices == ["/dev/kvm"])
           and ($g.claude.host_commands | not) and ($g.codex.host_commands | not)
           and $g["goblins-dev"].host_commands
           and .worktrees.directory == "$HOME/code/goblin-worktrees"' ${devGoblins.config}

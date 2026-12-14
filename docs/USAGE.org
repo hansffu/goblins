@@ -8,6 +8,8 @@ Install a =goblins= built with =mkGoblins= (see [[file:../README.org::*Install][
 nix shell .#dev-goblins
 goblins server start
 #+end_src
+The =codex= demo in =dev-goblins= (including =just emacs-daemon=) requests =/dev/kvm= for Android emulators. The device must exist for this demo to start, and the daemon user needs permission to use it.
+
 
 The ordinary-user server starts in the background and survives closing this
 terminal. Repeating =server start= leaves the existing server and its environment
