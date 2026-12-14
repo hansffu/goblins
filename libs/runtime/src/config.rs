@@ -27,6 +27,8 @@ pub struct Configuration {
     pub initial_roots: PathBuf,
     /// The bind options as given to mkGoblin.
     pub binds: crate::binds::Declarations,
+    #[serde(default)]
+    pub allowed_devices: Vec<String>,
     pub bwrap: PathBuf,
     /// The network helper; used only when `network` is true.
     pub pasta: PathBuf,
@@ -576,6 +578,8 @@ pub struct Launch {
     pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub binds: crate::binds::Declarations,
+    #[serde(default)]
+    pub allowed_devices: Vec<String>,
     #[serde(default)]
     pub sandbox_etc: BTreeMap<String, PathBuf>,
     #[serde(default)]

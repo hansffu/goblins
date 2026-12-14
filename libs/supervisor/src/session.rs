@@ -22,7 +22,7 @@ use std::{
     os::{
         fd::{AsRawFd, OwnedFd},
         unix::{
-            fs::{PermissionsExt, symlink},
+            fs::{FileTypeExt, PermissionsExt, symlink},
             net::UnixListener,
             process::CommandExt,
         },
@@ -37,6 +37,34 @@ use std::{
 };
 
 use goblins_runtime::NIX_PACKAGES;
+
+fn append_devices(args: &mut Vec<String>, devices: &[String]) -> Result<()> {
+    for device in devices {
+        let path = Path::new(device);
+        if !path.starts_with("/dev")
+            || path
+                .components()
+                .any(|p| p == std::path::Component::ParentDir)
+        {
+            return Err(
+                format!("allowedDevices: expected an absolute path under /dev: {device}").into(),
+            );
+        }
+        let source =
+            fs::canonicalize(path).map_err(|e| format!("allowedDevices: {device}: {e}"))?;
+        if !source.starts_with("/dev") || !source.metadata()?.file_type().is_char_device() {
+            return Err(format!(
+                "allowedDevices: {device} must resolve to a character device under /dev"
+            )
+            .into());
+        }
+        let source = source
+            .to_str()
+            .ok_or_else(|| format!("allowedDevices: invalid UTF-8 target for {device}"))?;
+        args.extend(["--dev-bind".into(), source.into(), device.clone()]);
+    }
+    Ok(())
+}
 
 fn canonical_store_output(path: &Path) -> bool {
     let name = path.file_name().and_then(|p| p.to_str());
@@ -1095,6 +1123,8 @@ impl Session {
         // The engine has its own PID namespace and mounts a fresh /proc.
         self.docker_filesystem
             .extend(["--proc", "/proc"].map(String::from));
+        // After --dev, and only in this goblin, even when the engine is shared.
+        append_devices(&mut args, &self.launch.allowed_devices)?;
         // Not in the engine's view: containers never reach the Nix daemon.
         if let Some((mount, _)) = &nix_socket {
             let mount = mount.display().to_string();

@@ -49,8 +49,7 @@ storage and the Docker engine. Everything describing the sandbox that runs
 processes belongs to `mkGoblin`. A scope may supply **defaults** for those
 options:
 
-- lists (`allowedPackages`, `rwDirs`, `rwFiles`, `roDirs`, `roFiles`) are
-  combined, scope entries first;
+- lists (`allowedPackages`, `allowedDevices`, `rwDirs`, `rwFiles`, `roDirs`, `roFiles`) are combined, scope entries first.
 - attribute sets (`env`, `injectedFiles`, `scopeStorage`) are merged, and the
   goblin's value wins on a conflict.
 

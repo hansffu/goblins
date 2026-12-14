@@ -8,6 +8,8 @@ Install a =goblins= built with =mkGoblins= (see [[file:../README.org::*Install][
 nix shell .#dev-goblins
 goblins server start
 #+end_src
+The =codex= demo in =dev-goblins= (including =just emacs-daemon=) requests =/dev/kvm= for Android emulators. The device must exist for this demo to start, and the daemon user needs permission to use it.
+
 
 The ordinary-user server starts in the background and survives closing this
 terminal. Repeating =server start= leaves the existing server and its environment
@@ -972,6 +974,21 @@ The daemon reads the manifest with a 1 MiB limit, a budget for the whole manifes
 | =ports.requests= | =true= (default): the goblin may ask for forwards with =goblin request-port=. =false= refuses them; forwards from the configuration and the host still work |
 | =allowedDomains= | =null= (default): open internet; =[]= disables networking; domain filtering is not implemented |
 | =rwDirs=, =rwFiles=, =roDirs=, =roFiles= | Forwarded startup host bind paths; defaults to =[]= |
+| =allowedDevices= | Extra host character devices, for example =allowedDevices = [ "/dev/kvm" ];= for Android emulators. Defaults to =[]= |
+
+Set =allowedDevices= on =mkGoblin=, =mkCodexGoblin= or =mkClaudeGoblin= for devices the goblin can use in any scope or unscoped. To grant KVM to every member of an Android scope, set the following in the host configuration.
+
+#+begin_src nix
+scopes.android = mkScope {
+  defaults.allowedDevices = [ "/dev/kvm" ];
+};
+#+end_src
+
+Goblins combines the selected scope's devices with the goblin's own devices, keeping the first occurrence of each path. Scope entries come first. An empty goblin list keeps the scope grants. Agents cannot request devices at runtime, and the Docker engine receives no device grants.
+
+Use literal absolute paths under =/dev=. At startup each path must resolve to a character device under =/dev=. Missing devices, directories, regular files, block devices and links outside =/dev= fail the launch. The device appears at the configured path. Ordinary file and directory binds still reject =/dev=.
+
+The host user running the daemon needs access to the device, for example through the =kvm= group. Goblins leaves permissions, capabilities and UID/GID mappings unchanged. Every process in that goblin can use the device with that access, including its kernel driver interfaces. Grant only devices you need.
 
 Unknown options, malformed option types and =allowedDomains= values other than =null= and =[]= fail at Nix evaluation. =env= values are literal: =$HOME= and =$(...)= are not expanded or executed on the host. =PATH=, =HOME=, =SHELL=, =USER=, =LOGNAME=, and =PYTHONNOUSERSITE= are reserved. Without =allowNix=, store paths used in =env= are visible inside only when they are in the mounted store view (the initial packages' closures, or later grants); with =allowNix= the whole store is visible.
 

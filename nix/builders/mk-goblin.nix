@@ -14,6 +14,7 @@ let
     options
     // {
       allowedPackages = list "allowedPackages" commonTools;
+      allowedDevices = list "allowedDevices" [ ];
       rwDirs = list "rwDirs" [ ];
       rwFiles = list "rwFiles" [ ];
       roDirs = list "roDirs" [ ];
@@ -47,6 +48,7 @@ let
       env ? { },
       allowNix ? false,
       allowedDomains ? null,
+      allowedDevices ? [ ],
       rwDirs ? [ ],
       rwFiles ? [ ],
       roDirs ? [ ],
@@ -168,6 +170,7 @@ let
         binName
         allowNix
         allowedDomains
+        allowedDevices
         rwDirs
         rwFiles
         roDirs
@@ -249,6 +252,7 @@ let
       # Omitted when empty, so a manifest without options stays readable by
       # a daemon that predates them.
       // lib.optionalAttrs (launchOptions != { }) { launch_options = launchManifest; }
+      // lib.optionalAttrs (allowedDevices != [ ]) { allowed_devices = lib.unique allowedDevices; }
       # Omitted at the defaults, as launch_options is.
       // lib.optionalAttrs (
         portOptions.forward != [ ] || portOptions.reverse != [ ] || !portOptions.requests

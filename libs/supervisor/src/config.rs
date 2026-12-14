@@ -127,6 +127,7 @@ pub fn launch(config: &Configuration) -> Result<Launch> {
             docker: config.docker.clone(),
             worktrees: config.worktrees.clone(),
             binds: config.binds.clone(),
+            allowed_devices: config.allowed_devices.clone(),
             ports: config.ports.clone(),
         },
         cwd: None,
@@ -203,6 +204,7 @@ mod tests {
             "initial_packages": ["/nix/store/c-tools", "/nix/store/b-bash"],
             "initial_roots": "/nix/store/d-goblin-agent-roots",
             "binds": {"rw_dirs": ["$HOME/.agent"], "rw_files": [], "ro_dirs": ["/etc/x"], "ro_files": []},
+            "allowed_devices": ["/dev/kvm"],
             "bwrap": "/nix/store/e-bubblewrap/bin/bwrap",
             "env": {"PKG_CONFIG_PATH": "/nix/store/c-tools/lib/pkgconfig", "MINE": "1"},
         }));
@@ -222,6 +224,7 @@ mod tests {
             Some(Path::new("/nix/store/d-goblin-agent-roots"))
         );
         assert_eq!(launch.bwrap, Path::new("/nix/store/e-bubblewrap/bin/bwrap"));
+        assert_eq!(launch.allowed_devices, ["/dev/kvm"]);
         assert_eq!(launch.binds.rw_dirs, ["$HOME/.agent"]);
         assert_eq!(launch.binds.ro_dirs, ["/etc/x"]);
         // The environment is the record's, with nothing inserted.

@@ -137,6 +137,8 @@ mod tests {
             "/run/goblins",
             "/proc",
             "/proc/self/root",
+            "/dev",
+            "/dev/kvm",
             "/workspace/subdir",
         ] {
             let error = validate(Path::new(input), &[]).unwrap_err().to_string();

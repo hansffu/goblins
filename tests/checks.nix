@@ -268,6 +268,10 @@ let
     }
     { allowedDomains = "open"; }
     { allowedDomains = [ "example.com" ]; }
+    { allowedDevices = "/dev/kvm"; }
+    { allowedDevices = [ 1 ]; }
+    { allowedDevices = [ "/dev/../etc/passwd" ]; }
+    { allowedDevices = [ "/devx/kvm" ]; }
     { roDirs = "/etc"; }
     { rwFiles = [ 1 ]; }
     { args = "-i"; }
@@ -434,6 +438,10 @@ let
     scopes.work = mkScope {
       docker.enable = true;
       defaults.allowedPackages = [ firstTool ];
+      defaults.allowedDevices = [
+        "/dev/kvm"
+        "/dev/dri/renderD128"
+      ];
     };
     goblins = {
       plain = mkGoblin (
@@ -452,6 +460,10 @@ let
             pkgs.coreutils
             secondTool
             splitTool
+          ];
+          allowedDevices = [
+            "/dev/dri/renderD128"
+            "/dev/net/tun"
           ];
           allowNix = true;
           scope = "work";
@@ -649,6 +661,7 @@ in
           and all($g[]; .allowed_run_targets == ["claude", "codex"])
           and $g.shell.scope == "dev"
           and ($g.claude.scopes | has("dev")) and ($g.codex.scopes | has("dev"))
+          and all($g.codex | ., .scopes[]; .allowed_devices == ["/dev/kvm"])
           and ($g.claude.host_commands | not) and ($g.codex.host_commands | not)
           and $g["goblins-dev"].host_commands
           and .worktrees.directory == "$HOME/code/goblin-worktrees"' ${devGoblins.config}
@@ -1919,6 +1932,8 @@ in
           and $g.plain.env.SSL_CERT_DIR == env.certs
           and ($g.plain.env.PKG_CONFIG_PATH | split(":") | length) == 4
           and ($g.full.scopes.work.initial_roots != $g.full.initial_roots)
+          and $g.full.allowed_devices == ["/dev/dri/renderD128", "/dev/net/tun"]
+          and $g.full.scopes.work.allowed_devices == ["/dev/kvm", "/dev/dri/renderD128", "/dev/net/tun"]
           and $g.full.binds == {rw_dirs: [], rw_files: [], ro_dirs: [], ro_files: []}
           and all($g[] | ., .scopes[]; has("bwrap") and has("pasta") and (has("nix") | not) and (has("build_spec") | not))
         ' $manifest
@@ -2197,6 +2212,12 @@ in
           env.NIX_CONFIG = "own";
         }
       )).goblin.env.NIX_CONFIG == "own";
+    assert !((mkGoblin base).goblin ? allowed_devices);
+    assert
+      (mkClaudeGoblin { allowedDevices = [ "/dev/kvm" ]; }).goblin.allowed_devices == [ "/dev/kvm" ];
+    assert
+      ((mkCodexGoblin { allowedDevices = [ "/dev/kvm" ]; }).withScopeDefaults { }).goblin.allowed_devices
+      == [ "/dev/kvm" ];
     assert !(mkGoblin base).goblin.docker.enabled;
     assert (mkGoblin (base // { docker.enable = true; })).goblin.docker.enabled;
     assert (mkGoblin base).goblin.network;

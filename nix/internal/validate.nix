@@ -162,6 +162,7 @@ let
     && builtins.all reverseSpec reverse;
   defaultKeys = [
     "allowedPackages"
+    "allowedDevices"
     "env"
     "rwDirs"
     "rwFiles"
@@ -196,6 +197,7 @@ in
         integration
         allowNix
         allowedDomains
+        allowedDevices
         rwDirs
         rwFiles
         roDirs
@@ -302,6 +304,16 @@ in
       ]
     then
       fail "rwDirs, rwFiles, roDirs and roFiles must be lists of path strings"
+    else if
+      !builtins.isList allowedDevices
+      || !builtins.all (
+        path:
+        builtins.isString path
+        && builtins.match "/dev(/[^/]+)+" path != null
+        && builtins.all (part: part != "." && part != "..") (lib.splitString "/" path)
+      ) allowedDevices
+    then
+      fail "allowedDevices must be a list of absolute device paths under /dev"
     else if !builtins.isList args || !builtins.all builtins.isString args then
       fail "args must be a list of strings"
     else if
