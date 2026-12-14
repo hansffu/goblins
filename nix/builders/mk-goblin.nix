@@ -47,6 +47,7 @@ let
       env ? { },
       allowNix ? false,
       allowedDomains ? null,
+      allowedDevices ? [ ],
       rwDirs ? [ ],
       rwFiles ? [ ],
       roDirs ? [ ],
@@ -168,6 +169,7 @@ let
         binName
         allowNix
         allowedDomains
+        allowedDevices
         rwDirs
         rwFiles
         roDirs
@@ -204,6 +206,7 @@ let
         posix_shell = "${pkgs.bashInteractive}/bin/bash";
         initial_packages = binOutputs;
         initial_roots = initialRoots;
+        allowed_devices = lib.unique allowedDevices;
         binds = {
           rw_dirs = rwDirs;
           rw_files = rwFiles;

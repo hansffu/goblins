@@ -145,6 +145,7 @@ To try Goblins from a checkout without configuring anything, =nix shell .#dev-go
 | =description=                      | One line shown to users and agents                                               |
 | =allowedPackages=                  | Packages available at startup; defaults to =commonTools=                           |
 | =rwDirs=, =rwFiles=, =roDirs=, =roFiles= | Host paths bound into the sandbox, read-write or read-only; =$HOME= and =~/= work    |
+| =allowedDevices= | Extra host character devices, for example =allowedDevices = [ "/dev/kvm" ];= for Android emulators. Defaults to =[]= |
 | =allowedDomains=                   | =null= (default): open internet; =[]=: no network. Domain filtering is not supported |
 | =injectedFiles=                    | Files placed read-only under =/etc= inside the sandbox                             |
 | =scope=, =allowedScopes=, =docker=     | See [[*Scopes][Scopes]] and [[*Docker][Docker]]                                                            |

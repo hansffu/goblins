@@ -268,6 +268,10 @@ let
     }
     { allowedDomains = "open"; }
     { allowedDomains = [ "example.com" ]; }
+    { allowedDevices = "/dev/kvm"; }
+    { allowedDevices = [ 1 ]; }
+    { allowedDevices = [ "/dev/../etc/passwd" ]; }
+    { allowedDevices = [ "/devx/kvm" ]; }
     { roDirs = "/etc"; }
     { rwFiles = [ 1 ]; }
     { args = "-i"; }
@@ -2197,6 +2201,12 @@ in
           env.NIX_CONFIG = "own";
         }
       )).goblin.env.NIX_CONFIG == "own";
+    assert (mkGoblin base).goblin.allowed_devices == [ ];
+    assert
+      (mkClaudeGoblin { allowedDevices = [ "/dev/kvm" ]; }).goblin.allowed_devices == [ "/dev/kvm" ];
+    assert
+      ((mkCodexGoblin { allowedDevices = [ "/dev/kvm" ]; }).withScopeDefaults { }).goblin.allowed_devices
+      == [ "/dev/kvm" ];
     assert !(mkGoblin base).goblin.docker.enabled;
     assert (mkGoblin (base // { docker.enable = true; })).goblin.docker.enabled;
     assert (mkGoblin base).goblin.network;

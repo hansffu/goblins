@@ -972,6 +972,13 @@ The daemon reads the manifest with a 1 MiB limit, a budget for the whole manifes
 | =ports.requests= | =true= (default): the goblin may ask for forwards with =goblin request-port=. =false= refuses them; forwards from the configuration and the host still work |
 | =allowedDomains= | =null= (default): open internet; =[]= disables networking; domain filtering is not implemented |
 | =rwDirs=, =rwFiles=, =roDirs=, =roFiles= | Forwarded startup host bind paths; defaults to =[]= |
+| =allowedDevices= | Extra host character devices, for example =allowedDevices = [ "/dev/kvm" ];= for Android emulators. Defaults to =[]= |
+
+Set =allowedDevices= on =mkGoblin=, =mkCodexGoblin= or =mkClaudeGoblin= in the host configuration. The grant applies to that goblin with or without a scope. It is unavailable as a scope default or an agent request, and Goblins leaves it out of the Docker engine's mounts.
+
+Use literal absolute paths under =/dev=. At startup each path must resolve to a character device under =/dev=. Missing devices, directories, regular files, block devices and links outside =/dev= fail the launch. The device appears at the configured path. Ordinary file and directory binds still reject =/dev=.
+
+The host user running the daemon needs access to the device, for example through the =kvm= group. Goblins leaves permissions, capabilities and UID/GID mappings unchanged. Every process in that goblin can use the device with that access, including its kernel driver interfaces. Grant only devices you need.
 
 Unknown options, malformed option types and =allowedDomains= values other than =null= and =[]= fail at Nix evaluation. =env= values are literal: =$HOME= and =$(...)= are not expanded or executed on the host. =PATH=, =HOME=, =SHELL=, =USER=, =LOGNAME=, and =PYTHONNOUSERSITE= are reserved. Without =allowNix=, store paths used in =env= are visible inside only when they are in the mounted store view (the initial packages' closures, or later grants); with =allowNix= the whole store is visible.
 

@@ -94,6 +94,23 @@ impl Shell {
 
 #[test]
 #[ignore = "needs user namespaces and the host store; run with `just test-rust-host`"]
+fn a_device_grant_is_usable_at_its_configured_path_only_in_the_payload() {
+    // A fresh alias distinguishes the grant from Bubblewrap's built-in /dev/zero.
+    let alias = format!("/dev/shm/goblins-zero-{}", std::process::id());
+    symlink("/dev/zero", &alias).unwrap();
+    let mut shell = Shell::start(|session| session.launch.allowed_devices = vec![alias.clone()]);
+    fs::remove_file(&alias).unwrap();
+    assert!(!shell.session.docker_filesystem.contains(&alias));
+    assert_eq!(
+        shell.probe(&format!(
+            "import json; print(json.dumps(list(open('{alias}', 'rb').read(1))))"
+        )),
+        json!([0])
+    );
+}
+
+#[test]
+#[ignore = "needs user namespaces and the host store; run with `just test-rust-host`"]
 fn a_bind_source_swapped_after_its_check_still_mounts_the_checked_directory() {
     let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
     // A private directory the goblin must never see, and a granted one whose

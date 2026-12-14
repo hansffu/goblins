@@ -7,6 +7,26 @@ use serde_json::{Value, json};
 mod host;
 
 #[test]
+fn device_grants_require_character_devices_under_dev() {
+    let mut args = Vec::new();
+    append_devices(&mut args, &[]).unwrap();
+    assert!(args.is_empty());
+    append_devices(&mut args, &["/dev/null".into()]).unwrap();
+    assert_eq!(args, ["--dev-bind", "/dev/null", "/dev/null"]);
+    for path in [
+        "dev/null",
+        "/proc/self/root/dev/null",
+        "/dev/../dev/null",
+        "/dev",
+        "/dev/pts",
+        "/dev/fd",
+        "/dev/goblins-missing",
+    ] {
+        assert!(append_devices(&mut args, &[path.into()]).is_err(), "{path}");
+    }
+}
+
+#[test]
 fn post_fork_scope_failure_keeps_exit_one_after_helper_sigkill_status() {
     let _forking = unix::forking();
     let launch: Launch = serde_json::from_value(json!({"shell":"/unused", "posix_shell":"/unused", "helper":"/unused", "bwrap":"/unused", "flake":"unused", "client_package":"/unused"})).unwrap();
