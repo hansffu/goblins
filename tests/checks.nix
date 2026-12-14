@@ -2201,7 +2201,7 @@ in
           env.NIX_CONFIG = "own";
         }
       )).goblin.env.NIX_CONFIG == "own";
-    assert (mkGoblin base).goblin.allowed_devices == [ ];
+    assert !((mkGoblin base).goblin ? allowed_devices);
     assert
       (mkClaudeGoblin { allowedDevices = [ "/dev/kvm" ]; }).goblin.allowed_devices == [ "/dev/kvm" ];
     assert

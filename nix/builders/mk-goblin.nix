@@ -206,7 +206,6 @@ let
         posix_shell = "${pkgs.bashInteractive}/bin/bash";
         initial_packages = binOutputs;
         initial_roots = initialRoots;
-        allowed_devices = lib.unique allowedDevices;
         binds = {
           rw_dirs = rwDirs;
           rw_files = rwFiles;
@@ -252,6 +251,7 @@ let
       # Omitted when empty, so a manifest without options stays readable by
       # a daemon that predates them.
       // lib.optionalAttrs (launchOptions != { }) { launch_options = launchManifest; }
+      // lib.optionalAttrs (allowedDevices != [ ]) { allowed_devices = lib.unique allowedDevices; }
       # Omitted at the defaults, as launch_options is.
       // lib.optionalAttrs (
         portOptions.forward != [ ] || portOptions.reverse != [ ] || !portOptions.requests
