@@ -27,6 +27,7 @@
       };
       ghostty-vt = ghostty.packages.${system}.libghostty-vt;
       goblinsLib = import ./nix/lib.nix { inherit pkgs ghostty-vt; };
+      homeManagerModule = import ./nix/home-manager.nix { inherit (goblinsLib) builders; };
       # Development-only configurations: the dev shell's goblins and the
       # test suite's daemon. Users declare their own with the builders.
       demoGoblins = import ./nix/demo-goblins {
@@ -153,6 +154,7 @@
     in
     {
       lib.${system} = goblinsLib;
+      homeManagerModules.default = homeManagerModule;
       packages.${system} = {
         goblins = goblinsLib.builders.host;
         inherit (goblinsLib.builders.host) helper;
@@ -170,6 +172,7 @@
         inherit
           pkgs
           goblinsLib
+          homeManagerModule
           ghostty-vt
           devShell
           devGoblins

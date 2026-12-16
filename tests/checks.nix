@@ -1,6 +1,7 @@
 {
   pkgs,
   goblinsLib,
+  homeManagerModule,
   ghostty-vt,
   agents,
   # The demo goblins the Python tests use.
@@ -521,6 +522,75 @@ let
   '';
 in
 {
+  # Exercise the module boundary without adding a Home Manager flake input.
+  home-manager =
+    let
+      inherit (pkgs.lib) evalModules mkOption types;
+      evaluate =
+        settings:
+        (evalModules {
+          modules = [
+            homeManagerModule
+            {
+              options.home.packages = mkOption {
+                type = types.listOf types.package;
+                default = [ ];
+              };
+              options.xdg.configFile = mkOption {
+                type = types.attrsOf types.anything;
+                default = { };
+              };
+              config.programs.goblins = settings;
+            }
+          ];
+        }).config;
+      disabled = evaluate { };
+      shared = {
+        editor.emacs = {
+          enable = true;
+          command = "my-emacsclient";
+        };
+        worktrees.directory = "$HOME/trees";
+      };
+      scope.defaults.env.SHARED = "yes";
+      shell = base // {
+        scope = "work";
+      };
+      codex.pkg = codexFake;
+      claude.pkg = claudeProbe;
+      enabled = evaluate (
+        shared
+        // {
+          enable = true;
+          scopes.work = scope;
+          goblins = {
+            inherit shell;
+            assistant = codex // {
+              kind = "codex";
+            };
+            helper = claude // {
+              kind = "claude";
+            };
+          };
+        }
+      );
+      expected = goblinsLib.builders.mkGoblinsManifest (
+        shared
+        // {
+          scopes.work = mkScope scope;
+          goblins = {
+            shell = mkGoblin shell;
+            assistant = mkCodexGoblin codex;
+            helper = mkClaudeGoblin claude;
+          };
+        }
+      );
+    in
+    assert disabled.home.packages == [ ] && disabled.xdg.configFile == { };
+    assert enabled.home.packages == [ goblinsLib.builders.host ];
+    assert enabled.xdg.configFile."goblins/manifest.json".source == expected;
+    expected;
+
   # Each runnable Rust package builds with only its listed library sources.
   rust-supervisor-bwrap = import ../packages/supervisor-bwrap { inherit pkgs ghostty-vt; };
   rust-supervisor = import ../libs/supervisor { inherit pkgs ghostty-vt; };

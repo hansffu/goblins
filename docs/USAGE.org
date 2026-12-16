@@ -2,7 +2,7 @@
 
 * Start the daemon and frontends
 
-Install a =goblins= built with =mkGoblins= (see [[file:../README.org::*Install][Install]]), or, from a checkout, use the =dev-goblins= package, whose =goblins= has the demo configurations:
+Install Goblins with Home Manager or NixOS (see [[file:../README.org::*Install][Install]]), or, from a checkout, use the =dev-goblins= package, whose =goblins= has the demo configurations:
 
 #+begin_src sh
 nix shell .#dev-goblins
@@ -894,6 +894,23 @@ emacsclient's exit status; closing the waiting command kills the client.
 Without a running Emacs server the edit fails at once. =emacsclient= finds the
 server as usual, from the daemon's environment (=EMACS_SOCKET_NAME= or
 =XDG_RUNTIME_DIR=).
+
+* Home Manager options
+
+Import =inputs.goblins.homeManagerModules.default= and set =programs.goblins.enable = true;= as in [[file:../README.org::*Home Manager][Home Manager]]. Declare at least one entry in =programs.goblins.goblins=. Each entry's name is the name you pass to =goblins run=.
+
+When migrating, remove the configured launcher from your package list and any manual =xdg.configFile."goblins/manifest.json"= declaration. Put the contents of your old =mkGoblins= call under =programs.goblins= and replace each builder call with its arguments as follows.
+
+| Existing call    | Home Manager declaration                                     |
+|------------------+--------------------------------------------------------------|
+| =mkGoblin=       | =goblins.NAME= with =pkg= and =binName=, default kind =generic= |
+| =mkCodexGoblin=  | =goblins.NAME= with =kind = "codex";=                          |
+| =mkClaudeGoblin= | =goblins.NAME= with =kind = "claude";=                         |
+| =mkScope=        | =scopes.NAME=                                                  |
+
+Keep the other fields from the examples in this guide. You can supply =pkg= and =allowedPackages= from your own package set or flake inputs. Set =editor.emacs.enable=, =editor.emacs.command= and =worktrees.directory= directly under =programs.goblins=. The optional =package= selects the standalone host CLI.
+
+Home Manager manages =goblins/manifest.json= under =xdg.configHome=. Keep secrets out of declarations because the manifest is stored in the Nix store. Unset =GOBLINS_MANIFEST= to let the CLI discover the managed file.
 
 * Manifest discovery
 

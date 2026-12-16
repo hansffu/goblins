@@ -48,7 +48,44 @@ Run Goblins as your normal user, never as root.
 
 * Install
 
-Goblins is configured in Nix: =mkGoblins= builds a =goblins= command that knows your configurations. Add the flake input to your NixOS configuration:
+Add =inputs.goblins.url = "github:hansffu/goblins";= to your flake. For a per-user installation, import the Home Manager module. For a system installation, see [[*NixOS][NixOS]].
+
+** Home Manager
+
+Pass =inputs= through Home Manager's =extraSpecialArgs= or put the import directly in your Home Manager module list.
+
+#+begin_src nix
+{ inputs, pkgs, ... }:
+{
+  imports = [ inputs.goblins.homeManagerModules.default ];
+
+  programs.goblins = {
+    enable = true;
+
+    scopes.dev.defaults.allowedPackages = [ pkgs.tree ];
+
+    goblins = {
+      shell = {
+        pkg = pkgs.fish;
+        binName = "fish";
+        args = [ "--interactive" ];
+        scope = "dev";
+      };
+      codex = {
+        kind = "codex";
+        allowedScopes = [ "dev" ];
+      };
+      claude.kind = "claude";
+    };
+  };
+}
+#+end_src
+
+Switch your Home Manager generation, then run =goblins configurations=. You should see =shell=, =codex= and =claude=. The module installs the standalone CLI and links =~/.config/goblins/manifest.json= to the generated file in the Nix store. It follows =xdg.configHome= if you changed that directory. Switching or rolling back a generation updates the link. See [[file:docs/USAGE.org::*Home Manager options][Home Manager options]] for migration and configuration details.
+
+** NixOS
+
+To install a system-wide launcher with built-in configurations, add the flake input to your NixOS configuration:
 
 #+begin_src nix
 {
