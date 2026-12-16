@@ -578,27 +578,49 @@ recent conversations from the server when connected or else from its
 history store."
   (let* ((fetch (list view))
          (connection goblins--connection)
+         (buffer (current-buffer))
+         (current (lambda (callback)
+                    ;; RPC callbacks can run in another buffer or after reconnect.
+                    (when (buffer-live-p buffer)
+                      (with-current-buffer buffer
+                        (when (and (eq goblins--dashboard-fetched fetch)
+                                   (eq goblins--connection connection))
+                          (funcall callback))))))
          (store (lambda (variable value)
-                  ;; A reply to an earlier reading, or over an earlier
-                  ;; connection, is out of date.
-                  (when (and (eq goblins--dashboard-fetched fetch)
-                             (eq goblins--connection connection))
-                    (set variable value)
-                    (goblins--render))))
+                  (funcall current (lambda ()
+                                     (set variable value)
+                                     (goblins--render)))))
          (parse (lambda (ok text what &rest options)
                  (or (and ok (ignore-errors (apply #'json-parse-string text options)))
                      (list :error (if ok (concat "invalid " what) text))))))
     (setq goblins--dashboard-fetched fetch
           goblins--dashboard-configs nil
           goblins--dashboard-history nil)
-    ;; The configurations need no server: the disconnected view takes its
-    ;; manifest from them.
-    (goblins--dashboard-cli
-     '("configurations")
-     (lambda (ok text)
-       (funcall store 'goblins--dashboard-configs
-                (funcall parse ok text "configuration list"
-                         :object-type 'plist :array-type 'list :null-object :null))))
+    (let ((fallback
+           (lambda ()
+             (goblins--dashboard-cli
+              '("configurations")
+              (lambda (ok text)
+                (funcall store 'goblins--dashboard-configs
+                         (funcall parse ok text "configuration list"
+                                  :object-type 'plist :array-type 'list :null-object :null))))))
+          (fail (lambda (reason)
+                  (funcall store 'goblins--dashboard-configs (list :error reason)))))
+      (if (not (and (memq view '(connected empty)) connection
+                    (member "configurations-list" goblins--features)))
+          (funcall fallback)
+        (goblins--rpc-async
+         connection 'configurations.list (make-hash-table)
+         :success-fn (lambda (result)
+                       (condition-case err
+                           (funcall store 'goblins--dashboard-configs
+                                    (goblins--configuration-result result))
+                         (error (funcall fail (error-message-string err)))))
+         :error-fn (lambda (err)
+                     (if (equal (plist-get err :code) -32601)
+                         (funcall current fallback)
+                       (funcall fail (or (plist-get err :message) "Cannot list configurations"))))
+         :timeout-fn (lambda () (funcall fail "timed out")))))
     (pcase view
       ('connected)
       ('empty

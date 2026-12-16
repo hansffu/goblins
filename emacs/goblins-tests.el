@@ -8252,6 +8252,44 @@ status buffer that could not connect; second and big have none.  `remote' and
                                    "terminal" "attach" "session-a" "t1"))))
           (mapc #'kill-buffer buffers))))))
 
+(ert-deftest goblins-configuration-discovery-uses-connected-server-and-limits-fallback ()
+  (with-temp-buffer
+    (setq-local goblins--features '("configurations-list")
+                goblins--connection 'connected)
+    (let ((reply '(:configuration "/generation" :targets
+                    [(:name "plain" :description "Plain" :nix :json-false
+                      :scope "work" :allowed_scopes ["other"]
+                      :options (:model (:choices (:fast (:description "Quick")))))
+                     (:name "shell" :description "" :nix t :scope nil :allowed_scopes [] :options nil)]))
+          code calls)
+      (cl-letf (((symbol-function 'goblins--connect) (lambda (_) (current-buffer)))
+                ((symbol-function 'goblins--cli-configurations) (lambda (_) (push 'cli calls) 'legacy))
+                ((symbol-function 'goblins--rpc-sync)
+                 (lambda (connection method params &rest _)
+                   (should (eq connection 'connected))
+                   (should (hash-table-empty-p params))
+                   (push method calls)
+                   (when code
+                     (signal 'jsonrpc-error `("error" (jsonrpc-error-code . ,code)
+                                              (jsonrpc-error-message . "broken manifest"))))
+                   reply)))
+        (let ((configs (goblins--configurations "/daemon")))
+          (should (equal (plist-get configs :configuration) "/generation"))
+          (should (equal (plist-get configs :names) '("plain" "shell")))
+          (should (equal (plist-get configs :nix) '("shell")))
+          (should (equal (goblins--permitted-scopes configs "plain") '("work" "other")))
+          (should (equal (goblins--configuration-field configs :launch_options "plain")
+                         '(:model (:choices (:fast (:description "Quick")))))))
+        (setq code -32009)
+        (should (equal (cadr (should-error (goblins--configurations "/daemon") :type 'user-error))
+                       "broken manifest"))
+        (should (equal calls '(configurations.list configurations.list)))
+        (setq code -32601)
+        (should (eq (goblins--configurations "/daemon") 'legacy))
+        (setq goblins--features nil)
+        (should (eq (goblins--configurations "/daemon") 'legacy))
+        (should (equal calls '(cli cli configurations.list configurations.list configurations.list)))))))
+
 (ert-deftest goblins-a-remote-daemons-configurations-and-manifest-stay-on-its-machine ()
   (let ((goblins-executable "/cli") calls)
     (cl-letf (((symbol-function 'call-process)
@@ -8261,7 +8299,7 @@ status buffer that could not connect; second and big have none.  `remote' and
                  (insert "{\"configuration\":\"/nix/store/x-config.json\",\"names\":[\"plain\"]}")
                  0)))
       (let ((default-directory "/ssh:buildbox:/src/app/"))
-        (should (equal (goblins--configurations "/ssh:buildbox:/run/goblins")
+        (should (equal (goblins--cli-configurations "/ssh:buildbox:/run/goblins")
                        '(:configuration "/nix/store/x-config.json" :names ("plain")))))
       (should (equal (car calls)
                      '("/cli" nil t nil "--host" "buildbox" "--state-dir" "/run/goblins"
@@ -10635,6 +10673,32 @@ what `history.list' answers: a list of records, or an error plist."
     (goblins--fail "Cannot start server: goblins: no runtime manifest")
     (should (string-match-p "Server not running\n.*\nCannot start server: goblins: no runtime manifest"
                             (buffer-string)))))
+
+(ert-deftest goblins-dashboard-configuration-rpc-handles-stale-replies-and-errors ()
+  (with-temp-buffer
+    (setq-local goblins--connection 'connected
+                goblins--features '("configurations-list"))
+    (let ((status (current-buffer)) callbacks calls)
+      (cl-letf (((symbol-function 'goblins--render) #'ignore)
+                ((symbol-function 'goblins--dashboard-cli)
+                 (lambda (args _) (should (eq status (current-buffer))) (push args calls)))
+                ((symbol-function 'goblins--rpc-async)
+                 (lambda (_ method _params &rest rest)
+                   (should (eq method 'configurations.list))
+                   (setq callbacks rest))))
+        (goblins--dashboard-fetch 'connected)
+        (with-temp-buffer
+          (funcall (plist-get callbacks :success-fn) '(:configuration "/empty" :targets [])))
+        (should (equal (plist-get goblins--dashboard-configs :configuration) "/empty"))
+        (let ((old callbacks))
+          (goblins--dashboard-fetch 'connected)
+          (funcall (plist-get old :error-fn) '(:code -32601))
+          (funcall (plist-get callbacks :error-fn) '(:code -32009 :message "broken"))
+          (should (equal goblins--dashboard-configs '(:error "broken")))
+          (should-not calls))
+        (goblins--dashboard-fetch 'connected)
+        (with-temp-buffer (funcall (plist-get callbacks :error-fn) '(:code -32601)))
+        (should (equal calls '(("configurations"))))))))
 
 (ert-deftest goblins-status-disconnected-view-waits-for-a-connection-attempt ()
   (let (asked)

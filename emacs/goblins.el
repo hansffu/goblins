@@ -2263,7 +2263,48 @@ On other status sections, toggle their visibility."
                (goblins--choose "Goblin terminal: " choices
                                 "No Emacs-launched terminal buffers for this server")))))
 
+(defun goblins--configuration-result (result)
+  "Convert configurations.list RESULT to the launch and dashboard format."
+  (let* ((listing (goblins-api-configurations-list result))
+         (path (goblins-api-configurations-list-configuration listing))
+         (targets (goblins-api-configurations-list-targets listing))
+         names descriptions nix scopes allowed options)
+    (unless (and (stringp path) (string-prefix-p "/" path) (vectorp targets))
+      (user-error "Invalid Goblins configuration list"))
+    (mapc
+     (lambda (raw)
+       (let* ((target (goblins-api-configuration-target raw))
+              (name (goblins-api-configuration-target-name target))
+              (key (intern (concat ":" name))))
+         (unless (stringp name) (user-error "Invalid Goblins configuration name"))
+         (push name names)
+         (when (eq t (goblins-api-configuration-target-nix target)) (push name nix))
+         (setq descriptions (plist-put descriptions key (goblins-api-configuration-target-description target))
+               scopes (plist-put scopes key (goblins-api-configuration-target-scope target))
+               allowed (plist-put allowed key (append (goblins-api-configuration-target-allowed-scopes target) nil))
+               options (plist-put options key (goblins-api-configuration-target-options target)))))
+     targets)
+    (list :configuration path :names (nreverse names) :descriptions descriptions
+          :nix (nreverse nix) :scopes scopes :allowed_scopes allowed :launch_options options)))
+
 (defun goblins--configurations (directory)
+  "Read launch choices from DIRECTORY's server, supporting older servers."
+  (with-current-buffer (goblins--connect directory)
+    (if (not (member "configurations-list" goblins--features))
+        (goblins--cli-configurations directory)
+      (condition-case err
+          (let ((configs (goblins--configuration-result
+                          (goblins--rpc-sync goblins--connection 'configurations.list
+                                             (make-hash-table) :timeout 5))))
+            (unless (plist-get configs :names) (user-error "No Goblins configurations installed"))
+            configs)
+        (jsonrpc-error
+         (if (equal -32601 (alist-get 'jsonrpc-error-code (cdr err)))
+             (goblins--cli-configurations directory)
+           (user-error "%s" (or (alist-get 'jsonrpc-error-message (cdr err))
+                                "Cannot list Goblins configurations"))))))))
+
+(defun goblins--cli-configurations (directory)
   "Read the configuration names and manifest of daemon DIRECTORY's machine.
 The manifest is a path on that machine."
   (with-temp-buffer
