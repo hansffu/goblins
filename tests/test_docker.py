@@ -233,9 +233,10 @@ class DockerOnDemandWorkflow(DockerWorkflow):
 
         with step("host tools retained for later use stay outside the engine"):
             config = json.loads(Path(self.d.manifest).read_text())["goblins"]["ondemand"]
-            self.ok(shell, "docker run --rm --network none -v /nix/store:/nix/store:ro goblins-test "
-                           f"sh -c 'test -x {config['helper']} && test ! -e {config['nixpkgs']} "
-                           f"&& test ! -e {config['bwrap']}'")
+            # Mount beside the image store so its BusyBox shell remains available.
+            self.ok(shell, "docker run --rm --network none -v /nix/store:/engine/nix/store:ro goblins-test "
+                           f"sh -c 'test -x /engine{config['helper']} && test ! -e /engine{config['nixpkgs']} "
+                           f"&& test ! -e /engine{config['bwrap']}'")
 
         with step("containers get the goblin's binds and nothing else"):
             self.ok(shell, f"docker run --rm --network none -v {self.rw}:/work -v {self.ro}:/ro:ro goblins-test "
