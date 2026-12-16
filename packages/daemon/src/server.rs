@@ -27,9 +27,7 @@ pub fn foreground(
     runtime: Option<&Path>,
 ) -> Result<()> {
     let mut daemon = Controller::new(state, workspace)?;
-    if let Some(runtime) = runtime {
-        daemon.use_manifest(runtime);
-    }
+    daemon.configure_discovery(runtime.map(Path::to_owned))?;
     daemon.open_history(
         goblins_controller::history::Store::default_directory(),
         keep_sessions,

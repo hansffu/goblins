@@ -1,14 +1,48 @@
 //! Locate a manifest only on the machine and command that will consume it.
-use goblins_controller::Result;
+use crate::Result;
+use goblins_protocol::contract;
 use std::path::{Path, PathBuf};
 
 /// Keep the installation link intact across the background server re-exec.
-pub fn locator(runtime: Option<PathBuf>) -> Result<Option<PathBuf>> {
-    locate(
-        runtime,
-        |key| std::env::var_os(key).map(PathBuf::from),
-        Path::new("/etc/goblins/manifest.json"),
-    )
+pub fn explicit(runtime: Option<PathBuf>) -> Result<Option<PathBuf>> {
+    runtime
+        .or_else(|| env("GOBLINS_MANIFEST"))
+        .or_else(|| env("GOBLINS_DEFAULT_MANIFEST"))
+        .map(|path| {
+            if path.as_os_str().is_empty() {
+                return Err("the selected Goblins manifest path is empty".into());
+            }
+            Ok(std::path::absolute(path)?)
+        })
+        .transpose()
+}
+
+fn env(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key).map(PathBuf::from)
+}
+
+pub fn list(runtime: &Path) -> Result<contract::ConfigurationsListResult> {
+    let configuration = runtime
+        .to_str()
+        .ok_or("manifest path is not UTF-8")?
+        .to_owned();
+    let manifest = goblins_runtime::config::validate(runtime)?;
+    let targets = manifest
+        .goblins
+        .into_iter()
+        .map(|(name, config)| contract::ConfigurationTarget {
+            name,
+            description: config.description,
+            nix: config.allow_nix,
+            scope: config.scope,
+            allowed_scopes: config.allowed_scopes,
+            options: crate::controller::target_options(&config.launch_options),
+        })
+        .collect();
+    Ok(contract::ConfigurationsListResult {
+        configuration,
+        targets,
+    })
 }
 
 fn locate(
@@ -16,14 +50,8 @@ fn locate(
     env: impl Fn(&str) -> Option<PathBuf>,
     system: &Path,
 ) -> Result<Option<PathBuf>> {
-    if let Some(path) = runtime
-        .or_else(|| env("GOBLINS_MANIFEST"))
-        .or_else(|| env("GOBLINS_DEFAULT_MANIFEST"))
-    {
-        if path.as_os_str().is_empty() {
-            return Err("the selected Goblins manifest path is empty".into());
-        }
-        return Ok(Some(std::path::absolute(path)?));
+    if runtime.is_some() {
+        return Ok(runtime);
     }
     let user = env("XDG_CONFIG_HOME")
         .filter(|p| p.is_absolute())
@@ -51,7 +79,13 @@ pub fn resolve(path: PathBuf) -> Result<PathBuf> {
 }
 
 pub fn optional(runtime: Option<PathBuf>) -> Result<Option<PathBuf>> {
-    locator(runtime)?.map(resolve).transpose()
+    locate(
+        explicit(runtime)?,
+        env,
+        Path::new("/etc/goblins/manifest.json"),
+    )?
+    .map(resolve)
+    .transpose()
 }
 
 pub fn required(runtime: Option<PathBuf>) -> Result<PathBuf> {
@@ -113,9 +147,9 @@ mod tests {
         let selected = resolve(link.clone()).unwrap();
         fs::remove_file(&link).unwrap();
         symlink(&next, &link).unwrap();
-        let listed = crate::configurations(&selected).unwrap();
-        assert_eq!(listed["configuration"], first.to_str().unwrap());
-        assert!(crate::configurations(&resolve(link).unwrap()).is_err());
+        let listed = list(&selected).unwrap();
+        assert_eq!(listed.configuration, first.to_str().unwrap());
+        assert!(list(&resolve(link).unwrap()).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 }

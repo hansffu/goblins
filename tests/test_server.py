@@ -111,6 +111,70 @@ raise SystemExit(not result.wasSuccessful())
             self.assertEqual(current_fds, fds)
             self.assertLessEqual(current_rss, rss + 1024)
 
+    def test_host_configuration_generations(self):
+        _, original = launcher_paths(self.app)
+        link = Path(self.temp.name) / "current"
+        link.symlink_to(original)
+        self.cli("--runtime", str(link), "server", "start")
+        client = RPC(self.state / "host.sock")
+        self.addCleanup(client.close)
+        self.assertIn("configurations-list", client.init["features"])
+        before = client.call("server.status", {})
+        self.assertEqual(client.call("sessions.list", {}), [])
+        self.assertEqual(client.call("configurations.list", {})["configuration"], original)
+        data = json.loads(Path(original).read_text())
+        shell = data["goblins"]["shell"]
+        shell["allowed_run_targets"] = []
+        data["goblins"] = {"shell": shell, "custom": dict(
+            shell, allow_nix=True, description="Custom", scope="work", allowed_scopes=["other"],
+            launch_options={"model": {"description": "Model", "choices": {
+                "fast": {"args": ["--private"], "description": "Fast"}}}})}
+        changed = link.with_name("changed")
+        changed.write_text(json.dumps(data))
+        temporary = link.with_name("next")
+        temporary.symlink_to(changed)
+        temporary.replace(link)
+        listed = json.loads(self.cli("--runtime", str(link), "configurations"))
+        result = client.call("configurations.list", {})
+        self.assertEqual(result["configuration"], str(changed))
+        self.assertEqual([t["name"] for t in result["targets"]], ["custom", "shell"])
+        for target in result["targets"]:
+            name = target["name"]
+            self.assertEqual(target, dict(name=name, description=listed["descriptions"][name],
+                nix=name in listed["nix"], scope=listed["scopes"][name],
+                allowed_scopes=listed["allowed_scopes"][name], options=listed["launch_options"][name]))
+        self.assertNotIn("--private", json.dumps(result))
+        data["goblins"] = {}
+        changed.write_text(json.dumps(data))
+        self.assertEqual(client.call("configurations.list", {})["targets"], [])
+        changed.write_text("broken")
+        for broken in (True, False):
+            if not broken:
+                changed.unlink()
+            with self.assertRaisesRegex(ValueError, "manifest") as error:
+                client.call("configurations.list", {})
+            self.assertEqual(error.exception.args[0]["code"], -32009)
+        self.assertEqual(client.call("server.status", {}), before)
+
+    def test_host_discovers_late_user_manifest(self):
+        binary, original = launcher_paths(self.app)
+        self.env.pop("GOBLINS_DEFAULT_MANIFEST", None)
+        self.env["XDG_CONFIG_HOME"] = self.temp.name
+        subprocess.run([binary, "--state-dir", self.state, "server", "start"],
+                       env=self.env, check=True, timeout=25)
+        client = RPC(self.state / "host.sock")
+        self.addCleanup(client.close)
+        before = client.call("server.status", {})
+        if before["manifest"] is None:
+            with self.assertRaisesRegex(ValueError, "no Goblins manifest") as error:
+                client.call("configurations.list", {})
+            self.assertEqual(error.exception.args[0]["code"], -32009)
+        user = Path(self.temp.name) / "goblins/manifest.json"
+        user.parent.mkdir()
+        user.symlink_to(original)
+        self.assertEqual(client.call("configurations.list", {})["configuration"], original)
+        self.assertEqual(client.call("server.status", {}), before)
+
     def test_manifest_discovery(self):
         binary, original = launcher_paths(self.app)
         user = Path(self.temp.name) / "goblins/manifest.json"

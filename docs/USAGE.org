@@ -942,6 +942,8 @@ For each command that needs a manifest, Goblins uses the first applicable entry 
 
 Only an absent default file allows lookup to continue. An empty override, broken file link, unreadable file or invalid manifest prevents selection of a lower priority configuration. With =--host= the destination selects its own manifest. Goblins never searches your working directory or evaluates a flake to discover configurations.
 
+A connected host client can call =configurations.list= to discover the server's installation on demand. The server keeps explicit path overrides and follows installation links again on each request. Without an override it searches the user and system locations each time, even if no manifest existed at startup. Listing leaves running goblins and the raid owner's current manifest unchanged.
+
 Run =goblins configurations= to see the resolved path and names. Each invocation resolves the selected link afresh and reads its target. Keep store files rooted through your system or user profile. A standalone copy outside the store can change in place and provides no garbage collection protection for its dependencies.
 
 Help, server status, stop and attachment work without a manifest. If no default file exists, the server starts without a current configuration. An empty override or a selected path that cannot be resolved stops startup. If the path resolves but the file fails validation, the server logs the error and starts without a current configuration. Running =goblins run= or =goblins resume= with a new manifest updates the daemon's current configuration after validation. Existing sessions retain their launch settings.

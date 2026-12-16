@@ -1196,6 +1196,8 @@ pub struct Controller {
     /// The current manifest's launch options and run-target details, read
     /// with it off the event pump.
     catalogue: std::sync::Arc<goblins_runtime::config::Catalogue>,
+    // Unresolved installation link, or None to search the daemon's default locations.
+    discovery_override: Option<PathBuf>,
     /// The arguments and manifest digest each host launch fixed, by session.
     #[cfg(test)]
     host_fixed: BTreeMap<String, (Option<Vec<String>>, Option<String>)>,
@@ -1286,6 +1288,7 @@ impl Controller {
             history_waiting: None,
             history_token: std::sync::Arc::new(()),
             current_manifest: None,
+            discovery_override: None,
             catalogue: Default::default(),
             #[cfg(test)]
             host_fixed: BTreeMap::new(),
@@ -1299,6 +1302,13 @@ impl Controller {
         let lock = self._lock.try_clone()?;
         drop(self);
         Ok(lock)
+    }
+    pub fn configure_discovery(&mut self, runtime: Option<PathBuf>) -> Result<()> {
+        if let Some(path) = crate::manifest::optional(runtime.clone())? {
+            self.use_manifest(&path);
+        }
+        self.discovery_override = runtime;
+        Ok(())
     }
     /// Start with the manifest the server was started with as current, once
     /// it validates. Call before the first launch.
@@ -3212,6 +3222,14 @@ impl Controller {
                 c.close = true;
                 Ok(json!(contract::ServerStopResult { accepted: true }))
             }
+            contract::host::ConfigurationsList::NAME => {
+                let _: contract::EmptyParams = params(value)?;
+                let path = crate::manifest::required(self.discovery_override.clone())
+                    .map_err(|e| (-32009, e.to_string()))?;
+                let result = crate::manifest::list(&path)
+                    .map_err(|e| (-32009, format!("manifest {}: {e}", path.display())))?;
+                Ok(json!(result))
+            }
             contract::host::SessionsList::NAME => {
                 let _: contract::EmptyParams = params(value)?;
                 Ok(json!(contract::HostSessionList(
@@ -3416,6 +3434,7 @@ impl Controller {
                     },
                     features: (if matches!(c.role, Role::Host) {
                         vec![
+                            "configurations-list",
                             "scopes",
                             "docker-enable",
                             "package-grants",

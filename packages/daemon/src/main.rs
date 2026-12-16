@@ -6,7 +6,7 @@ mod cli;
 mod exec;
 #[cfg(test)]
 mod fake_daemon;
-mod manifest;
+use goblins_controller::manifest;
 mod plain;
 mod port;
 mod records;
@@ -245,9 +245,8 @@ fn execute(cli: Cli) -> Result<i32> {
                 foreground,
                 keep_sessions,
             } => {
-                let runtime = manifest::locator(cli.runtime)?;
+                let runtime = manifest::explicit(cli.runtime)?;
                 if foreground {
-                    let runtime = runtime.map(manifest::resolve).transpose()?;
                     server::foreground(&state, workspace, keep_sessions, runtime.as_deref())?;
                 } else {
                     server::start(
@@ -618,32 +617,22 @@ fn host_job_refusal(state_dir: bool, host_job: bool, command: &Command) -> Optio
 /// `goblins configurations`: the manifest's configurations, with what a
 /// frontend offers when launching each.
 fn configurations(runtime: &std::path::Path) -> Result<serde_json::Value> {
-    let manifest = goblins_runtime::config::validate(runtime)?;
-    let each = |f: &dyn Fn(&goblins_runtime::config::Configuration) -> serde_json::Value| {
-        manifest
-            .goblins
+    let listed = manifest::list(runtime)?;
+    let each = |f: fn(&goblins_protocol::contract::ConfigurationTarget) -> serde_json::Value| {
+        listed
+            .targets
             .iter()
-            .map(|(name, config)| (name.clone(), f(config)))
+            .map(|target| (target.name.clone(), f(target)))
             .collect::<serde_json::Map<_, _>>()
     };
-    // Configurations with allowNix use Nix rather than a Goblins dev
-    // shell, so frontends don't offer one for them.
-    let nix: Vec<_> = manifest
-        .goblins
-        .iter()
-        .filter(|(_, config)| config.allow_nix)
-        .map(|(name, _)| name)
-        .collect();
     Ok(serde_json::json!({
-        "configuration": runtime,
-        "names": manifest.goblins.keys().collect::<Vec<_>>(),
-        "descriptions": each(&|c| c.description.clone().into()),
-        "nix": nix,
-        "scopes": each(&|c| serde_json::json!(c.scope)),
-        "allowed_scopes": each(&|c| serde_json::json!(c.allowed_scopes)),
-        "launch_options": each(&|c| {
-            serde_json::json!(goblins_controller::controller::target_options(&c.launch_options))
-        }),
+        "configuration": listed.configuration,
+        "names": listed.targets.iter().map(|t| &t.name).collect::<Vec<_>>(),
+        "descriptions": each(|t| t.description.clone().into()),
+        "nix": listed.targets.iter().filter(|t| t.nix).map(|t| &t.name).collect::<Vec<_>>(),
+        "scopes": each(|t| serde_json::json!(t.scope)),
+        "allowed_scopes": each(|t| serde_json::json!(t.allowed_scopes)),
+        "launch_options": each(|t| serde_json::json!(t.options)),
     }))
 }
 

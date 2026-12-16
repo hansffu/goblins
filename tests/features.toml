@@ -35,7 +35,7 @@ checks = ["rust", "rust-host"]
 paths = ["libs/supervisor/src/binds.rs", "libs/supervisor/src/snapshot.rs", "libs/supervisor/src/session/*"]
 
 [features.lifecycle]
-description = "Daemon management, configuration, names and responsiveness"
+description = "Daemon management, configuration discovery, names and responsiveness"
 python = ["test_server", "test_crashes", "test_cleanup", "test_configuration"]
 checks = ["rust", "rust-host"]
 paths = ["packages/daemon/src/server.rs", "libs/supervisor/src/cleanup.rs", "packages/daemon/src/goblin-names.txt"]

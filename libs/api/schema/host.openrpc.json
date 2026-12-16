@@ -60,6 +60,36 @@
       }
     },
     {
+      "name": "configurations.list",
+      "description": "Read the installed manifest afresh without changing the current raid manifest. Targets are sorted by name and omit launch arguments.",
+      "paramStructure": "either",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "common.json#/definitions/ConfigurationsListResult"
+        }
+      },
+      "errors": [
+        {
+          "$ref": "common.json#/components/errors/InvalidParameters"
+        },
+        {
+          "$ref": "common.json#/components/errors/StaleOrConflictingOperation"
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/EmptyParams"
+      },
+      "x-rust-name": "ConfigurationsList",
+      "x-positional-schema": {
+        "type": "array",
+        "items": false,
+        "minItems": 0,
+        "maxItems": 0
+      }
+    },
+    {
       "name": "sessions.list",
       "description": "List retained sessions in daemon order. Includes host paths and process identity data; it conveys no runtime capabilities.",
       "paramStructure": "either",

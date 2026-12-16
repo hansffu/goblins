@@ -16617,6 +16617,70 @@
         "status"
       ],
       "additionalProperties": false
+    },
+    "ConfigurationsListResult": {
+      "type": "object",
+      "properties": {
+        "configuration": {
+          "type": "string"
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ConfigurationTarget"
+          }
+        }
+      },
+      "required": [
+        "configuration",
+        "targets"
+      ],
+      "additionalProperties": true
+    },
+    "ConfigurationTarget": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "nix": {
+          "type": "boolean"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "allowed_scopes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "options": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/TargetOption"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "nix",
+        "scope",
+        "allowed_scopes",
+        "options"
+      ],
+      "additionalProperties": true
     }
   },
   "x-api-version": 1,
@@ -19696,6 +19760,30 @@
       ],
       "fields": [
         "revision"
+      ]
+    },
+    {
+      "name": "configurations-list",
+      "schemas": [
+        "ConfigurationsListResult"
+      ],
+      "fields": [
+        "configuration",
+        "targets"
+      ]
+    },
+    {
+      "name": "configuration-target",
+      "schemas": [
+        "ConfigurationTarget"
+      ],
+      "fields": [
+        "name",
+        "description",
+        "nix",
+        "scope",
+        "allowed_scopes",
+        "options"
       ]
     }
   ],

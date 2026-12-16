@@ -257,6 +257,42 @@
   "Read revision from the compatible state-messaging view RECORD."
   (plist-get (goblins-api-state-messaging-raw record) :revision))
 
+(cl-defstruct (goblins-api-configurations-list (:constructor goblins-api-configurations-list (raw))) raw)
+
+(defun goblins-api-configurations-list-configuration (record)
+  "Read configuration from the compatible configurations-list view RECORD."
+  (plist-get (goblins-api-configurations-list-raw record) :configuration))
+
+(defun goblins-api-configurations-list-targets (record)
+  "Read targets from the compatible configurations-list view RECORD."
+  (plist-get (goblins-api-configurations-list-raw record) :targets))
+
+(cl-defstruct (goblins-api-configuration-target (:constructor goblins-api-configuration-target (raw))) raw)
+
+(defun goblins-api-configuration-target-name (record)
+  "Read name from the compatible configuration-target view RECORD."
+  (plist-get (goblins-api-configuration-target-raw record) :name))
+
+(defun goblins-api-configuration-target-description (record)
+  "Read description from the compatible configuration-target view RECORD."
+  (plist-get (goblins-api-configuration-target-raw record) :description))
+
+(defun goblins-api-configuration-target-nix (record)
+  "Read nix from the compatible configuration-target view RECORD."
+  (plist-get (goblins-api-configuration-target-raw record) :nix))
+
+(defun goblins-api-configuration-target-scope (record)
+  "Read scope from the compatible configuration-target view RECORD."
+  (plist-get (goblins-api-configuration-target-raw record) :scope))
+
+(defun goblins-api-configuration-target-allowed-scopes (record)
+  "Read allowed_scopes from the compatible configuration-target view RECORD."
+  (plist-get (goblins-api-configuration-target-raw record) :allowed_scopes))
+
+(defun goblins-api-configuration-target-options (record)
+  "Read options from the compatible configuration-target view RECORD."
+  (plist-get (goblins-api-configuration-target-raw record) :options))
+
 (defconst goblins-api-state-subscribe 'state.subscribe)
 
 (defconst goblins-api-state-unsubscribe 'state.unsubscribe)
