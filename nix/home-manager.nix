@@ -21,12 +21,6 @@ in
 {
   options.programs.goblins = {
     enable = lib.mkEnableOption "Goblins sandbox configurations";
-    package = mkOption {
-      type = types.package;
-      default = builders.host;
-      defaultText = lib.literalExpression "goblins.packages.x86_64-linux.goblins";
-      description = "Standalone Goblins CLI to install.";
-    };
     goblins = mkOption {
       type = types.attrsOf goblin;
       default = { };
@@ -57,7 +51,7 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    home.packages = [ cfg.package ];
+    home.packages = [ builders.host ];
     xdg.configFile."goblins/manifest.json".source = builders.mkGoblinsManifest {
       inherit (cfg) editor worktrees;
       scopes = lib.mapAttrs (_: builders.mkScope) cfg.scopes;

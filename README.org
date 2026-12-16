@@ -81,7 +81,7 @@ Pass =inputs= through Home Manager's =extraSpecialArgs= or put the import direct
 }
 #+end_src
 
-Switch your Home Manager generation, then run =goblins configurations=. You should see =shell=, =codex= and =claude=. The module installs the standalone CLI and links =~/.config/goblins/manifest.json= to the generated file in the Nix store. It follows =xdg.configHome= if you changed that directory. Switching or rolling back a generation updates the link. See [[file:docs/USAGE.org::*Home Manager options][Home Manager options]] for migration and configuration details.
+Switch your Home Manager generation, then run =goblins configurations=. You should see =shell=, =codex= and =claude=. The module installs the standalone CLI and links =~/.config/goblins/manifest.json= to the generated file in the Nix store. If you customize =xdg.configHome=, set =xdg.enable = true;= and make sure the CLI and server inherit the matching =XDG_CONFIG_HOME= from your session. Switching or rolling back a generation updates the link. See [[file:docs/USAGE.org::*Home Manager options][Home Manager options]] for migration and configuration details.
 
 ** NixOS
 

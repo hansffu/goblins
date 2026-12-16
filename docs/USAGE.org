@@ -908,7 +908,7 @@ When migrating, remove the configured launcher from your package list and any ma
 | =mkClaudeGoblin= | =goblins.NAME= with =kind = "claude";=                         |
 | =mkScope=        | =scopes.NAME=                                                  |
 
-Keep the other fields from the examples in this guide. You can supply =pkg= and =allowedPackages= from your own package set or flake inputs. Set =editor.emacs.enable=, =editor.emacs.command= and =worktrees.directory= directly under =programs.goblins=. The optional =package= selects the standalone host CLI.
+Keep the other fields from the examples in this guide. You can supply =pkg= and =allowedPackages= from your own package set or flake inputs. Set =editor.emacs.enable=, =editor.emacs.command= and =worktrees.directory= directly under =programs.goblins=. The module installs the CLI from the same flake revision as the manifest generator and mount helper.
 
 Home Manager manages =goblins/manifest.json= under =xdg.configHome=. Keep secrets out of declarations because the manifest is stored in the Nix store. Unset =GOBLINS_MANIFEST= to let the CLI discover the managed file.
 
@@ -948,7 +948,7 @@ Help, server status, stop and attachment work without a manifest. If no default 
 
 * Nix API
 
-The root flake exports =lib.x86_64-linux.builders= with =mkGoblin=, =mkCodexGoblin=, =mkClaudeGoblin=, =mkGoblinsManifest= and =mkGoblins=, and the default package list =lib.x86_64-linux.commonTools=: =coreutils=, =findutils=, =diffutils=, =gnugrep=, =gnused=, =gawk=, =gnutar=, =gzip=, =less=, =which=, =curl=, =git=, =jq=, =ripgrep= and =fd=. The standalone package has no built-in configurations. The =dev-goblins= package uses the demo configurations in =nix/demo-goblins/=. See [[file:../README.org::*Install][the configuration example]].
+The root flake exports =homeManagerModules.default= (see [[*Home Manager options][Home Manager options]]) and =lib.x86_64-linux.builders= with =mkGoblin=, =mkCodexGoblin=, =mkClaudeGoblin=, =mkGoblinsManifest= and =mkGoblins=, and the default package list =lib.x86_64-linux.commonTools=: =coreutils=, =findutils=, =diffutils=, =gnugrep=, =gnused=, =gawk=, =gnutar=, =gzip=, =less=, =which=, =curl=, =git=, =jq=, =ripgrep= and =fd=. The standalone package has no built-in configurations. The =dev-goblins= package uses the demo configurations in =nix/demo-goblins/=. See [[file:../README.org::*Install][the configuration example]].
 
 Share ordinary options as an attribute set and compose agent-specific settings:
 
