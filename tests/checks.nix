@@ -1712,8 +1712,12 @@ in
       for path in ${firstTool} ${splitTool.bin} ${splitTool.dev} ${host.helper}; do
         grep -Fx "$path" ${closure recordGoblins.config}/store-paths
       done
-      grep -Fx ${pkgs.path} ${closure host.helper}/store-paths
-      grep -Fx ${pkgs.bubblewrap} ${closure host.helper}/store-paths
+      for path in ${pkgs.path} ${pkgs.bubblewrap}; do
+        if grep -Fx "$path" ${closure host.helper}/store-paths; then
+          echo "Host dependency in Docker-visible helper closure: $path" >&2
+          exit 1
+        fi
+      done
       grep -Fx ${host.supervisor} ${closure host.controller}/store-paths
       grep -Fx ${pkgs.nix} ${closure host.controller}/store-paths
       grep -Fx ${host.supervisor} ${closure host}/store-paths

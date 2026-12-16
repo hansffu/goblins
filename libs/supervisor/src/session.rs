@@ -855,10 +855,26 @@ impl Session {
                 self.root(client)?;
             }
         }
+        // Keep host tools for late grants and exec after a manifest switch.
+        // Docker mounts the helper's closure, so root these separately. Nix
+        // creates numbered links for additional outputs in this one call.
+        let mut host_tools = Vec::new();
         if let Some(pasta) = &self.launch.pasta {
-            // Keep the host network process available without exposing it as
-            // an initially granted sandbox package.
-            self.root(&package(pasta)?)?;
+            host_tools.push(store_path(&package(pasta)?)?);
+        }
+        host_tools.extend(containing_store_output(&self.launch.bwrap));
+        if let Some(source) = &self.launch.nixpkgs {
+            host_tools.extend(containing_store_output(source));
+        }
+        if !host_tools.is_empty() {
+            self.command(
+                Command::new("nix-store")
+                    .arg("--realise")
+                    .args(host_tools)
+                    .arg("--add-root")
+                    .arg(self.directory.join("roots/host-tools"))
+                    .arg("--indirect"),
+            )?;
         }
         let mut roots = vec![
             package(&self.launch.shell)?,

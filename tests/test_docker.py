@@ -231,6 +231,12 @@ class DockerOnDemandWorkflow(DockerWorkflow):
             self.ok(shell, "docker run --rm --network none --user 70:70 --group-add 2345 goblins-test sh -c 'test \"$(id -G)\" = \"70 2345\"'")
             self.ok(shell, "! docker run --rm --network none --group-add 65537 goblins-test true")
 
+        with step("host tools retained for later use stay outside the engine"):
+            config = json.loads(Path(self.d.manifest).read_text())["goblins"]["ondemand"]
+            self.ok(shell, "docker run --rm --network none -v /nix/store:/nix/store:ro goblins-test "
+                           f"sh -c 'test -x {config['helper']} && test ! -e {config['nixpkgs']} "
+                           f"&& test ! -e {config['bwrap']}'")
+
         with step("containers get the goblin's binds and nothing else"):
             self.ok(shell, f"docker run --rm --network none -v {self.rw}:/work -v {self.ro}:/ro:ro goblins-test "
                            "sh -c 'cat /ro/marker && echo written > /work/result && ! echo bad > /ro/marker'")

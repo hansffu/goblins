@@ -927,7 +927,7 @@ Only an absent default file allows lookup to continue. An empty override, broken
 
 Run =goblins configurations= to see the resolved path and names. Each invocation resolves the selected link afresh and reads its target. Keep store files rooted through your system or user profile. A standalone copy outside the store can change in place and provides no garbage collection protection for its dependencies.
 
-Help, server status, stop and attachment work without a manifest. You can also start a server without one. Running =goblins run= or =goblins resume= with a new manifest updates the daemon's current configuration after validation. Existing sessions retain their launch settings.
+Help, server status, stop and attachment work without a manifest. If no default file exists, the server starts without a current configuration. An empty override or a selected path that cannot be resolved stops startup. If the path resolves but the file fails validation, the server logs the error and starts without a current configuration. Running =goblins run= or =goblins resume= with a new manifest updates the daemon's current configuration after validation. Existing sessions retain their launch settings.
 
 * Nix API
 

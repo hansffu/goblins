@@ -195,6 +195,12 @@ raise SystemExit(not result.wasSuccessful())
                 self.assertIn("tui", candidates)
                 self.assertNotIn("serve", candidates)
                 self.assertNotIn("shell", candidates)
+        directory = Path(self.temp.name) / "dev-project"
+        directory.mkdir()
+        line = f"goblins run shell --dev-shell {directory.parent}/dev-pro"
+        completed = subprocess.check_output([fish, "--no-config", "-c",
+                        script + "; complete -C " + shlex.quote(line)], text=True, env=self.env)
+        self.assertIn(str(directory) + "/", completed)
         bash = shutil.which("bash")
         completed = subprocess.check_output([bash, "--noprofile", "--norc", "-c",
             "source " + shlex.quote(str(paths["bash"])) +
