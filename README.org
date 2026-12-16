@@ -106,6 +106,8 @@ in
 
 Rebuild with =sudo nixos-rebuild switch --flake .#your-host=. This installs the =goblins= command and its Fish, Bash and Zsh completions. It installs no service; you start the server yourself.
 
+To install the CLI and configurations separately, use =inputs.goblins.packages.x86_64-linux.goblins= and pass the same configuration to =builders.mkGoblinsManifest=. Install the resulting file as =/etc/goblins/manifest.json= or in your user configuration directory. See [[file:docs/USAGE.org::*Manifest discovery][Manifest discovery]] for lookup order and a NixOS example.
+
 To change a configuration later, edit it and rebuild. New and changed configurations are used by the next =goblins run=, without restarting the server; running goblins keep the configuration they started with.
 
 ** First run

@@ -154,7 +154,8 @@
     {
       lib.${system} = goblinsLib;
       packages.${system} = {
-        inherit (demo) helper;
+        goblins = goblinsLib.builders.host;
+        inherit (goblinsLib.builders.host) helper;
         # The demo goblins, for trying and testing a checkout (`just emacs-daemon`).
         # Not in the dev shell: inside a goblin, `nix develop` would put this
         # host CLI ahead of the sandbox's own `goblin`.
@@ -163,7 +164,7 @@
       }
       // import ./tests/fixtures.nix {
         inherit pkgs;
-        inherit (demo) helper;
+        inherit (goblinsLib.builders.host) helper;
       };
       checks.${system} = import ./tests/checks.nix {
         inherit

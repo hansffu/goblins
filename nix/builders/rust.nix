@@ -5,6 +5,7 @@
   libs,
   testPackages ? [ ],
   checkEnv ? { },
+  runtimeReferences ? [ ],
   nativeBuildInputs ? [ ],
   buildInputs ? [ ],
 }:
@@ -47,11 +48,19 @@ pkgs.rustPlatform.buildRustPackage {
   # Executable fixtures are supplied only to tests, never compiled as library
   # dependencies or embedded into production output through env! constants.
   preCheck = pkgs.lib.concatStringsSep "\n" (
-    pkgs.lib.mapAttrsToList (name: value: "export ${name}=${pkgs.lib.escapeShellArg (toString value)}") checkEnv
+    pkgs.lib.mapAttrsToList (
+      name: value: "export ${name}=${pkgs.lib.escapeShellArg (toString value)}"
+    ) checkEnv
   );
   postCheck = pkgs.lib.optionalString (checkEnv != { }) (
     "unset " + pkgs.lib.concatStringsSep " " (builtins.attrNames checkEnv)
   );
+  # Retain host tools through the executable's existing GC root, without
+  # adding per-launch Nix calls or mounting them in the sandbox.
+  postInstall = pkgs.lib.optionalString (runtimeReferences != [ ]) ''
+    mkdir -p "$out/nix-support"
+    echo "${builtins.toString runtimeReferences}" > "$out/nix-support/runtime-references"
+  '';
   cargoLock.lockFile = ../../Cargo.lock;
   # Cargo vendors the workspace lockfile even for packages that do not link Ghostty.
   cargoLock.outputHashes."libghostty-vt-0.2.1" =

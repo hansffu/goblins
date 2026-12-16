@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
     about = "Run named sandbox agents with approved package grants"
 )]
 pub struct Cli {
-    /// Runtime manifest (supplied by the Nix package)
+    /// Override manifest discovery for this invocation
     #[arg(long, global = true, value_name = "MANIFEST")]
     pub runtime: Option<PathBuf>,
     /// Private server state directory (default: $XDG_RUNTIME_DIR/goblins)
@@ -531,6 +531,21 @@ pub fn complete_names(default_state: Option<&Path>, words: Vec<String>) -> i32 {
     let Some((state, slot)) = completion_target(words) else {
         return 1;
     };
+    if let Slot::Configuration(runtime) = slot {
+        if let Ok(manifest) = crate::manifest::required(runtime)
+            .and_then(|path| goblins_runtime::config::validate(&path))
+        {
+            for name in manifest.goblins.keys() {
+                // Bash passes candidates through compgen -W.
+                if !name.is_empty()
+                    && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                {
+                    println!("{name}");
+                }
+            }
+        }
+        return 0;
+    }
     // Host jobs may complete an explicitly selected server, but must never
     // query the default server that owns the job. An empty list is successful.
     let Some(state) = state.or_else(|| default_state.map(Path::to_path_buf)) else {
@@ -593,6 +608,7 @@ pub fn complete_names(default_state: Option<&Path>, words: Vec<String>) -> i32 {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Slot {
+    Configuration(Option<PathBuf>),
     Goblin,
     /// A history record, for `resume`.
     Record,
@@ -654,6 +670,9 @@ fn completion_target(words: Vec<String>) -> Option<(Option<PathBuf>, Slot)> {
         Command::Run {
             raid: Some(raid), ..
         } if raid == TARGET => Slot::Raid,
+        Command::Run { config, .. } if config == TARGET && cli.host.is_none() => {
+            Slot::Configuration(cli.runtime)
+        }
         Command::Resume { id, .. } if id == TARGET => Slot::Record,
         Command::Raid { command } => match command {
             RaidCommand::Invite { goblins, .. } if goblins.last().is_some_and(|g| g == TARGET) => {
@@ -679,32 +698,8 @@ fn completion_target(words: Vec<String>) -> Option<(Option<PathBuf>, Slot)> {
     Some((cli.state_dir, slot))
 }
 
-pub fn completions(shell: clap_complete::Shell, runtime: Option<&Path>) -> Result<()> {
+pub fn completions(shell: clap_complete::Shell) -> Result<()> {
     let mut command = Cli::command();
-    let configurations: Vec<_> = runtime
-        .map(goblins_runtime::config::read)
-        .transpose()?
-        .map(|m| m.goblins.into_keys().collect())
-        .unwrap_or_default();
-    // These are the character set accepted by the Nix configuration API;
-    // never interpolate shell expressions from a hand-written manifest.
-    if configurations.iter().any(|name: &String| {
-        name.is_empty()
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
-    }) {
-        return Err("completion configuration keys must be simple identifiers".into());
-    }
-    if !configurations.is_empty() {
-        command = command.mut_subcommand("run", |run| {
-            run.mut_arg("config", |arg| {
-                arg.value_parser(clap::builder::PossibleValuesParser::new(
-                    configurations.clone(),
-                ))
-            })
-        });
-    }
     let mut generated = Vec::new();
     clap_complete::generate(shell, &mut command, "goblins", &mut generated);
     let mut generated = String::from_utf8(generated)?;
@@ -772,10 +767,9 @@ function __fish_goblins_needs_positional
     argparse (__fish_goblins_global_optspecs) name= scope= dev-shell= raid= detatched detached -- $argv 2>/dev/null; or return 1
     test (count $argv) -eq 0
 end
-complete -c goblins -n '__fish_goblins_needs_positional run' -f -a '{}'
+complete -c goblins -n '__fish_goblins_using_subcommand run' -f -a '(__fish_goblins_agent_names)'
 complete -c goblins -n '__fish_goblins_needs_positional completions' -f -a 'bash elvish fish powershell zsh'
-"#,
-            configurations.join(" ")
+"#
         );
     }
     if shell == clap_complete::Shell::Fish {
@@ -864,6 +858,8 @@ mod tests {
             (vec!["goblins", "raid", "set-owner", "review"], Slot::Goblin),
             (vec!["goblins", "raid", "members"], Slot::Raid),
             (vec!["goblins", "run", "shell", "--raid"], Slot::Raid),
+            (vec!["goblins", "run"], Slot::Configuration(None)),
+            (vec!["goblins", "run", "--raid", "crew"], Slot::Configuration(None)),
             (vec!["goblins", "resume"], Slot::Record),
             (vec!["goblins", "resume", "--detached"], Slot::Record),
         ] {
@@ -892,7 +888,7 @@ mod tests {
         }
         for words in [
             vec!["goblins"],
-            vec!["goblins", "run"],
+            vec!["goblins", "run", "shell"],
             vec!["goblins", "help", "attach"],
             vec!["goblins", "attach", "snikk"],
             vec!["goblins", "attach", "--state-dir"],

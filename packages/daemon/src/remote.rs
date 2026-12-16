@@ -86,7 +86,11 @@ pub fn run(destination: &str, program: &str, args: &[String]) -> io::Error {
         Err(error) => return error,
     };
     let ssh = std::env::var_os("GOBLINS_SSH").unwrap_or_else(|| "ssh".into());
-    let error = Command::new(&ssh).args(command).exec();
+    let error = Command::new(&ssh)
+        .env_remove("GOBLINS_MANIFEST")
+        .env_remove("GOBLINS_DEFAULT_MANIFEST")
+        .args(command)
+        .exec();
     io::Error::new(
         error.kind(),
         format!("cannot run {}: {error}", ssh.to_string_lossy()),
@@ -122,6 +126,8 @@ pub fn open(
     let ssh = std::env::var_os("GOBLINS_SSH").unwrap_or_else(|| "ssh".into());
     let forward = |args: &[String]| -> io::Result<std::process::Output> {
         Command::new(&ssh)
+            .env_remove("GOBLINS_MANIFEST")
+            .env_remove("GOBLINS_DEFAULT_MANIFEST")
             .args(command(destination, program, args, false)?)
             .stdin(std::process::Stdio::null())
             .output()

@@ -205,6 +205,9 @@ def main():
     parser.add_argument("--durations", type=int, default=15, help="number of slow tests to report")
     parser.add_argument("tests", nargs="*", help="unittest module, class or method names")
     args = parser.parse_args()
+    # Never launch a test configuration from the user's manifest.
+    os.environ.pop("GOBLINS_MANIFEST", None)
+    os.environ.pop("GOBLINS_DEFAULT_MANIFEST", None)
     os.chdir(HERE)
     cache = cache_directory()
     cache.mkdir(parents=True, exist_ok=True)

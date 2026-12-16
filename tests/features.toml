@@ -23,7 +23,8 @@ broad = [
   "tests/daemon_support.py", "tests/build_support.py", "tests/support.py",
   "tests/terminal_support.py", "tests/run.py", "tests/tasks.py", "tests/rust_tests.py", "tests/features.toml",
   "tests/checks.nix", "justfile", "nix/lib.nix", "nix/builders/mk-goblin.nix", "nix/builders/common-tools.nix",
-  "nix/builders/mk-goblins.nix", "nix/builders/agent-launch-options.nix", "nix/internal/*", "packages/*/Cargo.toml", "libs/*/Cargo.toml",
+  "nix/builders/default.nix", "nix/builders/rust.nix", "packages/daemon/default.nix", "packages/daemon/wrapper.nix",
+  "nix/builders/mk-goblins.nix", "nix/builders/mk-goblins-manifest.nix", "packages/daemon/src/manifest.rs", "nix/builders/agent-launch-options.nix", "nix/internal/*", "packages/*/Cargo.toml", "libs/*/Cargo.toml",
 ]
 docs = ["docs/*", "README.org", "emacs/README.org", "AGENTS.md", "CLAUDE.md"]
 

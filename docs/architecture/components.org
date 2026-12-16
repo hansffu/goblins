@@ -41,7 +41,7 @@ Both host and sandbox expose a command named =goblins=, but they execute differe
 | Product or module     | Responsibility                                                      | Source                 |
 |-----------------------+---------------------------------------------------------------------+------------------------|
 | Nix builders          | Compose scopes, sandbox settings, agent presets and host package    | [[file:../../nix/builders/][nix/builders/]]          |
-| Host wrapper          | Select store manifest with =--runtime= and execute controller binary  | [[file:../../packages/daemon/wrapper.nix][goblins.nix]]            |
+| Host wrapper          | Pin the supervisor and Nix, supply an optional fallback manifest and execute the controller  | [[file:../../packages/daemon/wrapper.nix][wrapper.nix]]            |
 | =goblins-controller=    | Daemon authority, host CLI, TUI, terminal and exec frontends          | [[file:../../packages/daemon/src/][packages/daemon/src/]] |
 | =goblins-client=        | Sandbox CLI, init and editor client                                 | [[file:../../packages/sandbox-cli/src/][packages/sandbox-cli/src/]]     |
 | Sandbox aliases       | Install =goblins=, =goblins-request=, =goblins-init= and =goblins-editor=   | [[file:../../packages/sandbox-cli/default.nix][internal-goblins.nix]]   |
@@ -61,6 +61,8 @@ Both host and sandbox expose a command named =goblins=, but they execute differe
 The daemon links only public/shared contracts, runtime declarations and Unix helpers. Every real runtime uses the pinned supervisor executable; no Local adapter, debug backend escape hatch, supervisor library or init transport library is linked into the daemon, including its test dependencies. Controller actor tests use a separately built production supervisor executable as a check-only fixture, while policy fixtures use Fake; this does not put fixture paths into the installed daemon or add implementation sources to its Nix fileset.
 
 A Codex goblin runs the App Server and =goblins-codex= as its main command, without a terminal; each attach starts Codex's own terminal as a client of that server ([[file:../adr/0016-server-and-client-goblins.md][ADR 0016]]).
+
+The generic host package and =mkGoblinsManifest= are independent outputs. =mkGoblins= combines them by setting a fallback path in its launcher. The [[file:../../packages/daemon/src/manifest.rs][host resolver]] selects a manifest after remote dispatch, keeps the installation link across server re-exec and resolves it once for each read. The controller output references the supervisor and Nix. A session's rooted helper retains Bubblewrap and the pinned package source for later operations without adding them to the sandbox's initial store view.
 
 The protocol crate has no Nix, launch or approval authority. The sandbox client depends on that protocol rather than the controller/helper. Nix builders write each goblin's launch data (entry program, POSIX shell, initial packages, initial roots output, binds and environment) straight into its manifest record; the Rust runtime reads only that record and launches with Bubblewrap and pasta.
 

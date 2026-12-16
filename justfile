@@ -27,7 +27,8 @@ emacs-daemon *args:
     set -euo pipefail
     base=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/goblins-dev.XXXXXX")
     export GOBLINS_STATE_DIR=$base/state
-    goblins=$(nix build --no-link --print-out-paths .#dev-goblins)/bin/goblins
+    unset GOBLINS_MANIFEST
+    goblins=$(nix build --out-link "$base/package" --print-out-paths .#dev-goblins)/bin/goblins
     export GOBLINS_EXECUTABLE=$goblins
     # Keep the directory when the server did not stop: it is how to reach it.
     cleanup() {

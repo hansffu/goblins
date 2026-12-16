@@ -147,6 +147,9 @@ class IsolationAuditWorkflow(unittest.TestCase):
             retained = set(command(["nix-store", "--query", "--requisites", *map(str, roots)]).split())
             # Kept alive, yet hidden: the bind target's reference.
             self.assertIn(referenced, retained)
+            # Late grants and exec still work after the current manifest changes.
+            self.assertIn(goblin["nixpkgs"], retained)
+            self.assertIn(str(Path(goblin["bwrap"]).parent.parent), retained)
 
         with step("nothing on the host is reachable"):
             self.assertEqual([p for p, reached in audit["connects"].items() if reached], [])

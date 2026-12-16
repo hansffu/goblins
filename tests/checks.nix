@@ -1692,6 +1692,41 @@ in
         and (.goblins.claude.scopes.work | has("launch_options") | not)' ${manifest.config}
       touch $out
     '';
+  host-manifest =
+    let
+      inherit (goblinsLib.builders) host mkGoblinsManifest;
+      manifest = mkGoblinsManifest { inherit (configured) goblins; };
+      closure = package: pkgs.closureInfo { rootPaths = [ package ]; };
+    in
+    assert configured.host.drvPath == host.drvPath;
+    assert recordGoblins.host.drvPath == host.drvPath;
+    assert manifest.drvPath == configured.config.drvPath;
+    assert manifest.drvPath != recordGoblins.config.drvPath;
+    pkgs.runCommand "goblins-host-manifest" { nativeBuildInputs = [ pkgs.jq ]; } ''
+      for path in ${manifest} ${recordGoblins.config} ${firstTool} ${splitTool.bin} ${splitTool.dev}; do
+        if grep -Fx "$path" ${closure host}/store-paths; then
+          echo "Configuration dependency in generic host: $path" >&2
+          exit 1
+        fi
+      done
+      for path in ${firstTool} ${splitTool.bin} ${splitTool.dev} ${host.helper}; do
+        grep -Fx "$path" ${closure recordGoblins.config}/store-paths
+      done
+      grep -Fx ${pkgs.path} ${closure host.helper}/store-paths
+      grep -Fx ${pkgs.bubblewrap} ${closure host.helper}/store-paths
+      grep -Fx ${host.supervisor} ${closure host.controller}/store-paths
+      grep -Fx ${pkgs.nix} ${closure host.controller}/store-paths
+      grep -Fx ${host.supervisor} ${closure host}/store-paths
+      grep -Fx ${manifest} ${closure configured}/store-paths
+      export XDG_CONFIG_HOME="$PWD/user"
+      mkdir -p "$XDG_CONFIG_HOME/goblins"
+      ln -s ${manifest} "$XDG_CONFIG_HOME/goblins/manifest.json"
+      ${host}/bin/goblins configurations | jq -e '.names == ["fishy", "utility"]'
+      ${recordGoblins}/bin/goblins configurations | jq -e '.configuration == "${recordGoblins.config}"'
+      GOBLINS_MANIFEST=${manifest} ${recordGoblins}/bin/goblins configurations | jq -e '.configuration == "${manifest}"'
+      touch "$out"
+    '';
+
   cli-completions =
     pkgs.runCommand "goblins-cli-completions"
       {
@@ -1704,6 +1739,7 @@ in
         ];
       }
       ''
+        export PATH=${configured}/bin:$PATH
         # Keep installation verification outside the incremental Cargo loop.
         # Check exact installed contents for all three shells, not just syntax.
         for entry in \

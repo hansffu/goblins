@@ -6,6 +6,7 @@ mod cli;
 mod exec;
 #[cfg(test)]
 mod fake_daemon;
+mod manifest;
 mod plain;
 mod port;
 mod records;
@@ -74,7 +75,7 @@ fn execute(cli: Cli) -> Result<i32> {
                 dry_run,
             } => {
                 goblins_controller::maintenance::clear_scope(
-                    cli.runtime.as_deref(),
+                    manifest::optional(cli.runtime)?.as_deref(),
                     name.as_deref(),
                     dry_run,
                     || STOP.load(Ordering::Relaxed),
@@ -82,9 +83,12 @@ fn execute(cli: Cli) -> Result<i32> {
             }
         },
         Command::Gc { dry_run } => {
-            goblins_controller::maintenance::gc(cli.runtime.as_deref(), &state, dry_run, || {
-                STOP.load(Ordering::Relaxed)
-            })?;
+            goblins_controller::maintenance::gc(
+                manifest::optional(cli.runtime)?.as_deref(),
+                &state,
+                dry_run,
+                || STOP.load(Ordering::Relaxed),
+            )?;
         }
         Command::Send {
             recipient,
@@ -241,10 +245,9 @@ fn execute(cli: Cli) -> Result<i32> {
                 foreground,
                 keep_sessions,
             } => {
-                // The manifest the wrapper passes is the first current one
-                // raid owners run members from.
-                let runtime = cli.runtime.as_deref().map(fs::canonicalize).transpose()?;
+                let runtime = manifest::locator(cli.runtime)?;
                 if foreground {
+                    let runtime = runtime.map(manifest::resolve).transpose()?;
                     server::foreground(&state, workspace, keep_sessions, runtime.as_deref())?;
                 } else {
                     server::start(
@@ -324,11 +327,9 @@ fn execute(cli: Cli) -> Result<i32> {
             options,
         } => {
             let options = goblins_protocol::parse_launch_options(&options, "goblins configurations")?;
-            let runtime = cli
-                .runtime
-                .ok_or("run requires --runtime (use the Nix-built goblins command)")?;
-            let configuration = fs::canonicalize(&runtime)?.display().to_string();
-            let manifest = goblins_runtime::config::read(&runtime)?;
+            let runtime = manifest::required(cli.runtime)?;
+            let configuration = runtime.display().to_string();
+            let manifest = goblins_runtime::config::validate(&runtime)?;
             if !manifest.goblins.contains_key(&config) {
                 return Err(format!(
                     "unknown configuration '{config}'; available: {}",
@@ -376,10 +377,8 @@ fn execute(cli: Cli) -> Result<i32> {
             );
         }
         Command::Resume { id, detached } => {
-            let runtime = cli
-                .runtime
-                .ok_or("resume requires --runtime (use the Nix-built goblins command)")?;
-            let configuration = fs::canonicalize(&runtime)?.display().to_string();
+            let runtime = manifest::required(cli.runtime)?;
+            let configuration = runtime.display().to_string();
             return attachment::resume(state, configuration, id, detached);
         }
         Command::History {
@@ -408,9 +407,7 @@ fn execute(cli: Cli) -> Result<i32> {
             command: None,
         } => return records::list(&state, json, !no_pager),
         Command::Configurations => {
-            let runtime = cli
-                .runtime
-                .ok_or("configurations requires --runtime (use the Nix-built goblins command)")?;
+            let runtime = manifest::required(cli.runtime)?;
             println!("{}", configurations(&runtime)?);
         }
         Command::Exec {
@@ -445,7 +442,7 @@ fn execute(cli: Cli) -> Result<i32> {
         }
         Command::Terminal { command } => return terminal::run(state, command),
         Command::Port { command } => return port::run(state, command),
-        Command::Completions { shell } => cli::completions(shell, cli.runtime.as_deref())?,
+        Command::Completions { shell } => cli::completions(shell)?,
         Command::CompleteNames { words } => {
             return Ok(cli::complete_names(
                 completion_default_allowed.then_some(state.as_path()),
@@ -621,7 +618,7 @@ fn host_job_refusal(state_dir: bool, host_job: bool, command: &Command) -> Optio
 /// `goblins configurations`: the manifest's configurations, with what a
 /// frontend offers when launching each.
 fn configurations(runtime: &std::path::Path) -> Result<serde_json::Value> {
-    let manifest = goblins_runtime::config::read(runtime)?;
+    let manifest = goblins_runtime::config::validate(runtime)?;
     let each = |f: &dyn Fn(&goblins_runtime::config::Configuration) -> serde_json::Value| {
         manifest
             .goblins
@@ -638,7 +635,7 @@ fn configurations(runtime: &std::path::Path) -> Result<serde_json::Value> {
         .map(|(name, _)| name)
         .collect();
     Ok(serde_json::json!({
-        "configuration": fs::canonicalize(runtime)?,
+        "configuration": runtime,
         "names": manifest.goblins.keys().collect::<Vec<_>>(),
         "descriptions": each(&|c| c.description.clone().into()),
         "nix": nix,

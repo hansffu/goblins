@@ -10,7 +10,7 @@ import tempfile
 import time
 import unittest
 import sys
-from daemon_support import Daemon, RPC, app
+from daemon_support import Daemon, RPC, app, launcher_paths
 
 
 class ServerTests(unittest.TestCase):
@@ -21,6 +21,8 @@ class ServerTests(unittest.TestCase):
         self.state = Path(self.temp.name) / "state"
         # Servers started here keep their history private, never the user's.
         self.env = {**os.environ, "XDG_STATE_HOME": str(Path(self.temp.name) / "xdg-state")}
+        self.env.pop("GOBLINS_MANIFEST", None)
+        self.env["PATH"] = str(self.app.parent) + ":" + self.env["PATH"]
         self.addCleanup(self.stop_server)
 
     def cli(self, *args, code=0):
@@ -59,7 +61,7 @@ raise SystemExit(not result.wasSuccessful())
         instance = client.init["instance"]
         self.assertIn(instance, self.cli("server", "status"))
         self.assertIn("already running", self.cli("server", "start"))
-        _, manifest = re.search(r'exec (\S+) --runtime (\S+)', self.app.read_text()).groups()
+        _, manifest = launcher_paths(self.app)
         launches = [client.call("sessions.start", dict(key=str(i), name="shell", agent_name=name,
                     configuration=manifest, rows=24, cols=100)) for i, name in enumerate(("snikk", "grib"))]
         deadline = time.monotonic() + 40
@@ -109,6 +111,45 @@ raise SystemExit(not result.wasSuccessful())
             self.assertEqual(current_fds, fds)
             self.assertLessEqual(current_rss, rss + 1024)
 
+    def test_manifest_discovery(self):
+        binary, original = launcher_paths(self.app)
+        user = Path(self.temp.name) / "goblins/manifest.json"
+        user.parent.mkdir()
+        self.env["XDG_CONFIG_HOME"] = self.temp.name
+        data = json.loads(Path(original).read_text())
+        data["goblins"] = {"custom": data["goblins"]["shell"]}
+        data["goblins"]["custom"]["allowed_run_targets"] = []
+        user.write_text(json.dumps(data))
+        # The bare controller discovers XDG. An installed wrapper has priority.
+        bare = subprocess.check_output([binary, "configurations"], env=self.env, text=True)
+        self.assertEqual(json.loads(bare)["names"], ["custom"])
+        self.assertEqual(json.loads(self.cli("configurations"))["configuration"], original)
+        self.env["GOBLINS_MANIFEST"] = str(user)
+        self.assertEqual(json.loads(self.cli("configurations"))["names"], ["custom"])
+        self.assertEqual(self.cli("__complete-names", "--", "goblins", "run"), "custom\n")
+        self.assertEqual(json.loads(self.cli("--runtime", original, "configurations"))["configuration"], original)
+        link = user.with_name("current")
+        self.env["GOBLINS_MANIFEST"] = str(link)
+        for target, expected in ((user, "custom"), (original, "shell"), (user, "custom")):
+            temporary = link.with_suffix(".new")
+            temporary.symlink_to(target)
+            temporary.replace(link)
+            listed = json.loads(self.cli("configurations"))
+            self.assertEqual(listed["configuration"], str(target))
+            self.assertEqual(listed["names"], [expected])
+            self.assertEqual(self.cli("__complete-names", "--", "goblins", "run"), expected + "\n")
+        for invalid in ("", '{"api":4,"helper_api":6}', "x" * (1024 * 1024 + 1)):
+            user.write_text(invalid)
+            self.cli("configurations", code=1)
+            self.assertEqual(self.cli("__complete-names", "--", "goblins", "run"), "")
+        user.unlink()
+        for override in ("", str(user)):
+            self.env["GOBLINS_MANIFEST"] = override
+            self.cli("configurations", code=1)
+            self.cli("server", "status", code=1)
+            self.assertIn("already stopped", self.cli("server", "stop"))
+            self.assertIn("__complete-names", self.cli("completions", "bash"))
+
     def installed_completions(self):
         # Run identical assertions against Cargo's generated launcher/scripts
         # in native mode and the actual Nix installation under --packaged.
@@ -136,7 +177,8 @@ raise SystemExit(not result.wasSuccessful())
             self.assertIn("server", script)
             self.assertRegex(script, r"\btui\b")
             self.assertNotRegex(script, r"\bserve\b")
-            self.assertIn("shell", script)  # The run configuration, not an alias.
+            self.assertIn("__complete-names", script)
+            self.assertIn("shell", self.cli("__complete-names", "--", "goblins", "run").splitlines())
             self.assertIn("-l name" if shell == "fish" else "--name", script)
         subprocess.run(["zsh", "-n", str(paths["zsh"])], check=True)
         fish = shutil.which("fish")
@@ -146,7 +188,7 @@ raise SystemExit(not result.wasSuccessful())
                                ("goblins run ", "shell"), ("goblins run --name scout ", "shell"),
                                ("goblins completions ", "fish"), ("goblins run shell --", "--name")]:
             completed = subprocess.check_output([fish, "--no-config", "-c",
-                        script + "; complete -C " + shlex.quote(line)], text=True)
+                        script + "; complete -C " + shlex.quote(line)], text=True, env=self.env)
             self.assertIn(expected, completed)
             if line == "goblins ":
                 candidates = [row.split("\t")[0] for row in completed.splitlines()]
@@ -156,7 +198,7 @@ raise SystemExit(not result.wasSuccessful())
         bash = shutil.which("bash")
         completed = subprocess.check_output([bash, "--noprofile", "--norc", "-c",
             "source " + shlex.quote(str(paths["bash"])) +
-            "; COMP_WORDS=(goblins run ''); COMP_CWORD=2; _goblins goblins '' run; printf '%s\\n' \"${COMPREPLY[@]}\""], text=True)
+            "; COMP_WORDS=(goblins run ''); COMP_CWORD=2; _goblins goblins '' run; printf '%s\\n' \"${COMPREPLY[@]}\""], text=True, env=self.env)
         self.assertIn("shell", completed)
         self.assertFalse(self.state.exists(), "help/completions must not start a server")
 
@@ -199,7 +241,7 @@ raise SystemExit(not result.wasSuccessful())
         self.cli("server", "start")
         client = RPC(self.state / "host.sock")
         self.addCleanup(client.close)
-        _, manifest = re.search(r'exec (\S+) --runtime (\S+)', self.app.read_text()).groups()
+        _, manifest = launcher_paths(self.app)
         launches = [client.call("sessions.start", dict(key=name, name="shell", agent_name=name,
                     configuration=manifest, rows=24, cols=100)) for name in ("snikk", "scout")]
         for shell in ("bash", "fish"):
@@ -240,6 +282,10 @@ raise SystemExit(not result.wasSuccessful())
         zsh.send("autoload -Uz compinit; compinit -D; source " + shlex.quote(str(scripts["zsh"])) +
                  "; PS1='completion> '; bindkey '^U' kill-whole-line; print COMPLETION_READY\n")
         zsh.expect(r"(?:^|\n)COMPLETION_READY\n")
+        zsh.send("goblins run sh\t")
+        zsh.expect("shell")
+        zsh.send("\x15print COMPLETION_RESET\n")
+        zsh.expect(r"(?:^|\n)COMPLETION_RESET\n")
         for command in ("attach", "detach", "kill"):
             zsh.send(f"goblins --state-dir {shlex.quote(str(self.state))} {command} s\t\t")
             zsh.expect("scout")

@@ -100,13 +100,21 @@ def app():
     return Path(os.environ["GOBLINS_APP"])
 
 
+def launcher_paths(application):
+    """Read the pinned controller and manifest from either test launcher."""
+    script = application.read_text()
+    binary = shlex.split(re.search(r'^exec (.*)$', script, re.M).group(1))[0]
+    manifest = shlex.split(re.search(r'^export GOBLINS_DEFAULT_MANIFEST=(.*)$', script, re.M).group(1))[0]
+    return binary, manifest
+
+
 class Daemon:
     def __init__(self, application=None, env=None, workspace=None, preexec_fn=None, state_home=None, keep=None,
                  tool_path=None):
         self.temp = tempfile.TemporaryDirectory(prefix="gd-")
         self.state = Path(self.temp.name) / "state"
         self.app = application or app()
-        self.binary, self.manifest = re.search(r'exec (\S+) --runtime (\S+)', self.app.read_text()).groups()
+        self.binary, self.manifest = launcher_paths(self.app)
         # Never the user's own session history: a private store per daemon,
         # unless a test shares one between daemons.
         self.state_home = Path(state_home or Path(self.temp.name) / "xdg-state")

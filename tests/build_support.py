@@ -101,7 +101,8 @@ def fixture_app(check="demo-goblins", *, packaged=False):
         # files atomically rather than truncating executable/readable files.
         atomic_write(application,
                      f'#!/bin/sh\nexport GOBLINS_SUPERVISOR_RUNTIME={shlex.quote(supervisor)}\nexport PATH={shlex.quote(str(nix_bin()))}:"$PATH"\n'
-                     f'exec {shlex.quote(controller)} --runtime {shlex.quote(str(manifest))} "$@"\n',
+                     f'export GOBLINS_DEFAULT_MANIFEST={shlex.quote(str(manifest))}\n'
+                     f'exec {shlex.quote(controller)} "$@"\n',
                      executable=True)
         # Keep the actual generator and exact installed completion contents.
         for shell, relative in {

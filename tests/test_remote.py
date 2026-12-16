@@ -9,7 +9,7 @@ import subprocess
 import time
 import unittest
 
-from daemon_support import Daemon, frame
+from daemon_support import Daemon, app, frame, launcher_paths
 from support import step
 from terminal_support import Terminal
 
@@ -42,6 +42,18 @@ class Frames:
             self.buffer += chunk
 
 
+class RemoteDiscovery(unittest.TestCase):
+    def test_manifest_is_selected_at_destination(self):
+        application = app()
+        _, manifest = launcher_paths(application)
+        env = {**os.environ, "GOBLINS_SSH": str(FAKE_SSH), "GOBLINS_MANIFEST": "/missing/local"}
+        remote = subprocess.run([application, "--host", "fake", "--remote-program", application,
+                                 "--runtime", "/missing/explicit", "configurations"],
+                                env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(remote.returncode, 0, remote.stderr)
+        self.assertEqual(json.loads(remote.stdout)["configuration"], manifest)
+
+
 class RemoteGoblinWorkflow(unittest.TestCase):
     def setUp(self):
         self.d = Daemon()
@@ -61,7 +73,7 @@ class RemoteGoblinWorkflow(unittest.TestCase):
 
         with step("the command line goes to the other machine without this machine's options"):
             # echo as the remote program shows what the other machine is asked
-            # to run; the wrapper's own --runtime is not part of it.
+            # to run. Local manifest overrides stay here.
             sent = subprocess.run([str(d.app), "--host", "fake", "--remote-program", "echo",
                                    "--state-dir", str(d.state), "list"],
                                   env=self.env, capture_output=True, text=True, timeout=60)

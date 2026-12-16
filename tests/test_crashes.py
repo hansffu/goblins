@@ -3,13 +3,12 @@ import fcntl
 import json
 import os
 from pathlib import Path
-import re
 import signal
 import unittest
 import uuid
 
 from build_support import fixture_app
-from daemon_support import RPC
+from daemon_support import RPC, launcher_paths
 from support import step
 from terminal_support import Terminal
 from test_host_commands import HostCommandFixture, alive, PROMPT
@@ -42,7 +41,7 @@ class CrashWorkflows(HostCommandFixture):
             session, terminal = self.launch()
             _, orphan = self.job(session, terminal)
             network = fixture_app("network-goblins")
-            _, manifest = re.search(r'exec (\S+) --runtime (\S+)', network.read_text()).groups()
+            _, manifest = launcher_paths(network)
             online = d.start("online", manifest=manifest)["session"]
             owner = d.start("host", agent_name="a")["session"]
             helper = d.member(owner, "host", agent_name="b")["session"]

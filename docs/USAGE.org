@@ -573,10 +573,7 @@ source <(goblins completions bash)
 source <(goblins completions zsh)
 #+end_src
 
-Completions come from the same command tree as help and argument validation.
-Generating them reads the selected runtime manifest and does not connect to or
-start the server. Regenerate manually installed scripts after changing Nix
-configuration names. Live session names are not included in these static scripts.
+Generating completion scripts uses the CLI command tree and needs neither a manifest nor a running server. Bash, Fish and Zsh look up local =run= configuration names when you complete the argument. Switching manifests takes effect on the next completion. A missing or invalid manifest gives no configuration candidates. Completion of live goblin names queries the selected server.
 
 * Goblins on another machine
 
@@ -898,9 +895,43 @@ Without a running Emacs server the edit fails at once. =emacsclient= finds the
 server as usual, from the daemon's environment (=EMACS_SOCKET_NAME= or
 =XDG_RUNTIME_DIR=).
 
+* Manifest discovery
+
+=mkGoblinsManifest= accepts the same arguments as =mkGoblins= and produces a single JSON file in the Nix store. For example, this NixOS configuration installs a shared CLI and a system manifest independently.
+
+#+begin_src nix
+{ inputs, pkgs, ... }:
+let
+  inherit (inputs.goblins.lib.x86_64-linux.builders) mkGoblin mkGoblinsManifest;
+in
+{
+  environment.systemPackages = [ inputs.goblins.packages.x86_64-linux.goblins ];
+  environment.etc."goblins/manifest.json".source = mkGoblinsManifest {
+    goblins.shell = mkGoblin {
+      pkg = pkgs.bashInteractive;
+      binName = "bash";
+    };
+  };
+}
+#+end_src
+
+For each command that needs a manifest, Goblins uses the first applicable entry in this order.
+
+1. =--runtime PATH= on the command line.
+2. The =GOBLINS_MANIFEST= environment variable.
+3. The manifest built into a configured =mkGoblins= launcher, including =dev-goblins=.
+4. =$XDG_CONFIG_HOME/goblins/manifest.json=, using =$HOME/.config/goblins/manifest.json= when =XDG_CONFIG_HOME= is unset or relative.
+5. =/etc/goblins/manifest.json=.
+
+Only an absent default file allows lookup to continue. An empty override, broken file link, unreadable file or invalid manifest prevents selection of a lower priority configuration. With =--host= the destination selects its own manifest. Goblins never searches your working directory or evaluates a flake to discover configurations.
+
+Run =goblins configurations= to see the resolved path and names. Each invocation resolves the selected link afresh and reads its target. Keep store files rooted through your system or user profile. A standalone copy outside the store can change in place and provides no garbage collection protection for its dependencies.
+
+Help, server status, stop and attachment work without a manifest. You can also start a server without one. Running =goblins run= or =goblins resume= with a new manifest updates the daemon's current configuration after validation. Existing sessions retain their launch settings.
+
 * Nix API
 
-The root flake exports =lib.x86_64-linux.builders= with =mkGoblin=, =mkCodexGoblin=, =mkClaudeGoblin= and =mkGoblins=, and the default package list =lib.x86_64-linux.commonTools=: =coreutils=, =findutils=, =diffutils=, =gnugrep=, =gnused=, =gawk=, =gnutar=, =gzip=, =less=, =which=, =curl=, =git=, =jq=, =ripgrep= and =fd=. The flake ships no configurations of its own; the development shell's demo goblins (=nix/demo-goblins/=) are built with these helpers. See [[file:../README.org::*Install][the configuration example]].
+The root flake exports =lib.x86_64-linux.builders= with =mkGoblin=, =mkCodexGoblin=, =mkClaudeGoblin=, =mkGoblinsManifest= and =mkGoblins=, and the default package list =lib.x86_64-linux.commonTools=: =coreutils=, =findutils=, =diffutils=, =gnugrep=, =gnused=, =gawk=, =gnutar=, =gzip=, =less=, =which=, =curl=, =git=, =jq=, =ripgrep= and =fd=. The standalone package has no built-in configurations. The =dev-goblins= package uses the demo configurations in =nix/demo-goblins/=. See [[file:../README.org::*Install][the configuration example]].
 
 Share ordinary options as an attribute set and compose agent-specific settings:
 
@@ -948,7 +979,7 @@ mkGoblins {
 
 =mkGoblins { goblins = { NAME = mkGoblin { ... }; }; }= returns a Nix derivation providing the host =bin/goblins= executable, with =config= and =goblins= attributes for inspection. Names select entries through =goblins run NAME=. Each =run NAME= supplies its Nix-generated manifest to the same live daemon. Changed definitions and new names can launch concurrently without restarting the daemon; existing sessions keep their configuration.
 
-The manifest records its own version (=api= 3) and the mount helper's (=helper_api= 6). The daemon checks both when it validates a manifest, at startup and for each launch, and reads them before it decodes the records: a manifest of another version fails with "incompatible manifest/helper API", and at startup it keeps the daemon from starting. Commands that only read the manifest (completions, =configurations=, the name check in =run=) do not check versions; they report "invalid configuration" when they cannot decode its records, as for a manifest built for API 2, and =run= reaches the version check when it launches. A build with a new manifest version, like an incompatible daemon protocol, needs the daemon restarted, which ends existing sandboxes.
+The manifest records its own version (=api= 5) and the mount helper's (=helper_api= 6). The CLI checks both for =configurations=, configuration completion and =run=. The daemon validates the manifest at startup and on launch. If startup validation fails, the daemon logs the error and starts without a current configuration. A later valid host launch can supply one. Restart the daemon when upgrading to an incompatible version.
 
 The daemon reads the manifest with a 1 MiB limit, a budget for the whole manifest: every configuration, and each scope variant of it, carries its own initial packages, binds and environment. =mkGoblins= fails evaluation with a message naming the limit when the manifest exceeds it.
 
