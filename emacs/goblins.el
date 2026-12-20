@@ -1899,7 +1899,8 @@ name have their candidates numbered apart."
 
 (defun goblins--decide-record (record approved &optional shown port)
   "Send the decision APPROVED for RECORD, a pending request, from a status buffer.
-SHOWN means the caller displays the whole request.  A host command is
+SHOWN means the caller displays the whole request, including both paths
+for a path grant.  A host command is
 accepted only then: its command, directory, variables and time limit are
 what the approval grants, and a list or completion shows only a label.
 Otherwise its details open instead.  PORT, for an approved port request,
@@ -1913,10 +1914,12 @@ is another host side to forward instead, [ADDR:]PORT."
       (when (fboundp 'goblins--popup-show)
         (goblins--popup-show (current-buffer) (plist-get record :session)))
       (user-error "A paused raid takes a new owner or dissolves: o, x or k in its request popup"))
-    (when (and approved (equal (plist-get record :kind) "host-command") (not shown))
+    (when (and approved (member (plist-get record :kind) '("host-command" "path")) (not shown))
       (when (fboundp 'goblins--review-request)
         (goblins--review-request (current-buffer) record))
-      (user-error "Review the whole host command, then accept it there"))
+      (user-error (if (equal (plist-get record :kind) "path")
+                      "Review the requested and resolved paths, then accept there"
+                    "Review the whole host command, then accept it there")))
     ;; The preview is the approver's whole basis for a refresh.
     (when (and approved (goblins--awaiting-preview-p record))
       (user-error "The refresh is still being evaluated; decide once its preview is shown"))

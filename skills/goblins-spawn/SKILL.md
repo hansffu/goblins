@@ -41,6 +41,8 @@ with `-o NAME=CHOICE`, once per option, for example
 you leave out adds nothing, so the configuration's own setting applies. `goblin raid members` shows the
 options each member was run with.
 
+If a task needs another host path, use `goblin grant --ro PATH --reason TEXT` or `--rw` for writes. Wait for `ready` before starting a member that needs it. Approval alone does not confirm the mount.
+
 A member inherits your launch and live grants. Use `--cwd DIR` to select a
 transferable directory. Repeated `--ro PATH` and `--rw PATH` select a subset
 while keeping the working directory. Configuration alone cannot authorize a

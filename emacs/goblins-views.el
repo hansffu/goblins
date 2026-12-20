@@ -1241,8 +1241,11 @@ the goblin's port now, and whether a Goblins forward holds its host side."
             (goblins--waiting (length pending))
             "\n")
     (goblins--field "Reason:" (plist-get record :reason))
-    (when-let* ((preview (goblins--popup-preview record)))
-      (goblins--field "Preview:" preview))
+    (if (equal (plist-get record :kind) "path")
+        (dolist (line (split-string (plist-get (plist-get record :preview) :description) "\n"))
+          (insert (goblins--safe line) "\n"))
+      (when-let* ((preview (goblins--popup-preview record)))
+        (goblins--field "Preview:" preview)))
     (when-let* ((message (plist-get record :message)))
       (goblins--field "Message:" message))
     (insert (propertize "a accept   d deny   p all requests   q close" 'face 'goblins-dim))))
@@ -1345,10 +1348,11 @@ selected in the workspace."
       (let ((record (car (goblins--popup-requests))))
         (unless record (user-error "Nothing waiting for a decision"))
         (with-current-buffer goblins--view-source
-          ;; The popup shows a host command whole from its structured fields.
+          ;; The popup shows the full command or both paths.
           (let ((side (and approved (goblins--port-approval-side record nil))))
             (apply #'goblins--decide-record record approved
-                   (and (plist-get (plist-get record :preview) :command) t)
+                   (or (equal (plist-get record :kind) "path")
+                       (and (plist-get (plist-get record :preview) :command) t))
                    (and side (list side)))))))))
 
 (defun goblins--popup-port-decide (side)

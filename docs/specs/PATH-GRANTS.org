@@ -98,6 +98,10 @@ Wire =goblin grant --reason= into the sandbox RPC and existing approval queue, C
 
 Keep policy decisions in Goblins. Exercise the policy boundary with a test extension that can approve only while enabled. Revalidate the member’s own policy grants on resume without creating anything. Verify that an inherited policy grant uses the recorded path and runtime checks even when the owner is gone. Leave Git-specific rules to ADR 0022.
 
+** Phase 7 implementation
+
+The sandbox CLI sends a =path= permission. The supervisor returns the checked pin and source to the controller before display. The controller retains the descriptor through the decision and returns it for identity checks and the normal live transaction. The host queue and Emacs show both paths. Only a test configuration enables a policy. See =tests/test_path_grants.py=, =tests/test_operation_notices.py= and =tests/test_docker.py= for lifecycle and engine coverage, and =session/tests/host/path_grants.rs= for own and inherited policy resume.
+
 * 8. Migrate configuration
 
 - Replace the four bind lists with =rw= and =ro= in Nix builders, wrappers, generated manifests, examples and fixtures. Infer type after opening. Bump manifest API from its then-current version (currently 5), reject old declarations clearly and test the Home Manager and discovered-manifest launch paths.

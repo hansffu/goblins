@@ -489,6 +489,22 @@ impl Worker {
                             },
                             _,
                         )) => {
+                            if let goblins_runtime::binds::Change::Prepare { path, readonly } =
+                                &change
+                            {
+                                let (result, pin) = match session.prepare_path(path, *readonly) {
+                                    Ok((source, extension, pin)) => {
+                                        (Ok(serde_json::to_value((source, extension))?), Some(pin))
+                                    }
+                                    Err(e) => (Err(e.to_string()), None),
+                                };
+                                results.send(Event::Call {
+                                    pin,
+                                    serial,
+                                    result,
+                                })?;
+                                continue;
+                            }
                             let export = match &change {
                                 goblins_runtime::binds::Change::Grant { path, .. }
                                     if owner.is_none() =>
@@ -720,9 +736,13 @@ fn prepare_recreate(session: &mut Session, recreate: Recreate) -> Result<Recreat
         .grants
         .into_iter()
         .filter(|g| {
-            g.sources
-                .iter()
-                .any(|s| s.kind == goblins_runtime::binds::PathGrantKind::Approved)
+            g.sources.iter().any(|s| {
+                matches!(
+                    s.kind,
+                    goblins_runtime::binds::PathGrantKind::Approved
+                        | goblins_runtime::binds::PathGrantKind::Policy
+                )
+            })
         })
         .collect();
     if recreate.docker

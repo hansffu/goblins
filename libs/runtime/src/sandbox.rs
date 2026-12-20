@@ -170,6 +170,10 @@ pub fn check(
             if !p.validate() {
                 return Err(invalid("invalid permission request or reason"));
             }
+            // Path access is decided against a validated pin by the supervisor and host.
+            if p.kind == "path" {
+                return Ok(());
+            }
             Some(match p.kind.as_str() {
                 "package" => Operation::Package,
                 "devshell" => Operation::DevShellRefresh,

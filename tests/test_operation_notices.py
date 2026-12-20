@@ -116,6 +116,20 @@ class ClaudeNoticesWorkflow(Notices, unittest.TestCase):
         """The lines Claude's monitor printed (none yet: no file)."""
         return self.goblin("cat", "/tmp/fake-claude-wakes", check=False).stdout.splitlines()
 
+    def test_path_request_has_one_completion_after_withdrawal(self):
+        path = self.shared.parent / "reference"
+        path.write_text("reference")
+        peer = RPC(self.d.state / self.receiver / "resources/request.sock")
+        self.addCleanup(peer.close)
+        peer.send("permissions.request", {"kind": "path", "grant": {"path": str(path), "readonly": True},
+                                          "reason": "compare sources"})
+        request = self.d.wait(lambda: next(iter(self.d.permissions(session=self.receiver, state="pending")), None))
+        peer.close()
+        notice, events = self.handled(request["id"])
+        self.assertEqual(notice["operation"]["kind"], "path")
+        self.assertEqual(notice["operation"]["status"], "withdrawn")
+        self.assertEqual(self.kinds(events, request["id"], notice).count("operation.completed"), 1)
+
     def test_a_claude_agent_learns_the_outcome_of_its_request(self):
         for outcome in ("denied", "withdrawn"):
             with step(f"an idle agent is woken when its request is {outcome}"):

@@ -945,7 +945,7 @@
     {
       "name": "permissions.request",
       "x-rust-name": "PermissionsRequest",
-      "description": "Request a package, Docker engine, dev shell refresh or approved host command. Requires initialized, live caller authority; trailing input is refused before structural/semantic and policy checks. Body limit is 16384 bytes. Reasons are 1..1024 Unicode characters, not UTF-8 bytes. Named package defaults to empty; positional [kind,package,reason,update?,lock?,host?] requires the first three slots. Host commands retain nested [argv,cwd,env?,timeout?,detach?,name?] forms. Existing validators enforce kind-specific combinations, host-name diagnostics before general validity, command byte totals and policy/refusal order. Approval and completion are distinct; disconnect withdraws an attached request or cancels its host job, while detached host work survives and reports by notice. The daemon owns host path resolution/pinning, approvals, candidate identity and all descriptor/lifecycle state.",
+      "description": "Request a path grant, package, Docker engine, dev shell refresh or approved host command. Requires initialized, live caller authority; trailing input is refused before structural/semantic and policy checks. Body limit is 16384 bytes. Reasons are 1..1024 Unicode characters, not UTF-8 bytes. Named package defaults to empty; positional [kind,package,reason,update?,lock?,host?,grant?] requires the first three slots. Host commands retain nested [argv,cwd,env?,timeout?,detach?,name?] forms. Existing validators enforce kind-specific combinations, host-name diagnostics before general validity, command byte totals and policy/refusal order. Approval and completion are distinct; disconnect withdraws an attached request or cancels its host job, while detached host work survives and reports by notice. The daemon owns host path resolution/pinning, approvals, candidate identity and all descriptor/lifecycle state.",
       "paramStructure": "either",
       "params": [
         {
@@ -988,6 +988,13 @@
           "required": false,
           "schema": {
             "$ref": "common.json#/x-wire-params-schemas/PermissionParams/properties/host"
+          }
+        },
+        {
+          "name": "grant",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/x-wire-params-schemas/PermissionParams/properties/grant"
           }
         }
       ],

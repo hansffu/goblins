@@ -264,6 +264,20 @@ pub enum Command {
         #[command(subcommand)]
         command: PortCommand,
     },
+    /// Request access to a host file or directory at the same path
+    Grant {
+        #[arg(
+            long,
+            value_name = "PATH",
+            required_unless_present = "rw",
+            conflicts_with = "rw"
+        )]
+        ro: Option<std::path::PathBuf>,
+        #[arg(long, value_name = "PATH", required_unless_present = "ro")]
+        rw: Option<std::path::PathBuf>,
+        #[arg(long)]
+        reason: String,
+    },
     /// Request host approval to attach to this scope's shared Docker engine
     EnableDocker {
         #[arg(long)]

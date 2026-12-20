@@ -184,6 +184,14 @@ fn run() -> Result<i32, String> {
                 return mailbox_command(method, params);
             }
             cli::Command::RequestPackage { .. } => (),
+            cli::Command::Grant { ro, rw, reason } => {
+                let readonly = ro.is_some();
+                let path = absolute(ro.or(rw).ok_or("missing path")?)?;
+                return request_permission(contract::PermissionParams {
+                    grant: Some(contract::LaunchGrant { path, readonly }),
+                    ..permission_params("path", reason)
+                });
+            }
             cli::Command::EnableDocker { reason } => {
                 return request_permission(docker_params(reason));
             }
@@ -358,20 +366,6 @@ fn run() -> Result<i32, String> {
                 ..
             } => {
                 let mut params = launch_params(random_key()?, config, name, worktree, &options)?;
-                let absolute = |path: std::path::PathBuf| -> Result<_, String> {
-                    let mut out = std::path::PathBuf::new();
-                    for part in std::path::absolute(path)
-                        .map_err(|e| e.to_string())?
-                        .components()
-                    {
-                        if part == std::path::Component::ParentDir {
-                            out.pop();
-                        } else {
-                            out.push(part);
-                        }
-                    }
-                    Ok(out)
-                };
                 params.cwd = cwd.map(absolute).transpose()?;
                 for (paths, readonly) in [(ro, true), (rw, false)] {
                     for path in paths {
@@ -817,6 +811,21 @@ fn flake_run(installable: Option<&str>, args: Vec<String>) -> Result<i32, String
     let error = std::process::Command::new(&program).args(args).exec();
     Err(format!("cannot execute {}: {error}", program.display()))
 }
+fn absolute(path: std::path::PathBuf) -> Result<std::path::PathBuf, String> {
+    let mut out = std::path::PathBuf::new();
+    for part in std::path::absolute(path)
+        .map_err(|e| e.to_string())?
+        .components()
+    {
+        if part == std::path::Component::ParentDir {
+            out.pop();
+        } else {
+            out.push(part);
+        }
+    }
+    Ok(out)
+}
+
 fn permission_params(kind: &str, reason: String) -> contract::PermissionParams {
     contract::PermissionParams {
         kind: kind.into(),
@@ -824,6 +833,7 @@ fn permission_params(kind: &str, reason: String) -> contract::PermissionParams {
         reason,
         update: None,
         lock: false,
+        grant: None,
         host: None,
     }
 }
@@ -1013,6 +1023,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn grant_requires_one_mode_and_a_reason() {
+        for args in [
+            vec!["--reason", "read"],
+            vec!["--ro", "/tmp/x"],
+            vec!["--rw", "/tmp/x", "--ro", "/tmp/y", "--reason", "edit"],
+        ] {
+            assert!(cli::Cli::try_parse_from(["goblin", "grant"].into_iter().chain(args)).is_err());
+        }
+        assert!(matches!(
+            parse(&["grant", "--ro", "/tmp/x", "--reason", "read"]),
+            cli::Command::Grant {
+                ro: Some(_),
+                rw: None,
+                ..
+            }
+        ));
     }
 
     #[test]

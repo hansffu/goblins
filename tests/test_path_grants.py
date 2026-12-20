@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from daemon_support import Daemon
+from daemon_support import Daemon, RPC, receive
 from terminal_support import Terminal
 
 
@@ -21,6 +21,76 @@ class LivePathGrants(unittest.TestCase):
         record = self.d.wait(lambda: (r if (r := self.d.get(session))["state"] != "starting" else None), timeout=60)
         self.assertEqual(record["state"], "running", record)
         return record
+
+    def test_requested_grant_is_bound_to_the_reviewed_object(self):
+        d = self.d
+        session = d.start(agent_name="reader")["session"]
+        source = self.root / "source"
+        source.write_text("original")
+        alias = self.root / "alias"
+        alias.symlink_to(source)
+        reason = "read reference"
+
+        def pending():
+            return d.wait(lambda: next(iter(d.permissions(session=session, state="pending")), None))
+
+        def request():
+            peer = RPC(d.state / session / "resources/request.sock")
+            self.addCleanup(peer.close)
+            peer.send("permissions.request", {"kind": "path", "reason": reason,
+                                             "grant": {"path": str(alias), "readonly": True}})
+            record = pending()
+            self.assertEqual((record["agent_name"], record["reason"], record["kind"]), ("reader", reason, "path"))
+            self.assertEqual(record["preview"]["grant"], {"path": str(alias), "readonly": True})
+            self.assertEqual(record["preview"]["source_path"], str(source))
+            return peer, record
+
+        def completed(record, state):
+            def outcomes():
+                events = d.rpc.call("communications.list", {"after": 0, "session": session})["events"]
+                return [e for e in events if e["kind"] == "operation.completed" and e["data"]["request"] == record["id"]]
+            d.wait(outcomes)
+            with self.assertRaisesRegex(ValueError, "-32009"):
+                d.decide(record, True)
+            self.assertEqual(len(outcomes()), 1)
+            final = d.rpc.call("permissions.get", {"request": record["id"]})
+            self.assertEqual(final["state"], state)
+            return final
+
+        peer, record = request()
+        d.decide(record, False)
+        self.assertEqual(receive(peer.peer)["result"]["status"], "denied")
+        completed(record, "denied")
+        peer, record = request()
+        peer.close()
+        completed(record, "withdrawn")
+        peer, record = request()
+        source.rename(self.root / "old")
+        source.write_text("replacement")
+        self.assertTrue(d.decide(record, True)["approved"])
+        self.assertEqual(receive(peer.peer)["result"]["status"], "error")
+        self.assertTrue(completed(record, "failed")["approved"])
+        self.assertFalse(any(g["path"] == str(alias) for g in d.get(session)["grants"]))
+        d.cli("exec", session, "--", "sh", "-ec", f"test ! -e {alias}")
+
+        with subprocess.Popen([d.binary, "--runtime", d.manifest, "--state-dir", str(d.state),
+                               "exec", session, "--", "goblin", "grant", "--rw", str(source), "--reason", "edit"],
+                              env=d.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as asking:
+            try:
+                record = pending()
+                self.assertFalse(record["preview"]["grant"]["readonly"])
+                d.decide(record, True)
+                output = asking.communicate(timeout=30)
+                self.assertEqual(asking.returncode, 0, output)
+            finally:
+                if asking.poll() is None:
+                    asking.kill()
+        completed(record, "ready")
+        d.cli("exec", session, "--", "sh", "-ec", f"echo edited > {source}")
+        self.assertEqual(source.read_text(), "edited\n")
+        peer, record = request()
+        d.cli("stop", session)
+        completed(record, "cancelled")
 
     def test_launch_permissions_revoke_and_resume(self):
         d = self.d

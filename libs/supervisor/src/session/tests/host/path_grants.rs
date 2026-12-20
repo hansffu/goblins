@@ -755,3 +755,109 @@ fn docker_disconnect_at_commit_rolls_back_the_sandbox_grant() {
     drop(shell);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+#[ignore = "real namespaces; just test-rust-host"]
+fn policy_grants_require_enabled_extension_but_inherited_access_survives() {
+    use goblins_runtime::binds::{Change, PathGrantKind as Kind};
+    let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
+    let path = root.join("reference");
+    fs::write(&path, "shared\n").unwrap();
+    let enable = |s: &mut Session| s.configuration = "test-path-policy".into();
+    let recorded = {
+        let mut owner = Shell::start(enable);
+        assert!(
+            owner
+                .session
+                .prepare_path(&path, false)
+                .unwrap()
+                .1
+                .is_none()
+        );
+        let (source_path, extension, pin) = owner.session.prepare_path(&path, true).unwrap();
+        assert_eq!(extension.as_deref(), Some("test-path-policy"));
+        let change = Change::Authorized {
+            path: path.clone(),
+            readonly: true,
+            source_path,
+            extension,
+        };
+        owner
+            .session
+            .apply_path(change, None, None, Some(pin))
+            .unwrap()
+            .unwrap();
+        owner
+            .session
+            .grants()
+            .into_iter()
+            .find(|g| g.path == path)
+            .unwrap()
+    };
+    assert_eq!(recorded.sources[0].kind, Kind::Policy);
+    let read = format!("read -r line < '{}' && echo \"$line\"", path.display());
+    {
+        let mut resumed = Shell::start(|s| {
+            enable(s);
+            s.replay_paths.push(recorded.clone());
+        });
+        assert_eq!(resumed.run(&read), "shared");
+        assert!(resumed.session.grants().contains(&recorded));
+    }
+    {
+        let disabled = Shell::start(|s| s.replay_paths.push(recorded.clone()));
+        assert!(
+            disabled
+                .session
+                .prepare_path(&path, true)
+                .unwrap()
+                .1
+                .is_none()
+        );
+        assert!(!disabled.session.grants().iter().any(|g| g.path == path));
+        assert!(
+            disabled
+                .session
+                .skipped_paths
+                .iter()
+                .any(|s| s.reason.contains("policy"))
+        );
+    }
+    let mut inherited = recorded.clone();
+    let source = &mut inherited.sources[0];
+    source.kind = Kind::Inherited;
+    source.owner = Some("gone".into());
+    source.original_kind = Some(Kind::Policy);
+    let member = || {
+        Shell::start(|s| {
+            s.prepare_binds(&[], std::slice::from_ref(&inherited))
+                .unwrap()
+        })
+    };
+    {
+        let mut resumed = member();
+        assert!(resumed.session.grants().contains(&inherited));
+        assert_eq!(resumed.run(&read), "shared");
+    }
+    fs::remove_file(&path).unwrap();
+    {
+        let missing = Shell::start(|s| {
+            enable(s);
+            s.replay_paths.push(recorded.clone());
+        });
+        assert!(!path.exists());
+        assert!(!missing.session.grants().contains(&recorded));
+    }
+    fs::write(root.join("other"), "replacement").unwrap();
+    std::os::unix::fs::symlink(root.join("other"), &path).unwrap();
+    let changed = member();
+    assert!(!changed.session.grants().iter().any(|g| g.path == path));
+    assert!(
+        changed
+            .session
+            .skipped_paths
+            .iter()
+            .any(|s| s.reason.contains("resolved source"))
+    );
+    fs::remove_dir_all(root).unwrap();
+}
