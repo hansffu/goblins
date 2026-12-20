@@ -176,7 +176,7 @@ fn an_unjoined_scope_reports_idle_but_only_stop_ends_it() {
     let mut peer = Peer::start(
         root,
         "Setup",
-        json!({"api":1,"name":"probe","directory":directory}),
+        json!({"api":goblins_runtime::scope::API,"name":"probe","directory":directory}),
         vec![],
         &[],
         false,
