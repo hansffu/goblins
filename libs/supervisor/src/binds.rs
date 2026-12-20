@@ -324,50 +324,13 @@ pub fn plan(
         mounts: BTreeMap::new(),
         store_targets: BTreeMap::new(),
     };
-    for (paths, directory, readonly) in [
-        (&declarations.rw_dirs, true, false),
-        (&declarations.ro_dirs, true, true),
-        (&declarations.rw_files, false, false),
-        (&declarations.ro_files, false, true),
-    ] {
+    for (paths, readonly) in [(&declarations.rw, false), (&declarations.ro, true)] {
         for raw in paths {
             cancel.check()?;
             let destination = expand(raw, env)?;
-            validate(&destination, private)?;
-            let source_fd = open_source(&destination)
+            let (source_fd, source) = pin_grant(&destination, readonly, private, None)
                 .map_err(|e| format!("host bind {}: {e}", destination.display()))?;
-            // Read the resolved location of the OPENED object. Resolving a
-            // name first and opening it afterwards would introduce another
-            // race during validation, including in any ancestor component.
-            let source = fs::read_link(format!("/proc/self/fd/{}", source_fd.as_raw_fd()))?;
-            // A declared symlink into the immutable store may select an exact
-            // file/directory, but it cannot make that store content writable.
-            if source.starts_with("/nix/store") {
-                store_root(&source)?;
-                if !readonly {
-                    return Err("Nix store bind sources must be read-only".into());
-                }
-            } else {
-                validate(&source, private)?;
-            }
-            let meta = source_fd.metadata()?;
-            if if directory {
-                !meta.is_dir()
-            } else {
-                !meta.is_file()
-            } {
-                return Err(format!(
-                    "host bind {} must be a {}",
-                    destination.display(),
-                    if directory {
-                        "directory"
-                    } else {
-                        "regular file"
-                    }
-                )
-                .into());
-            }
-            if directory {
+            if source_fd.metadata()?.is_dir() {
                 let dot = CString::new(".")?;
                 let dir = unix::owned(unsafe {
                     libc::openat(
@@ -796,7 +759,7 @@ mod tests {
         let name = work.display().to_string();
         let cancel = Cancellation::default();
         let mut declarations = Declarations {
-            rw_dirs: vec![name.clone(), name.clone()],
+            rw: vec![name.clone(), name.clone()],
             ..Default::default()
         };
         let mut binds = plan(&declarations, &[], &cancel).unwrap();
@@ -807,11 +770,31 @@ mod tests {
         assert!(binds.export_working_directory().unwrap().is_some());
         assert!(binds.check_managed(&work.join("injected")).is_err());
         assert!(binds.check_managed(&root).is_err());
-        declarations.ro_dirs.push(name);
+        declarations.ro.push(name);
         assert!(plan(&declarations, &[], &cancel).is_err());
         fs::rename(&work, root.join("old")).unwrap();
         fs::create_dir(&work).unwrap();
         assert!(binds.add_worktrees(&[&work], &[], None).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn configured_paths_reject_special_files() {
+        let root = unix::temp_directory().unwrap();
+        let socket = root.join("socket");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let declarations = Declarations {
+            ro: vec![socket.display().to_string()],
+            ..Default::default()
+        };
+        let error = plan(&declarations, &[], &Cancellation::default())
+            .err()
+            .unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("expected a directory or regular file")
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -822,7 +805,7 @@ mod tests {
         fs::write(&file, "original").unwrap();
         let mut binds = plan(
             &Declarations {
-                ro_files: vec![file.display().to_string()],
+                ro: vec![file.display().to_string()],
                 ..Default::default()
             },
             &[],
@@ -858,7 +841,7 @@ mod tests {
         fs::create_dir(&child).unwrap();
         let mut binds = plan(
             &Declarations {
-                rw_dirs: vec![root.display().to_string()],
+                rw: vec![root.display().to_string()],
                 ..Default::default()
             },
             &[],
@@ -900,9 +883,8 @@ mod tests {
         for (ro, rw) in [(&root, &child), (&child, &root)] {
             let mut binds = plan(
                 &Declarations {
-                    ro_dirs: vec![ro.display().to_string()],
-                    rw_dirs: vec![rw.display().to_string()],
-                    ..Default::default()
+                    ro: vec![ro.display().to_string()],
+                    rw: vec![rw.display().to_string()],
                 },
                 &[],
                 &Cancellation::default(),
@@ -930,7 +912,7 @@ mod tests {
         fs::create_dir_all(&child).unwrap();
         fs::create_dir(&outside).unwrap();
         let declared = Declarations {
-            ro_dirs: vec![child.display().to_string()],
+            ro: vec![child.display().to_string()],
             ..Default::default()
         };
         let cancel = Cancellation::default();
@@ -959,7 +941,7 @@ mod tests {
         let cancel = Cancellation::default();
         let mut plan = plan(
             &Declarations {
-                ro_dirs: vec![inner.display().to_string()],
+                ro: vec![inner.display().to_string()],
                 ..Default::default()
             },
             &[],
@@ -996,11 +978,11 @@ mod tests {
         let cancel = Cancellation::default();
         for declarations in [
             Declarations {
-                rw_dirs: vec![link.display().to_string()],
+                rw: vec![link.display().to_string()],
                 ..Default::default()
             },
             Declarations {
-                ro_dirs: vec![root.display().to_string()],
+                ro: vec![root.display().to_string()],
                 ..Default::default()
             },
         ] {
@@ -1055,23 +1037,16 @@ mod tests {
         let identity = |m: fs::Metadata| (m.dev(), m.ino());
         let original = identity(fs::metadata(&source).unwrap());
         let declared = vec![source.display().to_string()];
-        let declarations = match (directory, readonly) {
-            (true, true) => Declarations {
-                ro_dirs: declared,
+        let declarations = if readonly {
+            Declarations {
+                ro: declared,
                 ..Default::default()
-            },
-            (true, false) => Declarations {
-                rw_dirs: declared,
+            }
+        } else {
+            Declarations {
+                rw: declared,
                 ..Default::default()
-            },
-            (false, true) => Declarations {
-                ro_files: declared,
-                ..Default::default()
-            },
-            (false, false) => Declarations {
-                rw_files: declared,
-                ..Default::default()
-            },
+            }
         };
         let plan = plan(
             &declarations,
@@ -1169,11 +1144,11 @@ mod tests {
             std::os::unix::fs::symlink(target, &link).unwrap();
             for declarations in [
                 Declarations {
-                    ro_dirs: vec![link.display().to_string()],
+                    ro: vec![link.display().to_string()],
                     ..Default::default()
                 },
                 Declarations {
-                    rw_dirs: vec![link.display().to_string()],
+                    rw: vec![link.display().to_string()],
                     ..Default::default()
                 },
             ] {
@@ -1207,7 +1182,7 @@ mod tests {
         // The child's own declared bind, opened by the child's launch.
         let mut child = plan(
             &Declarations {
-                ro_dirs: vec![declared.display().to_string()],
+                ro: vec![declared.display().to_string()],
                 ..Default::default()
             },
             &[],

@@ -47,7 +47,7 @@ These options are removed with no deprecation path, and every trace of them goes
 
 ** Unchanged
 
-Every other =mkGoblin= option keeps its name, default and meaning, including =pkg=, =binName=, =allowedPackages=, =allowNix=, =allowedDomains=, =rwDirs=, =rwFiles=, =roDirs=, =roFiles=, =env=, the injected files, and the Goblins-only options. =binName= is still validated as a simple executable name.
+Every other =mkGoblin= option keeps its name, default and meaning, including =pkg=, =binName=, =allowedPackages=, =allowNix=, =allowedDomains=, =rw=, =ro=, =env=, the injected files, and the Goblins-only options. =binName= is still validated as a simple executable name.
 
 ** The result of =mkGoblin=
 
@@ -134,7 +134,7 @@ The goblin record (and each record under =scopes=) changes as follows. All other
 | =posix_shell= | New, required |
 | =initial_packages= | New, required: list of store paths in =PATH= order |
 | =initial_roots= | New, required: store path of the roots output |
-| =binds= | New, required: ={ rw_dirs; rw_files; ro_dirs; ro_files; }=, the four bind options as given |
+| =binds= | New, required: ={ rw; ro; }=, the two bind options as given |
 | =bwrap=, =pasta= | New, required, added by =wrapper.nix= (below), not by =mkGoblin= |
 | =env= | Now includes the defaults above |
 

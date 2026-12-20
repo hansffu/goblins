@@ -183,7 +183,7 @@ To try Goblins from a checkout without configuring anything, =nix shell .#dev-go
 | =args=, =env=                        | Arguments and environment variables; values are literal, not shell-expanded      |
 | =description=                      | One line shown to users and agents                                               |
 | =allowedPackages=                  | Packages available at startup; defaults to =commonTools=                           |
-| =rwDirs=, =rwFiles=, =roDirs=, =roFiles= | Host paths bound into the sandbox, read-write or read-only; =$HOME= and =~/= work    |
+| =rw= and =ro= | Host files and directories mounted read-write or read-only. Paths can use =$HOME= and =~/= |
 | =allowedDevices= | Extra host character devices, for example =allowedDevices = [ "/dev/kvm" ];= for Android emulators. Defaults to =[]= |
 | =allowedDomains=                   | =null= (default): open internet; =[]=: no network. Domain filtering is not supported |
 | =injectedFiles=                    | Files placed read-only under =/etc= inside the sandbox                             |
@@ -271,7 +271,7 @@ mkGoblins {
 
 - A goblin joins at most one scope, chosen when it starts: its =scope=, or =goblins run CONFIG --scope NAME= for a scope in its =allowedScopes=. Without either, it runs unscoped. Goblins a raid owner runs always join its scope.
 - A scope starts with its first member and stops after its last member exits. Persistent scopes keep their storage and Docker data under =~/.cache/goblins=; temporary ones (=persistent = false=) delete it.
-- Storage is a fresh directory managed by Goblins, mounted at =path=; it does not reuse what is already at that path on the host. Remove =rwDirs= entries for the same path when moving a cache into a scope.
+- Storage is a fresh directory managed by Goblins, mounted at =path=; it does not reuse what is already at that path on the host. Remove =rw= entries for the same path when moving a cache into a scope.
 - Set =defaults.allowedDevices = [ "/dev/kvm" ];= in =mkScope= to grant KVM to every member. Each member also keeps its own device grants.
 - Every goblin that may join a scope must have the same online/offline network policy.
 - =namespaces.pid.enable = false= stops members seeing each other's processes.

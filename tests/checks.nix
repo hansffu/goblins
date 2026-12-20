@@ -273,8 +273,8 @@ let
     { allowedDevices = [ 1 ]; }
     { allowedDevices = [ "/dev/../etc/passwd" ]; }
     { allowedDevices = [ "/devx/kvm" ]; }
-    { roDirs = "/etc"; }
-    { rwFiles = [ 1 ]; }
+    { ro = "/etc"; }
+    { rw = [ 1 ]; }
     { args = "-i"; }
     { env.PATH = "/host/bin"; }
     { env.BAD = 1; }
@@ -491,10 +491,14 @@ let
       allowedDomains = [ ];
       # Holds a link to bind-reference-fixture's target, made by the audit:
       # the precise store target is mounted at its store path.
-      roDirs = [ "$GOBLINS_AUDIT_ROOT/bound" ];
+      ro = [ "$GOBLINS_AUDIT_ROOT/bound" ];
     };
   };
   removedOptions = [
+    "rwDirs"
+    "rwFiles"
+    "roDirs"
+    "roFiles"
     "allowUnixSockets"
     "allowedHostPorts"
     "publishedPorts"
@@ -553,11 +557,15 @@ in
         worktrees.directory = "$HOME/trees";
       };
       scope.defaults.env.SHARED = "yes";
+      scope.defaults.ro = [ "$HOME/reference" ];
       shell = base // {
+        rw = [ "$HOME/work" ];
         scope = "work";
       };
       codex.pkg = codexFake;
+      codex.ro = [ "$HOME/notes" ];
       claude.pkg = claudeProbe;
+      claude.rw = [ "$HOME/notes" ];
       enabled = evaluate (
         shared
         // {
@@ -1216,14 +1224,14 @@ in
           ];
           allowedDomains = if builtins.elem name online then null else [ ];
           env.PS1 = "docker-test> ";
-          roDirs = [
+          ro = [
             "$GOBLINS_TEST_ROOT/readonly"
           ]
           ++ pkgs.lib.optional (builtins.elem name [
             "extra"
             "eager-extra"
           ]) "$GOBLINS_TEST_ROOT/extra-ro";
-          rwDirs = [
+          rw = [
             "$GOBLINS_TEST_ROOT/writable"
           ]
           ++ pkgs.lib.optional (builtins.elem name [
@@ -1360,7 +1368,7 @@ in
         allowedPackages = [ pkgs.coreutils ];
         env.GOBLINS_TEST_COMPOSER = "  ❯ ";
         hostCommands.enable = true;
-        rwDirs = [ "$HOME/shared" ];
+        rw = [ "$HOME/shared" ];
       };
     };
   };
@@ -1446,8 +1454,8 @@ in
         };
         builder = member {
           scope = "builds";
-          rwDirs = [ "$GOBLINS_TEST_ROOT/projects" ];
-          roDirs = [ "$GOBLINS_TEST_ROOT/repository" ];
+          rw = [ "$GOBLINS_TEST_ROOT/projects" ];
+          ro = [ "$GOBLINS_TEST_ROOT/repository" ];
         };
       };
     };
@@ -1686,7 +1694,7 @@ in
         };
         reviewer = member "reviewer" {
           allowedRunTargets = [ ];
-          rwDirs = [ "$GOBLINS_TEST_ROOT/reviewer" ];
+          rw = [ "$GOBLINS_TEST_ROOT/reviewer" ];
           launchOptions.shopt = {
             description = "A bash option";
             choices.extglob.args = [
@@ -1697,7 +1705,7 @@ in
         };
         shell = member "shell" { allowedRunTargets = [ "reviewer" ]; };
         unlisted = member "unlisted" { };
-        broken = member "broken" { roDirs = [ "$GOBLINS_TEST_ROOT/missing" ]; };
+        broken = member "broken" { ro = [ "$GOBLINS_TEST_ROOT/missing" ]; };
         unscoped = member "unscoped" { allowedScopes = [ ]; };
         # Attached at start; the "plain" members it runs attach through it.
         attached = member "attached" (docker {
@@ -1737,7 +1745,7 @@ in
     pkgs.runCommand "goblins-run-targets-manifest" { nativeBuildInputs = [ pkgs.jq ]; } ''
       # Resolved on top-level configurations (omitted means none) and never
       # carried by scope variants.
-      jq -e '.api == 5 and .helper_api == 7
+      jq -e '.api == 6 and .helper_api == 7
         and .goblins.claude.allowed_run_targets == ["claude", "codex"]
         and .goblins.codex.allowed_run_targets == []
         and .goblins.shell.allowed_run_targets == []
@@ -1881,13 +1889,15 @@ in
           }
         '')
       ];
-      roDirs = [
+      ro = [
         "$HOME/.config/fish"
         "$GOBLINS_TEST_ROOT/readonly"
+        "$GOBLINS_TEST_ROOT/ro-file"
       ];
-      rwDirs = [ "\${GOBLINS_TEST_ROOT}/writable" ];
-      roFiles = [ "$GOBLINS_TEST_ROOT/ro-file" ];
-      rwFiles = [ "$GOBLINS_TEST_ROOT/rw-file" ];
+      rw = [
+        "\${GOBLINS_TEST_ROOT}/writable"
+        "$GOBLINS_TEST_ROOT/rw-file"
+      ];
     };
   };
   bind-targets = pkgs.runCommand "goblins-bind-targets" { } ''
@@ -2044,7 +2054,7 @@ in
           and ($g.full.scopes.work.initial_roots != $g.full.initial_roots)
           and $g.full.allowed_devices == ["/dev/dri/renderD128", "/dev/net/tun"]
           and $g.full.scopes.work.allowed_devices == ["/dev/kvm", "/dev/dri/renderD128", "/dev/net/tun"]
-          and $g.full.binds == {rw_dirs: [], rw_files: [], ro_dirs: [], ro_files: []}
+          and $g.full.binds == {rw: [], ro: []}
           and all($g[] | ., .scopes[]; has("bwrap") and has("pasta") and (has("nix") | not) and (has("build_spec") | not))
         ' $manifest
         # The roots output references every initial package, its development
@@ -2092,6 +2102,13 @@ in
             }
           ]
     ) removedOptions;
+    assert builtins.all (
+      defaults: !(builtins.tryEval (mkScope { inherit defaults; })).success
+    ) [
+      { rwDirs = [ ]; }
+      { ro = "/etc"; }
+      { rw = [ 1 ]; }
+    ];
     assert builtins.all rejected invalid;
     assert !((mkGoblin base).goblin ? ports);
     # Addresses as the daemon parses them, the mixed IPv6 form included.
@@ -2257,7 +2274,7 @@ in
             base
             // {
               env.A = "goblin";
-              rwDirs = [ "/goblin" ];
+              rw = [ "/goblin" ];
             }
           )).withScopeDefaults
             {
@@ -2265,7 +2282,7 @@ in
                 A = "scope";
                 B = "scope";
               };
-              rwDirs = [
+              rw = [
                 "/scope"
                 "/goblin"
               ];
@@ -2281,6 +2298,7 @@ in
         B = "scope";
         TESTCONTAINERS_RYUK_CONTAINER_PRIVILEGED = "false";
       }
+      && merged.goblin.binds.rw == [ "/scope" "/goblin" ]
       && merged.goblin.scope_storage == { cache = "/var/cache/x"; };
     assert
       (mkScope {

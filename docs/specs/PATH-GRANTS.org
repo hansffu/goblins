@@ -104,7 +104,11 @@ The sandbox CLI sends a =path= permission. The supervisor returns the checked pi
 
 * 8. Migrate configuration
 
-- Replace the four bind lists with =rw= and =ro= in Nix builders, wrappers, generated manifests, examples and fixtures. Infer type after opening. Bump manifest API from its then-current version (currently 5), reject old declarations clearly and test the Home Manager and discovered-manifest launch paths.
+- Replace the four bind lists with =rw= and =ro= in Nix builders, wrappers, generated manifests, examples and fixtures. Infer type after opening. Bump manifest API from 5 to 6, reject old declarations clearly and test the Home Manager and discovered-manifest launch paths.
+
+** Phase 8 implementation
+
+Manifest API 6 carries =binds.rw= and =binds.ro= through generic and agent builders, scope defaults and Home Manager. Helper API 7 is unchanged. Configuration uses the same descriptor validation as launch grants and scans only configured directories for store links. Devices still require =allowedDevices=. See =tests/checks.nix=, =tests/test_configuration.py=, =tests/test_server.py= and =tests/test_binds.py= for evaluation, discovery and live mount coverage.
 
 * Delivery checks
 

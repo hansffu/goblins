@@ -5936,7 +5936,7 @@ mod tests {
             let mut value = json!({
                 "allow_nix": false, "entry": "/unused/bin/bash", "posix_shell": "/unused/bin/bash",
                 "initial_packages": [], "initial_roots": "/unused",
-                "binds": {"rw_dirs": [], "rw_files": [], "ro_dirs": [], "ro_files": []},
+                "binds": {"rw": [], "ro": []},
                 "bwrap": "/unused", "pasta": "/unused", "args": [], "env": {},
                 "client_package": "/unused", "helper": "/unused", "flake": "unused",
             });
@@ -5947,7 +5947,7 @@ mod tests {
             value
         };
         let requested = json!({
-            "api": 5, "helper_api": 7,
+            "api": 6, "helper_api": 7,
             "scopes": {"work": {"persistent": false, "pid": true},
                        "other": {"persistent": false, "pid": true}},
             "goblins": {"shell": record(json!({

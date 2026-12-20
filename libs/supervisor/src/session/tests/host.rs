@@ -124,7 +124,7 @@ fn a_bind_source_swapped_after_its_check_still_mounts_the_checked_directory() {
     fs::write(source.join("original"), "ORIGINAL-GRANT").unwrap();
     let original = fs::metadata(&source).unwrap();
     let declarations = Declarations {
-        ro_dirs: vec![source.display().to_string()],
+        ro: vec![source.display().to_string()],
         ..Default::default()
     };
     let plan = crate::binds::plan(

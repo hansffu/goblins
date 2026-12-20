@@ -139,7 +139,7 @@ mod tests {
         let next = root.join("next");
         fs::write(
             &first,
-            r#"{"api":5,"helper_api":7,"goblins":{},"scopes":{}}"#,
+            r#"{"api":6,"helper_api":7,"goblins":{},"scopes":{}}"#,
         )
         .unwrap();
         fs::write(&next, "broken").unwrap();

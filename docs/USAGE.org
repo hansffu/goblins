@@ -267,7 +267,7 @@ mkGoblins {
   path). A goblin overrides it with =scopeStorage.NAME = "/other/path"=; a
   storage entry without =path= is mounted only where =scopeStorage= says. Mount
   locations may not overlap the goblin's own file grants, so remove old
-  =rwDirs= such as =$HOME/.gradle= when moving a cache into a scope.
+  =rw= entries such as =$HOME/.gradle= when moving a cache into a scope.
 - A goblin joins at most one scope, chosen when a root sandbox starts: its
   =scope=, or =goblins run CONFIG --scope NAME= for a scope in =allowedScopes=.
   A goblin without a default scope starts unscoped unless =--scope= is given.
@@ -969,7 +969,7 @@ let
   inherit (builders) mkGoblin mkCodexGoblin mkGoblins;
   shared = {
     allowedPackages = commonTools ++ [ pkgs.tree ];
-    rwDirs = [ "$HOME/code" ];
+    rw = [ "$HOME/code" ];
   };
 in
 mkGoblins {
@@ -1007,7 +1007,7 @@ mkGoblins {
 
 =mkGoblins { goblins = { NAME = mkGoblin { ... }; }; }= returns a Nix derivation providing the host =bin/goblins= executable, with =config= and =goblins= attributes for inspection. Names select entries through =goblins run NAME=. Each =run NAME= supplies its Nix-generated manifest to the same live daemon. Changed definitions and new names can launch concurrently without restarting the daemon; existing sessions keep their configuration.
 
-The manifest records its own version (=api= 5) and the mount helper's (=helper_api= 7). The CLI checks both for =configurations=, configuration completion and =run=. The daemon validates the manifest at startup and on launch. If startup validation fails, the daemon logs the error and starts without a current configuration. A later valid host launch can supply one. Restart the daemon when upgrading to an incompatible version.
+The manifest records its own version (=api= 6) and the mount helper's (=helper_api= 7). The CLI checks both for =configurations=, configuration completion and =run=. The daemon validates the manifest at startup and on launch. If startup validation fails, the daemon logs the error and starts without a current configuration. A later valid host launch can supply one. Restart the daemon when upgrading to an incompatible version.
 
 The daemon reads the manifest with a 1 MiB limit, a budget for the whole manifest: every configuration, and each scope variant of it, carries its own initial packages, binds and environment. =mkGoblins= fails evaluation with a message naming the limit when the manifest exceeds it.
 
@@ -1032,7 +1032,7 @@ The daemon reads the manifest with a 1 MiB limit, a budget for the whole manifes
 | =ports.reverse= | Reverses made before the goblin starts and held while it runs, specs =[HOST:]GOBLIN[/tcp]=; defaults to =[]=; at most 64 together with =ports.forward=. See [[*Reverses][Reverses]] |
 | =ports.requests= | =true= (default): the goblin may ask for forwards with =goblin request-port=. =false= refuses them; forwards from the configuration and the host still work |
 | =allowedDomains= | =null= (default): open internet; =[]= disables networking; domain filtering is not implemented |
-| =rwDirs=, =rwFiles=, =roDirs=, =roFiles= | Forwarded startup host bind paths; defaults to =[]= |
+| =rw= and =ro= | Read-write and read-only lists of host files and directories. Both default to =[]= |
 | =allowedDevices= | Extra host character devices, for example =allowedDevices = [ "/dev/kvm" ];= for Android emulators. Defaults to =[]= |
 
 Set =allowedDevices= on =mkGoblin=, =mkCodexGoblin= or =mkClaudeGoblin= for devices the goblin can use in any scope or unscoped. To grant KVM to every member of an Android scope, set the following in the host configuration.
@@ -1053,7 +1053,9 @@ Unknown options, malformed option types and =allowedDomains= values other than =
 
 A sandbox starts in the =C.UTF-8= locale (=LC_ALL=), which has the C locale's byte-order collation and English messages but a UTF-8 charset, so =less=, =btop= and other terminal programs show and accept UTF-8. A goblin's =env= may set =LC_ALL= to something else for its sandbox; a dev shell cannot.
 
-The four bind options take lists of path strings. Paths expand =$VAR=, =${VAR}= and leading =~/= using the host =daemon= environment; no shell command is evaluated. Bind sources must exist, match the declared file/directory kind, and have absolute paths without =..=. The private sandbox HOME uses the host HOME pathname, so a =$HOME/.config/fish= bind is also where Fish looks. The rest of HOME remains private. Writable binds modify host data; read-only binds reflect host changes without allowing sandbox writes.
+Use =rw= for read-write paths and =ro= for read-only paths. Both lists accept directories and regular files together. When upgrading, combine =rwDirs= and =rwFiles= into =rw= and combine =roDirs= and =roFiles= into =ro=, including in scope defaults. The old names fail Nix evaluation.
+
+Goblins checks each path's type after opening it. Paths expand =$VAR=, =${VAR}= and leading =~/= using the host =daemon= environment; no shell command is evaluated. Bind sources must exist and have absolute paths without =..=. The private sandbox HOME uses the host HOME pathname, so a =$HOME/.config/fish= bind is also where Fish looks. The rest of HOME remains private. Writable binds modify host data; read-only binds reflect host changes without allowing sandbox writes.
 
 Matching declarations for the same object and mode share a mount. Goblins rejects conflicting declarations and binds covering protected namespace, store, workspace or controller paths. Nested binds can have different modes. A configured path beneath another bind, the working directory or the worktree folder must reach the same object without crossing a symlink or mount. Use =goblins list=, =goblin list= for controlled members, or =goblin status= for your own sandbox to inspect grants. The working directory has its own pin.
 
@@ -1279,7 +1281,7 @@ mkCodexGoblin {
   codexConfigDir = "$HOME/.codex"; # default, resolved at launch
   # pkg = pkgs.codex;             # override the pinned Codex package
   # allowedPackages = commonTools ++ [ pkgs.tree ];
-  # rwDirs = [ "/path/to/extra/workspace" ];
+  # rw = [ "/path/to/extra/workspace" ];
   # args = [ "-p" "work" "-c" "model_reasoning_effort=\"high\"" ];
   codexSettings.model_reasoning_effort = "high";
 }
@@ -1321,7 +1323,7 @@ mkCodexGoblin {
   pkg = pkgs.llm-agents.codex; # from your package set/overlay
   allowedPackages = baseAllowedPackages;
   codexConfigDir = "$HOME/.codex";
-  rwDirs = [ "$HOME/.agents" ] ++ allowedDirs;
+  rw = [ "$HOME/.agents" ] ++ allowedDirs;
 }
 #+end_src
 

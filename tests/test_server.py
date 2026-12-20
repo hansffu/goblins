@@ -175,6 +175,37 @@ raise SystemExit(not result.wasSuccessful())
         self.assertEqual(client.call("configurations.list", {})["configuration"], original)
         self.assertEqual(client.call("server.status", {}), before)
 
+    def test_discovered_manifest_launches_with_configured_paths(self):
+        binary, original = launcher_paths(self.app)
+        self.env.pop("GOBLINS_DEFAULT_MANIFEST", None)
+        self.env["XDG_CONFIG_HOME"] = self.temp.name
+        root = Path(self.temp.name)
+        user = root / "goblins/manifest.json"
+        user.parent.mkdir()
+        directory, file = root / "work", root / "reference"
+        directory.mkdir()
+        file.write_text("reference")
+        data = json.loads(Path(original).read_text())
+        data["goblins"]["shell"]["binds"] = {"rw": [str(directory)], "ro": [str(file)]}
+        user.write_text(json.dumps(data))
+        output = subprocess.check_output([binary, "--state-dir", self.state, "run", "shell", "--detached"],
+                                         env=self.env, text=True, timeout=60)
+        session = json.loads(output)["session"]
+        client = RPC(self.state / "host.sock")
+        self.addCleanup(client.close)
+        deadline = time.monotonic() + 40
+        while True:
+            record = client.call("sessions.get", {"session": session})
+            if record["state"] == "running":
+                break
+            self.assertNotIn(record["state"], ("failed", "stopped"), record)
+            self.assertLess(time.monotonic(), deadline, record)
+            time.sleep(.02)
+        self.assertEqual(record["configuration"], str(user))
+        grants = {g["path"]: g["readonly"] for g in record["grants"]}
+        self.assertTrue(grants[str(file)])
+        self.assertFalse(grants[str(directory)])
+
     def test_manifest_discovery(self):
         binary, original = launcher_paths(self.app)
         user = Path(self.temp.name) / "goblins/manifest.json"

@@ -52,7 +52,7 @@ impl Run {
         let manifest = root.join("manifest.json");
         fs::write(
             &manifest,
-            r#"{"api":5,"helper_api":7,"goblins":{},"scopes":{}}"#,
+            r#"{"api":6,"helper_api":7,"goblins":{},"scopes":{}}"#,
         )
         .unwrap();
         let mut command = Command::new(controller);

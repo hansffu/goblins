@@ -156,7 +156,7 @@ mod tests {
         let mut value = json!({
             "allow_nix": false, "entry": "/unused/bin/bash", "posix_shell": "/unused/bin/bash",
             "initial_packages": [], "initial_roots": "/unused",
-            "binds": {"rw_dirs": [], "rw_files": [], "ro_dirs": [], "ro_files": []},
+            "binds": {"rw": [], "ro": []},
             "bwrap": "/unused", "pasta": "/nix/store/pasta/bin/pasta",
             "args": [], "env": {}, "client_package": "/unused", "helper": "/unused",
             "flake": "unused",
@@ -169,7 +169,7 @@ mod tests {
     }
     fn manifest(goblins: Value) -> Value {
         json!({
-            "api": 5, "helper_api": 7, "goblins": goblins,
+            "api": 6, "helper_api": 7, "goblins": goblins,
             "scopes": {
                 "work": {"persistent": false, "pid": true},
                 "other": {"persistent": false, "pid": true},
@@ -203,7 +203,7 @@ mod tests {
             "posix_shell": "/nix/store/b-bash/bin/bash",
             "initial_packages": ["/nix/store/c-tools", "/nix/store/b-bash"],
             "initial_roots": "/nix/store/d-goblin-agent-roots",
-            "binds": {"rw_dirs": ["$HOME/.agent"], "rw_files": [], "ro_dirs": ["/etc/x"], "ro_files": []},
+            "binds": {"rw": ["$HOME/.agent"], "ro": ["/etc/x"]},
             "allowed_devices": ["/dev/kvm"],
             "bwrap": "/nix/store/e-bubblewrap/bin/bwrap",
             "env": {"PKG_CONFIG_PATH": "/nix/store/c-tools/lib/pkgconfig", "MINE": "1"},
@@ -225,8 +225,8 @@ mod tests {
         );
         assert_eq!(launch.bwrap, Path::new("/nix/store/e-bubblewrap/bin/bwrap"));
         assert_eq!(launch.allowed_devices, ["/dev/kvm"]);
-        assert_eq!(launch.binds.rw_dirs, ["$HOME/.agent"]);
-        assert_eq!(launch.binds.ro_dirs, ["/etc/x"]);
+        assert_eq!(launch.binds.rw, ["$HOME/.agent"]);
+        assert_eq!(launch.binds.ro, ["/etc/x"]);
         // The environment is the record's, with nothing inserted.
         assert_eq!(launch.env, config.env);
     }

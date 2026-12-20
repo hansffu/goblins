@@ -931,12 +931,12 @@ mod output_tests {
         goblins_unix::private_directory(&root.join("state")).unwrap();
         let manifest = |args: &str| {
             serde_json::json!({
-                "api": 5, "helper_api": 7, "scopes": {},
+                "api": 6, "helper_api": 7, "scopes": {},
                 "goblins": {"shell": {
                     "allow_nix": false, "entry": "/unused/bin/bash",
                     "posix_shell": "/unused/bin/bash", "initial_packages": [],
                     "initial_roots": "/unused",
-                    "binds": {"rw_dirs": [], "rw_files": [], "ro_dirs": [], "ro_files": []},
+                    "binds": {"rw": [], "ro": []},
                     "bwrap": "/unused", "pasta": "/unused", "args": [args], "env": {},
                     "client_package": "/unused", "helper": "/unused", "flake": "unused",
                 }},

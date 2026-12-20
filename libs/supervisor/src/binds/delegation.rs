@@ -400,9 +400,8 @@ mod tests {
         fs::create_dir_all(&child).unwrap();
         let mut owner = plan(
             &Declarations {
-                rw_dirs: vec![private.display().to_string()],
-                ro_dirs: vec![child.display().to_string()],
-                ..Default::default()
+                rw: vec![private.display().to_string()],
+                ro: vec![child.display().to_string()],
             },
             &[],
             &Cancellation::default(),
@@ -467,7 +466,7 @@ mod tests {
         fs::create_dir(&child).unwrap();
         let mut owner = plan(
             &Declarations {
-                ro_dirs: vec![child.display().to_string()],
+                ro: vec![child.display().to_string()],
                 ..Default::default()
             },
             &[],

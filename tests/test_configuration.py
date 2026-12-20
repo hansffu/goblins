@@ -53,7 +53,8 @@ class EvaluationErrorTests(unittest.TestCase):
             "mkCodexGoblin": "{ pkg = flake.inputs.llm-agents.packages.x86_64-linux.codex; }",
         }
         for builder, base in builders.items():
-            for option in ("allowUnixSockets", "allowedHostPorts", "publishedPorts", "outName"):
+            for option in ("allowUnixSockets", "allowedHostPorts", "publishedPorts", "outName",
+                           "rwDirs", "rwFiles", "roDirs", "roFiles"):
                 with self.subTest(builder=builder, option=option):
                     expression = (
                         f'let flake = builtins.getFlake "{FLAKE}"; '

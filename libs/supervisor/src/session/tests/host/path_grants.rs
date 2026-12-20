@@ -623,7 +623,7 @@ fn approved_sources_share_pins_and_uncertain_detach_never_commits() {
     let live = root.join("live");
     fs::write(&config, "configured").unwrap();
     fs::write(&live, "original\n").unwrap();
-    let mut shell = Shell::start(|s| s.launch.binds.ro_files.push(config.display().to_string()));
+    let mut shell = Shell::start(|s| s.launch.binds.ro.push(config.display().to_string()));
     let grant = |path: &Path| Change::Grant {
         path: path.into(),
         readonly: true,

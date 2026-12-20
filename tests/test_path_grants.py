@@ -415,7 +415,7 @@ class LivePathGrants(unittest.TestCase):
         config = json.loads(Path(d.manifest).read_text())
         shell = config["goblins"]["shell"]
         config["goblins"]["codex"] = dict(shell, allowed_run_targets=["claude"],
-                                            binds={"rw_dirs": [str(private)]})
+                                            binds={"rw": [str(private)]})
         config["goblins"]["claude"] = dict(shell, allowed_run_targets=[])
         manifest = self.root / "roles.json"
         manifest.write_text(json.dumps(config))

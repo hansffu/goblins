@@ -27,7 +27,7 @@ in
     "--resume"
     "{session_id}"
   ],
-  rwDirs ? [ ],
+  rw ? [ ],
   env ? { },
   injectedFiles ? { },
   devShellInjectedFiles ? { },
@@ -81,7 +81,7 @@ mkGoblin (
       inherit (claude) plugin;
     };
     allowedPackages = allowedPackages ++ claude.packages;
-    rwDirs = pkgs.lib.unique (rwDirs ++ [ claudeConfigDir ]);
+    rw = pkgs.lib.unique (rw ++ [ claudeConfigDir ]);
     injectedFiles =
       injectedFiles
       // userSkills

@@ -291,7 +291,7 @@ path (=Mount::docker_grant=) is unaffected.
     list rejects even the parent's own configuration;
   - host =sessions.start --parent= uses the descendant's list, not the root's;
   - a grandchild uses the child's own list;
-  - the child sees its own =rwDirs= entry; the parent does not; a missing
+  - the child sees its own =rw= entry; the parent does not; a missing
     bind source fails only the child's launch;
   - Docker: a child of an attached parent starts attached to the same engine,
     and a child whose definition sets =docker.enable= attaches at start;

@@ -52,7 +52,7 @@ in
     "--thread"
     "{session_id}"
   ],
-  rwDirs ? [ ],
+  rw ? [ ],
   env ? { },
   injectedFiles ? { },
   devShellInjectedFiles ? { },
@@ -134,7 +134,7 @@ mkGoblin (
     ];
     # `codex` runs its own engine with the goblin's settings.
     allowedPackages = allowedPackages ++ codex.packages ++ [ launcher ];
-    rwDirs = pkgs.lib.unique (rwDirs ++ [ codexConfigDir ]);
+    rw = pkgs.lib.unique (rw ++ [ codexConfigDir ]);
     injectedFiles =
       injectedFiles
       // userSkills
