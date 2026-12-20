@@ -409,6 +409,8 @@ class DockerSharedScopeWorkflow(DockerWorkflow):
             project = self.rw / "project"
             project.mkdir()
             nested, shell_n = self.shell("scoped", cwd=project)
+            self.ok(shell_n, "echo cwd > cwd-marker")
+            self.assertEqual((project / "cwd-marker").read_text(), "cwd\n")
             self.enable(nested, shell_n)
             self.assertEqual(self.engines(), {engine})
             self.ok(shell_n, f"docker run --rm --network none -v {project}:/p goblins-test sh -c 'echo nested > /p/marker'")

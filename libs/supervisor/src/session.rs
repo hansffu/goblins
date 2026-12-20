@@ -1271,8 +1271,19 @@ impl Session {
             .args(["--seccomp", &filter.as_raw_fd().to_string(), "--"]);
         // goblins-init is the payload's root process; with a dev shell it runs
         // inside it, so every exec inherits the dev shell's environment.
+        let init_path = "/run/goblins/bin/goblins-init";
+        // Bubblewrap changes directory by name. Verify the resulting cwd
+        // before even a dev shell hook can run in a substituted directory.
+        if let Some((dev, ino)) = binds.covered_cwd_identity()? {
+            command
+                .arg(init_path)
+                .arg("--check-cwd")
+                .arg(dev.to_string())
+                .arg(ino.to_string())
+                .arg("--");
+        }
         let init = [
-            "/run/goblins/bin/goblins-init".to_string(),
+            init_path.to_string(),
             init_peer.as_raw_fd().to_string(),
             "--".into(),
         ];

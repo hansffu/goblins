@@ -443,8 +443,37 @@ impl Plan {
         let resolved = fs::read_link(format!("/proc/self/fd/{}", directory.as_raw_fd()))?;
         Ok((directory, resolved))
     }
+    // The legacy launch mounted the configured parent over the cwd. Keep
+    // the cwd pin for inheritance and Docker identity checks, but pass no
+    // redundant bind (or unused descriptor) to Bubblewrap.
+    fn covered_cwd(&self, mount: &Mount) -> bool {
+        mount.cwd
+            && mount.sources.is_empty()
+            && mount
+                .destination
+                .ancestors()
+                .skip(1)
+                .find_map(|path| self.mounts.get(path))
+                .is_some_and(|parent| {
+                    parent.readonly == mount.readonly
+                        && parent
+                            .sources
+                            .iter()
+                            .any(|s| s.kind == PathGrantKind::Configuration)
+                })
+    }
+    pub(crate) fn covered_cwd_identity(&self) -> Result<Option<(u64, u64)>> {
+        let Some(cwd) = self.mounts.values().find(|m| self.covered_cwd(m)) else {
+            return Ok(None);
+        };
+        let meta = cwd.source_fd.metadata()?;
+        Ok(Some((meta.dev(), meta.ino())))
+    }
+
     pub fn source_fds(&self) -> impl Iterator<Item = RawFd> + '_ {
-        self.mounts().map(|m| m.source_fd.as_raw_fd())
+        self.mounts()
+            .filter(|m| !self.covered_cwd(m))
+            .map(|m| m.source_fd.as_raw_fd())
     }
     pub fn store_roots(&self) -> Result<BTreeSet<PathBuf>> {
         self.store_targets
@@ -489,15 +518,17 @@ impl Plan {
             }
         }
         for mount in self.mounts() {
+            let covered = self.covered_cwd(mount);
             for ancestor in mount.destination.ancestors().skip(1) {
                 if let Some(parent) = self.mounts.get(ancestor) {
                     check_nested(parent, mount)?;
                     // Bubblewrap binds a pinned source to a pathname. Keep
                     // new layouts closed until the helper pins destinations.
-                    if parent
-                        .sources
-                        .iter()
-                        .any(|s| s.kind == PathGrantKind::Configuration)
+                    if !covered
+                        && parent
+                            .sources
+                            .iter()
+                            .any(|s| s.kind == PathGrantKind::Configuration)
                     {
                         return Err(format!(
                             "nested bind {} requires pinned destination support",
@@ -506,6 +537,9 @@ impl Plan {
                         .into());
                     }
                 }
+            }
+            if covered {
+                continue;
             }
             args.extend([
                 if mount.readonly {
@@ -549,6 +583,53 @@ mod tests {
         fs::rename(&work, root.join("old")).unwrap();
         fs::create_dir(&work).unwrap();
         assert!(binds.add_worktrees(&[&work], &[]).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn configured_writable_parent_covers_cwd_without_losing_its_pin() {
+        let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
+        let child = root.join("project");
+        fs::create_dir(&child).unwrap();
+        let mut binds = plan(
+            &Declarations {
+                rw_dirs: vec![root.display().to_string()],
+                ..Default::default()
+            },
+            &[],
+            &Cancellation::default(),
+        )
+        .unwrap();
+        binds.add_working_directory(&child, &[]).unwrap();
+        let mut args = vec![];
+        binds
+            .append_args(&mut args, None, &BTreeSet::new())
+            .unwrap();
+        let parent_fd = binds.mounts[&root].source_fd.as_raw_fd();
+        assert_eq!(binds.source_fds().collect::<Vec<_>>(), [parent_fd]);
+        assert_eq!(
+            args,
+            [
+                "--bind-fd".to_string(),
+                parent_fd.to_string(),
+                root.display().to_string()
+            ]
+        );
+        let (pin, _, path) = binds.export_working_directory().unwrap().unwrap();
+        let meta = pin.metadata().unwrap();
+        assert_eq!(
+            binds.covered_cwd_identity().unwrap(),
+            Some((meta.dev(), meta.ino()))
+        );
+        assert_eq!(path, child);
+        fs::rename(&child, root.join("original")).unwrap();
+        fs::create_dir(&child).unwrap();
+        assert!(!same_object(&pin, &open_source(&child).unwrap()).unwrap());
+        assert!(
+            binds
+                .append_args(&mut vec![], None, &BTreeSet::new())
+                .is_err()
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
