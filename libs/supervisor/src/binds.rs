@@ -50,7 +50,7 @@ pub struct Plan {
 pub(crate) enum Action {
     Mount(File, bool),
     Verify(File),
-    Detach,
+    Detach(Vec<PathBuf>),
     Keep,
 }
 
@@ -100,6 +100,8 @@ impl Plan {
             cwd: false,
             sources: vec![PathGrantSource {
                 owner: None,
+                owner_path: None,
+                owner_kind: None,
                 original_kind: None,
                 kind: PathGrantKind::Launch,
                 extension: None,
@@ -189,6 +191,8 @@ impl Plan {
                     cwd: false,
                     sources: vec![PathGrantSource {
                         owner: owner.map(str::to_owned),
+                        owner_path: owner.map(|_| path.clone()),
+                        owner_kind: owner.map(|_| PathGrantKind::Approved),
                         original_kind: owner.map(|_| PathGrantKind::Approved),
                         kind: if owner.is_some() {
                             PathGrantKind::Inherited
@@ -211,34 +215,53 @@ impl Plan {
                 if *source == Some(PathGrantKind::Configuration) {
                     return Err("configuration grants cannot be revoked".into());
                 }
-                if owner.is_some() && !next.mounts.contains_key(path) {
-                    return Ok((next, Action::Keep));
-                }
-                let mount = next.mounts.get_mut(path).ok_or("path is not granted")?;
-                let before = mount.sources.len();
-                mount.sources.retain(|s| {
-                    if let Some(owner) = owner {
-                        return s.kind != PathGrantKind::Inherited
-                            || s.owner.as_deref() != Some(owner)
-                            || s.original_kind == Some(PathGrantKind::Configuration)
-                            || source.is_some() && *source != s.original_kind;
+                // A single owner mount can supply several narrowed destinations.
+                // Check the whole resulting tree before detaching any of them.
+                let mut detach = vec![];
+                let mut matched = false;
+                for (destination, mount) in &mut next.mounts {
+                    mount.sources.retain(|s| {
+                        if configuration(s) {
+                            return true;
+                        }
+                        let remove = match owner {
+                            Some(owner) => {
+                                s.kind == PathGrantKind::Inherited
+                                    && s.owner.as_deref() == Some(owner)
+                                    && s.owner_path.as_ref().unwrap_or(destination) == path
+                                    && (source.is_none()
+                                        || *source == s.owner_kind.or(s.original_kind))
+                            }
+                            None => destination == path && source.is_none_or(|kind| kind == s.kind),
+                        };
+                        matched |= remove;
+                        !remove
+                    });
+                    if !mount.cwd && mount.sources.is_empty() {
+                        detach.push(destination.clone());
                     }
-                    configuration(s) || source.as_ref().is_some_and(|k| *k != s.kind)
-                });
-                if mount.sources.len() == before {
-                    if owner.is_some() {
-                        return Ok((next, Action::Keep));
-                    }
-                    return Err("no matching revocable source".into());
                 }
-                if mount.cwd || !mount.sources.is_empty() {
-                    Action::Keep
-                } else {
+                if !matched && owner.is_none() {
+                    return Err(if self.mounts.contains_key(path) {
+                        "no matching revocable source"
+                    } else {
+                        "path is not granted"
+                    }
+                    .into());
+                }
+                detach.reverse();
+                for path in &detach {
                     next.mounts.remove(path);
                     if next.destinations().any(|d| d.starts_with(path)) {
-                        return Err("revoke nested grants first".into());
+                        return Err(
+                            format!("revoke nested grants first under {}", path.display()).into(),
+                        );
                     }
-                    Action::Detach
+                }
+                if detach.is_empty() {
+                    Action::Keep
+                } else {
+                    Action::Detach(detach)
                 }
             }
         };
@@ -350,6 +373,8 @@ pub fn plan(
                 cwd: false,
                 sources: vec![PathGrantSource {
                     owner: None,
+                    owner_path: None,
+                    owner_kind: None,
                     original_kind: None,
                     kind: PathGrantKind::Configuration,
                     extension: None,
@@ -533,6 +558,8 @@ impl Plan {
                 cwd: false,
                 sources: vec![PathGrantSource {
                     owner: None,
+                    owner_path: None,
+                    owner_kind: None,
                     original_kind: None,
                     kind: PathGrantKind::Extension,
                     extension: Some("worktrees".into()),

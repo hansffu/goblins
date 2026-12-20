@@ -245,7 +245,20 @@ impl Session {
                 Some(&pin),
                 Instant::now() + Duration::from_secs(15),
             )?,
-            Action::Detach => self.detach_path(path)?,
+            Action::Detach(paths) => {
+                for (index, target) in paths.iter().enumerate() {
+                    if let Err(reason) = self.detach_path(target)? {
+                        let error = format!("cannot detach {}: {reason}", target.display());
+                        if index != 0 {
+                            // A partially detached tree cannot publish the old
+                            // snapshot or safely reconstruct its original pins.
+                            return Err(format!("partial propagated revoke: {error}").into());
+                        }
+                        return Ok(Err(error));
+                    }
+                }
+                Ok(())
+            }
             Action::Keep => Ok(()),
         };
         match reply {

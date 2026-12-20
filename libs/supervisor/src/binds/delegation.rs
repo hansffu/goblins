@@ -20,6 +20,8 @@ impl Mount {
             .map(|s| PathGrantSource {
                 kind: Kind::Inherited,
                 owner: Some(owner.into()),
+                owner_path: Some(self.destination.clone()),
+                owner_kind: Some(s.kind),
                 original_kind: Some(s.original_kind.unwrap_or(s.kind)),
                 extension: s.extension.clone(),
             })
@@ -93,6 +95,8 @@ impl Plan {
             sources.push(PathGrantSource {
                 kind: Kind::Inherited,
                 owner: Some(owner.into()),
+                owner_path: Some(authority.destination.clone()),
+                owner_kind: Some(Kind::Launch),
                 original_kind: Some(Kind::Launch),
                 extension: None,
             });

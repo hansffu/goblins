@@ -67,6 +67,8 @@ mod tests {
             readonly: true,
             sources: vec![PathGrantSource {
                 owner: None,
+                owner_path: None,
+                owner_kind: None,
                 original_kind: None,
                 kind: PathGrantKind::Configuration,
                 extension: None,

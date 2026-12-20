@@ -16978,6 +16978,12 @@
         "owner": {
           "type": "string"
         },
+        "owner_path": {
+          "$ref": "#/definitions/HostPath"
+        },
+        "owner_kind": {
+          "$ref": "#/definitions/PathGrantKind"
+        },
         "original_kind": {
           "$ref": "#/definitions/PathGrantKind"
         }
@@ -20472,6 +20478,8 @@
         "kind",
         "extension",
         "owner",
+        "owner_path",
+        "owner_kind",
         "original_kind"
       ]
     }

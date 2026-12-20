@@ -335,6 +335,14 @@
   "Read owner from the compatible path-grant-source view RECORD."
   (plist-get (goblins-api-path-grant-source-raw record) :owner))
 
+(defun goblins-api-path-grant-source-owner-path (record)
+  "Read owner_path from the compatible path-grant-source view RECORD."
+  (plist-get (goblins-api-path-grant-source-raw record) :owner_path))
+
+(defun goblins-api-path-grant-source-owner-kind (record)
+  "Read owner_kind from the compatible path-grant-source view RECORD."
+  (plist-get (goblins-api-path-grant-source-raw record) :owner_kind))
+
 (defun goblins-api-path-grant-source-original-kind (record)
   "Read original_kind from the compatible path-grant-source view RECORD."
   (plist-get (goblins-api-path-grant-source-raw record) :original_kind))
