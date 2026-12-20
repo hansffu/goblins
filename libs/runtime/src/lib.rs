@@ -221,6 +221,8 @@ pub enum Command {
     Paths {
         serial: u64,
         change: binds::Change,
+        owner: Option<String>,
+        pin: Option<Fd>,
     },
     /// Best-effort diagnostic logging, independent of request admission.
     RecordEvent {
@@ -456,6 +458,7 @@ pub enum Event {
     /// The reply to a sandbox call waiting on the runtime (`Command::Run`,
     /// `Command::Diff`), or why it failed.
     Call {
+        pin: Option<Fd>,
         serial: u64,
         result: std::result::Result<serde_json::Value, String>,
     },

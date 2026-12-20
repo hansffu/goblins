@@ -10,7 +10,7 @@ pub struct Delegation {
     pub subset: Vec<goblins_protocol::contract::LaunchGrant>,
 }
 
-#[derive(Debug, serde::Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Change {
     Grant {
@@ -21,6 +21,14 @@ pub enum Change {
         path: PathBuf,
         source: Option<PathGrantKind>,
     },
+}
+
+impl Change {
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Grant { path, .. } | Self::Revoke { path, .. } => path,
+        }
+    }
 }
 
 pub use goblins_protocol::contract::{PathGrant, PathGrantKind, PathGrantSource};

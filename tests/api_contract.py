@@ -1109,7 +1109,7 @@ def check_supervisor_devshell_metadata():
         "CommandRunParams":obj({"serial":ref("Sequence"),"app":{"type":"string"}}),
         "CommandDiffParams":obj({"serial":ref("Sequence"),"changes":ref("DevShellChanges")}),
         "EventRefreshParams":obj({"approval":ref("Sequence"),"result":ref("RefreshResult")}),
-        "EventCallParams":obj({"serial":ref("Sequence"),"result":ref("CallResult")}),
+        "EventCallParams":obj({"serial":ref("Sequence"),"result":ref("CallResult"),"pin":{"anyOf":[ref("Descriptor"),{"type":"null"}]}}),
         "EventDevShellParams":obj({"summary":ref("DevShellSummaryText")}),
     }
     for name,value in expected.items():
@@ -1341,10 +1341,10 @@ def check_private_contracts():
         'Event.Granted':('supervisor-to-daemon','SupervisorEventGrantedParams',['reply', 'detail', 'output']),
         'Command.Refresh':('daemon-to-supervisor','SupervisorCommandRefreshParams',['approval', 'changes']),
         'Command.Run':('daemon-to-supervisor','SupervisorCommandRunParams',['serial', 'app']),
-        'Command.Paths':('daemon-to-supervisor','SupervisorCommandPathsParams',['serial','change']),
+        'Command.Paths':('daemon-to-supervisor','SupervisorCommandPathsParams',['serial','change','owner','pin']),
         'Command.Diff':('daemon-to-supervisor','SupervisorCommandDiffParams',['serial', 'changes']),
         'Event.Refresh':('supervisor-to-daemon','SupervisorEventRefreshParams',['approval', 'result']),
-        'Event.Call':('supervisor-to-daemon','SupervisorEventCallParams',['serial', 'result']),
+        'Event.Call':('supervisor-to-daemon','SupervisorEventCallParams',['serial', 'result','pin']),
         'Event.DevShell':('supervisor-to-daemon','SupervisorEventDevShellParams',['summary']),
         'Command.PrepareHostJob':('daemon-to-supervisor','SupervisorCommandPrepareHostJobParams',['request', 'cwd']),
         'Command.RunHostJob':('daemon-to-supervisor','SupervisorCommandRunHostJobParams',['request', 'argv', 'env', 'timeout']),

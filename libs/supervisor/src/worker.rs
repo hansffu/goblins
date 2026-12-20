@@ -63,6 +63,7 @@ pub(super) fn cancelled(command: Command) -> Event {
         Command::Run { serial, .. }
         | Command::Diff { serial, .. }
         | Command::Paths { serial, .. } => Event::Call {
+            pin: None,
             serial,
             result: Err(message),
         },
@@ -468,27 +469,69 @@ impl Worker {
                                     })
                                 })
                                 .map_err(|e| e.to_string());
-                            if results.send(Event::Call { serial, result }).is_err() {
+                            if results
+                                .send(Event::Call {
+                                    pin: None,
+                                    serial,
+                                    result,
+                                })
+                                .is_err()
+                            {
                                 break;
                             }
                         }
-                        Ok((Command::Paths { serial, change }, _)) => {
-                            // A lost acknowledgement ends the worker and drops the session.
-                            let result = match session.change_path(change, None)? {
-                                Ok(()) => {
-                                    *published.lock().map_err(|_| "inheritance unavailable")? =
-                                        Some(session.inheritance());
-                                    Ok(serde_json::to_value(session.grants())?)
+                        Ok((
+                            Command::Paths {
+                                serial,
+                                change,
+                                owner,
+                                pin,
+                            },
+                            _,
+                        )) => {
+                            let export = match &change {
+                                goblins_runtime::binds::Change::Grant { path, .. }
+                                    if owner.is_none() =>
+                                {
+                                    Some(path.clone())
                                 }
-                                Err(reason) => Err(reason),
+                                _ => None,
                             };
-                            results.send(Event::Call { serial, result })?;
+                            // A lost acknowledgement ends the worker and drops the session.
+                            let result =
+                                match session.apply_path(change, None, owner.as_deref(), pin)? {
+                                    Ok(()) => {
+                                        *published
+                                            .lock()
+                                            .map_err(|_| "inheritance unavailable")? =
+                                            Some(session.inheritance());
+                                        Ok(serde_json::to_value(session.grants())?)
+                                    }
+                                    Err(reason) => Err(reason),
+                                };
+                            let pin = if result.is_ok() {
+                                export.map(|path| session.grant_pin(&path)).transpose()?
+                            } else {
+                                None
+                            };
+                            results.send(Event::Call {
+                                pin,
+                                serial,
+                                result,
+                            })?;
                         }
                         Ok((Command::Diff { serial, changes }, cancel)) => {
                             let result = session
                                 .diff_refresh(&changes, &cancel)
                                 .map_err(|e| e.to_string());
-                            if results.send(Event::Call { serial, result }).is_err() {
+                            if results
+                                .send(Event::Call {
+                                    pin: None,
+                                    serial,
+                                    result,
+                                })
+                                .is_err()
+                            {
                                 break;
                             }
                         }
@@ -804,6 +847,7 @@ mod output_tests {
             .into_iter()
             .map(|(command, _)| match cancelled(command) {
                 Event::Call {
+                    pin: None,
                     serial,
                     result: Err(_),
                 } => serial,

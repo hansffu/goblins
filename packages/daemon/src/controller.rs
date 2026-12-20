@@ -35,6 +35,7 @@ mod exec;
 mod host;
 pub(crate) mod policy;
 mod ports;
+mod paths;
 mod raids;
 mod terminals;
 pub use raids::{RaidMemberRecord, RaidMembership, RaidRecord};
@@ -154,6 +155,7 @@ pub struct SessionRecord {
 impl From<&SessionRecord> for contract::HostSession {
     fn from(r: &SessionRecord) -> Self {
         Self {
+            propagation: vec![],
             id: r.id.clone(),
             agent_name: r.agent_name.clone(),
             name: r.name.clone(),
@@ -1161,6 +1163,8 @@ pub struct Controller {
     // Kept even if the host disconnects. An admitted mount must still
     // reach the session record, or the session must end.
     path_calls: BTreeMap<String, u64>,
+    path_batches: BTreeMap<u64, paths::Batch>,
+    path_receipts: Vec<paths::Batch>,
     /// Host calls waiting on a forwarder's owner, by request.
     port_calls: BTreeMap<u64, ports::Pending>,
     /// Aborts an owner could not take yet: holder, request, reason.
@@ -1280,6 +1284,8 @@ impl Controller {
             scopes: crate::scopes::Scopes::new(executable),
             ports: ports::Ports::default(),
             path_calls: BTreeMap::new(),
+            path_batches: BTreeMap::new(),
+            path_receipts: vec![],
             port_calls: BTreeMap::new(),
             port_aborts: vec![],
             scope_port_calls: vec![],
@@ -3599,10 +3605,12 @@ impl Controller {
                     ) =>
                 {
                     use goblins_runtime::binds::Change;
-                    let (selector, change) = if call.method == contract::host::SessionsGrant::NAME {
+                    let (selector, propagate, key, change) = if call.method == contract::host::SessionsGrant::NAME {
                         let p = contract_params::<contract::host::SessionsGrant>(call.params)?;
                         (
                             p.session,
+                            p.propagate,
+                            p.key,
                             Change::Grant {
                                 path: p.path,
                                 readonly: p.readonly,
@@ -3612,6 +3620,8 @@ impl Controller {
                         let p = contract_params::<contract::host::SessionsRevoke>(call.params)?;
                         (
                             p.session,
+                            p.propagate,
+                            p.key,
                             Change::Revoke {
                                 path: p.path,
                                 source: p.source,
@@ -3619,23 +3629,10 @@ impl Controller {
                         )
                     };
                     let session = self.resolve_session(&selector)?;
-                    if self.shutdown.is_some() || self.path_calls.contains_key(&session) {
-                        return Err((
-                            -32009,
-                            "server stopping or path change already pending".into(),
-                        ));
-                    }
                     let serial = self.number();
-                    let a = self.sessions.get_mut(&session).ok_or_else(missing)?;
-                    if a.record.state != "running" || !a.live() {
-                        return Err(conflict());
+                    if let Some(answer) = self.begin_paths(serial, session, change, propagate, key)? {
+                        return Ok(Some(answer));
                     }
-                    a.runtime
-                        .as_mut()
-                        .ok_or_else(conflict)?
-                        .send(Command::Paths { serial, change })
-                        .map_err(|_| capacity())?;
-                    self.path_calls.insert(session, serial);
                     c.waiting = Some((call_key(serial), id.clone()));
                     Ok(None)
                 }
@@ -4424,9 +4421,9 @@ impl Controller {
                         }
                         self.dirty = true;
                     }
-                    Event::Call { serial, result } => {
+                    Event::Call { pin, serial, result } => {
                         if self.path_calls.get(&id) == Some(&serial) {
-                            path_reply = Some(result);
+                            path_reply = Some((result,pin));
                         } else if a.call.as_ref().is_some_and(|w| w.serial == serial) {
                             a.call.take();
                             self.reply_waiting(&call_key(serial), result.map_err(|e| bounded(&e)));
@@ -4617,6 +4614,7 @@ impl Controller {
             }
             self.sessions.insert(id.clone(), a);
             if stopped {
+                self.release_path_pins(&id);
                 let now = crate::messaging::now();
                 let line = self.sessions[&id].line.clone();
                 // Only the goblin the record last ran as ends it.
@@ -4654,21 +4652,24 @@ impl Controller {
                 && (path_reply.is_some() || stopped || runtime_ended || exited)
             {
                 self.path_calls.remove(&id);
-                let result = match path_reply {
+                let (reply, pin) = path_reply.unzip();
+                let result = match reply {
                     Some(Ok(value)) if self.sessions[&id].record.state == "running" => {
                         self.publish_paths(&id, value)
                     }
                     Some(Err(reason)) => Err(bounded(&reason)),
                     _ => Err("session stopped during path change".into()),
                 };
-                for c in &mut self.connections {
-                    if let Some((key, rpc_id)) = &c.waiting
-                        && *key == call_key(serial)
-                    {
-                        let rpc_id = rpc_id.clone();
-                        c.waiting = None;
-                        c.answer(rpc_id, result.map(Some).map_err(|e| (-32009, e)));
-                        break;
+                if let Some(result) = self.path_result(serial, &id, result, pin.flatten()) {
+                    for c in &mut self.connections {
+                        if let Some((key, rpc_id)) = &c.waiting
+                            && *key == call_key(serial)
+                        {
+                            let rpc_id = rpc_id.clone();
+                            c.waiting = None;
+                            c.answer(rpc_id, result.map(Some).map_err(|e| (-32009, e)));
+                            break;
+                        }
                     }
                 }
             }
@@ -10195,6 +10196,40 @@ mod tests {
         results
     }
     #[test]
+    fn propagation_serializes_launch_and_reports_unready_members() {
+        use goblins_runtime::binds::Change;
+        for change in [
+            Change::Grant { path: "/tmp/project".into(), readonly: false },
+            Change::Revoke { path: "/tmp/project".into(), source: None },
+        ] {
+            let mut d = daemon();
+            let path = d.state.clone();
+            let (owner, _events, _commands) = raid_owner(&mut d);
+            let earlier = run_member(&mut d, &owner, "early");
+            let serial = d.number();
+            d.begin_paths(serial, owner.clone(), change.clone(), true, None).unwrap();
+            let start = |d: &mut Controller| d.sandbox_control_for_test(
+                &owner, "sessions.start", json!({"key":"later", "name":"shell"})
+            );
+            assert_eq!(start(&mut d).unwrap_err().0, -32009);
+            d.path_calls.remove(&owner);
+            let result = d.path_result(serial, &owner, Ok(json!({})), None).unwrap().unwrap();
+            assert_eq!(result["propagation"][1]["session"], earlier);
+            assert!(result["propagation"][1]["error"].as_str().unwrap().contains("starting"));
+            start(&mut d).unwrap();
+            assert!(d.path_calls.is_empty());
+            let serial = d.number();
+            d.begin_paths(serial, owner.clone(), change, true, Some("attempt".into())).unwrap();
+            d.path_calls.remove(&owner);
+            assert!(d.path_result(serial, &owner, Err("owner failed".into()), None).unwrap().is_err());
+            assert!(d.path_calls.is_empty());
+            assert!(d.path_batches.is_empty());
+            drop(d);
+            fs::remove_dir_all(path).unwrap();
+        }
+    }
+
+    #[test]
     fn path_changes_serialize_across_disconnect_and_stop() {
         let mut d = daemon();
         let root = d.state.clone();
@@ -10223,7 +10258,7 @@ mod tests {
         };
         assert!(commands.lock().unwrap().is_empty());
         assert!(d.sessions["a"].record.grants.is_empty());
-        events.send(Event::Call { serial, result: Ok(json!([{
+        events.send(Event::Call { pin: None, serial, result: Ok(json!([{
             "path":"/tmp/a","source_path":"/tmp/a","readonly":true,
             "sources":[{"kind":"approved","extension":null}]
         }])) }).unwrap();

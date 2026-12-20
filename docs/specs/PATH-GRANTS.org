@@ -54,7 +54,7 @@ The host CLI and =sessions.grant= and =sessions.revoke= now return the updated s
 
 The helper stages home and =/tmp= after launch mounts and accepts replay under runtime rules before =Finish= releases startup. It verifies existing mounts for matching contributions and protects configuration and working-directory pins against detach. Recreated approvals are checked against the recorded resolved path, in parent-first order. Rejected approvals go to =skipped=. See =tests/test_path_grants.py=, the production path tests in =libs/supervisor/src/session/tests/host/path_grants.rs= and the on-demand Docker workflow.
 
-Host requests currently affect only the named session. Member inheritance, propagation, sandbox requests and configuration migration remain in their later phases.
+Host requests default to the named session. Phases 5b and 6 add member inheritance and explicit propagation. Sandbox requests and configuration migration remain in their later phases.
 
 * 4. Make Docker understand the same view
 
@@ -87,6 +87,10 @@ Implement =--propagate= for both host commands. Default to changing only the nam
 - Track owner-derived contributions separately from independent member grants, including when a member starts after the owner grant. Retain the owner's source kind for filtering. A propagated revoke removes only matching owner contributions. A local revoke leaves members alone. Resume after the owner exits in both cases. A propagated grant survives an owner-only revoke, while a revoke applied to the running member stays removed.
 - Stop Bob before revoking Alice's grant with =--propagate=. Resume Bob and verify that he can still write. Run =goblins revoke BOB PATH --source inherited= on that path and verify fresh lookups lose access when no independent source remains. Allow retry of failed member removals after the owner has already dropped the source.
 - Use the same per-session checks and Docker transaction for each target. Pass pinned objects. Report each success, conflict or departure and keep successful updates. Bind retries to the original operation and targets. Test two members with different outcomes, a reused name, independent access to the same path, invited peers and launches racing both operations.
+
+** Phase 6 implementation
+
+The controller captures created session IDs at owner admission and rechecks the raid generation when dispatching. A member still starting receives an explicit failure. The worker returns the confirmed grant descriptor for forwarding. Each target verifies identity and uses the existing Docker and mount transaction. A propagation key identifies the original change and target set for retries. The owner session response includes per-session outcomes. See =packages/daemon/src/controller/paths.rs= and =tests/test_path_grants.py=.
 
 * 7. Let goblins request paths
 

@@ -1287,6 +1287,13 @@
           "schema": {
             "$ref": "common.json#/definitions/SupervisorEventCallParams/properties/result"
           }
+        },
+        {
+          "name": "pin",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/SupervisorEventCallParams/properties/pin"
+          }
         }
       ],
       "x-params-schema": {
@@ -2108,6 +2115,20 @@
           "required": true,
           "schema": {
             "$ref": "common.json#/definitions/SupervisorCommandPathsParams/properties/change"
+          }
+        },
+        {
+          "name": "owner",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/SupervisorCommandPathsParams/properties/owner"
+          }
+        },
+        {
+          "name": "pin",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/SupervisorCommandPathsParams/properties/pin"
           }
         }
       ],

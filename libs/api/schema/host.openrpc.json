@@ -2605,6 +2605,20 @@
           "schema": {
             "$ref": "common.json#/definitions/SessionsGrantParams/properties/readonly"
           }
+        },
+        {
+          "name": "propagate",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/SessionsGrantParams/properties/propagate"
+          }
+        },
+        {
+          "name": "key",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/SessionsGrantParams/properties/key"
+          }
         }
       ],
       "result": {
@@ -2652,6 +2666,20 @@
           "required": false,
           "schema": {
             "$ref": "common.json#/definitions/SessionsRevokeParams/properties/source"
+          }
+        },
+        {
+          "name": "propagate",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/SessionsRevokeParams/properties/propagate"
+          }
+        },
+        {
+          "name": "key",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/SessionsRevokeParams/properties/key"
           }
         }
       ],

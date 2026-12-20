@@ -179,6 +179,8 @@ fn all_commands_roundtrip_their_parameters_and_stdio_shapes() {
             changes: Default::default(),
         },
         Command::Paths {
+            pin: None,
+            owner: None,
             serial: 6,
             change: crate::binds::Change::Revoke {
                 path: "/tmp/dir".into(),
@@ -348,10 +350,12 @@ fn all_descriptor_free_events_preserve_private_and_public_data() {
             result: Err("cancelled".into()),
         },
         Event::Call {
+            pin: None,
             serial: 8,
             result: Ok(json!({"result":{"$fd":0}})),
         },
         Event::Call {
+            pin: None,
             serial: 9,
             result: Err("failed".into()),
         },
@@ -3707,12 +3711,13 @@ fn c17c_cases() -> Vec<(Message, &'static str, Value, Vec<&'static str>)> {
         ),
         (
             Message::Event(Event::Call {
+                pin: None,
                 serial: 0,
                 result: Err("failed\n雪".into()),
             }),
             "Event.Call",
-            json!({"serial":0,"result":"{\"Err\":\"failed\\n雪\"}"}),
-            vec!["serial", "result"],
+            json!({"pin":null,"serial":0,"result":"{\"Err\":\"failed\\n雪\"}"}),
+            vec!["serial", "result", "pin"],
         ),
         (
             Message::Event(Event::DevShell {
@@ -3981,6 +3986,7 @@ fn c17c_opaque_call_refresh_summary_preserve_json_data_and_parser_order() {
     ] {
         for message in [
             Message::Event(Event::Call {
+                pin: None,
                 serial: u64::MAX,
                 result: Ok(data.clone()),
             }),
@@ -4021,6 +4027,7 @@ fn c17c_opaque_call_refresh_summary_preserve_json_data_and_parser_order() {
             assert!(received.adopted.is_none());
             match &received.message {
                 Message::Event(Event::Call {
+                    pin: None,
                     result: Ok(actual), ..
                 }) => assert_eq!(actual, &data),
                 Message::Event(Event::Refresh {
@@ -4038,6 +4045,7 @@ fn c17c_opaque_call_refresh_summary_preserve_json_data_and_parser_order() {
     }
     for message in [
         Message::Event(Event::Call {
+            pin: None,
             serial: 0,
             result: Err("failed".into()),
         }),

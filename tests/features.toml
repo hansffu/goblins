@@ -32,7 +32,7 @@ docs = ["docs/*", "README.org", "emacs/README.org", "AGENTS.md", "CLAUDE.md"]
 description = "Filesystem isolation, binds, snapshots, GC retention, live packages, launch grants and runtime path grants; kernel backstops are Rust host tests"
 python = ["test_isolation", "test_path_grants", "test_binds", "test_workspace", "test_packages"]
 checks = ["rust", "rust-host"]
-paths = ["libs/runtime/src/binds.rs", "libs/supervisor/src/binds.rs", "libs/supervisor/src/binds/*", "libs/supervisor/src/snapshot.rs", "libs/supervisor/src/session/*", "tests/path-grants/*", "libs/runtime/src/path_mount.rs", "packages/mount-helper/src/path_mount.rs"]
+paths = ["libs/runtime/src/binds.rs", "libs/supervisor/src/binds.rs", "libs/supervisor/src/binds/*", "packages/daemon/src/controller/paths.rs", "libs/supervisor/src/snapshot.rs", "libs/supervisor/src/session/*", "tests/path-grants/*", "libs/runtime/src/path_mount.rs", "packages/mount-helper/src/path_mount.rs"]
 
 [features.lifecycle]
 description = "Daemon management, configuration discovery, names and responsiveness"
@@ -86,7 +86,7 @@ paths = ["libs/supervisor/src/devshell.rs", "libs/supervisor/src/evaluator.rs", 
 description = "Raid membership, ownership and spawning run targets"
 python = ["test_raids", "test_path_grants", "test_crashes.CrashWorkflows.test_the_daemon_dies", "test_run_targets"]
 checks = ["rust"]
-paths = ["packages/daemon/src/raid.rs", "packages/daemon/src/controller/raids.rs", "skills/goblins-raids/*", "skills/goblins-spawn/*"]
+paths = ["packages/daemon/src/raid.rs", "packages/daemon/src/controller/raids.rs", "packages/daemon/src/controller/paths.rs", "skills/goblins-raids/*", "skills/goblins-spawn/*"]
 
 [features.worktrees]
 description = "Git worktrees: folders, mounts, the goblin worktree command, members, dev shells and resume"

@@ -291,6 +291,8 @@ fn execute(cli: Cli) -> Result<i32> {
         }
         Command::Grant {
             id_or_name: session,
+            propagate,
+            key,
             rw,
             ro,
         } => {
@@ -300,6 +302,8 @@ fn execute(cli: Cli) -> Result<i32> {
                 .call_typed_with_wire::<goblins_protocol::contract::host::SessionsGrant>(
                 goblins_protocol::contract::SessionsGrantParams {
                     session,
+                    propagate,
+                    key,
                     path,
                     readonly,
                 },
@@ -308,6 +312,8 @@ fn execute(cli: Cli) -> Result<i32> {
         }
         Command::Revoke {
             id_or_name: session,
+            propagate,
+            key,
             path,
             source,
         } => {
@@ -316,6 +322,8 @@ fn execute(cli: Cli) -> Result<i32> {
                 .call_typed_with_wire::<goblins_protocol::contract::host::SessionsRevoke>(
                 goblins_protocol::contract::SessionsRevokeParams {
                     session,
+                    propagate,
+                    key,
                     path,
                     source,
                 },

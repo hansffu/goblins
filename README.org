@@ -195,6 +195,8 @@ To try Goblins from a checkout without configuring anything, =nix shell .#dev-go
 
 Share extra directories or files at launch with =goblins run shell --ro ../reference --rw ../project=. Repeat either flag as needed. Paths are relative to the directory where the CLI runs. The working directory stays writable. Resume reopens launch grants unless you removed them with =goblins revoke NAME PATH --source launch=.
 
+Add =--propagate= to =goblins grant= or =goblins revoke= to update a raid owner and live members it created in that raid. Inspect =propagation= for each result. Supply =--key ID= on the original command and repeat it to retry only failed members. Independent grants survive a propagated revoke. Stopped members keep their recorded access. After resume, use =goblins revoke MEMBER PATH --source inherited= to remove it.
+
 Use =goblins list= on the host or =goblin status= inside a sandbox to see path grants, their resolved sources and access modes. =goblins history --json= shows the grants recorded for each launch. Resume derives configuration and worktree grants again and rechecks host approvals before starting the agent.
 
 Give a running goblin access to another directory or file from the host. For example, to share a reference tree with =morb= and later remove it, run

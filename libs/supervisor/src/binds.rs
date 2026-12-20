@@ -126,6 +126,16 @@ impl Plan {
         Ok(dirs)
     }
 
+    pub(crate) fn grant_pin(&self, path: &Path) -> Result<goblins_runtime::Fd> {
+        Ok(std::os::fd::OwnedFd::from(
+            self.mounts
+                .get(path)
+                .ok_or("missing grant")?
+                .source_fd
+                .try_clone()?,
+        )
+        .into())
+    }
     // Prepare the entire replacement, including descriptor duplication, before
     // changing the namespace. A refusal drops only the candidate.
     pub(crate) fn changed(
@@ -133,12 +143,19 @@ impl Plan {
         change: &goblins_runtime::binds::Change,
         private: &[PathBuf],
         expected: Option<&Path>,
+        owner: Option<&str>,
+        forwarded: Option<File>,
     ) -> Result<(Self, Action)> {
         use goblins_runtime::binds::Change;
         let mut next = self.snapshot()?;
         let action = match change {
             Change::Grant { path, readonly } => {
-                let (pin, source) = pin_grant(path, *readonly, private, expected)?;
+                let (checked, source) = pin_grant(path, *readonly, private, expected)?;
+                let pin = match (owner, forwarded) {
+                    (None, None) => checked,
+                    (Some(_), Some(pin)) if same_object(&pin, &checked)? => pin,
+                    _ => return Err("propagated source identity changed".into()),
+                };
                 let exists = self.mounts.contains_key(path);
                 if !exists && self.destinations().any(|d| d.starts_with(path)) {
                     return Err("would hide an existing mount".into());
@@ -150,9 +167,13 @@ impl Plan {
                     readonly: *readonly,
                     cwd: false,
                     sources: vec![PathGrantSource {
-                        owner: None,
-                        original_kind: None,
-                        kind: PathGrantKind::Approved,
+                        owner: owner.map(str::to_owned),
+                        original_kind: owner.map(|_| PathGrantKind::Approved),
+                        kind: if owner.is_some() {
+                            PathGrantKind::Inherited
+                        } else {
+                            PathGrantKind::Approved
+                        },
                         extension: None,
                     }],
                 })
@@ -167,13 +188,25 @@ impl Plan {
                 if *source == Some(PathGrantKind::Configuration) {
                     return Err("configuration grants cannot be revoked".into());
                 }
+                if owner.is_some() && !next.mounts.contains_key(path) {
+                    return Ok((next, Action::Keep));
+                }
                 let mount = next.mounts.get_mut(path).ok_or("path is not granted")?;
                 let before = mount.sources.len();
                 mount.sources.retain(|s| {
+                    if let Some(owner) = owner {
+                        return s.kind != PathGrantKind::Inherited
+                            || s.owner.as_deref() != Some(owner)
+                            || s.original_kind == Some(PathGrantKind::Configuration)
+                            || source.is_some() && *source != s.original_kind;
+                    }
                     s.kind == PathGrantKind::Configuration
                         || source.as_ref().is_some_and(|k| *k != s.kind)
                 });
                 if mount.sources.len() == before {
+                    if owner.is_some() {
+                        return Ok((next, Action::Keep));
+                    }
                     return Err("no matching revocable source".into());
                 }
                 if mount.cwd || !mount.sources.is_empty() {
@@ -789,7 +822,7 @@ mod tests {
             path: file,
             source: Some(PathGrantKind::Launch),
         };
-        let (next, action) = binds.changed(&change, &[], None).unwrap();
+        let (next, action) = binds.changed(&change, &[], None, None, None).unwrap();
         assert!(matches!(action, Action::Keep));
         assert_eq!(next.grants()[0].sources.len(), 1);
         assert_eq!(

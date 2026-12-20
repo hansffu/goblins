@@ -258,3 +258,106 @@ class LivePathGrants(unittest.TestCase):
             failed = self.d.wait(lambda: (r if (r := self.d.get(session))["state"] != "starting" else None))
             self.assertEqual(failed["state"], "failed", failed)
             self.assertIn(reason, failed["detail"])
+
+    def test_propagation_uses_original_targets_and_independent_sources(self):
+        d = self.d
+        ref = self.root / "reference"
+        checkout = self.root / "checkout"
+        ref.mkdir()
+        checkout.mkdir()
+        owner = self.owner((ref, True))
+        bob = self.member(owner, "--ro", ref, "--name", "bob")
+        other = self.member(owner, "--name", "other")
+        self.running(bob)
+        self.running(other)
+        peer = d.start(agent_name="guest")["session"]
+        d.cli("raid", "invite", "crew", peer)
+        d.cli("grant", other, "--ro", checkout)
+
+        def propagate(*args):
+            result = json.loads(d.cli(*args, "--propagate").stdout)
+            return {r["session"]: r["error"] for r in result["propagation"]}
+
+        grant = ("grant", owner, "--rw", checkout, "--key", "share")
+        first = propagate(*grant)
+        self.assertEqual(set(first), {owner, bob, other})
+        self.assertIsNone(first[owner])
+        self.assertIsNone(first[bob])
+        self.assertIn("conflict", first[other])
+        d.cli("exec", bob, "--", "sh", "-ec", f"echo yes > {checkout}/ok")
+        d.cli("exec", peer, "--", "sh", "-ec", f"test ! -e {checkout}")
+        self.assertNotEqual(d.cli("grant", owner, "--ro", checkout, "--propagate",
+                                  "--key", "share", check=False).returncode, 0)
+        late = self.member(owner, "--name", "late")
+        self.running(late)
+        d.cli("revoke", other, checkout)
+        self.assertEqual(propagate(*grant), {owner: None, bob: None, other: None})
+        d.cli("grant", bob, "--rw", checkout)
+        stopped = self.stop_record(other)
+        replacement = self.member(owner, "--name", "other", "--ro", ref)
+        self.running(replacement)
+        self.assertEqual(set(propagate(*grant)), {owner, bob, other})
+        d.cli("exec", replacement, "--", "sh", "-ec", f"test ! -e {checkout}")
+        revoked = propagate("revoke", owner, checkout, "--source", "approved")
+        self.assertEqual(revoked, {owner: None, bob: None, late: None, replacement: None})
+        d.cli("exec", late, "--", "sh", "-ec", f"test ! -e {checkout}")
+        d.cli("exec", bob, "--", "sh", "-ec", f"echo yes > {checkout}/independent")
+        sources = next(g for g in d.get(bob)["grants"] if g["path"] == str(checkout))["sources"]
+        self.assertEqual(sources, [dict(kind="approved", extension=None)])
+        d.cli("raid", "set-owner", "crew", peer)
+        self.assertEqual(propagate("grant", peer, "--rw", checkout), {peer: None})
+        d.cli("exec", late, "--", "sh", "-ec", f"test ! -e {checkout}")
+        self.stop_record(owner)
+        resumed = self.resume(stopped)
+        self.running(resumed)
+        d.cli("exec", resumed, "--", "sh", "-ec", f"echo yes > {checkout}/retained")
+        d.cli("revoke", resumed, checkout, "--source", "inherited")
+        d.cli("exec", resumed, "--", "sh", "-ec", f"test ! -e {checkout}")
+
+    def test_retry_member_revoke_and_resume_after_local_revoke(self):
+        d = self.d
+        tree = self.root / "tree"
+        child = tree / "child"
+        child.mkdir(parents=True)
+        owner = self.owner()
+        bob = self.member(owner)
+        self.running(bob)
+        d.cli("grant", owner, "--rw", tree, "--propagate")
+        d.cli("grant", bob, "--ro", child)
+        revoke = ("revoke", owner, tree, "--propagate", "--key", "remove")
+        self.assertIn("nested", json.loads(d.cli(*revoke).stdout)["propagation"][1]["error"])
+        d.cli("revoke", bob, child)
+        self.assertIsNone(json.loads(d.cli(*revoke).stdout)["propagation"][1]["error"])
+        d.cli("exec", bob, "--", "sh", "-ec", f"test ! -e {tree}")
+        d.cli("grant", owner, "--rw", tree, "--propagate")
+        d.cli("revoke", owner, tree)
+        self.stop_record(owner)
+        bob = self.resume(self.stop_record(bob))
+        self.running(bob)
+        d.cli("exec", bob, "--", "sh", "-ec", f"echo yes > {tree}/retained")
+
+    def test_codex_configuration_is_private_from_claude(self):
+        # Shell stand-ins exercise the configuration boundary without credentials.
+        d = self.d
+        private = self.root / ".codex"
+        private.mkdir()
+        (private / "token").write_text("owner only")
+        config = json.loads(Path(d.manifest).read_text())
+        shell = config["goblins"]["shell"]
+        config["goblins"]["codex"] = dict(shell, allowed_run_targets=["claude"],
+                                            binds={"rw_dirs": [str(private)]})
+        config["goblins"]["claude"] = dict(shell, allowed_run_targets=[])
+        manifest = self.root / "roles.json"
+        manifest.write_text(json.dumps(config))
+        owner = d.start(name="codex", manifest=manifest)["session"]
+        d.cli("exec", owner, "--", "sh", "-ec", f"test -f {private}/token; goblin raid create crew")
+        for flags in [[], ["--ro", private], ["--rw", private], ["--cwd", private]]:
+            launch = d.cli("exec", owner, "--", "goblin", "run", "claude", *flags)
+            member = json.loads(launch.stdout)["session"]
+            record = d.wait(lambda: (r if (r := d.get(member))["state"] != "starting" else None))
+            if flags:
+                self.assertEqual(record["state"], "failed", record)
+                self.assertIn("transferable", record["detail"])
+            else:
+                self.assertEqual(record["state"], "running", record)
+                d.cli("exec", member, "--", "sh", "-ec", f"test ! -e {private}/token")

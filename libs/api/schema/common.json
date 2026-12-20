@@ -1828,6 +1828,13 @@
           "items": {
             "$ref": "#/definitions/PathGrant"
           }
+        },
+        "propagation": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PathOutcome"
+          },
+          "default": []
         }
       },
       "required": [
@@ -13152,11 +13159,22 @@
         },
         "result": {
           "$ref": "#/definitions/SupervisorCallResult"
+        },
+        "pin": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SupervisorDescriptor"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "serial",
-        "result"
+        "result",
+        "pin"
       ],
       "additionalProperties": false
     },
@@ -16977,11 +16995,33 @@
         },
         "change": {
           "type": "string"
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pin": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SupervisorDescriptor"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "serial",
-        "change"
+        "change",
+        "owner",
+        "pin"
       ],
       "additionalProperties": false
     },
@@ -16996,6 +17036,13 @@
         },
         "readonly": {
           "type": "boolean"
+        },
+        "propagate": {
+          "type": "boolean",
+          "default": false
+        },
+        "key": {
+          "$ref": "#/definitions/OperationKey"
         }
       },
       "required": [
@@ -17023,6 +17070,13 @@
               "type": "null"
             }
           ]
+        },
+        "propagate": {
+          "type": "boolean",
+          "default": false
+        },
+        "key": {
+          "$ref": "#/definitions/OperationKey"
         }
       },
       "required": [
@@ -17097,6 +17151,25 @@
         "readonly"
       ],
       "additionalProperties": false
+    },
+    "PathOutcome": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session",
+        "error"
+      ],
+      "additionalProperties": true
     }
   },
   "x-api-version": 1,

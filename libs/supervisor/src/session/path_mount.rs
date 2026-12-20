@@ -105,6 +105,21 @@ impl Session {
         Ok(())
     }
     pub(crate) fn change_path(&mut self, change: Change, expected: Option<&Path>) -> Result<Reply> {
+        self.apply_path(change, expected, None, None)
+    }
+    pub(crate) fn grant_pin(&self, path: &Path) -> Result<goblins_runtime::Fd> {
+        self.binds
+            .as_ref()
+            .ok_or("session not started")?
+            .grant_pin(path)
+    }
+    pub(crate) fn apply_path(
+        &mut self,
+        change: Change,
+        expected: Option<&Path>,
+        owner: Option<&str>,
+        pin: Option<goblins_runtime::Fd>,
+    ) -> Result<Reply> {
         let path = match &change {
             Change::Grant { path, .. } | Change::Revoke { path, .. } => path,
         };
@@ -117,10 +132,13 @@ impl Session {
             if self.launch.allow_nix {
                 private.push(crate::evaluator::daemon_socket()?);
             }
-            self.binds
-                .as_ref()
-                .ok_or("session not started")?
-                .changed(&change, &private, expected)
+            self.binds.as_ref().ok_or("session not started")?.changed(
+                &change,
+                &private,
+                expected,
+                owner,
+                pin.map(|fd| File::from(OwnedFd::from(fd))),
+            )
         };
         let (next, action) = match prepare() {
             Ok(plan) => plan,

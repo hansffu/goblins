@@ -604,13 +604,22 @@ fn encode_command(command: &Command, b: &mut Builder) -> io::Result<()> {
                     app: app.clone(),
                 },
             )?,
-        Command::Paths { serial, change } => b
-            .notification::<contract::supervisor_notifications::CommandPaths>(
+        Command::Paths {
+            serial,
+            change,
+            owner,
+            pin,
+        } => {
+            let pin = pin.as_ref().map(|fd| b.fd(fd)).transpose()?;
+            b.notification::<contract::supervisor_notifications::CommandPaths>(
                 contract::SupervisorCommandPathsParams {
                     serial: *serial,
                     change: serde_json::to_string(change)?,
+                    owner: owner.clone(),
+                    pin,
                 },
-            )?,
+            )?
+        }
         Command::Diff { serial, changes } => b
             .notification::<contract::supervisor_notifications::CommandDiff>(
                 contract::SupervisorCommandDiffParams {
@@ -862,10 +871,14 @@ fn decode_command(method: &str, mut p: Params, d: &mut Descriptors) -> io::Resul
             let wire = contract::SupervisorCommandPathsParams {
                 serial: p.take("serial")?,
                 change: p.take("change")?,
+                owner: p.take("owner")?,
+                pin: p.take("pin")?,
             };
             Command::Paths {
                 serial: wire.serial,
                 change: serde_json::from_str(&wire.change).map_err(other)?,
+                owner: wire.owner,
+                pin: wire.pin.map(|fd| d.take(fd).map(Fd::from)).transpose()?,
             }
         }
         name if name == contract::supervisor_notifications::CommandDiff::NAME => {
@@ -1100,10 +1113,16 @@ fn encode_event(event: &Event, b: &mut Builder) -> io::Result<()> {
                 },
             )?;
         }
-        Event::Call { serial, result } => {
+        Event::Call {
+            serial,
+            result,
+            pin,
+        } => {
+            let pin = pin.as_ref().map(|fd| b.fd(fd)).transpose()?;
             let result = serde_json::to_string(result)?;
             b.notification::<contract::supervisor_notifications::EventCall>(
                 contract::SupervisorEventCallParams {
+                    pin,
                     serial: *serial,
                     result,
                 },
@@ -1211,7 +1230,7 @@ fn encode_event(event: &Event, b: &mut Builder) -> io::Result<()> {
     }
     Ok(())
 }
-fn decode_event(method: &str, mut p: Params, _d: &mut Descriptors) -> io::Result<Event> {
+fn decode_event(method: &str, mut p: Params, d: &mut Descriptors) -> io::Result<Event> {
     let event = match method {
         name if name == contract::supervisor_notifications::EventSandboxOpened::NAME => {
             let wire = contract::SupervisorEventSandboxOpenedParams {
@@ -1374,9 +1393,11 @@ fn decode_event(method: &str, mut p: Params, _d: &mut Descriptors) -> io::Result
             let wire = contract::SupervisorEventCallParams {
                 serial: p.take("serial")?,
                 result: p.take("result")?,
+                pin: p.take("pin")?,
             };
             let result = serde_json::from_str(&wire.result).map_err(other)?;
             Event::Call {
+                pin: wire.pin.map(|fd| d.take(fd).map(Fd::from)).transpose()?,
                 serial: wire.serial,
                 result,
             }

@@ -31,6 +31,12 @@ pub enum Command {
     /// Mount one host file or directory in a running goblin
     Grant {
         id_or_name: String,
+        /// Also update live members created by this owner in the current raid
+        #[arg(long)]
+        propagate: bool,
+        /// Retry a propagation on the original session IDs
+        #[arg(long, requires = "propagate")]
+        key: Option<String>,
         #[arg(
             long,
             value_name = "PATH",
@@ -44,8 +50,14 @@ pub enum Command {
     /// Remove revocable access for fresh lookups (open descriptors survive)
     Revoke {
         id_or_name: String,
+        /// Also update live members created by this owner in the current raid
+        #[arg(long)]
+        propagate: bool,
+        /// Retry a propagation on the original session IDs
+        #[arg(long, requires = "propagate")]
+        key: Option<String>,
         path: PathBuf,
-        /// Limit removal to launch, approved or extension sources
+        /// Limit removal to launch, approved, inherited, policy or extension sources
         #[arg(long)]
         source: Option<goblins_protocol::contract::PathGrantKind>,
     },
