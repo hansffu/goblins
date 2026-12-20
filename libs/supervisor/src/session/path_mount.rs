@@ -76,18 +76,38 @@ impl Session {
         .send(self.path_socket()?, None)?;
         // Install standalone approvals under runtime rules. For paths
         // already needed at launch, verify the same pin before release.
+        let mut failed = std::collections::BTreeSet::new();
         for (path, pin, install) in binds.inherited_runtime() {
-            let path = path.to_owned();
             let hint = hint(pin)?;
             let request = match install {
                 Some(readonly) => Request::Mount {
-                    path,
+                    path: path.into(),
                     hint,
                     readonly,
                 },
-                None => Request::Verify { path, hint },
+                None => Request::Verify {
+                    path: path.into(),
+                    hint,
+                },
             };
-            self.path_request(request, Some(pin), deadline)??;
+            if let Err(reason) = self.path_request(request, Some(pin), deadline)? {
+                if !self.replay_inherited {
+                    return Err(reason.into());
+                }
+                failed.insert(path.to_owned());
+                self.skipped_paths
+                    .push(goblins_runtime::history::Skipped::new(
+                        &path.to_string_lossy(),
+                        &reason,
+                    ));
+            }
+        }
+        if !failed.is_empty() {
+            let (next, detach) = binds.refused_runtime(&failed, &mut self.skipped_paths)?;
+            for path in detach {
+                self.path_request(Request::Detach { path }, None, deadline)??;
+            }
+            self.binds = Some(Arc::new(next));
         }
         let mut replay = std::mem::take(&mut self.replay_paths);
         replay.sort_by(|a, b| a.path.cmp(&b.path));

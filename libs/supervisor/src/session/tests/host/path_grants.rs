@@ -758,6 +758,50 @@ fn docker_disconnect_at_commit_rolls_back_the_sandbox_grant() {
 
 #[test]
 #[ignore = "real namespaces; just test-rust-host"]
+fn inherited_runtime_refusal_skips_the_missing_pin_before_release() {
+    use goblins_runtime::binds::{PathGrant, PathGrantKind as Kind, PathGrantSource};
+    let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
+    let path = root.join("reference");
+    fs::write(&path, "original").unwrap();
+    let recorded = PathGrant {
+        path: path.clone(),
+        source_path: path.clone(),
+        readonly: true,
+        sources: vec![PathGrantSource {
+            owner: Some("gone".into()),
+            owner_path: None,
+            owner_kind: None,
+            original_kind: Some(Kind::Approved),
+            kind: Kind::Inherited,
+            extension: None,
+        }],
+    };
+    let mut shell = Shell::start(|s| {
+        s.prepare_binds(&[], &[recorded]).unwrap();
+        // Force the real helper to refuse reopening the held, deleted pin.
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, "replacement").unwrap();
+    });
+    assert!(
+        shell
+            .session
+            .skipped_paths
+            .iter()
+            .any(|s| s.name == path.to_string_lossy())
+    );
+    assert!(!shell.session.grants().iter().any(|g| g.path == path));
+    assert_eq!(
+        shell.run(&format!(
+            "if test -e {}; then echo leaked; else echo absent; fi",
+            path.display()
+        )),
+        "absent"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "real namespaces; just test-rust-host"]
 fn policy_grants_require_enabled_extension_but_inherited_access_survives() {
     use goblins_runtime::binds::{Change, PathGrantKind as Kind};
     let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();

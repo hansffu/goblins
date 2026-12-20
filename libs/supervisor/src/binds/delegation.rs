@@ -325,6 +325,75 @@ impl Plan {
             }
         }
     }
+    // Verification happens with the payload still blocked. Derive the exact
+    // surviving snapshot and the cleanup order before changing the namespace.
+    pub(crate) fn refused_runtime(
+        &self,
+        failed: &BTreeSet<PathBuf>,
+        skipped: &mut Vec<Skipped>,
+    ) -> Result<(Self, Vec<PathBuf>)> {
+        let mut next = self.snapshot()?;
+        let mut removed = BTreeSet::new();
+        for path in failed {
+            let mount = next.mounts.get_mut(path).ok_or("missing replay grant")?;
+            mount.sources.retain(|s| !runtime_source(s));
+            if mount.cwd || !mount.sources.is_empty() {
+                continue;
+            }
+            removed.insert(path.clone());
+            if mount.readonly {
+                for parent in path.ancestors().skip(1) {
+                    let Some(m) = next.mounts.get_mut(parent) else {
+                        continue;
+                    };
+                    if m.readonly {
+                        continue;
+                    }
+                    if m.cwd {
+                        return Err(format!(
+                            "working directory would bypass skipped restriction {}",
+                            path.display()
+                        )
+                        .into());
+                    }
+                    let before = m.sources.len();
+                    m.sources.retain(|s| s.kind != Kind::Inherited);
+                    if m.sources.len() != before {
+                        skipped.push(Skipped::new(
+                            &parent.to_string_lossy(),
+                            "would bypass skipped inherited restriction",
+                        ));
+                    }
+                    if m.sources.is_empty() {
+                        removed.insert(parent.to_owned());
+                    } else {
+                        skipped.push(Skipped::new(
+                            &path.to_string_lossy(),
+                            "independent grant still permits writes",
+                        ));
+                    }
+                }
+            }
+        }
+        let mut detach = vec![];
+        for path in removed.into_iter().rev() {
+            next.mounts.remove(&path).unwrap();
+            if next.mounts.keys().any(|p| p.starts_with(&path)) {
+                return Err(format!(
+                    "cannot safely remove {} beneath retained nested mounts",
+                    path.display()
+                )
+                .into());
+            }
+            // A refused Mount installed nothing. A refused Verify leaves
+            // the launch bind in place until explicitly detached.
+            if !self.stage_runtime(&self.mounts[&path]) {
+                detach.push(path);
+            }
+        }
+        Ok((next, detach))
+    }
+
     // Let the helper create standalone runtime destinations so it holds the
     // placeholder pin for cleanup after detach. Launch parents and cwd pins
     // must already exist when the nested launch tree is assembled.
@@ -391,6 +460,47 @@ mod tests {
         assert_eq!(plan.source_fds().count(), 1);
         assert_eq!(plan.launch_mounts().count(), 1);
         assert_eq!(plan.inherited_runtime().next().unwrap().2, None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn refused_runtime_restriction_unwinds_writable_parent_but_preserves_independent_sources() {
+        let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
+        let child = root.join("private");
+        fs::create_dir(&child).unwrap();
+        let mut owner = Plan::empty();
+        owner.add_launch(&root, false, &[]).unwrap();
+        let (owner, _) = owner
+            .changed(
+                &goblins_runtime::binds::Change::Grant {
+                    path: child.clone(),
+                    readonly: true,
+                },
+                &[],
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let (mut d, pins) = owner.export_paths().unwrap();
+        d.owner = "alice".into();
+        let mut member = Plan::delegate(d, pins, None).unwrap();
+        let failed = BTreeSet::from([child.clone()]);
+        let (next, detach) = member.refused_runtime(&failed, &mut vec![]).unwrap();
+        assert!(next.grants().is_empty());
+        assert_eq!(detach, [child.clone(), root.clone()]);
+        member.add_launch(&root, false, &[]).unwrap();
+        let mut skipped = vec![];
+        let (next, detach) = member.refused_runtime(&failed, &mut skipped).unwrap();
+        assert_eq!(detach, [child.clone()]);
+        assert_eq!(next.grants()[0].sources.len(), 1);
+        assert!(skipped.iter().any(|s| s.reason.contains("independent")));
+        member.add_working_directory(&root, &[]).unwrap();
+        assert!(member.refused_runtime(&failed, &mut vec![]).is_err());
+        member.add_launch(&child, true, &[]).unwrap();
+        let (next, detach) = member.refused_runtime(&failed, &mut vec![]).unwrap();
+        assert!(detach.is_empty());
+        assert_eq!(next.mounts[&child].sources.len(), 1);
         fs::remove_dir_all(root).unwrap();
     }
 

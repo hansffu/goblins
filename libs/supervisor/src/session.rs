@@ -353,6 +353,7 @@ pub struct Session {
     // where the sandbox sees it.
     inherited_cwd: Option<(File, PathBuf, PathBuf)>,
     delegated: Option<crate::binds::Plan>,
+    replay_inherited: bool,
     pub(crate) cwd_record: Option<goblins_protocol::contract::InheritedCwd>,
     workspace: Option<Arc<SharedWorkspace>>,
     candidate: Option<crate::devshell::Candidate>,
@@ -442,6 +443,7 @@ impl Session {
             binds: None,
             inherited_cwd: None,
             delegated: None,
+            replay_inherited: false,
             cwd_record: None,
             workspace: None,
             candidate: None,
@@ -825,6 +827,7 @@ impl Session {
             if self.launch.allow_nix && (!grants.is_empty() || !recorded.is_empty()) {
                 private.push(crate::evaluator::daemon_socket()?);
             }
+            self.replay_inherited = delegated.is_none() && !recorded.is_empty();
             binds.restore(recorded, &private, &mut self.skipped_paths)?;
             let replay_view = if self.cwd_record.is_some() && delegated.is_none() {
                 Some(binds.inherited_view()?)
