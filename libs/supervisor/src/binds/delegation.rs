@@ -479,12 +479,19 @@ mod tests {
         let member = Plan::delegate(d, pins, None).unwrap();
         let check = |plan: &Plan| {
             for source in [None, Some(Kind::Inherited), Some(Kind::Configuration)] {
-                let change = goblins_runtime::binds::Change::Revoke { path: child.clone(), source };
+                let change = goblins_runtime::binds::Change::Revoke {
+                    path: child.clone(),
+                    source,
+                };
                 assert!(plan.changed(&change, &[], None, None, None).is_err());
             }
-            assert!(plan.launch_mounts().any(|(p, _, ro, revocable)| p == child && ro && !revocable));
+            assert!(
+                plan.launch_mounts()
+                    .any(|(p, _, ro, revocable)| p == child && ro && !revocable)
+            );
         };
         check(&member);
+        assert_eq!(member.directories().unwrap(), [project.as_path()]);
         let recorded = member.grants();
         assert_eq!(
             recorded[1].sources[0].original_kind,

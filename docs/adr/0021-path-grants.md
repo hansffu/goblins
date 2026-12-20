@@ -58,7 +58,7 @@ The mount helper already mounts into a running sandbox: for an approved package 
 
 ### Agents
 
-- The Claude launcher passes `--add-dir` for every directory grant made at launch. A file grant, or a runtime grant outside those directories, is outside Claude's added directories, so Claude asks before it writes there unless the configuration bypasses permissions; its parent is never added in its place. Integrations that want runtime grants to need no prompt grant a parent directory at launch.
+- The Claude launcher passes `--add-dir` for directories with a non-configuration contribution at launch, including worktrees. Configuration-only directories and inherited configuration restrictions stay out of this list. A file grant, or a runtime grant outside those directories, is outside Claude's added directories, so Claude asks before it writes there unless the configuration bypasses permissions; its parent is never added in its place. Integrations that want runtime grants to need no prompt grant a parent directory at launch.
 
 ### Record, API and history
 

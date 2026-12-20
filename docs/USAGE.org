@@ -754,7 +754,7 @@ Resume records, =server.log= and =communications-INSTANCE.jsonl= are retained. U
 
 Use =goblins run claude --ro ../reference --rw ../reference/notes --ro ../settings.json= to share extra directories and files. Both flags are repeatable. The CLI resolves relative paths from its working directory, including when the CLI runs remotely through =--host=. The daemon opens the paths on its own host. Launch needs no approval. Writable grants change real host files.
 
-Goblins mounts parents first in either flag order. A nested path must already exist and cannot cross a symlink or mount. The working directory remains writable even under a read-only grant. Asking for conflicting modes at the same path fails startup. Matching grants share a mount. Claude receives each directory grant through =--add-dir=. Granting a file never adds its parent, so Claude may still prompt before editing that file.
+Goblins mounts parents first in either flag order. A nested path must already exist and cannot cross a symlink or mount. The working directory remains writable even under a read-only grant. Asking for conflicting modes at the same path fails startup. Matching grants share a mount. Claude receives launch directories and worktrees through =--add-dir=. Goblins excludes directories granted only by configuration, including inherited configuration restrictions. Granting a file never adds its parent, so Claude may still prompt before editing that file.
 
 Resume reopens the launch paths still recorded when the goblin stopped. A symlink can therefore point to a new target. Missing, invalid and conflicting paths appear in =skipped=. Launch grants follow the same Docker sharing rules as other path grants.
 

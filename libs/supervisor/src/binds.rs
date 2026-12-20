@@ -123,7 +123,9 @@ impl Plan {
     pub(crate) fn directories(&self) -> Result<Vec<&Path>> {
         let mut dirs = vec![];
         for mount in self.mounts() {
-            if !mount.sources.is_empty() && mount.source_fd.metadata()?.is_dir() {
+            if mount.sources.iter().any(|s| !configuration(s))
+                && mount.source_fd.metadata()?.is_dir()
+            {
                 dirs.push(mount.destination.as_path());
             }
         }
@@ -221,8 +223,7 @@ impl Plan {
                             || s.original_kind == Some(PathGrantKind::Configuration)
                             || source.is_some() && *source != s.original_kind;
                     }
-                    configuration(s)
-                        || source.as_ref().is_some_and(|k| *k != s.kind)
+                    configuration(s) || source.as_ref().is_some_and(|k| *k != s.kind)
                 });
                 if mount.sources.len() == before {
                     if owner.is_some() {
@@ -663,11 +664,8 @@ impl Plan {
         self.mounts()
             .filter(|m| !self.covered_cwd(m) && !self.stage_runtime(m))
             .map(|m| {
-                let revocable = !m.cwd
-                    && !m.sources.is_empty()
-                    && m.sources
-                        .iter()
-                        .all(|s| !configuration(s));
+                let revocable =
+                    !m.cwd && !m.sources.is_empty() && m.sources.iter().all(|s| !configuration(s));
                 (m.destination.as_path(), &m.source_fd, m.readonly, revocable)
             })
     }
@@ -835,6 +833,24 @@ mod tests {
             next.grants()[0].sources[0].kind,
             PathGrantKind::Configuration
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn claude_directories_require_a_non_configuration_source() {
+        let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
+        let mut binds = plan(
+            &Declarations {
+                rw: vec![root.display().to_string()],
+                ..Default::default()
+            },
+            &[],
+            &Cancellation::default(),
+        )
+        .unwrap();
+        assert!(binds.directories().unwrap().is_empty());
+        binds.add_launch(&root, false, &[]).unwrap();
+        assert_eq!(binds.directories().unwrap(), [root.as_path()]);
         fs::remove_dir_all(root).unwrap();
     }
 
