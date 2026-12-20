@@ -198,27 +198,23 @@ class DockerOnDemandWorkflow(DockerWorkflow):
             self.assertFalse(self.d.record(session)["docker_enabled"])
             self.ok(shell, "! command -v docker")
 
-        with step("Docker attachment waits for the host to revoke live grants"):
+        with step("attachment uses the current pins after revoke and includes live grants"):
+            removed = self.root / "removed"
+            removed.write_text("gone")
+            self.d.cli("grant", session, "--ro", removed)
+            self.d.cli("revoke", session, removed)
             extra = self.root / "live"
             extra.write_text("live")
             self.d.cli("grant", session, "--ro", extra)
-            n = self.send(shell, "goblin enable-docker --reason 'live grant exclusion'")
-            request = self.d.wait(lambda: next(iter(self.d.permissions(session=session, state="pending")), None))
-            self.d.decide(request, True)
-            output, code = self.end(shell, n)
-            self.assertNotEqual(code, 0, output)
-            self.assertIn("approved path grants", output)
-            self.assertFalse(self.d.get(session)["docker_enabled"])
-            self.d.cli("revoke", session, extra)
+            restricted = self.rw / "restricted"
+            restricted.mkdir()
+            (restricted / "marker").write_text("protected")
+            self.d.cli("grant", session, "--ro", restricted)
 
         with step("an approved request attaches the running shell, whose server stays reachable"):
             self.enable(session, shell)
             record = self.d.get(session)
             self.assertTrue(record["docker_enabled"])
-            refused = self.d.cli("grant", session, "--ro", extra, check=False)
-            self.assertNotEqual(refused.returncode, 0)
-            self.assertIn("Docker is attached", refused.stderr)
-            self.assertNotIn(str(extra), [g["path"] for g in self.d.get(session)["grants"]])
             self.assertNotIn("Docker engine", record["packages"])
             self.d.wait(lambda: self.d.record(session)["docker_enabled"])
             self.assertGreaterEqual(len(os.fsencode(resources / "docker-socket/docker.sock")), 108)
@@ -230,6 +226,24 @@ class DockerOnDemandWorkflow(DockerWorkflow):
             # Asking again needs no approval and starts nothing new.
             self.ok(shell, "goblin enable-docker")
             self.assertEqual(self.temporary_stores(), {store})
+
+        with step("containers see the current pins, nested modes and retained access"):
+            self.ok(shell, f"! docker run --rm --mount type=bind,src={removed},dst=/gone goblins-test cat /gone")
+            self.ok(shell, f"docker run --rm -v {extra}:/live:ro -v {self.rw}:/work goblins-test "
+                           "sh -c 'test $(cat /live) = live && test $(cat /work/restricted/marker) = protected "
+                           "&& echo ok > /work/ok && ! echo bad > /work/restricted/marker'")
+            self.d.cli("revoke", session, extra)
+            self.assertNotIn(str(extra), [g["path"] for g in self.d.get(session)["grants"]])
+            self.ok(shell, f"docker run --rm -v {extra}:/live:ro goblins-test grep live /live")
+            writable = self.ro / "writable"
+            writable.mkdir()
+            self.d.cli("grant", session, "--rw", writable)
+            self.ok(shell, f"docker run --rm -v {writable}:/w goblins-test sh -c 'echo after > /w/marker'")
+            self.assertEqual((writable / "marker").read_text(), "after\n")
+            self.d.cli("revoke", session, writable)
+            self.ok(shell, f"docker run --rm -v {writable}:/w goblins-test sh -c 'echo retained > /w/marker'")
+            self.assertEqual((writable / "marker").read_text(), "retained\n")
+            self.d.cli("revoke", session, restricted)
 
         with step("build and run local images in a confined engine"):
             self.ok(shell, "test \"$(docker info --format '{{.Driver}}')\" = overlay2")
@@ -419,6 +433,34 @@ class DockerSharedScopeWorkflow(DockerWorkflow):
             self.ok(shell_b, "test \"$(docker run --rm --network host goblins-test wget -q -O - -T 5 "
                              "http://127.0.0.1:18084/)\" = network-ok")
             self.ok(shell_b, 'test "$(ulimit -n)" = 128')
+
+        with step("a later parent preserves another member's writable child"):
+            parent = self.root / "later"
+            child = parent / "child"
+            child.mkdir(parents=True)
+            (parent / "marker").write_text("readable")
+            self.d.cli("grant", a, "--rw", child)
+            self.d.cli("grant", b, "--ro", parent)
+            self.ok(shell_b, f"docker run --rm -v {parent}:/p:ro -v {child}:/c goblins-test "
+                             "sh -c 'grep readable /p/marker && echo ok > /c/proof'")
+            self.assertEqual((child / "proof").read_text(), "ok\n")
+            self.ok(shell_b, f"! echo denied > {child}/proof")
+            self.d.cli("grant", b, "--ro", child)
+            self.ok(shell_b, f"docker run --rm -v {child}:/c goblins-test sh -c 'echo wider > /c/proof'")
+            self.assertEqual((child / "proof").read_text(), "wider\n")
+
+        with step("the engine refuses a replacement after a member revokes its grant"):
+            path = self.root / "conflict"
+            path.write_text("original")
+            self.d.cli("grant", a, "--ro", path)
+            self.d.cli("revoke", a, path)
+            path.rename(self.root / "original")
+            path.write_text("replacement")
+            refused = self.d.cli("grant", b, "--rw", path, check=False)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("mount conflict", refused.stderr)
+            self.assertNotIn(str(path), [g["path"] for g in self.d.get(b)["grants"]])
+            self.ok(shell_b, f"docker run --rm -v {path}:/pin:ro goblins-test grep original /pin")
 
         with step("a goblin working inside a writable grant joins, and containers write its directory there"):
             # Like a working directory in a worktree folder: the engine keeps

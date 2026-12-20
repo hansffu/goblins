@@ -1976,9 +1976,6 @@ impl Session {
         if self.docker_enabled() {
             return Ok(());
         }
-        if self.binds.as_ref().is_some_and(|plan| plan.has_approved()) {
-            return Err("Docker cannot attach while approved path grants remain".into());
-        }
         let selected = self
             .scope
             .clone()
@@ -2006,8 +2003,7 @@ impl Session {
         self.placeholders(&closure)?;
         let mut filesystem = self.docker_filesystem.clone();
         let binds = self.binds.as_ref().unwrap();
-        let nested = binds.append_args(&mut filesystem)?;
-        filesystem.extend(nested);
+
         let mut grants: Vec<(File, PathBuf, bool)> = binds
             .mounts()
             .map(crate::binds::Mount::docker_grant)

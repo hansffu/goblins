@@ -50,12 +50,6 @@ pub(crate) enum Action {
 }
 
 impl Plan {
-    pub(crate) fn has_approved(&self) -> bool {
-        self.mounts
-            .values()
-            .any(|m| m.sources.iter().any(|s| s.kind == PathGrantKind::Approved))
-    }
-
     // Prepare the entire replacement, including descriptor duplication, before
     // changing the namespace. A refusal drops only the candidate.
     pub(crate) fn changed(
@@ -631,38 +625,18 @@ impl Plan {
     }
 
     /// Descriptor numbers are valid only for the lifetime of this plan.
-    pub fn append_args(&self, args: &mut Vec<String>) -> Result<Vec<String>> {
-        let mut engine_only = Vec::new();
+    pub fn append_args(&self, args: &mut Vec<String>) -> Result<()> {
         for mount in self.mounts() {
             let covered = self.covered_cwd(mount);
             for ancestor in mount.destination.ancestors().skip(1) {
                 if let Some(parent) = self.mounts.get(ancestor) {
                     check_nested(parent, mount)?;
-                    // Keep new layouts closed until the shared engine also
-                    // enforces nested modes through pinned destinations.
-                    if !covered
-                        && parent
-                            .sources
-                            .iter()
-                            .any(|s| s.kind == PathGrantKind::Configuration)
-                    {
-                        return Err(format!(
-                            "nested bind {} requires pinned destination support",
-                            mount.destination.display()
-                        )
-                        .into());
-                    }
                 }
             }
-            if covered {
+            if covered || self.nested(mount) {
                 continue;
             }
-            let target = if self.nested(mount) {
-                &mut engine_only
-            } else {
-                &mut *args
-            };
-            target.extend([
+            args.extend([
                 if mount.readonly {
                     "--ro-bind-fd"
                 } else {
@@ -673,7 +647,7 @@ impl Plan {
                 mount.destination.display().to_string(),
             ]);
         }
-        Ok(engine_only)
+        Ok(())
     }
 }
 
@@ -749,7 +723,7 @@ mod tests {
     }
 
     #[test]
-    fn nested_plans_order_parents_first_and_refuse_new_layouts_until_mounts_are_pinned() {
+    fn nested_plans_order_parents_first_and_leave_children_to_the_helper() {
         let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
         let child = root.join("child");
         fs::create_dir(&child).unwrap();
@@ -769,13 +743,10 @@ mod tests {
                 binds.destinations().collect::<Vec<_>>(),
                 [root.as_path(), child.as_path()]
             );
-            assert!(
-                binds
-                    .append_args(&mut vec![])
-                    .unwrap_err()
-                    .to_string()
-                    .contains("pinned destination")
-            );
+            let mut args = vec![];
+            binds.append_args(&mut args).unwrap();
+            assert_eq!(args.len(), 3);
+            assert_eq!(args[2], root.display().to_string());
         }
         fs::remove_dir_all(root).unwrap();
     }

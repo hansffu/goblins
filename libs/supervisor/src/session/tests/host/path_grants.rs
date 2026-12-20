@@ -696,3 +696,62 @@ fn approved_sources_share_pins_and_uncertain_detach_never_commits() {
     drop(shell);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+#[ignore = "real namespaces; just test-rust-host"]
+fn docker_disconnect_at_commit_rolls_back_the_sandbox_grant() {
+    use goblins_runtime::{
+        binds::Change,
+        channel::Channel,
+        scope::{self, Message},
+    };
+    let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
+    let live = root.join("live");
+    fs::write(&live, "original").unwrap();
+    let mut shell = Shell::start(|_| {});
+    let initial = shell.session.grants();
+    let (local, peer) = UnixStream::pair().unwrap();
+    shell.session.scope = Some(Arc::new(crate::scope_client::Client::fixture(local)));
+    shell.session.docker = true;
+    let server = std::thread::spawn(move || {
+        let mut channel = Channel::new(peer).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            assert!(std::time::Instant::now() < deadline);
+            let Some(frame) = channel.receive().unwrap() else {
+                std::thread::yield_now();
+                continue;
+            };
+            match scope::decode(frame.value).unwrap() {
+                Message::ReserveDocker { parts } => {
+                    assert_eq!(parts.len(), 1);
+                    assert_eq!(frame.fds.len(), 1);
+                    channel
+                        .queue(&scope::encode(&Message::DockerPending {}), &mut vec![])
+                        .unwrap();
+                    channel.flush().unwrap();
+                }
+                Message::FinishDocker { commit: true } => return,
+                _ => panic!("unexpected scope request"),
+            }
+        }
+    });
+    let result = shell.session.change_path(
+        Change::Grant {
+            path: live.clone(),
+            readonly: true,
+        },
+        None,
+    );
+    server.join().unwrap();
+    shell.session.scope = None;
+    shell.session.docker = false;
+    assert!(result.unwrap().unwrap_err().contains("Docker grant failed"));
+    assert_eq!(shell.session.grants(), initial);
+    assert_eq!(
+        shell.run(&format!("test ! -e '{}' && echo detached", live.display())),
+        "detached"
+    );
+    drop(shell);
+    fs::remove_dir_all(root).unwrap();
+}

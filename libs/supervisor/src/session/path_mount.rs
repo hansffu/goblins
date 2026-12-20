@@ -19,13 +19,22 @@ impl Session {
         pin: Option<&File>,
         deadline: Instant,
     ) -> Result<Reply> {
-        self.cancel.check()?;
+        // A detach may be rolling back a failed Docker commit during
+        // shutdown. Give cleanup its bounded deadline even then.
+        let check = || {
+            if matches!(request, Request::Detach { .. }) {
+                Ok(())
+            } else {
+                self.cancel.check()
+            }
+        };
+        check()?;
         let socket = self.path_socket()?;
         request.send(socket, pin.map(AsRawFd::as_raw_fd))?;
         // Never consume a late reply as the answer to a new operation.
         let channel = self.path_control.take().unwrap();
         loop {
-            self.cancel.check()?;
+            check()?;
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Err("mount helper timeout".into());
@@ -89,9 +98,6 @@ impl Session {
         };
         let prepare = || -> Result<_> {
             path_mount::check(path)?;
-            if self.docker_enabled() {
-                return Err("cannot change path grants while Docker is attached".into());
-            }
             let mut private = self.private_paths()?;
             if let Some(scope) = &self.launch.scope {
                 private.extend(scope.mounts.values().cloned());
@@ -109,6 +115,26 @@ impl Session {
             Err(e) => return Ok(Err(e.to_string())),
         };
         let reply = match action {
+            Action::Mount(pin, readonly) if self.docker_enabled() => {
+                let scope = self.scope.clone().ok_or("scope membership lost")?;
+                let grant =
+                    crate::scope_docker::Part::Grant(pin.try_clone()?, path.into(), readonly);
+                if let Err(e) = scope.reserve_docker(grant, &self.cancel) {
+                    return Ok(Err(e.to_string()));
+                }
+                let mounted = self.mount_path(path, &pin, readonly);
+                if !matches!(mounted, Ok(Ok(()))) {
+                    scope.finish_docker(false)?;
+                    return mounted;
+                }
+                let ready = self.cancel.check();
+                let finished = scope.finish_docker(ready.is_ok());
+                if let Err(e) = ready.and(finished) {
+                    self.detach_path(path)??;
+                    return Ok(Err(format!("Docker grant failed: {e}")));
+                }
+                Ok(())
+            }
             Action::Mount(pin, readonly) => self.mount_path(path, &pin, readonly)?,
             Action::Verify(pin) => self.path_request(
                 Request::Verify {

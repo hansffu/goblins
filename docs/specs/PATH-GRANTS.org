@@ -1,6 +1,6 @@
 #+title: Path grants at launch and at runtime
 
-This is the implementation plan for [[file:../adr/0021-path-grants.md][ADR 0021]]. Phase 0 is complete. Phases 1 and 2 cover planning and recording. Phase 3a adds the private mount channel and phase 3b exposes host changes and resume. New configuration layouts remain guarded until Docker can enforce their modes. The goal is to let a running goblin use a second checkout without restarting. Keep the existing worktree commands, session fields and Claude trust handling until ADR 0022. Its proposal lives on =adr-path-grants-worktrees=.
+This is the implementation plan for [[file:../adr/0021-path-grants.md][ADR 0021]]. Phase 0 is complete. Phases 1 and 2 cover planning and recording. Phase 3a adds the private mount channel and phase 3b exposes host changes and resume. Phase 4 enables nested configuration layouts and Docker path transactions. The goal is to let a running goblin use a second checkout without restarting. Keep the existing worktree commands, session fields and Claude trust handling until ADR 0022. Its proposal lives on =adr-path-grants-worktrees=.
 
 * 0. Prove live mounts work before changing the public interface
 
@@ -23,7 +23,7 @@ To reproduce on a host with user namespaces enabled, run ~RUST_TEST_NOCAPTURE=1 
 - In =libs/runtime/src/binds.rs= and =libs/supervisor/src/binds.rs= separate serializable grant descriptions from live descriptors. Use one destination map with mode, resolved source, pinned identity and source contributions. Merge matching contributions, reject conflicts and mount parents before children. Retain working-directory and legacy worktree ownership so neither can accidentally be detached. Keep injected files, scope storage, package mounts and =allowedDevices= separate.
 - Apply protected-path and private-state checks to requested and resolved paths. Preserve store-backed configuration binds. Exercise aliases, object replacement, overlap with managed mounts, both nesting orders and a working directory inside another grant. Reject nested symlink destinations at launch and runtime. Test that a read-only child cannot be redirected outside the parent. Keep recursive store-link scanning specific to configuration binds.
 
-The launch planner now combines pins and contributions by destination, checks nested identities and orders parents first. Bubblewrap installs the outer mounts. The helper installs nested launch mounts before releasing the payload. The planner still refuses new nested configuration layouts pending phase 4. When a configured writable parent already covers the working directory, retain its independent pin for handoff and omit the redundant bind. Before any shell hook or agent runs, =goblins-init= checks the actual working directory against the pin’s device and inode.
+The launch planner now combines pins and contributions by destination, checks nested identities and orders parents first. Bubblewrap installs the outer mounts. The helper installs nested launch mounts before releasing the payload. Phase 4 removed the temporary configuration guard. When a configured writable parent already covers the working directory, retain its independent pin for handoff and omit the redundant bind. Before any shell hook or agent runs, =goblins-init= checks the actual working directory against the pin’s device and inode.
 
 * 2. Record grants and version history
 
@@ -40,11 +40,11 @@ Version 4 records configuration and worktree extension contributions. Resume der
 
 ** Phase 3a handoff
 
-The supervisor and helper speak =helper_api= 7. The supervisor sends one bounded request at a time on a private =SOCK_SEQPACKET= pair. It registers each outer Bubblewrap mount, sends the pins for recursive nested mounts in parent-first order and finishes staging before scope registration and payload release. The existing working-directory check remains in place. The shared engine still gets the legacy launch arguments. Keep the configuration nesting guard until phase 4 protects the engine view.
+The supervisor and helper speak =helper_api= 7. The supervisor sends one bounded request at a time on a private =SOCK_SEQPACKET= pair. It registers each outer Bubblewrap mount, sends the pins for recursive nested mounts in parent-first order and finishes staging before scope registration and payload release. The existing working-directory check remains in place. The shared engine now receives the current pins as typed grants.
 
-=Plan::append_args= refuses any separately mounted child with a configuration contribution on any ancestor, even when modes agree and even on a session without Docker, since it could attach later. The existing exception is a working directory with no grant contributions of its own directly covered by a same-mode configuration grant. It keeps its independent pin and needs no second mount. The guard permits existing layouts with only working-directory or worktree ancestors, including a configured child of the working directory. The host test =production_nested_launch_is_in_effect_for_the_first_command= uses launch pins without configuration contributions to exercise both mode orders through the production helper while the guard remains active.
+=Plan::append_args= validates nested pins and emits only outer Bubblewrap binds. The helper mounts nested paths before releasing the payload. A same-mode working directory directly covered by a configuration grant keeps its independent pin without a second sandbox mount.
 
-=Session::mount_path= takes a destination, an already validated source file descriptor and a read-only flag. =Session::detach_path= takes the original destination. The inner result reports a definite helper refusal or success. Treat a transport failure as uncertain and stop the session unless the actual view can be reconciled. The supervisor must supply the policy and private-state checks, serialize mutations with record updates, protect non-revocable contributions and enforce Docker exclusions in phase 3b. No running daemon request invokes these methods yet.
+=Session::mount_path= takes a destination, an already validated source file descriptor and a read-only flag. =Session::detach_path= takes the original destination. The inner result reports a definite helper refusal or success. Treat a transport failure as uncertain and stop the session unless the actual view can be reconciled. The supervisor must supply the policy and private-state checks, serialize mutations with record updates, protect non-revocable contributions and coordinate engine reservations for attached sessions.
 
 The helper creates missing live destinations only on the private home and =/tmp= mounts. It refuses pre-existing standalone entries and missing paths on the read-only root. Cleanup is best effort. An ancestor rename can leave an empty placeholder at its new location, while detach follows the held mount descriptor. No runtime grant scans store links.
 
@@ -54,13 +54,17 @@ The host CLI and =sessions.grant= and =sessions.revoke= now return the updated s
 
 The helper stages home and =/tmp= after launch mounts and accepts replay under runtime rules before =Finish= releases startup. It verifies existing mounts for matching contributions and protects configuration and working-directory pins against detach. Recreated approvals are checked against the recorded resolved path, in parent-first order. Rejected approvals go to =skipped=. See =tests/test_path_grants.py=, the production path tests in =libs/supervisor/src/session/tests/host/path_grants.rs= and the on-demand Docker workflow.
 
-Phase 4 should replace the two exclusions in =Session::change_path= and =Session::enable_docker= with engine transactions and update the attachment-order tests. Keep the nested configuration guard until the engine implements the effective view. Host requests currently affect only the named session. Launch flags, member inheritance, propagation, sandbox requests and configuration migration remain in their later phases.
+Host requests currently affect only the named session. Launch flags, member inheritance, propagation, sandbox requests and configuration migration remain in their later phases.
 
 * 4. Make Docker understand the same view
 
 Before exposing nested grants to Docker, change =libs/supervisor/src/scope_docker.rs= and the engine mount code to compute the most specific covering mode per member, then combine those modes across members as ADR 0021 specifies. Keep identity conflicts and store boundaries. Exercise both arrival orders, including a new parent over existing children, and verify actual container reads and writes.
 
 Reuse =ExtendDocker= grant parts to reserve filesystem changes, commit after the sandbox mounts and release reservations on cancellation or failure. Test concurrent conflicting members and engine exit between reservation and commit. Preserve the engine's retained access after sandbox revocation until engine shutdown. Document that lifetime and the wider access a shared engine can expose. Remove the temporary exclusions from phase 3 and test both attachment orders.
+
+** Phase 4 implementation
+
+The scope tracks contributions by connection sequence number through engine shutdown. It resolves each member’s nearest ancestor before combining modes. The helper assembles a changed tree privately, checks nested destinations against pins and publishes the recursive clone in one move. Attachment sends the current plan, including approved paths. Scope API 2 adds =ReserveDocker= and =FinishDocker= for live changes. The supervisor rolls back a sandbox mount if publication fails. See =scope_docker.rs= for conflict and mode tests, the Rust host path tests for lost commit acknowledgement and =tests/test_docker.py= for both attachment orders, retained access and shared writes.
 
 * 5. Launch with extra paths and delegate to members
 

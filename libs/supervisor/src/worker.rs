@@ -553,8 +553,7 @@ impl Worker {
                                             detail.chars().take(400).collect::<String>()
                                         )
                                     } else if req.kind == "docker" {
-                                        if detail.starts_with("Docker cannot attach")
-                                            || detail.starts_with("Docker requires a scope")
+                                        if detail.starts_with("Docker requires a scope")
                                             || detail.contains("does not enable Docker")
                                         {
                                             detail.clone()

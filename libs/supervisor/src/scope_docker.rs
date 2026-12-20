@@ -12,6 +12,7 @@ use goblins_runtime::{
     scope::{DockerConfig, DockerPart},
 };
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     os::{
         fd::{AsRawFd, OwnedFd},
@@ -140,40 +141,74 @@ pub(crate) struct Transaction {
 /// identity of the object it shows there.
 #[derive(Clone)]
 struct Granted {
-    /// Retained only for directories outside the store, the grants another
-    /// grant can nest beneath: a closure's many store paths would otherwise
-    /// hold a descriptor each for the engine's lifetime.
+    // Non-store pins let us rebuild a whole subtree when a parent arrives.
     source: Option<Arc<File>>,
     identity: (u64, u64),
     dest: PathBuf,
+    modes: BTreeMap<u64, bool>,
     ro: bool,
 }
 impl Granted {
-    fn new(source: &File, dest: PathBuf, ro: bool) -> std::io::Result<Self> {
-        let identity = identity(source)?;
-        let source = if source.metadata()?.is_dir() && !dest.starts_with("/nix/store") {
-            Some(Arc::new(source.try_clone()?))
-        } else {
-            None
-        };
+    fn new(source: File, dest: PathBuf, ro: bool, member: u64) -> std::io::Result<Self> {
         Ok(Self {
-            source,
-            identity,
+            identity: identity(&source)?,
+            source: Some(Arc::new(source)),
             dest,
+            modes: BTreeMap::from([(member, ro)]),
             ro,
         })
     }
 }
-/// How a new grant fits the engine's grants.
-#[derive(Debug, PartialEq)]
-enum Fit {
-    /// The same grant is already there.
-    Present,
-    /// A grant above it already shows the same object with the same access.
-    Covered,
-    /// It needs its own mount.
-    Mount,
+type View = BTreeMap<PathBuf, Granted>;
+
+fn add(view: &mut View, new: Granted) -> Result<()> {
+    check(view.values(), &new)?;
+    if let Some(old) = view.get_mut(&new.dest) {
+        for (member, ro) in new.modes {
+            // Revocation cannot withdraw access from the engine.
+            old.modes
+                .entry(member)
+                .and_modify(|v| *v &= ro)
+                .or_insert(ro);
+        }
+    } else {
+        view.insert(new.dest.clone(), new);
+    }
+    Ok(())
 }
+
+// Walk from the leaf up. The first grant for each member wins, even
+// when another member has a more specific grant at a different depth.
+fn effective(view: &View, path: &Path) -> bool {
+    let mut seen = BTreeSet::new();
+    for grant in path.ancestors().filter_map(|p| view.get(p)) {
+        for (&member, &ro) in &grant.modes {
+            if seen.insert(member) && !ro {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn changed_roots(old: &View, next: &mut View) -> BTreeSet<PathBuf> {
+    let mut roots = BTreeSet::new();
+    for path in next.keys().cloned().collect::<Vec<_>>() {
+        let ro = effective(next, &path);
+        next.get_mut(&path).unwrap().ro = ro;
+        if old.get(&path).is_none_or(|g| g.ro != ro) {
+            roots.insert(
+                path.ancestors()
+                    .filter(|p| next.contains_key(*p))
+                    .last()
+                    .unwrap()
+                    .to_owned(),
+            );
+        }
+    }
+    roots
+}
+
 fn identity(file: &File) -> std::io::Result<(u64, u64)> {
     let m = file.metadata()?;
     Ok((m.dev(), m.ino()))
@@ -182,13 +217,49 @@ fn identity(file: &File) -> std::io::Result<(u64, u64)> {
 pub(crate) struct Docker {
     engine: Option<Engine>,
     config: Option<DockerConfig>,
-    grants: Vec<Granted>,
+    grants: View,
+    reservations: BTreeMap<u64, Granted>,
     leases: Vec<ResourceLease>,
     users: usize,
 }
 impl Docker {
     pub fn alive(&mut self) -> bool {
         self.engine.as_mut().is_none_or(Engine::alive)
+    }
+    pub fn reserve(&mut self, member: u64, parts: Vec<Part>) -> Result<()> {
+        let mut parts = parts.into_iter();
+        let (Some(Part::Grant(source, dest, ro)), None) = (parts.next(), parts.next()) else {
+            return Err("expected one Docker grant".into());
+        };
+        if self.engine.is_none() || !self.alive() {
+            return Err("scope Docker engine stopped".into());
+        }
+        let new = Granted::new(source, dest, ro, member)?;
+        check(self.grants.values(), &new)?;
+        reserve(&mut self.reservations, member, new)
+    }
+    pub fn cancel(&mut self, member: u64) {
+        self.reservations.remove(&member);
+    }
+    pub fn finish(
+        &mut self,
+        member: u64,
+        commit: bool,
+        directory: &Path,
+        namespaces: &NamespaceFds,
+        allow_nix: bool,
+    ) -> Result<PathBuf> {
+        let new = self
+            .reservations
+            .remove(&member)
+            .ok_or("no reserved Docker grant")?;
+        if commit {
+            let mut next = self.grants.clone();
+            add(&mut next, new)?;
+            let roots = changed_roots(&self.grants, &mut next);
+            self.publish(directory, namespaces, allow_nix, next, roots)?;
+        }
+        Ok(directory.join("docker-socket/docker.sock"))
     }
     pub fn apply(
         &mut self,
@@ -197,7 +268,8 @@ impl Docker {
         namespaces: &NamespaceFds,
         allow_nix: bool,
         name: Option<&str>,
-        member: std::os::fd::RawFd,
+        connection: std::os::fd::RawFd,
+        member: u64,
     ) -> Result<PathBuf> {
         let cancel = Cancellation::default();
         let mut transferred = vec![];
@@ -217,15 +289,12 @@ impl Docker {
         // Check the whole transaction before changing a live engine, including
         // conflicts within a single member's batch stream.
         let mut checked = self.grants.clone();
-        let mut grants = vec![];
         for (source, dest, ro) in transferred {
-            let granted = Granted::new(&source, dest, ro)?;
-            let fit = check(&checked, &granted)?;
-            if fit != Fit::Present {
-                checked.push(granted.clone());
-            }
-            grants.push((source, granted, fit));
+            let new = Granted::new(source, dest, ro, member)?;
+            check(self.reservations.values(), &new)?;
+            add(&mut checked, new)?;
         }
+        let mut roots = changed_roots(&self.grants, &mut checked);
         if self.engine.is_none() {
             if transaction.extending {
                 return Err("scope Docker engine stopped".into());
@@ -272,32 +341,41 @@ impl Docker {
                     _ => unreachable!(),
                 }
             }
-            // Grants include the launch closure and paths added after the
-            // original filesystem plan was built. Mounted after that plan, in
-            // order, each covers whatever the plan mounted at or beneath it,
-            // so the engine shows a covered grant through the grant above, as
-            // when a member joins a live engine.
-            let mounted: Vec<_> = grants
-                .iter()
-                .filter(|(_, _, fit)| *fit == Fit::Mount)
-                .collect();
-            for (file, granted, _) in &mounted {
-                placeholder(&store, file, &granted.dest, allow_nix)?;
+            // Bubblewrap handles standalone roots. Install nested trees
+            // atomically with the same helper as live extensions before
+            // returning the engine socket to the first member.
+            let mut staged = BTreeSet::new();
+            for dest in &roots {
+                if checked
+                    .range(dest.clone()..)
+                    .nth(1)
+                    .is_some_and(|(p, _)| p.starts_with(dest))
+                {
+                    staged.insert(dest.clone());
+                    continue;
+                }
+                let grant = &checked[dest];
+                let file = grant.source.as_ref().unwrap();
+                placeholder(&store, file, dest, allow_nix)?;
                 args.extend([
-                    if granted.ro {
+                    if grant.ro {
                         "--ro-bind-fd"
                     } else {
                         "--bind-fd"
                     }
                     .into(),
                     file.as_raw_fd().to_string(),
-                    granted.dest.display().to_string(),
+                    dest.display().to_string(),
                 ]);
             }
             let fds: Vec<_> = sources
                 .iter()
                 .map(AsRawFd::as_raw_fd)
-                .chain(mounted.iter().map(|(f, _, _)| f.as_raw_fd()))
+                .chain(
+                    roots
+                        .difference(&staged)
+                        .map(|p| checked[p].source.as_ref().unwrap().as_raw_fd()),
+                )
                 .collect();
             let engine = Engine::start(
                 &config,
@@ -308,25 +386,21 @@ impl Docker {
                 &storage_root(true)?,
                 directory,
                 &leases,
-                &Cancellation::until_readable(member)?,
+                &Cancellation::until_readable(connection)?,
                 namespaces,
                 name,
             )?;
             self.engine = Some(engine);
             self.config = Some(config);
-            self.grants = checked;
+            roots = staged;
+            if let Err(error) = self.publish(directory, namespaces, allow_nix, checked, roots) {
+                self.stop();
+                return Err(error);
+            }
         } else {
             self.engine.as_mut().unwrap().retain(&leases, &cancel)?;
-            // Partial live bindings are retained even when a later bind fails.
             self.leases.append(&mut leases);
-            for (file, granted, fit) in grants {
-                if fit == Fit::Mount {
-                    self.bind(directory, namespaces, &file, &granted, allow_nix, &cancel)?;
-                }
-                if fit != Fit::Present {
-                    self.grants.push(granted);
-                }
-            }
+            self.publish(directory, namespaces, allow_nix, checked, roots)?;
         }
         self.leases.append(&mut leases);
         if !transaction.extending {
@@ -334,40 +408,66 @@ impl Docker {
         }
         Ok(directory.join("docker-socket/docker.sock"))
     }
-    fn bind(
+    fn publish(
         &mut self,
         directory: &Path,
         namespaces: &NamespaceFds,
-        source: &File,
-        granted: &Granted,
         allow_nix: bool,
-        cancel: &Cancellation,
+        mut next: View,
+        roots: BTreeSet<PathBuf>,
     ) -> Result<()> {
-        let (dest, ro) = (&granted.dest, granted.ro);
-        placeholder(&directory.join("store"), source, dest, allow_nix)?;
-        let engine = self.engine.as_ref().ok_or("scope Docker engine stopped")?;
-        let keep = [
-            namespaces.outer.as_raw_fd(),
-            engine.mounts.as_raw_fd(),
-            engine.root.as_raw_fd(),
-            source.as_raw_fd(),
-        ];
-        let mut command = Command::new(
-            &self
-                .config
-                .as_ref()
-                .ok_or("missing engine configuration")?
-                .helper,
-        );
-        command
-            .arg("--docker-bind")
-            .args(keep.map(|fd| fd.to_string()))
-            .arg(dest)
-            .arg(if ro { "ro" } else { "rw" });
-        process::command_with_fds(&mut command, directory, cancel, &keep)?;
+        if self.engine.is_none() || !self.alive() {
+            return Err("scope Docker engine stopped".into());
+        }
+        for root in roots {
+            let engine = self.engine.as_ref().unwrap();
+            let mut keep = vec![
+                namespaces.outer.as_raw_fd(),
+                engine.mounts.as_raw_fd(),
+                engine.root.as_raw_fd(),
+            ];
+            let mut command = Command::new(&self.config.as_ref().unwrap().helper);
+            command
+                .arg("--docker-bind")
+                .args(keep.iter().map(|fd| fd.to_string()));
+            let tree = next
+                .range(root.clone()..)
+                .take_while(|(p, _)| p.starts_with(&root));
+            for (dest, grant) in tree {
+                let source = grant.source.as_ref().ok_or("missing Docker source")?;
+                placeholder(&directory.join("store"), source, dest, allow_nix)?;
+                keep.push(source.as_raw_fd());
+                command
+                    .arg(source.as_raw_fd().to_string())
+                    .arg(dest)
+                    .arg(if grant.ro { "ro" } else { "rw" });
+            }
+            process::command_with_fds(&mut command, directory, &Cancellation::default(), &keep)?;
+            // Each move publishes one complete root. Preserve successful
+            // roots even if a later independent attachment fails.
+            for (path, grant) in next
+                .range_mut(root.clone()..)
+                .take_while(|(p, _)| p.starts_with(&root))
+            {
+                if path.starts_with("/nix/store") {
+                    grant.source = None;
+                }
+                self.grants.insert(path.clone(), grant.clone());
+            }
+        }
+        if !self.alive() {
+            return Err("scope Docker engine stopped".into());
+        }
+        for (path, grant) in &mut next {
+            if path.starts_with("/nix/store") {
+                grant.source = None;
+            }
+        }
+        self.grants = next;
         Ok(())
     }
-    pub fn detach(&mut self) {
+    pub fn detach(&mut self, member: u64) {
+        self.cancel(member);
         self.users -= 1;
         if self.users == 0 {
             self.stop();
@@ -377,6 +477,7 @@ impl Docker {
         self.engine.take();
         self.leases.clear();
         self.grants.clear();
+        self.reservations.clear();
         self.config = None;
     }
 }
@@ -406,58 +507,39 @@ fn placeholder(store: &Path, source: &File, dest: &Path, allow_nix: bool) -> Res
     }
     Ok(())
 }
-/// Members of a scope share its engine and see each other's grants, so a
-/// grant beneath another adds nothing when the one above shows the same
-/// object there with the same access: the engine keeps only the mount above,
-/// and containers then follow that grant's directory by path, as Docker binds
-/// do. A grant that would show containers something other than what its
-/// member sees at that path when it joins is refused: another source or
-/// access mode at the same path, or beneath or above another grant. Every
-/// grant is checked against every grant it nests with, an identical one
-/// included, so a directory replaced beneath a grant since is refused.
-fn check(grants: &[Granted], new: &Granted) -> Result<Fit> {
-    let (mut present, mut covered) = (false, false);
+fn reserve(reservations: &mut BTreeMap<u64, Granted>, member: u64, new: Granted) -> Result<()> {
+    if reservations.contains_key(&member) {
+        return Err("Docker grant already reserved".into());
+    }
+    check(reservations.values(), &new)?;
+    reservations.insert(member, new);
+    Ok(())
+}
+
+fn check<'a>(grants: impl IntoIterator<Item = &'a Granted>, new: &Granted) -> Result<()> {
     for old in grants {
         if old.dest == new.dest {
-            if (old.identity, old.ro) != (new.identity, new.ro) {
-                return Err(format!("scope Docker mount conflict at {}: one engine cannot give members different sources or access modes at the same path", new.dest.display()).into());
+            if old.identity != new.identity {
+                return Err(format!(
+                    "scope Docker mount conflict at {}: different sources",
+                    new.dest.display()
+                )
+                .into());
             }
-            present = true;
             continue;
         }
         let (outer, inner) = if new.dest.starts_with(&old.dest) {
-            covered = true;
             (old, new)
         } else if old.dest.starts_with(&new.dest) {
             (new, old)
         } else {
             continue;
         };
-        if outer.ro != inner.ro {
-            return Err(format!(
-                "scope Docker engine cannot nest {} in {}: one is read-only and the other writable",
-                inner.dest.display(),
-                outer.dest.display()
-            )
-            .into());
-        }
-        if !shows(outer, inner) {
-            return Err(format!(
-                "scope Docker engine has overlapping grants at {} and {}: the outer one does not show the same object at {}",
-                inner.dest.display(),
-                outer.dest.display(),
-                inner.dest.display()
-            )
-            .into());
+        if outer.dest.starts_with("/nix/store") || !shows(outer, inner) {
+            return Err(format!("scope Docker engine has overlapping grants at {} and {}: the outer one does not show the same object at {}",inner.dest.display(),outer.dest.display(),inner.dest.display()).into());
         }
     }
-    Ok(if present {
-        Fit::Present
-    } else if covered {
-        Fit::Covered
-    } else {
-        Fit::Mount
-    })
+    Ok(())
 }
 /// Whether `outer`'s source has `inner`'s object at `inner`'s place beneath
 /// it, reached without leaving it, following a symlink or crossing a mount
@@ -546,14 +628,12 @@ mod tests {
         fs::create_dir(&shared).unwrap();
         fs::create_dir(&other).unwrap();
         let grant = |source: &Path, dest: &Path, ro| {
-            Granted::new(&File::open(source).unwrap(), dest.to_path_buf(), ro).unwrap()
+            Granted::new(File::open(source).unwrap(), dest.to_path_buf(), ro, 1).unwrap()
         };
         let grants = vec![grant(&shared, &shared, true)];
-        assert_eq!(
-            check(&grants, &grant(&shared, &shared, true)).unwrap(),
-            Fit::Present
-        );
-        for (source, ro) in [(&other, true), (&shared, false)] {
+        check(&grants, &grant(&shared, &shared, true)).unwrap();
+        check(&grants, &grant(&shared, &shared, false)).unwrap();
+        for (source, ro) in [(&other, true), (&other, false)] {
             // Two goblins with private workspaces cannot both give it to one engine.
             let error = check(&grants, &grant(source, &shared, ro))
                 .unwrap_err()
@@ -566,15 +646,18 @@ mod tests {
                 "{error}"
             );
         }
-        assert_eq!(
-            check(&grants, &grant(&other, &root.join("shared-other"), true)).unwrap(),
-            Fit::Mount
-        );
+        check(&grants, &grant(&other, &root.join("shared-other"), true)).unwrap();
+        let mut pending = BTreeMap::new();
+        reserve(&mut pending, 1, grant(&shared, &shared, true)).unwrap();
+        assert!(reserve(&mut pending, 2, grant(&other, &shared, true)).is_err());
+        assert_eq!(pending.len(), 1);
+        pending.remove(&1);
+        reserve(&mut pending, 2, grant(&other, &shared, true)).unwrap();
         drop(grants);
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn a_nested_grant_is_covered_only_by_the_same_object_with_the_same_access() {
+    fn nested_modes_combine_per_member_in_both_orders_without_changing_identity() {
         let root = goblins_unix::temp_directory().unwrap();
         let folder = root.join("goblin-worktrees/goblins");
         let worktree = folder.join("fix");
@@ -583,19 +666,13 @@ mod tests {
         fs::create_dir(&elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, folder.join("link")).unwrap();
         let grant = |source: &Path, dest: &Path, ro| {
-            Granted::new(&File::open(source).unwrap(), dest.to_path_buf(), ro).unwrap()
+            Granted::new(File::open(source).unwrap(), dest.to_path_buf(), ro, 1).unwrap()
         };
         let outer = grant(&folder, &folder, false);
         // A worktree folder and a working directory inside it, in either order.
         let inner = grant(&worktree, &worktree, false);
-        assert_eq!(
-            check(std::slice::from_ref(&outer), &inner).unwrap(),
-            Fit::Covered
-        );
-        assert_eq!(
-            check(std::slice::from_ref(&inner), &outer).unwrap(),
-            Fit::Mount
-        );
+        check([&outer], &inner).unwrap();
+        check([&inner], &outer).unwrap();
         let refused = |a: &Granted, b: &Granted, expected: &str| {
             for (old, new) in [(a, b), (b, a)] {
                 let error = check(std::slice::from_ref(old), new)
@@ -605,8 +682,40 @@ mod tests {
             }
         };
         // Read-only beneath writable, and the reverse.
-        refused(&outer, &grant(&worktree, &worktree, true), "cannot nest");
-        refused(&grant(&folder, &folder, true), &inner, "cannot nest");
+        for parent_ro in [false, true] {
+            for reverse in [false, true] {
+                let mut batch = [
+                    grant(&folder, &folder, parent_ro),
+                    grant(&worktree, &worktree, !parent_ro),
+                ];
+                if reverse {
+                    batch.reverse();
+                }
+                let mut view = View::new();
+                for item in batch {
+                    add(&mut view, item).unwrap();
+                }
+                assert_eq!(
+                    changed_roots(&View::new(), &mut view),
+                    BTreeSet::from([folder.clone()])
+                );
+                assert_eq!(view[&folder].ro, parent_ro);
+                assert_eq!(view[&worktree].ro, !parent_ro);
+                add(
+                    &mut view,
+                    Granted::new(File::open(&folder).unwrap(), folder.clone(), false, 2).unwrap(),
+                )
+                .unwrap();
+                assert!(!effective(&view, &worktree));
+                add(
+                    &mut view,
+                    Granted::new(File::open(&worktree).unwrap(), worktree.clone(), true, 2)
+                        .unwrap(),
+                )
+                .unwrap();
+                assert_eq!(effective(&view, &worktree), !parent_ro);
+            }
+        }
         // Another object than the one the outer grant shows there.
         refused(
             &outer,
@@ -639,13 +748,13 @@ mod tests {
         fs::rename(&worktree, folder.join("moved")).unwrap();
         fs::create_dir(&worktree).unwrap();
         let error = check(
-            &joined,
-            &Granted::new(&pinned, worktree.clone(), false).unwrap(),
+            joined.iter(),
+            &Granted::new(pinned.try_clone().unwrap(), worktree.clone(), false, 1).unwrap(),
         )
         .unwrap_err()
         .to_string();
         assert!(error.contains("does not show the same object"), "{error}");
-        let error = check(&joined, &grant(&worktree, &worktree, false))
+        let error = check(joined.iter(), &grant(&worktree, &worktree, false))
             .unwrap_err()
             .to_string();
         assert!(error.contains("mount conflict"), "{error}");

@@ -219,6 +219,7 @@ impl State {
     }
 }
 struct Member {
+    id: u64,
     channel: Channel,
     joined: bool,
     /// Joined, and waiting for the scope's forwards to be admitted before
@@ -300,6 +301,7 @@ fn run(control: &mut Channel, name: &str, directory: PathBuf) -> Result<()> {
                 Message::AddMember { fd } => {
                     let stream = UnixStream::from(take_fd(&mut frame, fd)?);
                     members.push(Member {
+                        id: added,
                         channel: Channel::new(stream)?,
                         joined: false,
                         waiting: false,
@@ -349,6 +351,8 @@ fn run(control: &mut Channel, name: &str, directory: PathBuf) -> Result<()> {
             let docker_request = matches!(
                 scope::decode(frame.value.clone()),
                 Ok(Message::AttachDocker { .. }
+                    | Message::ReserveDocker { .. }
+                    | Message::FinishDocker { .. }
                     | Message::ExtendDocker { .. }
                     | Message::DetachDocker {})
             );
@@ -380,7 +384,7 @@ fn run(control: &mut Channel, name: &str, directory: PathBuf) -> Result<()> {
                     Message::Leave {} if member.joined && !member.leaving => {
                         member.cleanup();
                         if std::mem::take(&mut member.docker) {
-                            state.as_mut().unwrap().docker.detach();
+                            state.as_mut().unwrap().docker.detach(member.id);
                         }
                         member.pending_docker.take();
                         member.leaving = true;
@@ -456,6 +460,7 @@ fn run(control: &mut Channel, name: &str, directory: PathBuf) -> Result<()> {
                                 state.join.allow_nix,
                                 state.join.definition.persistent.then_some(name),
                                 member.channel.fd().ok_or("scope member channel closed")?,
+                                member.id,
                             )?;
                             member.docker = true;
                             send(
@@ -464,6 +469,39 @@ fn run(control: &mut Channel, name: &str, directory: PathBuf) -> Result<()> {
                                 vec![],
                             )?;
                         }
+                    }
+                    Message::ReserveDocker { parts }
+                        if member.joined
+                            && !member.leaving
+                            && member.docker
+                            && member.pending_docker.is_none() =>
+                    {
+                        state
+                            .as_mut()
+                            .unwrap()
+                            .docker
+                            .reserve(member.id, crate::scope_docker::Part::decode(parts, frame)?)?;
+                        send(&mut member.channel, &Message::DockerPending {}, vec![])?;
+                    }
+                    Message::FinishDocker { commit }
+                        if member.joined
+                            && !member.leaving
+                            && member.docker
+                            && member.pending_docker.is_none() =>
+                    {
+                        let state = state.as_mut().unwrap();
+                        let socket = state.docker.finish(
+                            member.id,
+                            commit,
+                            &directory,
+                            &state.namespaces,
+                            state.join.allow_nix,
+                        )?;
+                        send(
+                            &mut member.channel,
+                            &Message::DockerAttached { socket },
+                            vec![],
+                        )?;
                     }
                     Message::ExtendDocker { parts, more }
                         if member.joined && !member.leaving && member.docker =>
@@ -492,6 +530,7 @@ fn run(control: &mut Channel, name: &str, directory: PathBuf) -> Result<()> {
                                 state.join.allow_nix,
                                 state.join.definition.persistent.then_some(name),
                                 member.channel.fd().ok_or("scope member channel closed")?,
+                                member.id,
                             )?;
                             send(
                                 &mut member.channel,
@@ -505,7 +544,7 @@ fn run(control: &mut Channel, name: &str, directory: PathBuf) -> Result<()> {
                     {
                         member.pending_docker.take();
                         member.docker = false;
-                        state.as_mut().unwrap().docker.detach();
+                        state.as_mut().unwrap().docker.detach(member.id);
                         send(&mut member.channel, &Message::DockerDetached {}, vec![])?;
                     }
                     _ => return Err("invalid scope member request".into()),
@@ -522,6 +561,9 @@ fn run(control: &mut Channel, name: &str, directory: PathBuf) -> Result<()> {
                 );
                 let _ = member.channel.flush();
                 member.pending_docker.take();
+                if let Some(state) = state.as_mut() {
+                    state.docker.cancel(member.id);
+                }
                 if !docker_request {
                     member.channel.close();
                 }
@@ -531,7 +573,7 @@ fn run(control: &mut Channel, name: &str, directory: PathBuf) -> Result<()> {
             if member.channel.closed() {
                 member.cleanup();
                 if std::mem::take(&mut member.docker) {
-                    state.as_mut().unwrap().docker.detach();
+                    state.as_mut().unwrap().docker.detach(member.id);
                 }
             }
         }
@@ -731,6 +773,7 @@ mod tests {
         let (server, client) = UnixStream::pair().unwrap();
         (
             Member {
+                id: 0,
                 channel: Channel::new(server).unwrap(),
                 joined: true,
                 waiting: false,

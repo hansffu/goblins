@@ -15735,6 +15735,44 @@
             "params"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "enum": [
+                "ReserveDocker"
+              ]
+            },
+            "params": {
+              "$ref": "#/definitions/ScopeReserveDockerParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "enum": [
+                "FinishDocker"
+              ]
+            },
+            "params": {
+              "$ref": "#/definitions/ScopeFinishDockerParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
         }
       ],
       "x-rust-name": "Message",
@@ -15858,6 +15896,16 @@
           "name": "PortsResult",
           "kind": "struct",
           "schema-ref": "#/definitions/ScopePortsResultParams"
+        },
+        {
+          "name": "ReserveDocker",
+          "kind": "struct",
+          "schema-ref": "#/definitions/ScopeReserveDockerParams"
+        },
+        {
+          "name": "FinishDocker",
+          "kind": "struct",
+          "schema-ref": "#/definitions/ScopeFinishDockerParams"
         }
       ]
     },
@@ -16873,6 +16921,57 @@
         "path"
       ],
       "additionalProperties": false
+    },
+    "ScopeReserveDockerParams": {
+      "type": "object",
+      "properties": {
+        "parts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ScopeDockerPart"
+          },
+          "x-rust-type": "Vec<DockerPart>",
+          "x-rust-field-name": "parts"
+        }
+      },
+      "required": [
+        "parts"
+      ],
+      "additionalProperties": false,
+      "x-rust-name": "ScopeReserveDockerParams",
+      "x-rust-module": "scope_metadata",
+      "x-rust-field-order": [
+        "parts"
+      ],
+      "x-rust-derives": [
+        "Debug",
+        "Serialize",
+        "Deserialize"
+      ]
+    },
+    "ScopeFinishDockerParams": {
+      "type": "object",
+      "properties": {
+        "commit": {
+          "type": "boolean",
+          "x-rust-type": "bool",
+          "x-rust-field-name": "commit"
+        }
+      },
+      "required": [
+        "commit"
+      ],
+      "additionalProperties": false,
+      "x-rust-name": "ScopeFinishDockerParams",
+      "x-rust-module": "scope_metadata",
+      "x-rust-field-order": [
+        "commit"
+      ],
+      "x-rust-derives": [
+        "Debug",
+        "Serialize",
+        "Deserialize"
+      ]
     }
   },
   "x-api-version": 1,
@@ -20136,7 +20235,9 @@
     "ScopePortsResultParams",
     "GuardianLease",
     "GuardianRetainParams",
-    "GuardianRetainedParams"
+    "GuardianRetainedParams",
+    "ScopeReserveDockerParams",
+    "ScopeFinishDockerParams"
   ],
   "x-rust-external-enums": [
     "SupervisorSpawnKind",

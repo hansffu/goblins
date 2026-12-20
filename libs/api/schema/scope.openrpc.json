@@ -2,7 +2,7 @@
   "openrpc": "1.3.2",
   "info": {
     "title": "Goblins private scope protocol",
-    "version": "1"
+    "version": "2"
   },
   "methods": [],
   "x-notifications": [
@@ -595,6 +595,56 @@
       },
       "sender": "scope",
       "receiver": "client",
+      "connection-state": "control/member transaction"
+    },
+    {
+      "name": "ReserveDocker",
+      "x-rust-name": "ReserveDocker",
+      "direction": "member-to-scope",
+      "paramStructure": "by-name",
+      "description": "Reserve one pinned Grant for this attached member until resolution or disconnect.",
+      "params": [
+        {
+          "name": "parts",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/ScopeReserveDockerParams/properties/parts"
+          }
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/ScopeReserveDockerParams"
+      },
+      "x-positional-schema": {
+        "not": {}
+      },
+      "sender": "member",
+      "receiver": "scope",
+      "connection-state": "control/member transaction"
+    },
+    {
+      "name": "FinishDocker",
+      "x-rust-name": "FinishDocker",
+      "direction": "member-to-scope",
+      "paramStructure": "by-name",
+      "description": "Commit or cancel the outstanding grant reservation.",
+      "params": [
+        {
+          "name": "commit",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/ScopeFinishDockerParams/properties/commit"
+          }
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/ScopeFinishDockerParams"
+      },
+      "x-positional-schema": {
+        "not": {}
+      },
+      "sender": "member",
+      "receiver": "scope",
       "connection-state": "control/member transaction"
     }
   ],

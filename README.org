@@ -277,7 +277,7 @@ Only put goblins you trust equally in one scope.
 
 - Members can read and modify the scope's storage. With the shared PID namespace they can see each other's processes, read their command lines and environment through =/proc=, and signal them.
 - Members share the scope's network, including published ports, and every port forward into it: a forward made for one member also reaches whichever member, or Docker container, listens on that port.
-- With Docker, every member controls the same containers, images and volumes, and can reach other members' file grants through Docker. Read-only grants stay read-only but are readable by the whole group, and grants remain available until the engine stops, even after the granting goblin exits.
+- With Docker, every member controls the same containers, images and volumes, and can reach other members' file grants through Docker. The engine uses each member’s most specific grant at a path. If any member can write there, every member can write through containers. Grants remain available until the engine stops, even after revocation or member exit.
 - Persistent images, build cache and volumes can keep source code and secrets. Leaving a persistent scope does not erase them, and there is no disk quota.
 - Scopes are shared within one Goblins server; persistent scopes are locked so two servers cannot use one at once. Keep scope names distinct between unrelated trust groups.
 
