@@ -41,10 +41,7 @@ fn signals() {
 }
 // Resolve relative names lexically. Only the daemon host opens the source,
 // and an ordinary symlink must retain its requested mount destination.
-fn launch_grant(
-    path: PathBuf,
-    readonly: bool,
-) -> std::io::Result<goblins_protocol::contract::LaunchGrant> {
+fn grant_path(path: PathBuf) -> std::io::Result<PathBuf> {
     let mut absolute = PathBuf::new();
     for component in std::path::absolute(path)?.components() {
         match component {
@@ -54,8 +51,15 @@ fn launch_grant(
             _ => absolute.push(component),
         }
     }
+    Ok(absolute)
+}
+
+fn launch_grant(
+    path: PathBuf,
+    readonly: bool,
+) -> std::io::Result<goblins_protocol::contract::LaunchGrant> {
     Ok(goblins_protocol::contract::LaunchGrant {
-        path: absolute,
+        path: grant_path(path)?,
         readonly,
     })
 }
@@ -297,7 +301,7 @@ fn execute(cli: Cli) -> Result<i32> {
             ro,
         } => {
             let readonly = ro.is_some();
-            let path = std::path::absolute(ro.or(rw).expect("clap requires a path"))?;
+            let path = grant_path(ro.or(rw).expect("clap requires a path"))?;
             let (_, value) = Client::connect(&state)?
                 .call_typed_with_wire::<goblins_protocol::contract::host::SessionsGrant>(
                 goblins_protocol::contract::SessionsGrantParams {
@@ -317,7 +321,7 @@ fn execute(cli: Cli) -> Result<i32> {
             path,
             source,
         } => {
-            let path = std::path::absolute(path)?;
+            let path = grant_path(path)?;
             let (_, value) = Client::connect(&state)?
                 .call_typed_with_wire::<goblins_protocol::contract::host::SessionsRevoke>(
                 goblins_protocol::contract::SessionsRevokeParams {

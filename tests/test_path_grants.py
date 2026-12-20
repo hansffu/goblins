@@ -74,11 +74,12 @@ class LivePathGrants(unittest.TestCase):
         d.cli("exec", session, "--", "sh", "-ec", f"test ! -e {alias}")
 
         with subprocess.Popen([d.binary, "--runtime", d.manifest, "--state-dir", str(d.state),
-                               "exec", session, "--", "goblin", "grant", "--rw", str(source), "--reason", "edit"],
+                               "exec", session, "--", "goblin", "grant", "--rw", f"{self.root}/unused/../source/", "--reason", "edit"],
                               env=d.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as asking:
             try:
                 record = pending()
                 self.assertFalse(record["preview"]["grant"]["readonly"])
+                self.assertEqual(record["preview"]["grant"]["path"], str(source))
                 d.decide(record, True)
                 output = asking.communicate(timeout=30)
                 self.assertEqual(asking.returncode, 0, output)
@@ -126,6 +127,13 @@ class LivePathGrants(unittest.TestCase):
             self.assertEqual((cwd / "ok").read_text(), "yes\n")
 
         exercise(first)
+        ref = self.root / "ref"
+        ref.mkdir()
+        for args in [("grant", first, "--ro", "../ref/"), ("revoke", first, "../ref/")]:
+            reply = subprocess.run([d.binary, "--runtime", d.manifest, "--state-dir", str(d.state), *args],
+                                   cwd=cwd, env=d.env, text=True, capture_output=True, check=True, timeout=60)
+            self.assertEqual(str(ref) in {g["path"] for g in json.loads(reply.stdout)["grants"]},
+                             args[0] == "grant")
         dirs = d.cli("exec", first, "--", "bash", "-c",
                      'for key in "${!GOBLINS_GRANT_@}"; do echo "$key=${!key}"; done').stdout
         self.assertIn(f"={tree}\n", dirs)
