@@ -37,7 +37,7 @@ Reuse =ExtendDocker= grant parts to reserve filesystem changes, commit after the
 
 - Add repeatable =--ro= and =--rw= to =goblins run= and optional grants to host =sessions.start=. Preserve positional callers and include grants in retry equality. Resolve relative CLI paths against the client working directory and validate on the daemon host. Pass launch directories to Claude and the read-only dev shell view. Never add a file's parent to Claude.
 - Implement sandbox =sessions.start= narrowing and =goblin run --cwd= with pinned inheritance. Test a Codex owner and a Claude member. Neither default inheritance, narrowing nor working-directory selection may confer the owner's configuration-only access. Preserve nested read-only restrictions or refuse. Test a renamed source and a read-only working directory. Explain the shared Docker exception in =goblin run --ro= help.
-- Record inherited and narrowed sources with owner session and original kind. Test standalone resume with independent and inherited access to one path, a delegated working directory and a nested restriction. Skipping inherited access must never silently widen the restored view.
+- Record inherited and narrowed sources with owner session and original kind. Test standalone resume with independent and inherited access to one path, a delegated working directory and a nested restriction. With an independent writable parent and an inherited read-only child, verify that resume starts, reports the lost restriction and permits writes through the independent parent. Without independent access, verify that the delegated path stays unavailable.
 
 * 6. Propagate on explicit host request
 
