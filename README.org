@@ -422,7 +422,9 @@ reviewer = mkClaudeGoblin {
 
 The owner sees them with =goblin targets= and picks them with =goblin run reviewer -o model=opus -o effort=high=. See [[file:docs/USAGE.org::*Launch options][Launch options]] for the full form and limits.
 
-A goblin the owner runs shares its working directory, scope and dev shell, but is not its child: it keeps running when the owner stops, and only the raid's owner can stop it. It can have access its owner lacks, if its configuration grants it, and packages approved for the owner before it ran are approved for it on request. It starts from the configuration the host last used, so a rebuild reaches new goblins after your next launch or a server restart.
+Members inherit pinned launch and live grants, including read-only restrictions. The owner's configuration alone gives them no access. Use =goblin run reviewer --cwd /project --ro /project= to narrow sandbox access. Shared Docker containers still see the wider engine view. A member keeps its inherited grants on resume after the owner exits.
+
+By default a goblin the owner runs shares its working directory, scope and dev shell, but is not its child: it keeps running when the owner stops, and only the raid's owner can stop it. It can have access its owner lacks, if its configuration grants it, and packages approved for the owner before it ran are approved for it on request. It starts from the configuration the host last used, so a rebuild reaches new goblins after your next launch or a server restart.
 
 #+begin_src sh
 goblins raid invite review chief critic   # host: create raid 'review', owned by chief

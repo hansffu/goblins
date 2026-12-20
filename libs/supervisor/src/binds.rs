@@ -1,5 +1,6 @@
 //! Startup grants from trusted mkGoblin bind declarations. These are ordinary host
 //! bind mounts, never snapshots or paths supplied by the sandbox request client.
+mod delegation;
 use crate::Result;
 use crate::process::Cancellation;
 use crate::session::store_path;
@@ -94,6 +95,8 @@ impl Plan {
             readonly,
             cwd: false,
             sources: vec![PathGrantSource {
+                owner: None,
+                original_kind: None,
                 kind: PathGrantKind::Launch,
                 extension: None,
             }],
@@ -147,6 +150,8 @@ impl Plan {
                     readonly: *readonly,
                     cwd: false,
                     sources: vec![PathGrantSource {
+                        owner: None,
+                        original_kind: None,
                         kind: PathGrantKind::Approved,
                         extension: None,
                     }],
@@ -326,6 +331,8 @@ pub fn plan(
             plan.insert(Mount {
                 cwd: false,
                 sources: vec![PathGrantSource {
+                    owner: None,
+                    original_kind: None,
                     kind: PathGrantKind::Configuration,
                     extension: None,
                 }],
@@ -462,7 +469,7 @@ impl Plan {
         let (source_fd, source) = pin_directory(cwd, private)?;
         self.use_working_directory(source_fd, source, cwd.to_path_buf())
     }
-    fn snapshot(&self) -> Result<Self> {
+    pub(crate) fn snapshot(&self) -> Result<Self> {
         let mut candidate = Plan {
             home: self.home.clone(),
             mounts: BTreeMap::new(),
@@ -486,12 +493,20 @@ impl Plan {
     /// Mount a repository's worktree folder and, for a goblin in a worktree,
     /// its main checkout, each read-write at its own path and validated as the
     /// working directory is.
-    pub(crate) fn add_worktrees(&mut self, paths: &[&Path], private: &[PathBuf]) -> Result<()> {
+    pub(crate) fn add_worktrees(
+        &mut self,
+        paths: &[&Path],
+        private: &[PathBuf],
+        view: Option<&Self>,
+    ) -> Result<()> {
         // Worktrees are optional. Commit the whole layout or leave the
         // configuration and working directory exactly as they were.
         let mut candidate = self.snapshot()?;
         for path in paths {
             let (source_fd, source) = pin_directory(path, private)?;
+            if let Some(view) = view {
+                view.extension_allowed(path, &source_fd)?;
+            }
             candidate.insert(Mount {
                 source_fd,
                 source,
@@ -499,6 +514,8 @@ impl Plan {
                 readonly: false,
                 cwd: false,
                 sources: vec![PathGrantSource {
+                    owner: None,
+                    original_kind: None,
                     kind: PathGrantKind::Extension,
                     extension: Some("worktrees".into()),
                 }],
@@ -531,11 +548,20 @@ impl Plan {
         source: PathBuf,
         destination: PathBuf,
     ) -> Result<()> {
+        self.restore_cwd(fd, source, destination, false)
+    }
+    pub(crate) fn restore_cwd(
+        &mut self,
+        fd: File,
+        source: PathBuf,
+        destination: PathBuf,
+        readonly: bool,
+    ) -> Result<()> {
         self.insert(Mount {
             source_fd: fd,
             source,
             destination,
-            readonly: false,
+            readonly,
             cwd: true,
             sources: vec![],
         })
@@ -723,7 +749,7 @@ mod tests {
         };
         let mut binds = plan(&declarations, &[], &cancel).unwrap();
         binds.add_working_directory(&work, &[]).unwrap();
-        binds.add_worktrees(&[&work], &[]).unwrap();
+        binds.add_worktrees(&[&work], &[], None).unwrap();
         assert_eq!(binds.mounts().count(), 1);
         assert_eq!(binds.grants()[0].sources.len(), 2);
         assert!(binds.export_working_directory().unwrap().is_some());
@@ -733,7 +759,7 @@ mod tests {
         assert!(plan(&declarations, &[], &cancel).is_err());
         fs::rename(&work, root.join("old")).unwrap();
         fs::create_dir(&work).unwrap();
-        assert!(binds.add_worktrees(&[&work], &[]).is_err());
+        assert!(binds.add_worktrees(&[&work], &[], None).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 

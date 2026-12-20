@@ -263,7 +263,10 @@ impl Worker {
                         token.check()?;
                         let mut launch = crate::config::launch(&config)?;
                         launch.editor = editor;
-                        launch.cwd = cwd;
+                        let cwd_record = recreate.as_ref().and_then(|r| r.inherited_cwd.clone());
+                        if cwd_record.is_none() {
+                            launch.cwd = cwd.clone();
+                        }
                         let mut directory_error = None;
                         match worktrees_directory {
                             Ok(path) => launch.worktrees_directory = path,
@@ -294,8 +297,15 @@ impl Worker {
                         session.run_targets = run_targets;
                         session.arguments = arguments;
                         session.worktrees.detail = directory_error;
+                        if cwd_record.is_some() {
+                            session.launch.cwd = cwd;
+                            session.cwd_record = cwd_record;
+                        }
                         let recorded = recreate.as_ref().map_or(&[][..], |r| r.grants.as_slice());
-                        if !grants.is_empty() || !recorded.is_empty() {
+                        if session.cwd_record.is_some()
+                            || !grants.is_empty()
+                            || !recorded.is_empty()
+                        {
                             session.prepare_binds(&grants, recorded)?;
                         }
                         if let Some(reference) = dev_shell {
@@ -414,6 +424,7 @@ impl Worker {
                     recreated: recreated.map(Box::new),
                     auto: Box::new(auto),
                     worktrees: Box::new(session.worktrees.clone()),
+                    inherited_cwd: session.cwd_record.clone(),
                     grants: session.grants(),
                 };
                 // What an export hands over, before the daemon can ask.
@@ -938,6 +949,7 @@ mod output_tests {
             session
         };
         let recreate = |worktree: Option<&str>, docker: bool, session_id: Option<&str>| Recreate {
+            inherited_cwd: None,
             grants: vec![],
             packages: vec![],
             auto_approve: vec![],

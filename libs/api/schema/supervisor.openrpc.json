@@ -1835,6 +1835,13 @@
           "schema": {
             "$ref": "common.json#/definitions/SupervisorEventStartedParams/properties/grants"
           }
+        },
+        {
+          "name": "inherited_cwd",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/SupervisorEventStartedParams/properties/inherited_cwd"
+          }
         }
       ],
       "x-params-schema": {

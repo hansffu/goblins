@@ -6,7 +6,8 @@ use std::{env, fs, path::PathBuf};
 fn main() {
     println!("cargo:rerun-if-changed=schema");
     let common: Value = schema::expand_common(
-        serde_json::from_str(&fs::read_to_string("schema/common.json").unwrap()).unwrap());
+        serde_json::from_str(&fs::read_to_string("schema/common.json").unwrap()).unwrap(),
+    );
     println!("cargo:rerun-if-changed=src/schema.rs");
     let mut settings = typify::TypeSpaceSettings::default();
     settings.with_map_type("::std::collections::BTreeMap");
@@ -202,6 +203,7 @@ fn main() {
     );
     settings.with_replacement("CommunicationsLimit", "usize", [].into_iter());
     for name in [
+        "InheritedCwd",
         "LaunchGrant",
         "PathGrant",
         "PathGrantSource",
@@ -813,9 +815,13 @@ fn main() {
         "scope",
         "guardian",
     ] {
-        let document: Value = schema::expand_document(serde_json::from_str(
-            &fs::read_to_string(format!("schema/{endpoint}.openrpc.json")).unwrap(),
-        ).unwrap(), &common);
+        let document: Value = schema::expand_document(
+            serde_json::from_str(
+                &fs::read_to_string(format!("schema/{endpoint}.openrpc.json")).unwrap(),
+            )
+            .unwrap(),
+            &common,
+        );
         output.push_str(&format!(
             "pub mod {endpoint} {{ #[allow(unused_imports)] use super::*;\n"
         ));

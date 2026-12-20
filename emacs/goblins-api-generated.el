@@ -331,6 +331,14 @@
   "Read extension from the compatible path-grant-source view RECORD."
   (plist-get (goblins-api-path-grant-source-raw record) :extension))
 
+(defun goblins-api-path-grant-source-owner (record)
+  "Read owner from the compatible path-grant-source view RECORD."
+  (plist-get (goblins-api-path-grant-source-raw record) :owner))
+
+(defun goblins-api-path-grant-source-original-kind (record)
+  "Read original_kind from the compatible path-grant-source view RECORD."
+  (plist-get (goblins-api-path-grant-source-raw record) :original_kind))
+
 (defconst goblins-api-state-subscribe 'state.subscribe)
 
 (defconst goblins-api-state-unsubscribe 'state.unsubscribe)

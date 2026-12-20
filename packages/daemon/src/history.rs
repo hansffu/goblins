@@ -66,6 +66,8 @@ pub struct Record {
     /// Descriptor-free snapshot of the last successful launch.
     #[serde(default)]
     pub grants: Vec<contract::PathGrant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherited_cwd: Option<contract::InheritedCwd>,
     /// The worktree the goblin works in, written whenever it changes. A resume
     /// restores it if the new launch's folder still has it.
     #[serde(default)]
@@ -104,6 +106,7 @@ impl From<&Record> for contract::HistoryRecord {
                     reason: s.reason.clone(),
                 })
                 .collect(),
+            inherited_cwd: record.inherited_cwd.clone(),
             grants: record.grants.clone(),
             worktree: record.worktree.as_ref().map(|w| contract::WireWorktree {
                 name: w.name.clone(),
@@ -207,6 +210,7 @@ impl Record {
             sessions: vec![],
             skipped: vec![],
             worktree: None,
+            inherited_cwd: None,
             grants: vec![],
             created: now,
             updated: now,

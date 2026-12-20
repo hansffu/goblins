@@ -77,7 +77,7 @@ The scope tracks contributions by connection sequence number through engine shut
 
 ** Phase 5a implementation
 
-Host launches accept repeated =--ro= and =--rw= and the trailing optional =grants= parameter. The supervisor pins the requested paths before dev shell evaluation, reuses them for startup and reopens recorded launch contributions on resume. Claude receives directory destinations only. See =tests/test_path_grants.py= for nested permissions, retry conflicts, revocation and replay, =tests/test_devshell.py= for evaluator visibility and =tests/claude_shell.py= for argument handling. Member delegation and narrowing remain in phase 5b.
+Host launches accept repeated =--ro= and =--rw= and the trailing optional =grants= parameter. The supervisor pins the requested paths before dev shell evaluation, reuses them for startup and reopens recorded launch contributions on resume. Claude receives directory destinations only. See =tests/test_path_grants.py= for nested permissions, retry conflicts, revocation and replay, =tests/test_devshell.py= for evaluator visibility and =tests/claude_shell.py= for argument handling. Phase 5b transfers pinned descriptors through the supervisor handoff. The member selects its working directory and grants under those pins. Its history keeps the resolved working directory, mode and inherited sources for independent replay. See =binds/delegation.rs= and =tests/test_path_grants.py= for selection, retained restrictions and replay.
 
 * 6. Propagate on explicit host request
 

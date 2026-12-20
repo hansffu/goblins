@@ -1871,6 +1871,7 @@ mod tests {
             recreated: None,
             auto: Box::default(),
             worktrees: Box::default(),
+            inherited_cwd: None,
             grants: vec![],
         }
     }

@@ -351,10 +351,36 @@ fn run() -> Result<i32, String> {
                 config,
                 name,
                 worktree,
+                cwd,
+                ro,
+                rw,
                 options,
                 ..
             } => {
-                let params = launch_params(random_key()?, config, name, worktree, &options)?;
+                let mut params = launch_params(random_key()?, config, name, worktree, &options)?;
+                let absolute = |path: std::path::PathBuf| -> Result<_, String> {
+                    let mut out = std::path::PathBuf::new();
+                    for part in std::path::absolute(path)
+                        .map_err(|e| e.to_string())?
+                        .components()
+                    {
+                        if part == std::path::Component::ParentDir {
+                            out.pop();
+                        } else {
+                            out.push(part);
+                        }
+                    }
+                    Ok(out)
+                };
+                params.cwd = cwd.map(absolute).transpose()?;
+                for (paths, readonly) in [(ro, true), (rw, false)] {
+                    for path in paths {
+                        params.grants.push(contract::LaunchGrant {
+                            path: absolute(path)?,
+                            readonly,
+                        });
+                    }
+                }
                 println!(
                     "{}",
                     call_typed_with_wire::<contract::sandbox::SessionsStart>(params)?.1
@@ -721,6 +747,8 @@ fn launch_params(
     options: &[String],
 ) -> Result<contract::MemberLaunchParams, String> {
     Ok(contract::MemberLaunchParams {
+        cwd: None,
+        grants: vec![],
         key,
         name: config,
         agent_name: name,

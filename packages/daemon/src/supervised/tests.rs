@@ -393,6 +393,8 @@ fn waiting_closed_member(mode: &str) -> (PathBuf, Supervised) {
     let handoff = goblins_runtime::Handoff {
         workspace: OwnedFd::from(fs::File::open(&held).unwrap()).into(),
         leases: vec![goblins_runtime::ResourceLease::new(held).unwrap()],
+        delegation: Default::default(),
+        pins: vec![],
         working_directory: None,
         dev_shell: None,
         docker: false,
@@ -829,6 +831,8 @@ fn failed_spawn_and_abandoned_member_unlink_the_prebound_listener() {
         .send(Command::Start(Box::new(goblins_runtime::Handoff {
             workspace: OwnedFd::from(fs::File::open(&root).unwrap()).into(),
             leases: vec![],
+            delegation: Default::default(),
+            pins: vec![],
             working_directory: None,
             dev_shell: None,
             docker: false,
@@ -967,6 +971,8 @@ pub(crate) fn unacked_member(root: &Path, scope: Option<goblins_runtime::Fd>) ->
     let handoff = goblins_runtime::Handoff {
         workspace: OwnedFd::from(fs::File::open(&resources).unwrap()).into(),
         leases: vec![goblins_runtime::ResourceLease::new(resources).unwrap()],
+        delegation: Default::default(),
+        pins: vec![],
         working_directory: None,
         dev_shell: None,
         docker: false,

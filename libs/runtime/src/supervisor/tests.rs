@@ -17,6 +17,7 @@ fn host() -> Source {
         state: "/state".into(),
         history: Some("/history".into()),
         recreate: Some(Recreate {
+            inherited_cwd: None,
             grants: vec![],
             packages: vec!["hello".into()],
             auto_approve: vec!["jq".into()],
@@ -101,6 +102,8 @@ pub(super) fn handoff(root: &Path, count: usize) -> Handoff {
     Handoff {
         leases,
         workspace: OwnedFd::from(fs::File::open(root).unwrap()).into(),
+        delegation: Default::default(),
+        pins: vec![],
         working_directory: Some(crate::WorkingDirectory {
             fd: OwnedFd::from(fs::File::open(root).unwrap()).into(),
             source: root.into(),
@@ -324,6 +327,7 @@ fn all_descriptor_free_events_preserve_private_and_public_data() {
                 skipped: vec![],
             }),
             worktrees: Default::default(),
+            inherited_cwd: None,
             grants: vec![],
         },
         Event::Progress {
@@ -1476,10 +1480,10 @@ fn startup_payload_limit_is_required_nullable_and_strict() {
             Encoder::default()
                 .prepare(Message::SupervisorStart(start))
                 .is_err()
+
         );
     }
 }
-
 
 fn c16a_frame(message: Message) -> Frame {
     let mut prepared = Encoder::default().prepare(message).unwrap();
@@ -1844,10 +1848,10 @@ fn c16a1_preflight_float_api_matches_original_u32_diagnostic() {
         Err(error) => error,
         Ok(_) => panic!("Preflight accepted floating-point supervisor_api"),
     };
+
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     assert_eq!(error.to_string(), expected);
 }
-
 
 #[test]
 fn c16a2_bootstrap_scalar_types_ranges_and_error_precedence() {
@@ -2172,10 +2176,10 @@ fn c16a2_maintenance_descriptor_diagnostics_and_api_validation_order() {
     for message in [maintenance_request(), startup(host(), None)] {
         let mut frame = c16a_frame(message);
         frame.value["params"] = json!([]);
+
         c16a_error(frame, "expected control object");
     }
 }
-
 
 fn c16b1_member() -> Source {
     Source::Member {
@@ -2187,10 +2191,10 @@ fn c16b1_member() -> Source {
         state: "/state".into(),
         history: None,
         worktree: None,
+
         arguments: None,
     }
 }
-
 
 #[test]
 fn c16b1_source_scope_precedes_other_capabilities_and_rejection_closes_copies() {
@@ -2257,10 +2261,10 @@ fn c16b2_decoder_error(decoder: &mut Decoder, frame: Frame, expected: &str) {
         .err()
         .expect("reject malformed handoff");
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+
     assert_eq!(error.to_string(), expected);
     decoder.finish().unwrap(); // A rejected frame must settle pending ownership.
 }
-
 
 #[test]
 fn c16b2_multipart_producer_pins_header_and_continuation_indexes_and_adoption() {
@@ -5053,6 +5057,7 @@ fn c17d3b_started(rich: bool) -> Message {
         } else {
             Default::default()
         }),
+        inherited_cwd: None,
         grants: vec![],
         worktrees: Box::new(if rich {
             crate::worktrees::Report {
@@ -5067,7 +5072,7 @@ fn c17d3b_started(rich: bool) -> Message {
     })
 }
 fn c17d3b_params(rich: bool) -> Value {
-    json!({"docker_enabled":rich,"policy":c17d3b_policy_value(rich),"support":if rich {json!(["live-packages","exec","docker"])}else{json!([])},"dev_shell":if rich {"{\"identity\":\"\",\"generation\":4294967295,\"lock\":{\"$fd\":999}}"}else{"null"},"identity":{"pid":if rich {u32::MAX}else{0},"helper_userns":if rich {u64::MAX}else{0},"mount_owner":0,"source_mountns":0,"mountns":0},"recreated":if rich {json!({"packages":[["bad pkg","relative\0"]],"auto_approve":[["","relative-auto"]],"skipped":[{"name":"a\nb","reason":"r\ns"}],"fresh":"new"})}else{json!(null)},"auto":if rich {json!({"rooted":[["odd","relative-auto"]],"skipped":[]})}else{json!({"rooted":[],"skipped":[]})},"grants":[],"worktrees":if rich {json!({"folder":"relative/folder","checkout":"../checkout","worktree":"../bad-worktree","detail":"not validated"})}else{json!({"folder":null,"checkout":null,"worktree":null,"detail":null})}})
+    json!({"docker_enabled":rich,"policy":c17d3b_policy_value(rich),"support":if rich {json!(["live-packages","exec","docker"])}else{json!([])},"dev_shell":if rich {"{\"identity\":\"\",\"generation\":4294967295,\"lock\":{\"$fd\":999}}"}else{"null"},"identity":{"pid":if rich {u32::MAX}else{0},"helper_userns":if rich {u64::MAX}else{0},"mount_owner":0,"source_mountns":0,"mountns":0},"recreated":if rich {json!({"packages":[["bad pkg","relative\0"]],"auto_approve":[["","relative-auto"]],"skipped":[{"name":"a\nb","reason":"r\ns"}],"fresh":"new"})}else{json!(null)},"auto":if rich {json!({"rooted":[["odd","relative-auto"]],"skipped":[]})}else{json!({"rooted":[],"skipped":[]})},"grants":[],"inherited_cwd":null,"worktrees":if rich {json!({"folder":"relative/folder","checkout":"../checkout","worktree":"../bad-worktree","detail":"not validated"})}else{json!({"folder":null,"checkout":null,"worktree":null,"detail":null})}})
 }
 #[test]
 fn c17d3b_started_exact_minimal_rich_channel_frames_and_required_nullable_roots() {
@@ -5082,6 +5087,7 @@ fn c17d3b_started_exact_minimal_rich_channel_frames_and_required_nullable_roots(
         "auto",
         "worktrees",
         "grants",
+        "inherited_cwd",
     ];
     for rich in [false, true] {
         let mut prepared = Encoder::default().prepare(c17d3b_started(rich)).unwrap();
@@ -5179,6 +5185,7 @@ fn c17d3b_started_nested_and_opaque_errors_keep_original_extraction_order() {
         "auto",
         "worktrees",
         "grants",
+        "inherited_cwd",
     ];
     for (field, bad, expected) in [
         ("docker_enabled", json!(null), err::<bool>(json!(null))),

@@ -1,5 +1,15 @@
 use serde::Deserialize;
 
+#[derive(Debug, Default, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Delegation {
+    pub grants: Vec<PathGrant>,
+    pub cwd_readonly: bool,
+    pub owner: String,
+    pub cwd: Option<PathBuf>,
+    pub subset: Vec<goblins_protocol::contract::LaunchGrant>,
+}
+
 #[derive(Debug, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Change {

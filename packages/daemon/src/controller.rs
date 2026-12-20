@@ -575,6 +575,9 @@ struct Active {
     launch_manifest: Option<std::sync::Arc<goblins_runtime::config::ManifestLease>>,
     /// The raid owner whose handoff this member still waits for.
     exporting: Option<String>,
+    member_cwd: Option<PathBuf>,
+    subset: Vec<contract::LaunchGrant>,
+    inherited_cwd: Option<contract::InheritedCwd>,
     /// The runtime's channel to the sandbox's goblins-init is open.
     init: bool,
     granted_outputs: BTreeMap<String, PathBuf>,
@@ -2369,7 +2372,12 @@ impl Controller {
         if !goblins_protocol::identifier(&p.key)
             || !goblins_protocol::identifier(&p.name)
             || !(member || Path::new(&p.configuration).is_absolute())
-            || p.cwd.as_ref().is_some_and(|cwd| !cwd.is_absolute())
+            || p.cwd.as_ref().is_some_and(|cwd| {
+                !cwd.is_absolute()
+                    || member
+                        && (p.worktree.is_some()
+                            || goblins_runtime::path_mount::check(cwd).is_err())
+            })
             || p.grants
                 .iter()
                 .any(|g| goblins_runtime::path_mount::check(&g.path).is_err())
@@ -2461,6 +2469,9 @@ impl Controller {
         // for Nix work. A launch that fails after this leaves an answer
         // nobody wants, which releases what it holds.
         if let Some(owner) = &owner {
+            if self.path_calls.contains_key(&owner.id) {
+                return Err((-32009, "owner path change pending".into()));
+            }
             self.sessions
                 .get_mut(&owner.id)
                 .and_then(|a| a.runtime.as_mut())
@@ -2536,6 +2547,7 @@ impl Controller {
                 state: self.state.clone(),
                 history: self.history_directory.clone(),
                 recreate: recorded.as_ref().map(|r| goblins_runtime::Recreate {
+                    inherited_cwd: r.inherited_cwd.clone(),
                     grants: r.grants.clone(),
                     packages: r.packages.approved.clone(),
                     auto_approve: r.packages.auto_approve.clone(),
@@ -2554,6 +2566,7 @@ impl Controller {
         let cwd = match &owner {
             Some(owner) => worktree_path
                 .clone()
+                .or_else(|| p.cwd.clone())
                 .or_else(|| self.sessions[&owner.id].record.cwd.clone()),
             None => p.cwd.clone().filter(|_| self.workspace.is_none()),
         };
@@ -2651,6 +2664,9 @@ impl Controller {
                 activity: Activity::default(),
                 member_scope: owner.as_ref().and_then(|o| o.scope_name.clone()),
                 launch_manifest,
+                member_cwd: worktree_path.or_else(|| p.cwd.clone()),
+                subset: if owner.is_some() { p.grants.clone() } else { vec![] },
+                inherited_cwd: None,
                 exporting: owner.as_ref().map(|o| o.id.clone()),
                 policy: None,
                 support: Support::linux(),
@@ -2707,7 +2723,13 @@ impl Controller {
         };
         a.exporting = None;
         match result {
-            Ok(handoff) => {
+            Ok(mut handoff) => {
+                handoff.delegation.owner = owner.to_owned();
+                handoff.delegation.cwd = a.member_cwd.take();
+                if handoff.delegation.cwd.is_none() {
+                    a.record.cwd = handoff.working_directory.as_ref().map(|w| w.destination.clone());
+                }
+                handoff.delegation.subset = std::mem::take(&mut a.subset);
                 // A runtime that refuses it cannot start the member: it would
                 // wait for ever.
                 let refused = a
@@ -3018,12 +3040,12 @@ impl Controller {
                 let p = contract_params::<contract::sandbox::SessionsStart>(value)?;
                 let result = self.start(
                     Start {
-                        grants: vec![],
+                        grants: p.grants,
                         key: p.key,
                         name: p.name,
                         agent_name: p.agent_name,
                         configuration: String::new(),
-                        cwd: None,
+                        cwd: p.cwd,
                         scope: None,
                         dev_shell: None,
                         rows: 24,
@@ -4225,8 +4247,10 @@ impl Controller {
                         recreated,
                         auto,
                         worktrees,
+                        inherited_cwd,
                         grants,
                     } => {
+                        a.inherited_cwd = inherited_cwd;
                         a.record.grants = grants;
                         // The worktree folder, and the worktree the goblin starts in.
                         a.record.worktree = worktrees.folder.as_ref().and_then(|folder| {
@@ -4748,6 +4772,7 @@ fn line_record(a: &Active, existing: Option<&crate::history::Record>) -> crate::
     record.dev_shell = a.record.dev_shell.clone();
     record.worktree = a.record.worktree.clone();
     record.grants = a.record.grants.clone();
+    record.inherited_cwd = a.inherited_cwd.clone();
     // Recorded Docker stays, so an attach skipped now is tried again.
     record.docker_enabled |= a.record.docker_enabled;
     record.variables = a.variables.clone();
@@ -4890,6 +4915,8 @@ mod tests {
         goblins_runtime::Handoff {
             leases: vec![lease],
             workspace,
+            delegation: Default::default(),
+            pins: vec![],
             working_directory: None,
             dev_shell: None,
             docker: false,
@@ -4940,6 +4967,9 @@ mod tests {
                 member_scope: None,
                 launch_manifest: None,
                 exporting: None,
+                member_cwd: None,
+                subset: vec![],
+                inherited_cwd: None,
                 policy: Some(Box::new(Policy::fixture("shell", &[]))),
                 support: Support::linux(),
                 dev_shell: None,
@@ -6594,12 +6624,8 @@ mod tests {
         assert_eq!(activity_of(&mut d, &id), (json!("working"), Value::Null));
         // A problem the reporter sends stays until a report without one.
         let silent_mod = json!({"code":"mod-not-loaded","message":"the Goblins mod did not load"});
-        d.sandbox_control_for_test(
-            &id,
-            "sessions.set-state",
-            json!({"state":"unknown","problem":silent_mod}),
-        )
-        .unwrap();
+        d.sandbox_control_for_test(&id, "sessions.set-state", json!({"state":"unknown","problem":silent_mod}))
+            .unwrap();
         assert_eq!(activity_of(&mut d, &id), (json!("unknown"), silent_mod.clone()));
         d.sandbox_control_for_test(&id, "sessions.set-state", json!(["unknown", silent_mod]))
             .unwrap();
@@ -6615,8 +6641,12 @@ mod tests {
             assert!(d.sandbox_control_for_test(&id, "sessions.set-state", bad).is_err());
         }
         // Stopping clears it.
-        d.sandbox_control_for_test(&id, "sessions.set-state", json!({"state":"unknown","problem":silent_mod}))
-            .unwrap();
+        d.sandbox_control_for_test(
+            &id,
+            "sessions.set-state",
+            json!({"state":"unknown","problem":silent_mod}),
+        )
+        .unwrap();
         d.stop(&id, None).unwrap();
         d.publish();
         assert!(d.sessions[&id].record.activity_problem.is_none());
@@ -6817,6 +6847,7 @@ mod tests {
                 },
                 recreated: None,
                 auto: Box::default(),
+                inherited_cwd: None,
                 grants: vec![],
                 worktrees: Box::default(),
             })
@@ -6852,6 +6883,7 @@ mod tests {
                 },
                 recreated: None,
                 auto: Box::default(),
+                inherited_cwd: None,
                 grants: vec![],
                 worktrees: Box::default(),
             })
@@ -6890,6 +6922,7 @@ mod tests {
                 },
                 recreated: None,
                 auto: Box::default(),
+                inherited_cwd: None,
                 grants: vec![],
                 worktrees: Box::new(Report {
                     folder: Some(folder.clone()),
@@ -11112,6 +11145,7 @@ mod tests {
         assert!(
             d.history_prune(&mut c, json!(3), json!({"keep":0}))
                 .unwrap()
+
                 .is_none()
         );
         assert!(c.waiting.is_some());
@@ -11138,7 +11172,6 @@ mod tests {
         drop(d);
         fs::remove_dir_all(path).unwrap();
     }
-
 
     #[test]
     fn c14_recreate_preparation_preserves_record_fields_and_refusal_order() {
@@ -11278,6 +11311,7 @@ mod tests {
         nullable.scope = Some("scope".into());
         nullable.dev_shell = None;
         nullable.worktree = None;
+
         nullable.stopped = Some(7);
         nullable.updated = 10;
         store.records.insert("nullable".into(), nullable);
@@ -11304,7 +11338,6 @@ mod tests {
         let start = bytes.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
         rpc::parse(&bytes[start..]).unwrap()
     }
-
 
     #[test]
     fn c15_subscription_order_results_and_cancellation_preserve_original_behavior() {
@@ -11376,6 +11409,7 @@ mod tests {
             conflict()
         );
         assert_eq!(
+
             d.host(&mut b, "state.unsubscribe", json!({"subscription":b_id}))
                 .unwrap(),
             json!({"accepted":true})
@@ -11402,7 +11436,6 @@ mod tests {
         drop(d);
         fs::remove_dir_all(path).unwrap();
     }
-
 
     #[test]
     fn full_port_tables_of_every_goblin_and_scope_fit_the_snapshot_budget() {
@@ -11685,6 +11718,7 @@ mod tests {
                     fresh: Some("variable 'session_id' is not recorded".into()),
                 })),
                 auto: Box::default(),
+                inherited_cwd: None,
                 grants: vec![],
                 worktrees: Box::default(),
             })

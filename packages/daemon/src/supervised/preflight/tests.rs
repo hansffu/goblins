@@ -268,6 +268,8 @@ pub(crate) fn wrong_direction_handoff(
     let handoff = Box::new(Handoff {
         leases: vec![ResourceLease::new(resources.clone()).unwrap()],
         workspace: std::os::fd::OwnedFd::from(fs::File::open(&resources).unwrap()).into(),
+        delegation: Default::default(),
+        pins: vec![],
         working_directory: None,
         dev_shell: None,
         docker: false,

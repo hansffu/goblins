@@ -2775,6 +2775,23 @@
         "options": {
           "$ref": "#/definitions/LaunchOptions",
           "default": {}
+        },
+        "cwd": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/LaunchGrant"
+          },
+          "default": []
         }
       },
       "required": [
@@ -9987,6 +10004,9 @@
           "items": {
             "$ref": "#/definitions/PathGrant"
           }
+        },
+        "inherited_cwd": {
+          "$ref": "#/definitions/InheritedCwd"
         }
       },
       "required": [
@@ -11013,6 +11033,13 @@
               "type": "null"
             }
           ]
+        },
+        "inherited_cwd": {
+          "$ref": "#/definitions/InheritedCwd",
+          "x-rust-type": "Option<crate::contract::InheritedCwd>",
+          "x-rust-field-name": "inherited_cwd",
+          "x-rust-default": true,
+          "x-rust-skip-serializing-if": "Option::is_none"
         }
       },
       "required": [
@@ -11029,7 +11056,8 @@
         "docker",
         "variables",
         "worktree",
-        "grants"
+        "grants",
+        "inherited_cwd"
       ],
       "x-rust-derives": [
         "Clone",
@@ -11525,6 +11553,23 @@
           "type": "boolean",
           "x-rust-field-name": "more",
           "x-rust-type": "bool"
+        },
+        "pins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SupervisorDescriptor"
+          },
+          "x-rust-type": "Option<Vec<crate::contract::Descriptor>>",
+          "x-rust-field-name": "pins",
+          "x-rust-default": true,
+          "x-rust-skip-serializing-if": "Option::is_none"
+        },
+        "delegation": {
+          "type": "string",
+          "x-rust-type": "Option<String>",
+          "x-rust-field-name": "delegation",
+          "x-rust-default": true,
+          "x-rust-skip-serializing-if": "Option::is_none"
         }
       },
       "required": [
@@ -11546,7 +11591,9 @@
         "dev_shell",
         "docker",
         "leases",
-        "more"
+        "more",
+        "pins",
+        "delegation"
       ],
       "x-rust-derives": [
         "Clone",
@@ -14245,6 +14292,18 @@
           },
           "x-rust-field-name": "grants",
           "x-rust-type": "Vec<crate::contract::PathGrant>"
+        },
+        "inherited_cwd": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/InheritedCwd"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "x-rust-field-name": "inherited_cwd",
+          "x-rust-type": "Option<crate::contract::InheritedCwd>"
         }
       },
       "required": [
@@ -14256,7 +14315,8 @@
         "recreated",
         "auto",
         "worktrees",
-        "grants"
+        "grants",
+        "inherited_cwd"
       ],
       "additionalProperties": false,
       "x-rust-name": "SupervisorEventStartedParams",
@@ -14269,7 +14329,8 @@
         "recreated",
         "auto",
         "worktrees",
-        "grants"
+        "grants",
+        "inherited_cwd"
       ],
       "x-rust-derives": [
         "Serialize",
@@ -16851,7 +16912,9 @@
         "configuration",
         "launch",
         "extension",
-        "approved"
+        "approved",
+        "inherited",
+        "policy"
       ]
     },
     "PathGrantSource": {
@@ -16865,6 +16928,12 @@
             "string",
             "null"
           ]
+        },
+        "owner": {
+          "type": "string"
+        },
+        "original_kind": {
+          "$ref": "#/definitions/PathGrantKind"
         }
       },
       "required": [
@@ -17012,6 +17081,22 @@
         "Serialize",
         "Deserialize"
       ]
+    },
+    "InheritedCwd": {
+      "type": "object",
+      "properties": {
+        "source_path": {
+          "$ref": "#/definitions/HostPath"
+        },
+        "readonly": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "source_path",
+        "readonly"
+      ],
+      "additionalProperties": false
     }
   },
   "x-api-version": 1,
@@ -17398,10 +17483,27 @@
         {
           "$ref": "#/definitions/LaunchOptions",
           "default": {}
+        },
+        {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/LaunchGrant"
+          },
+          "default": []
         }
       ],
       "minItems": 3,
-      "maxItems": 6
+      "maxItems": 8
     },
     "SandboxSessionsStopPositional": {
       "type": "array",
@@ -19399,7 +19501,8 @@
         "updated",
         "stopped",
         "running",
-        "grants"
+        "grants",
+        "inherited_cwd"
       ],
       "required-nullable": [
         "cwd",
@@ -20156,7 +20259,9 @@
       ],
       "fields": [
         "kind",
-        "extension"
+        "extension",
+        "owner",
+        "original_kind"
       ]
     }
   ],

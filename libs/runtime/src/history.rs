@@ -66,6 +66,8 @@ mod tests {
             source_path: "/remote/missing".into(),
             readonly: true,
             sources: vec![PathGrantSource {
+                owner: None,
+                original_kind: None,
                 kind: PathGrantKind::Configuration,
                 extension: None,
             }],

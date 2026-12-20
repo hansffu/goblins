@@ -196,7 +196,10 @@ impl Inheritance {
     /// resources directory it holds, its workspace and working directory, its
     /// current dev shell generation and whether Docker is attached.
     pub(crate) fn handoff(&self) -> Result<Handoff> {
+        let (delegation, pins) = self.binds.export_paths()?;
         Ok(Handoff {
+            delegation,
+            pins,
             leases: self
                 .leases
                 .iter()
@@ -349,6 +352,8 @@ pub struct Session {
     // the owner's pinned working directory: its descriptor, host path and
     // where the sandbox sees it.
     inherited_cwd: Option<(File, PathBuf, PathBuf)>,
+    delegated: Option<crate::binds::Plan>,
+    pub(crate) cwd_record: Option<goblins_protocol::contract::InheritedCwd>,
     workspace: Option<Arc<SharedWorkspace>>,
     candidate: Option<crate::devshell::Candidate>,
     pub(crate) configuration: String,
@@ -436,6 +441,8 @@ impl Session {
             cancel,
             binds: None,
             inherited_cwd: None,
+            delegated: None,
+            cwd_record: None,
             workspace: None,
             candidate: None,
             configuration: String::new(),
@@ -507,10 +514,20 @@ impl Session {
         session.worktrees.detail = directory_error;
         // new_in canonicalizes cwd for host launches only. Keep the owner's
         // pinned namespace path even when its host pathname was renamed.
-        session.launch.cwd = handoff
-            .working_directory
-            .as_ref()
-            .map(|w| w.destination.clone());
+        let delegated = crate::binds::Plan::delegate(
+            handoff.delegation,
+            handoff.pins,
+            handoff.working_directory,
+        )?;
+        session.inherited_cwd = delegated.export_working_directory()?;
+        if let Some((_, source, path)) = &session.inherited_cwd {
+            session.launch.cwd = Some(path.clone());
+            session.cwd_record = Some(goblins_protocol::contract::InheritedCwd {
+                source_path: source.clone(),
+                readonly: delegated.cwd_readonly(),
+            });
+        }
+        session.delegated = Some(delegated);
         session.launch.dev_shell = handoff.dev_shell;
         session.launch.editor = editor;
         if session.launch.scope.is_some() {
@@ -534,20 +551,13 @@ impl Session {
         {
             session.launch.initial_packages.push(client);
         }
-        session.inherited_cwd = handoff
-            .working_directory
-            .map(|w| (File::from(OwnedFd::from(w.fd)), w.source, w.destination));
         if let Some(path) = worktree {
-            // In a worktree of the owner's folder, instead of in the owner's
-            // directory: opened like a host launch's, and checked to be a
-            // worktree when the layout is settled.
             if !session.launch.worktrees.enable {
                 return Err("worktrees are not enabled for this goblin".into());
             }
-            // Checked to be that directory of the owner's folder when it is
-            // pinned: see `pin_working_directory`.
-            session.inherited_cwd = None;
-            session.launch.cwd = Some(path.clone());
+            if session.launch.cwd.as_ref() != Some(&path) {
+                return Err("worktree outside transferable view".into());
+            }
             session.worktree_start = Some(path);
         }
         session.workspace = Some(Arc::new(SharedWorkspace {
@@ -781,13 +791,40 @@ impl Session {
             // Before the working directory is mounted: it is pinned here.
             self.settle_layout()?;
             let mut binds = crate::binds::plan(&self.launch.binds, &private, &self.cancel)?;
-            if let Some((fd, source, destination)) = self.inherited_cwd.take() {
-                binds.use_working_directory(fd, source, destination)?;
+            let delegated = self.delegated.take();
+            if let Some(view) = &delegated {
+                binds.merge_delegated(view.snapshot()?, &private)?;
+            } else if let Some(record) = &self.cwd_record {
+                let cwd = self
+                    .launch
+                    .cwd
+                    .clone()
+                    .ok_or("missing inherited working directory")?;
+                let (fd, source) = match self.pinned_cwd.take() {
+                    Some(pin) => pin,
+                    None => crate::binds::pin_directory(&cwd, &private)?,
+                };
+                if source != record.source_path {
+                    return Err("inherited working directory resolved source changed".into());
+                }
+                binds.restore_cwd(fd, source, cwd, record.readonly)?;
             } else if let Some((fd, source)) = self.pinned_cwd.take() {
                 binds.use_working_directory(fd, source, self.launch.cwd.clone().unwrap())?;
             } else if let Some(cwd) = &self.launch.cwd {
                 binds.add_working_directory(cwd, &private)?;
             }
+            if let Some(scope) = &self.launch.scope {
+                private.extend(scope.mounts.values().cloned());
+            }
+            if self.launch.allow_nix && (!grants.is_empty() || !recorded.is_empty()) {
+                private.push(crate::evaluator::daemon_socket()?);
+            }
+            binds.restore(recorded, &private, &mut self.skipped_paths)?;
+            let replay_view = if self.cwd_record.is_some() && delegated.is_none() {
+                Some(binds.inherited_view()?)
+            } else {
+                None
+            };
             // The worktree folder, and for a goblin in a worktree its checkout.
             // A launch that fails a check starts without worktree support.
             if let Some(layout) = self.layout.clone() {
@@ -795,7 +832,11 @@ impl Session {
                 if layout.worktree.is_some() {
                     paths.push(layout.checkout.as_path());
                 }
-                match binds.add_worktrees(&paths, &private) {
+                match binds.add_worktrees(
+                    &paths,
+                    &private,
+                    delegated.as_ref().or(replay_view.as_ref()),
+                ) {
                     Ok(()) => {
                         self.launch.env.insert(
                             goblins_runtime::worktrees::ENV.into(),
@@ -814,12 +855,6 @@ impl Session {
                         };
                     }
                 }
-            }
-            if let Some(scope) = &self.launch.scope {
-                private.extend(scope.mounts.values().cloned());
-            }
-            if self.launch.allow_nix && (!grants.is_empty() || !recorded.is_empty()) {
-                private.push(crate::evaluator::daemon_socket()?);
             }
             for grant in grants {
                 self.cancel.check()?;

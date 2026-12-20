@@ -74,6 +74,18 @@ impl Session {
             tmp: uncovered(Path::new("/tmp")),
         }
         .send(self.path_socket()?, None)?;
+        // Recheck inherited runtime pins in the helper's source namespace
+        // before releasing the agent, including parents of nested binds.
+        for (path, pin) in binds.verify_runtime() {
+            self.path_request(
+                Request::Verify {
+                    path: path.into(),
+                    hint: hint(pin)?,
+                },
+                Some(pin),
+                deadline,
+            )??;
+        }
         let mut replay = std::mem::take(&mut self.replay_paths);
         replay.sort_by(|a, b| a.path.cmp(&b.path));
         for grant in replay {

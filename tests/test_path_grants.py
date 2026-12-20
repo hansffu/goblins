@@ -186,3 +186,75 @@ class LivePathGrants(unittest.TestCase):
         self.assertEqual(len(skipped), 1)
         self.assertIn("resolved source changed", skipped[0])
         d.wait(lambda: (good / "first").exists())
+
+    def owner(self, *grants):
+        session = self.d.rpc.call("sessions.start", {
+            "key": "alice", "configuration": str(self.d.manifest), "name": "shell",
+            "agent_name": "alice", "rows": 24, "cols": 80, "raid": "crew",
+            "grants": [{"path": str(path), "readonly": ro} for path, ro in grants],
+        })["session"]
+        self.running(session)
+        return session
+
+    def member(self, owner, *args):
+        result = self.d.cli("exec", owner, "--", "goblin", "run", "shell", *args)
+        return json.loads(result.stdout)["session"]
+
+    def stop_record(self, session):
+        line = self.d.wait(lambda: self.d.record(session))["id"]
+        self.d.cli("stop", session)
+        self.d.wait_record_released(line)
+        return line
+
+    def resume(self, line):
+        return json.loads(self.d.cli("resume", line, "--detached").stdout)["session"]
+
+    def test_members_keep_narrowing_and_provenance_after_owner_exit(self):
+        project = self.root / "project"
+        secrets = project / "secrets"
+        secrets.mkdir(parents=True)
+        owner = self.owner((project, False), (secrets, True))
+        bob = self.member(owner, "--name", "bob")
+        narrow = self.member(owner, "--name", "narrow", "--cwd", project, "--ro", project)
+        self.running(bob)
+        self.running(narrow)
+        self.stop_record(owner)
+        for turn in range(3):
+            for session, readonly in [(bob, False), (narrow, True)]:
+                grants = {g["path"]: g for g in self.running(session)["grants"]}
+                self.assertEqual(grants[str(project)]["readonly"], readonly)
+                self.assertEqual(grants[str(project)]["sources"], [
+                    dict(kind="inherited", owner=owner, original_kind="launch", extension=None)])
+                self.assertTrue(grants[str(secrets)]["readonly"])
+                script = f"! touch {secrets}/bad; test ! -e {secrets}/bad; "
+                if readonly:
+                    script += f'test "$PWD" = {project}; ! touch no; test ! -e no'
+                else:
+                    script += f"echo yes > {project}/ok{turn}"
+                self.d.cli("exec", session, "--", "sh", "-ec", script)
+            self.assertEqual((project / f"ok{turn}").read_text(), "yes\n")
+            if turn < 2:
+                bob = self.resume(self.stop_record(bob))
+                narrow = self.resume(self.stop_record(narrow))
+
+    def test_member_resume_refuses_retargeted_cwd_and_missing_restriction(self):
+        project = self.root / "tree"
+        child = project / "secret"
+        child.mkdir(parents=True)
+        alias = self.root / "alias"
+        alias.symlink_to(project)
+        owner = self.owner((project, False), (child, True), (alias, True))
+        lines = []
+        for path in [alias, project]:
+            member = self.member(owner, "--cwd", path)
+            self.running(member)
+            lines.append(self.stop_record(member))
+        self.stop_record(owner)
+        alias.unlink()
+        alias.symlink_to(self.root)
+        child.rmdir()
+        for line, reason in zip(lines, ["source changed", "restriction"]):
+            session = self.resume(line)
+            failed = self.d.wait(lambda: (r if (r := self.d.get(session))["state"] != "starting" else None))
+            self.assertEqual(failed["state"], "failed", failed)
+            self.assertIn(reason, failed["detail"])

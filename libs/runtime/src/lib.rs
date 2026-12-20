@@ -37,6 +37,8 @@ pub const NIX_DEV_SHELL: &str =
 #[derive(Serialize, Deserialize)]
 pub struct Recreate {
     #[serde(default)]
+    pub inherited_cwd: Option<goblins_protocol::contract::InheritedCwd>,
+    #[serde(default)]
     pub grants: Vec<binds::PathGrant>,
     /// Approved package names, in grant order.
     pub packages: Vec<String>,
@@ -161,6 +163,8 @@ impl AsRawFd for Fd {
 /// inside its descriptors, to the member's runtime.
 #[derive(Debug)]
 pub struct Handoff {
+    pub delegation: binds::Delegation,
+    pub pins: Vec<Fd>,
     /// A fresh lease on every resources directory the owner holds, its own
     /// and each it inherited, each its own open file description. The
     /// member keeps them for its whole life, so they stay after any owner in
@@ -419,6 +423,7 @@ pub enum Event {
         result: std::result::Result<crate::catalog::Preview, String>,
     },
     Started {
+        inherited_cwd: Option<goblins_protocol::contract::InheritedCwd>,
         docker_enabled: bool,
         /// What the configuration allows and what this implementation can
         /// do, fixed for the goblin's life.

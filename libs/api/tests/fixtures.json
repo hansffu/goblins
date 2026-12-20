@@ -907,6 +907,12 @@
       "endpoint": "sandbox",
       "method": "sessions.start",
       "params": {"key": "member-key", "name": "shell", "cwd": "/tmp"},
+      "valid": true,
+      "decoded": true
+    },
+    {"endpoint":"sandbox","method":"sessions.start","params":["member-key","shell",null,true,null,{},"/repo",[{"path":"/repo","readonly":true}]],"valid":true,"decoded":true},
+    {
+      "endpoint":"sandbox","method":"sessions.start","params":{"key":"member-key","name":"shell","cwd":false},
       "valid": false,
       "decoded": false
     },

@@ -143,3 +143,30 @@ mod tests {
         }
     }
 }
+// mountinfo escapes whitespace and backslashes with octal sequences. Compare
+// bytes so unrelated non-UTF-8 mounts cannot hide a descendant.
+pub fn reject_submounts(info: std::fs::File, hint: &Path) -> io::Result<()> {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        os::unix::ffi::OsStrExt,
+    };
+    let mut prefix = Vec::new();
+    for &b in hint.as_os_str().as_bytes() {
+        match b {
+            b' ' | b'\t' | b'\n' | b'\\' => write!(prefix, "\\{b:03o}")?,
+            _ => prefix.push(b),
+        }
+    }
+    prefix.push(b'/');
+    for line in BufReader::new(info).split(b'\n') {
+        let line = line?;
+        let mount = line
+            .split(|&b| b == b' ')
+            .nth(4)
+            .ok_or_else(|| io::Error::other("invalid mountinfo"))?;
+        if mount.starts_with(&prefix) {
+            return Err(io::Error::other("source has submounts"));
+        }
+    }
+    Ok(())
+}
