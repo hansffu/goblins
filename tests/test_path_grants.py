@@ -393,6 +393,19 @@ class LivePathGrants(unittest.TestCase):
         d.cli("revoke", resumed, checkout, "--source", "inherited")
         d.cli("exec", resumed, "--", "sh", "-ec", f"test ! -e {checkout}")
 
+    def assert_launch_mounts_revoked(self, session, *paths):
+        # Bubblewrap can leave an empty directory underneath a launch bind.
+        # Check both the mount table and fresh lookups of host content.
+        grants = {g["path"] for g in self.d.get(session)["grants"]}
+        for path in paths:
+            self.assertNotIn(str(path), grants)
+            (path / "after-revoke").write_text("private")
+            self.d.cli("exec", session, "--", "sh", "-ec",
+                       f"test ! -e {path}/before-revoke; test ! -e {path}/after-revoke")
+        info = self.d.cli("exec", session, "--", "cat", "/proc/self/mountinfo").stdout
+        mounted = {line.split()[4] for line in info.splitlines()}
+        self.assertTrue(mounted.isdisjoint(map(str, paths)), mounted)
+
     def test_propagated_revoke_tracks_multiple_slices_and_retries_the_whole_tree(self):
         d = self.d
         tree = self.root / "tree"
@@ -400,6 +413,8 @@ class LivePathGrants(unittest.TestCase):
         nested = a / "nested"
         for path in [nested, b, c]:
             path.mkdir(parents=True)
+        for path in [a, nested, b]:
+            (path / "before-revoke").write_text("shared")
         owner = self.owner((tree, False))
         member = self.member(owner, "--rw", a, "--ro", nested, "--rw", b, "--rw", c)
         grants = self.running(member)["grants"]
@@ -412,10 +427,13 @@ class LivePathGrants(unittest.TestCase):
         d.cli("grant", member, "--ro", blocker)
         revoke = ("revoke", owner, tree, "--propagate", "--source", "launch", "--key", "drop")
         self.assertIn("nested", json.loads(d.cli(*revoke).stdout)["propagation"][1]["error"])
-        d.cli("exec", member, "--", "sh", "-ec", f"test -d {a}; test -d {b}; ! touch {nested}/bad")
+        d.cli("exec", member, "--", "sh", "-ec", f"test -d {a}; test -d {b}; test -f {a}/before-revoke; test -f {b}/before-revoke; "
+              f"test -f {nested}/before-revoke; ! touch {nested}/bad")
         d.cli("revoke", member, blocker)
         self.assertIsNone(json.loads(d.cli(*revoke).stdout)["propagation"][1]["error"])
-        d.cli("exec", member, "--", "sh", "-ec", f"test ! -e {a}; test ! -e {b}; touch {c}/ok")
+        self.assert_launch_mounts_revoked(member, a, nested, b)
+        d.cli("exec", member, "--", "sh", "-ec", f"touch {c}/ok")
+        self.assertTrue((c / "ok").exists())
         self.assertEqual(next(g for g in d.get(member)["grants"] if g["path"] == str(c))["sources"],
                          [dict(kind="approved", extension=None)])
 
@@ -423,6 +441,7 @@ class LivePathGrants(unittest.TestCase):
         d = self.d
         tree = self.root / "tree"
         tree.mkdir()
+        (tree / "before-revoke").write_text("shared")
         owner = self.owner((tree, False))
         bob = self.member(owner)
         self.running(bob)
@@ -438,8 +457,10 @@ class LivePathGrants(unittest.TestCase):
         d.cli("revoke", bob, tree, "--source", "inherited", "--propagate")
         remaining = next(g for g in d.get(child)["grants"] if g["path"] == str(tree))["sources"]
         self.assertEqual([s["owner_kind"] for s in remaining], ["approved"])
-        d.cli("revoke", bob, tree, "--source", "approved", "--propagate")
-        d.cli("exec", child, "--", "sh", "-ec", f"test ! -e {tree}")
+        d.cli("exec", child, "--", "sh", "-ec", f"test -f {tree}/before-revoke")
+        result = json.loads(d.cli("revoke", bob, tree, "--source", "approved", "--propagate").stdout)
+        self.assertEqual(result["propagation"][1], {"session": child, "error": None})
+        self.assert_launch_mounts_revoked(child, tree)
 
     def test_retry_member_revoke_and_resume_after_local_revoke(self):
         d = self.d
