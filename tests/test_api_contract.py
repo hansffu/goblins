@@ -407,7 +407,7 @@ class ContractTests(unittest.TestCase):
 
     def test_history_list_accepts_a_new_record_without_variables(self):
         # Record::new starts with BTreeMap::new(); the public projection copies it.
-        record = dict(version=3, id="new-record", configuration="shell", agent_name="fixture",
+        record = dict(version=4, grants=[], id="new-record", configuration="shell", agent_name="fixture",
                       cwd=None, scope=None, dev_shell=None, docker_enabled=False,
                       packages=dict(approved=[], denied=[], auto_approve=[]), variables={},
                       sessions=[], skipped=[], worktree=None, created=1, updated=1,
@@ -420,7 +420,7 @@ class ContractTests(unittest.TestCase):
         result_cases = contract.read("fixtures.json")["history_result_cases"]
         current = next(copy.deepcopy(case["result"]) for case in result_cases
                        if case["valid"] and case["method"] == "history.list" and case["result"]["records"])
-        for field, value in (("version", 1), ("version", 2), ("version", 4),
+        for field, value in (("version", 1), ("version", 2), ("version", 3), ("version", 5),
                              ("running", None), ("running", 0), ("running", "false")):
             broken = copy.deepcopy(current)
             broken["records"][0][field] = value

@@ -1159,6 +1159,7 @@ fn encode_event(event: &Event, b: &mut Builder) -> io::Result<()> {
             recreated,
             auto,
             worktrees,
+            grants,
         } => {
             let policy = encode_started_policy(policy);
             // Keep policy/path serialization before opaque dev_shell encoding.
@@ -1176,6 +1177,7 @@ fn encode_event(event: &Event, b: &mut Builder) -> io::Result<()> {
                     recreated: encode_started_recreated(recreated),
                     auto: Box::new(encode_started_auto(auto)),
                     worktrees: Box::new(encode_started_report(worktrees)),
+                    grants: grants.clone(),
                 },
             )?;
         }
@@ -1441,6 +1443,7 @@ fn decode_event(method: &str, mut p: Params, _d: &mut Descriptors) -> io::Result
                 recreated: p.take("recreated")?,
                 auto: p.take("auto")?,
                 worktrees: p.take("worktrees")?,
+                grants: p.take("grants")?,
             };
             Event::Started {
                 docker_enabled: wire.docker_enabled,
@@ -1451,6 +1454,7 @@ fn decode_event(method: &str, mut p: Params, _d: &mut Descriptors) -> io::Result
                 recreated: decode_started_recreated(wire.recreated),
                 auto: decode_started_auto(*wire.auto),
                 worktrees: decode_started_report(*wire.worktrees),
+                grants: wire.grants,
             }
         }
 

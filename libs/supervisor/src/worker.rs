@@ -410,6 +410,7 @@ impl Worker {
                     recreated: recreated.map(Box::new),
                     auto: Box::new(auto),
                     worktrees: Box::new(session.worktrees.clone()),
+                    grants: session.grants(),
                 };
                 // What an export hands over, before the daemon can ask.
                 if let Ok(mut published) = published.lock() {

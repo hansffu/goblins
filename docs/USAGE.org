@@ -1046,16 +1046,9 @@ A sandbox starts in the =C.UTF-8= locale (=LC_ALL=), which has the C locale's by
 
 The four bind options take lists of path strings. Paths expand =$VAR=, =${VAR}= and leading =~/= using the host =daemon= environment; no shell command is evaluated. Bind sources must exist, match the declared file/directory kind, and have absolute paths without =..=. The private sandbox HOME uses the host HOME pathname, so a =$HOME/.config/fish= bind is also where Fish looks. The rest of HOME remains private. Writable binds modify host data; read-only binds reflect host changes without allowing sandbox writes.
 
-Goblins rejects overlapping bind destinations and binds covering protected
-namespace, store, workspace or controller paths. Symlinks in selected directories
-do not automatically grant other host files. Links into the immutable Nix store
-expose only their selected targets, including links inside config subdirectories;
-those store outputs are rooted without mounting their entire closures. Symlinks
-added or retargeted to previously hidden store targets require a new session.
-The opened file/directory is bound, never copied. Replacing its host pathname
-or an ancestor during startup does not redirect the grant to a different object;
-changes within the granted object remain visible. Startup binds do not add a live
-file-grant operation or change the disposable =--workspace= snapshot behavior.
+Matching declarations for the same object and mode share a mount. Goblins rejects conflicting declarations, nested configuration binds and binds covering protected namespace, store, workspace or controller paths. A configured path beneath the working directory or worktree folder must reach the same object without crossing a symlink or mount. Use =goblins list=, =goblin list= for controlled members, or =goblin status= for your own sandbox to inspect grants. The working directory has its own pin.
+
+Symlinks in selected directories do not automatically grant other host files. Links into the immutable Nix store expose only their selected targets, including links inside config subdirectories. Those store outputs are rooted without mounting their entire closures. Symlinks added or retargeted to previously hidden store targets require a new session. Startup binds pin the opened object and reflect host edits. They leave the disposable =--workspace= snapshot behavior unchanged.
 
 A goblin's initial packages are, in this order: =allowedPackages= (after =mkGoblins= merges scope defaults), the sandbox client (=goblin=), =docker-client= when =docker.enable=, =bashInteractive=, and =nix= when =allowNix=. Their =bin= outputs (the default output for a package without one), with duplicates removed keeping the first, follow Goblins' own entries on =PATH=: the granted-package generation, =/run/goblins/bin=, the entry program's directory, then the initial packages in order. Where two provide the same command, the earlier wins. =bash= is on =PATH= whatever =allowedPackages= holds.
 

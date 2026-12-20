@@ -1,5 +1,7 @@
 use serde::Deserialize;
 
+pub use goblins_protocol::contract::{PathGrant, PathGrantKind, PathGrantSource};
+
 #[derive(Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Declarations {

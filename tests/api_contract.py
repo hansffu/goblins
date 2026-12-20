@@ -1361,7 +1361,7 @@ def check_private_contracts():
         'Event.InitLost':('supervisor-to-daemon','SupervisorEmptyParams',[]),
         'Event.PayloadExited':('supervisor-to-daemon','SupervisorEmptyParams',[]),
         'Command.ScopeMembership':('daemon-to-supervisor','SupervisorCommandScopeMembershipParams',['result']),
-        'Event.Started':('supervisor-to-daemon','SupervisorEventStartedParams',['docker_enabled','policy','support','dev_shell','identity','recreated','auto','worktrees']),
+        'Event.Started':('supervisor-to-daemon','SupervisorEventStartedParams',['docker_enabled','policy','support','dev_shell','identity','recreated','auto','worktrees','grants']),
         'Command.RecordEvent':('daemon-to-supervisor','SupervisorCommandRecordEventParams',['event', 'fields']),
         'Command.SandboxSend':('daemon-to-supervisor','SupervisorCommandSandboxSendParams',['connection', 'message']),
         'Command.SandboxClose':('daemon-to-supervisor','SupervisorCommandSandboxCloseParams',['connection']),

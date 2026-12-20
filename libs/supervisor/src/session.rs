@@ -565,6 +565,10 @@ impl Session {
     pub(crate) fn policy(&self) -> Policy {
         policy(&self.launch, &self.configuration, &self.run_targets)
     }
+    pub(crate) fn grants(&self) -> Vec<goblins_runtime::binds::PathGrant> {
+        self.binds.as_ref().expect("started session").grants()
+    }
+
     pub(crate) fn inheritance(&self) -> Inheritance {
         Inheritance {
             launch: Arc::new(self.launch.clone()),
@@ -783,9 +787,9 @@ impl Session {
             self.settle_layout()?;
             let mut binds = crate::binds::plan(&self.launch.binds, &private, &self.cancel)?;
             if let Some((fd, source, destination)) = self.inherited_cwd.take() {
-                binds.use_working_directory(fd, source, destination);
+                binds.use_working_directory(fd, source, destination)?;
             } else if let Some((fd, source)) = self.pinned_cwd.take() {
-                binds.use_working_directory(fd, source, self.launch.cwd.clone().unwrap());
+                binds.use_working_directory(fd, source, self.launch.cwd.clone().unwrap())?;
             } else if let Some(cwd) = &self.launch.cwd {
                 binds.add_working_directory(cwd, &private)?;
             }
@@ -1118,6 +1122,12 @@ impl Session {
                     path.display().to_string(),
                 ]);
             }
+        }
+        for (_, destination) in &etc {
+            binds.check_managed(destination)?;
+        }
+        if let Some((mount, _)) = &nix_socket {
+            binds.check_managed(mount)?;
         }
         binds.append_args(
             &mut args,

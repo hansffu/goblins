@@ -1771,7 +1771,7 @@
       "x-rust-name": "EventStarted",
       "direction": "supervisor-to-daemon",
       "paramStructure": "by-name",
-      "description": "Publish descriptor-free launch metadata using generated nested policy/support/identity/recreation/worktree records. All eight fields are required; recreated may be null, while dev_shell is an opaque String encoding Option<DevShellSummary>. Parse fields in original order, including inner dev_shell before identity, without early whole-record validation or new policy checks. No capabilities or adoption token are introduced.",
+      "description": "Publish descriptor-free launch metadata using generated nested policy/support/identity/recreation/worktree records. All nine fields are required; recreated may be null, while dev_shell is an opaque String encoding Option<DevShellSummary>. Parse fields in original order, including inner dev_shell before identity, without early whole-record validation or new policy checks. No capabilities or adoption token are introduced.",
       "params": [
         {
           "name": "docker_enabled",
@@ -1827,6 +1827,13 @@
           "required": true,
           "schema": {
             "$ref": "common.json#/definitions/SupervisorEventStartedParams/properties/worktrees"
+          }
+        },
+        {
+          "name": "grants",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/SupervisorEventStartedParams/properties/grants"
           }
         }
       ],

@@ -315,6 +315,7 @@ fn all_descriptor_free_events_preserve_private_and_public_data() {
                 skipped: vec![],
             }),
             worktrees: Default::default(),
+            grants: vec![],
         },
         Event::Progress {
             request: "r".into(),
@@ -5043,6 +5044,7 @@ fn c17d3b_started(rich: bool) -> Message {
         } else {
             Default::default()
         }),
+        grants: vec![],
         worktrees: Box::new(if rich {
             crate::worktrees::Report {
                 folder: Some("relative/folder".into()),
@@ -5056,7 +5058,7 @@ fn c17d3b_started(rich: bool) -> Message {
     })
 }
 fn c17d3b_params(rich: bool) -> Value {
-    json!({"docker_enabled":rich,"policy":c17d3b_policy_value(rich),"support":if rich {json!(["live-packages","exec","docker"])}else{json!([])},"dev_shell":if rich {"{\"identity\":\"\",\"generation\":4294967295,\"lock\":{\"$fd\":999}}"}else{"null"},"identity":{"pid":if rich {u32::MAX}else{0},"helper_userns":if rich {u64::MAX}else{0},"mount_owner":0,"source_mountns":0,"mountns":0},"recreated":if rich {json!({"packages":[["bad pkg","relative\0"]],"auto_approve":[["","relative-auto"]],"skipped":[{"name":"a\nb","reason":"r\ns"}],"fresh":"new"})}else{json!(null)},"auto":if rich {json!({"rooted":[["odd","relative-auto"]],"skipped":[]})}else{json!({"rooted":[],"skipped":[]})},"worktrees":if rich {json!({"folder":"relative/folder","checkout":"../checkout","worktree":"../bad-worktree","detail":"not validated"})}else{json!({"folder":null,"checkout":null,"worktree":null,"detail":null})}})
+    json!({"docker_enabled":rich,"policy":c17d3b_policy_value(rich),"support":if rich {json!(["live-packages","exec","docker"])}else{json!([])},"dev_shell":if rich {"{\"identity\":\"\",\"generation\":4294967295,\"lock\":{\"$fd\":999}}"}else{"null"},"identity":{"pid":if rich {u32::MAX}else{0},"helper_userns":if rich {u64::MAX}else{0},"mount_owner":0,"source_mountns":0,"mountns":0},"recreated":if rich {json!({"packages":[["bad pkg","relative\0"]],"auto_approve":[["","relative-auto"]],"skipped":[{"name":"a\nb","reason":"r\ns"}],"fresh":"new"})}else{json!(null)},"auto":if rich {json!({"rooted":[["odd","relative-auto"]],"skipped":[]})}else{json!({"rooted":[],"skipped":[]})},"grants":[],"worktrees":if rich {json!({"folder":"relative/folder","checkout":"../checkout","worktree":"../bad-worktree","detail":"not validated"})}else{json!({"folder":null,"checkout":null,"worktree":null,"detail":null})}})
 }
 #[test]
 fn c17d3b_started_exact_minimal_rich_channel_frames_and_required_nullable_roots() {
@@ -5070,6 +5072,7 @@ fn c17d3b_started_exact_minimal_rich_channel_frames_and_required_nullable_roots(
         "recreated",
         "auto",
         "worktrees",
+        "grants",
     ];
     for rich in [false, true] {
         let mut prepared = Encoder::default().prepare(c17d3b_started(rich)).unwrap();
@@ -5166,6 +5169,7 @@ fn c17d3b_started_nested_and_opaque_errors_keep_original_extraction_order() {
         "recreated",
         "auto",
         "worktrees",
+        "grants",
     ];
     for (field, bad, expected) in [
         ("docker_enabled", json!(null), err::<bool>(json!(null))),

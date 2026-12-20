@@ -423,6 +423,7 @@ pub enum Event {
         auto: Box<Auto>,
         /// The launch's worktree folder and worktree, or why it has none.
         worktrees: Box<crate::worktrees::Report>,
+        grants: Vec<crate::binds::PathGrant>,
     },
     Progress {
         request: String,

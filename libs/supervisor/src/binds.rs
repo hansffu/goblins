@@ -15,7 +15,9 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use goblins_runtime::binds::Declarations;
+use goblins_runtime::binds::{Declarations, PathGrant, PathGrantKind, PathGrantSource};
+use std::os::unix::fs::MetadataExt;
+
 pub struct Mount {
     // Pin the object, not merely its current pathname. This descriptor remains
     // CLOEXEC in the daemon and is inherited only by this launch's helper/bwrap.
@@ -23,6 +25,8 @@ pub struct Mount {
     source: PathBuf,
     destination: PathBuf,
     readonly: bool,
+    cwd: bool,
+    sources: Vec<PathGrantSource>,
 }
 impl Mount {
     pub(crate) fn docker_grant(&self) -> std::io::Result<(File, PathBuf, bool)> {
@@ -35,24 +39,71 @@ impl Mount {
 }
 pub struct Plan {
     pub home: PathBuf,
-    /// Kept apart from the declared mounts so a child with another
-    /// configuration can share its parent's pinned directory.
-    working_directory: Option<Mount>,
-    /// A repository's worktree folder and, for a goblin in a worktree, its
-    /// main checkout (docs/specs/WORKTREES.org).
-    worktrees: Vec<Mount>,
-    mounts: Vec<Mount>,
+    mounts: BTreeMap<PathBuf, Mount>,
     pub store_targets: BTreeMap<PathBuf, PathBuf>,
 }
 impl Plan {
-    /// Every mount in bind order: the worktree folder and checkout, then the
-    /// working directory, which may lie inside them, before the declared mounts,
-    /// so declared read-only paths beneath any of them still take precedence.
+    // Path component ordering places ancestors first. Keep the cwd branch
+    // ahead of unrelated declarations for launch and descriptor handoff.
     pub(crate) fn mounts(&self) -> impl Iterator<Item = &Mount> {
-        self.worktrees
-            .iter()
-            .chain(&self.working_directory)
-            .chain(&self.mounts)
+        let cwd = self.mounts.values().find(|m| m.cwd);
+        let first =
+            move |m: &&Mount| cwd.is_some_and(|c| c.destination.starts_with(&m.destination));
+        self.mounts
+            .values()
+            .filter(first)
+            .chain(self.mounts.values().filter(move |m| !first(m)))
+    }
+    pub(crate) fn grants(&self) -> Vec<PathGrant> {
+        self.mounts()
+            .filter(|m| !m.sources.is_empty())
+            .map(|m| PathGrant {
+                path: m.destination.clone(),
+                source_path: m.source.clone(),
+                readonly: m.readonly,
+                sources: m.sources.clone(),
+            })
+            .collect()
+    }
+    fn insert(&mut self, mount: Mount) -> Result<()> {
+        let path = &mount.destination;
+        if path.to_str().is_none() || mount.source.to_str().is_none() {
+            return Err("host bind paths must be UTF-8".into());
+        }
+        if let Some(existing) = self.mounts.get_mut(path) {
+            if existing.readonly != mount.readonly
+                || !same_object(&existing.source_fd, &mount.source_fd)?
+            {
+                return Err(format!("conflicting host bind at {}", path.display()).into());
+            }
+            existing.cwd |= mount.cwd;
+            for source in mount.sources {
+                if !existing.sources.contains(&source) {
+                    existing.sources.push(source);
+                }
+            }
+        } else {
+            for other in self.mounts.values() {
+                if path.starts_with(&other.destination) {
+                    check_nested(other, &mount)?;
+                } else if other.destination.starts_with(path) {
+                    check_nested(&mount, other)?;
+                }
+            }
+            self.mounts.insert(path.clone(), mount);
+        }
+        Ok(())
+    }
+    pub(crate) fn check_managed(&self, path: &Path) -> Result<()> {
+        if let Some(d) = self.destinations().find(|d| overlaps(d, path)) {
+            return Err(format!(
+                "managed mount {} overlaps file grant {}",
+                path.display(),
+                d.display()
+            )
+            .into());
+        }
+        Ok(())
     }
     pub(crate) fn destinations(&self) -> impl Iterator<Item = &Path> {
         self.mounts().map(|m| m.destination.as_path())
@@ -73,9 +124,7 @@ pub fn plan(
     validate(&home, &[])?;
     let mut plan = Plan {
         home,
-        working_directory: None,
-        worktrees: vec![],
-        mounts: vec![],
+        mounts: BTreeMap::new(),
         store_targets: BTreeMap::new(),
     };
     for (paths, directory, readonly) in [
@@ -121,17 +170,6 @@ pub fn plan(
                 )
                 .into());
             }
-            if plan
-                .mounts
-                .iter()
-                .any(|m| overlaps(&destination, &m.destination))
-            {
-                return Err(format!(
-                    "overlapping host bind destinations are not supported: {}",
-                    destination.display()
-                )
-                .into());
-            }
             if directory {
                 let dot = CString::new(".")?;
                 let dir = unix::owned(unsafe {
@@ -143,12 +181,17 @@ pub fn plan(
                 })?;
                 scan(dir.as_raw_fd(), &source, &mut plan.store_targets, cancel)?;
             }
-            plan.mounts.push(Mount {
+            plan.insert(Mount {
+                cwd: false,
+                sources: vec![PathGrantSource {
+                    kind: PathGrantKind::Configuration,
+                    extension: None,
+                }],
                 source_fd,
                 source,
                 destination,
                 readonly,
-            });
+            })?;
         }
     }
     Ok(plan)
@@ -160,18 +203,39 @@ struct OpenHow {
     resolve: u64,
 }
 fn open_source(path: &Path) -> Result<File> {
+    open_at(libc::AT_FDCWD, path, 0x02) // RESOLVE_NO_MAGICLINKS
+}
+fn same_object(a: &File, b: &File) -> Result<bool> {
+    let (a, b) = (a.metadata()?, b.metadata()?);
+    Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
+}
+fn check_nested(parent: &Mount, child: &Mount) -> Result<()> {
+    let relative = child.destination.strip_prefix(&parent.destination)?;
+    // RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV
+    let dest =
+        open_at(parent.source_fd.as_raw_fd(), relative, 0x08 | 0x04 | 0x01).map_err(|e| {
+            format!(
+                "nested bind {} beneath {}: {e}",
+                child.destination.display(),
+                parent.destination.display()
+            )
+        })?;
+    if !same_object(&dest, &child.source_fd)? {
+        return Err(format!("nested bind {} changed object", child.destination.display()).into());
+    }
+    Ok(())
+}
+fn open_at(dir: RawFd, path: &Path, resolve: u64) -> Result<File> {
     let path = CString::new(path.as_os_str().as_bytes())?;
     let how = OpenHow {
         flags: (libc::O_PATH | libc::O_CLOEXEC) as u64,
         mode: 0,
-        // Ordinary config symlinks are supported; procfs magic links must not
-        // cross into another process's descriptors or mount namespace.
-        resolve: 0x02, // RESOLVE_NO_MAGICLINKS
+        resolve,
     };
     let fd = unix::owned(unsafe {
         libc::syscall(
             libc::SYS_openat2,
-            libc::AT_FDCWD,
+            dir,
             path.as_ptr(),
             &how,
             size_of::<OpenHow>(),
@@ -254,46 +318,56 @@ pub(crate) fn pin_directory(path: &Path, private: &[PathBuf]) -> Result<(File, P
 impl Plan {
     pub fn add_working_directory(&mut self, cwd: &Path, private: &[PathBuf]) -> Result<()> {
         let (source_fd, source) = pin_directory(cwd, private)?;
-        // A directory bind includes descendants. Mount it before explicit binds
-        // so configured read-only paths still take precedence. Pin the source
-        // using the same descriptor mechanism as other startup grants.
-        self.working_directory = Some(Mount {
-            source_fd,
-            source,
-            destination: cwd.to_path_buf(),
-            readonly: false,
-        });
-        Ok(())
+        self.use_working_directory(source_fd, source, cwd.to_path_buf())
     }
     /// Mount a repository's worktree folder and, for a goblin in a worktree,
     /// its main checkout, each read-write at its own path and validated as the
     /// working directory is.
     pub(crate) fn add_worktrees(&mut self, paths: &[&Path], private: &[PathBuf]) -> Result<()> {
-        let mut mounts = vec![];
+        // Worktrees are optional. Commit the whole layout or leave the
+        // configuration and working directory exactly as they were.
+        let mut candidate = Plan {
+            home: self.home.clone(),
+            mounts: BTreeMap::new(),
+            store_targets: BTreeMap::new(),
+        };
+        for m in self.mounts.values() {
+            candidate.mounts.insert(
+                m.destination.clone(),
+                Mount {
+                    source_fd: m.source_fd.try_clone()?,
+                    source: m.source.clone(),
+                    destination: m.destination.clone(),
+                    readonly: m.readonly,
+                    cwd: m.cwd,
+                    sources: m.sources.clone(),
+                },
+            );
+        }
         for path in paths {
-            validate(path, private)?;
-            let source_fd = open_source(path)?;
-            let source = fs::read_link(format!("/proc/self/fd/{}", source_fd.as_raw_fd()))?;
-            validate(&source, private)?;
-            if !source_fd.metadata()?.is_dir() {
-                return Err(format!("{} must be a directory", path.display()).into());
-            }
-            mounts.push(Mount {
+            let (source_fd, source) = pin_directory(path, private)?;
+            candidate.insert(Mount {
                 source_fd,
                 source,
                 destination: path.to_path_buf(),
                 readonly: false,
-            });
+                cwd: false,
+                sources: vec![PathGrantSource {
+                    kind: PathGrantKind::Extension,
+                    extension: Some("worktrees".into()),
+                }],
+            })?;
         }
-        self.worktrees = mounts;
+        self.mounts = candidate.mounts;
         Ok(())
     }
     /// The pinned working directory, for a goblin this one runs: a copy of
     /// its descriptor, the host path it was opened at and where the sandbox
     /// sees it.
     pub(crate) fn export_working_directory(&self) -> Result<Option<(File, PathBuf, PathBuf)>> {
-        self.working_directory
-            .as_ref()
+        self.mounts
+            .values()
+            .find(|m| m.cwd)
             .map(|m| -> Result<_> {
                 Ok((
                     m.source_fd.try_clone()?,
@@ -310,13 +384,15 @@ impl Plan {
         fd: File,
         source: PathBuf,
         destination: PathBuf,
-    ) {
-        self.working_directory = Some(Mount {
+    ) -> Result<()> {
+        self.insert(Mount {
             source_fd: fd,
             source,
             destination,
             readonly: false,
-        });
+            cwd: true,
+            sources: vec![],
+        })
     }
     /// The host directory for a sandbox `path` inside a shared mount: the
     /// working directory or a declared directory grant, which the sandbox
@@ -413,6 +489,24 @@ impl Plan {
             }
         }
         for mount in self.mounts() {
+            for ancestor in mount.destination.ancestors().skip(1) {
+                if let Some(parent) = self.mounts.get(ancestor) {
+                    check_nested(parent, mount)?;
+                    // Bubblewrap binds a pinned source to a pathname. Keep
+                    // new layouts closed until the helper pins destinations.
+                    if parent
+                        .sources
+                        .iter()
+                        .any(|s| s.kind == PathGrantKind::Configuration)
+                    {
+                        return Err(format!(
+                            "nested bind {} requires pinned destination support",
+                            mount.destination.display()
+                        )
+                        .into());
+                    }
+                }
+            }
             args.extend([
                 if mount.readonly {
                     "--ro-bind-fd"
@@ -431,6 +525,92 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn matching_sources_share_one_mount_but_replacements_and_mode_changes_conflict() {
+        let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
+        let work = root.join("work");
+        fs::create_dir(&work).unwrap();
+        let name = work.display().to_string();
+        let cancel = Cancellation::default();
+        let mut declarations = Declarations {
+            rw_dirs: vec![name.clone(), name.clone()],
+            ..Default::default()
+        };
+        let mut binds = plan(&declarations, &[], &cancel).unwrap();
+        binds.add_working_directory(&work, &[]).unwrap();
+        binds.add_worktrees(&[&work], &[]).unwrap();
+        assert_eq!(binds.mounts().count(), 1);
+        assert_eq!(binds.grants()[0].sources.len(), 2);
+        assert!(binds.export_working_directory().unwrap().is_some());
+        assert!(binds.check_managed(&work.join("injected")).is_err());
+        assert!(binds.check_managed(&root).is_err());
+        declarations.ro_dirs.push(name);
+        assert!(plan(&declarations, &[], &cancel).is_err());
+        fs::rename(&work, root.join("old")).unwrap();
+        fs::create_dir(&work).unwrap();
+        assert!(binds.add_worktrees(&[&work], &[]).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn nested_plans_order_parents_first_and_refuse_new_layouts_until_mounts_are_pinned() {
+        let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
+        let child = root.join("child");
+        fs::create_dir(&child).unwrap();
+        for (ro, rw) in [(&root, &child), (&child, &root)] {
+            let mut binds = plan(
+                &Declarations {
+                    ro_dirs: vec![ro.display().to_string()],
+                    rw_dirs: vec![rw.display().to_string()],
+                    ..Default::default()
+                },
+                &[],
+                &Cancellation::default(),
+            )
+            .unwrap();
+            binds.add_working_directory(rw, &[]).unwrap();
+            assert_eq!(
+                binds.destinations().collect::<Vec<_>>(),
+                [root.as_path(), child.as_path()]
+            );
+            assert!(
+                binds
+                    .append_args(&mut vec![], None, &BTreeSet::new())
+                    .unwrap_err()
+                    .to_string()
+                    .contains("pinned destination")
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn standalone_alias_resolves_but_nested_link_or_late_replacement_is_refused() {
+        let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
+        let parent = root.join("parent");
+        let child = parent.join("child");
+        let outside = root.join("outside");
+        fs::create_dir_all(&child).unwrap();
+        fs::create_dir(&outside).unwrap();
+        let declared = Declarations {
+            ro_dirs: vec![child.display().to_string()],
+            ..Default::default()
+        };
+        let cancel = Cancellation::default();
+        let mut binds = plan(&declared, &[], &cancel).unwrap();
+        binds.add_working_directory(&parent, &[]).unwrap();
+        fs::rename(&child, root.join("old")).unwrap();
+        std::os::unix::fs::symlink(&outside, &child).unwrap();
+        assert!(
+            binds
+                .append_args(&mut vec![], None, &BTreeSet::new())
+                .is_err()
+        );
+        let mut alias = plan(&declared, &[], &cancel).unwrap();
+        assert_eq!(alias.grants()[0].source_path, outside);
+        assert!(alias.add_working_directory(&parent, &[]).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn host_commands_run_only_in_shared_directories() {
         let root = unix::temp_directory().unwrap();
@@ -706,7 +886,9 @@ mod tests {
         fs::rename(&work, &moved).unwrap();
         fs::create_dir(&work).unwrap();
         let (fd, source, destination) = parent.export_working_directory().unwrap().unwrap();
-        child.use_working_directory(fd, source, destination);
+        child
+            .use_working_directory(fd, source, destination)
+            .unwrap();
         assert_eq!(
             child.destinations().collect::<Vec<_>>(),
             [&*work, &*declared]

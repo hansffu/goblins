@@ -193,6 +193,8 @@ To try Goblins from a checkout without configuring anything, =nix shell .#dev-go
 | =ports=                            | =forward=: host ports forwarded to the goblin while it runs; =reverse=: goblin ports that lead to the host's =127.0.0.1=; =requests = false= refuses its port requests. See [[*Ports][Ports]] |
 | =launchOptions=                    | Choices a raid owner picks when it runs this configuration, such as the model. See [[*Raids][Raids]] |
 
+Use =goblins list= on the host or =goblin status= inside a sandbox to see path grants, their resolved sources and access modes. =goblins history --json= shows the grants recorded for each launch. Resume derives them from the current configuration and worktree layout.
+
 =commonTools= holds the tools an agent working in a source repository expects on =PATH=: coreutils, findutils, diffutils, GNU grep, sed, awk and tar, gzip, less, which, curl, Git, jq, ripgrep and fd. =bash= is always on =PATH=, whatever =allowedPackages= holds.
 
 The rest of the home directory inside a sandbox is private and temporary. See the [[file:docs/USAGE.org::*Nix API][Nix API reference]] for all options and limits.

@@ -830,6 +830,12 @@
         },
         "port_requests": {
           "type": "boolean"
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PathGrant"
+          }
         }
       },
       "required": [
@@ -854,7 +860,8 @@
         "created_by",
         "options",
         "ports",
-        "port_requests"
+        "port_requests",
+        "grants"
       ],
       "additionalProperties": true
     },
@@ -1082,6 +1089,12 @@
         "port_requests": {
           "type": "boolean",
           "default": true
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PathGrant"
+          }
         }
       },
       "required": [
@@ -1103,7 +1116,8 @@
         "raid",
         "worktree",
         "created_by",
-        "options"
+        "options",
+        "grants"
       ],
       "additionalProperties": true
     },
@@ -1808,6 +1822,12 @@
             "$ref": "#/definitions/PortMapping"
           },
           "maxItems": 64
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PathGrant"
+          }
         }
       },
       "required": [
@@ -1851,7 +1871,8 @@
         "worktree",
         "checkout",
         "options",
-        "ports"
+        "ports",
+        "grants"
       ],
       "additionalProperties": true
     },
@@ -2138,6 +2159,12 @@
             "$ref": "#/definitions/PortMappingReply"
           },
           "default": []
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PathGrant"
+          }
         }
       },
       "required": [
@@ -2178,7 +2205,8 @@
         "skipped",
         "worktree",
         "checkout",
-        "options"
+        "options",
+        "grants"
       ],
       "additionalProperties": true
     },
@@ -2312,6 +2340,12 @@
             "$ref": "#/definitions/PortMapping"
           },
           "maxItems": 64
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PathGrant"
+          }
         }
       },
       "required": [
@@ -2336,7 +2370,8 @@
         "terminal_attached",
         "worktree",
         "options",
-        "ports"
+        "ports",
+        "grants"
       ],
       "additionalProperties": true
     },
@@ -2473,6 +2508,12 @@
             "$ref": "#/definitions/PortMappingReply"
           },
           "default": []
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PathGrant"
+          }
         }
       },
       "required": [
@@ -2495,7 +2536,8 @@
         "terminal_detached",
         "terminal_attached",
         "worktree",
-        "options"
+        "options",
+        "grants"
       ],
       "additionalProperties": true
     },
@@ -9932,6 +9974,12 @@
               "type": "null"
             }
           ]
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PathGrant"
+          }
         }
       },
       "required": [
@@ -9951,10 +9999,11 @@
         "created",
         "updated",
         "stopped",
-        "running"
+        "running",
+        "grants"
       ],
       "additionalProperties": true,
-      "description": "Public history projection; running is boolean online and explicitly null offline. Persisted Record remains a separate closed domain type without running. Load accepts versions1/2/3 and normalizes to3 in memory without rewriting; raw persistence DTO deserialization still permits future u32 versions. Canonical online result additionally requires version3 and boolean running."
+      "description": "History versions 1 through 4 normalize to version 4 in memory. Online records have boolean running, offline records have null."
     },
     "HistoryListResult": {
       "type": "object",
@@ -9985,7 +10034,7 @@
               "items": {
                 "properties": {
                   "version": {
-                    "const": 3
+                    "const": 4
                   },
                   "running": {
                     "type": "boolean"
@@ -14148,6 +14197,14 @@
           "$ref": "#/definitions/SupervisorStartedReport",
           "x-rust-field-name": "worktrees",
           "x-rust-type": "Box<crate::contract::started_metadata::Report>"
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PathGrant"
+          },
+          "x-rust-field-name": "grants",
+          "x-rust-type": "Vec<crate::contract::PathGrant>"
         }
       },
       "required": [
@@ -14158,7 +14215,8 @@
         "identity",
         "recreated",
         "auto",
-        "worktrees"
+        "worktrees",
+        "grants"
       ],
       "additionalProperties": false,
       "x-rust-name": "SupervisorEventStartedParams",
@@ -14170,7 +14228,8 @@
         "identity",
         "recreated",
         "auto",
-        "worktrees"
+        "worktrees",
+        "grants"
       ],
       "x-rust-derives": [
         "Serialize",
@@ -16681,6 +16740,59 @@
         "options"
       ],
       "additionalProperties": true
+    },
+    "PathGrantKind": {
+      "type": "string",
+      "enum": [
+        "configuration",
+        "extension"
+      ]
+    },
+    "PathGrantSource": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/definitions/PathGrantKind"
+        },
+        "extension": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "extension"
+      ],
+      "additionalProperties": true
+    },
+    "PathGrant": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "$ref": "#/definitions/HostPath"
+        },
+        "source_path": {
+          "$ref": "#/definitions/HostPath"
+        },
+        "readonly": {
+          "type": "boolean"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PathGrantSource"
+          }
+        }
+      },
+      "required": [
+        "path",
+        "source_path",
+        "readonly",
+        "sources"
+      ],
+      "additionalProperties": true
     }
   },
   "x-api-version": 1,
@@ -19060,7 +19172,8 @@
         "created",
         "updated",
         "stopped",
-        "running"
+        "running",
+        "grants"
       ],
       "required-nullable": [
         "cwd",
@@ -19686,7 +19799,8 @@
         "updated",
         "configuration",
         "docker_enabled",
-        "running"
+        "running",
+        "grants"
       ]
     },
     {
@@ -19784,6 +19898,39 @@
         "scope",
         "allowed_scopes",
         "options"
+      ]
+    },
+    {
+      "name": "session",
+      "schemas": [
+        "HostSession",
+        "SandboxSession",
+        "SelfStatus"
+      ],
+      "fields": [
+        "grants"
+      ]
+    },
+    {
+      "name": "path-grant",
+      "schemas": [
+        "PathGrant"
+      ],
+      "fields": [
+        "path",
+        "source_path",
+        "readonly",
+        "sources"
+      ]
+    },
+    {
+      "name": "path-grant-source",
+      "schemas": [
+        "PathGrantSource"
+      ],
+      "fields": [
+        "kind",
+        "extension"
       ]
     }
   ],

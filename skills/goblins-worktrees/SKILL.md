@@ -7,6 +7,7 @@ A worktree is a second working directory of the same repository on its own branc
 Goblins keeps a repository's worktrees in one folder, `$GOBLINS_WORKTREES`, at `$GOBLINS_WORKTREES/NAME`, and the branch of a worktree is named `NAME`.
 If `$GOBLINS_WORKTREES` is unset, this goblin has no worktree support: it was not launched at a repository's root or in one of its worktrees, or its configuration has worktrees off.
 Then `goblin worktree` fails, and the session detail may say why.
+Use `goblin status` to check which directories the worktrees extension mounted at launch. The working directory has its own pin.
 
 ## Work in a worktree
 

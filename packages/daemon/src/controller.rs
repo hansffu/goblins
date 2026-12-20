@@ -139,6 +139,8 @@ pub struct SessionRecord {
     /// when it works in no worktree, even when launched in one.
     #[serde(default)]
     pub checkout: Option<PathBuf>,
+    #[serde(default)]
+    pub grants: Vec<contract::PathGrant>,
     /// The launch options a raid owner chose (`goblin run -o NAME=CHOICE`).
     #[serde(default)]
     pub options: BTreeMap<String, String>,
@@ -214,6 +216,7 @@ impl From<&SessionRecord> for contract::HostSession {
                 path: w.path.clone(),
             }),
             checkout: r.checkout.clone(),
+            grants: r.grants.clone(),
             options: r.options.clone(),
             ports: r.ports.clone(),
         }
@@ -312,6 +315,7 @@ impl TryFrom<contract::HostSessionReply> for SessionRecord {
                 path: w.path,
             }),
             checkout: r.checkout,
+            grants: r.grants,
             options: r.options,
             ports: r
                 .ports
@@ -2136,6 +2140,7 @@ impl Controller {
             terminal_detached: r.terminal_detached,
             terminal_attached: r.terminal_attached,
             worktree: r.worktree,
+            grants: r.grants,
             options: r.options,
             ports: r.ports,
         }
@@ -2613,6 +2618,7 @@ impl Controller {
             skipped: vec![],
             worktree: None,
             checkout: None,
+            grants: vec![],
             options: p.options.clone(),
             ports: vec![],
         };
@@ -2918,6 +2924,7 @@ impl Controller {
                     scope: record.scope.clone(),
                     docker_enabled: record.docker_enabled,
                     dev_shell: record.dev_shell.clone(),
+                    grants: record.grants.clone(),
                     worktree: record.worktree.as_ref().map(|w| contract::WireWorktree {
                         name: w.name.clone(),
                         path: w.path.clone()
@@ -4131,7 +4138,9 @@ impl Controller {
                         recreated,
                         auto,
                         worktrees,
+                        grants,
                     } => {
+                        a.record.grants = grants;
                         // The worktree folder, and the worktree the goblin starts in.
                         a.record.worktree = worktrees.folder.as_ref().and_then(|folder| {
                             worktrees.worktree.as_ref().map(|name| {
@@ -4164,9 +4173,19 @@ impl Controller {
                                 a.granted_outputs.insert(name, output);
                             }
                             a.record.skipped = recreated.skipped;
-                            a.record.detail = recreated.fresh.map(|reason| {
-                                bounded(&format!("resumed in a fresh conversation: {reason}"))
-                            });
+                            if let Some(previous) = &a.recreated_from {
+                                a.record.skipped.extend(goblins_runtime::history::skipped_grants(
+                                    &previous.grants,
+                                    &a.record.grants,
+                                ));
+                            }
+                            if let Some(reason) = recreated.fresh {
+                                let note = format!("resumed in a fresh conversation: {reason}");
+                                a.record.detail = Some(bounded(&match a.record.detail.take() {
+                                    Some(detail) => format!("{detail}; {note}"),
+                                    None => note,
+                                }));
+                            }
                         }
                         // Only outputs the session rooted itself stay
                         // auto-approved; the others are skipped.
@@ -4612,6 +4631,7 @@ fn line_record(a: &Active, existing: Option<&crate::history::Record>) -> crate::
     record.scope = a.record.scope.clone();
     record.dev_shell = a.record.dev_shell.clone();
     record.worktree = a.record.worktree.clone();
+    record.grants = a.record.grants.clone();
     // Recorded Docker stays, so an attach skipped now is tried again.
     record.docker_enabled |= a.record.docker_enabled;
     record.variables = a.variables.clone();
@@ -4861,6 +4881,7 @@ mod tests {
                     skipped: vec![],
                     worktree: None,
                     checkout: None,
+                    grants: vec![],
                     options: BTreeMap::new(),
                     ports: vec![],
                 },
@@ -6680,6 +6701,7 @@ mod tests {
                 },
                 recreated: None,
                 auto: Box::default(),
+                grants: vec![],
                 worktrees: Box::default(),
             })
             .unwrap();
@@ -6714,6 +6736,7 @@ mod tests {
                 },
                 recreated: None,
                 auto: Box::default(),
+                grants: vec![],
                 worktrees: Box::default(),
             })
             .unwrap();
@@ -6751,6 +6774,7 @@ mod tests {
                 },
                 recreated: None,
                 auto: Box::default(),
+                grants: vec![],
                 worktrees: Box::new(Report {
                     folder: Some(folder.clone()),
                     checkout: Some("/p/api".into()),
@@ -11080,12 +11104,12 @@ mod tests {
         });
         record.updated = u64::MAX;
         record.stopped = None;
-        let original = json!({"version":3,"id":"full","configuration":"shell","agent_name":"restored",
+        let original = json!({"version":4,"id":"full","configuration":"shell","agent_name":"restored",
                 "cwd":"/work/é","scope":null,"dev_shell":"/work#dev","docker_enabled":true,
                 "packages":{"approved":["jq","git"],"denied":["curl"],"auto_approve":["ripgrep"]},
                 "variables":{"session_id":"conversation","session_name":"héllo\0\n"},"sessions":["prior","current"],
                 "skipped":[{"name":"docker","reason":"no engine"},{"name":"jq","reason":"gone"}],
-                "worktree":{"name":"fix","path":"/trees/fix"},"created":1,"updated":u64::MAX,"stopped":null,"running":true});
+                "grants":[],"worktree":{"name":"fix","path":"/trees/fix"},"created":1,"updated":u64::MAX,"stopped":null,"running":true});
         store.records.insert("full".into(), record.clone());
         let mut nullable = record;
         nullable.id = "nullable".into();
@@ -11500,6 +11524,7 @@ mod tests {
                     fresh: Some("variable 'session_id' is not recorded".into()),
                 })),
                 auto: Box::default(),
+                grants: vec![],
                 worktrees: Box::default(),
             })
             .unwrap();

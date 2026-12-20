@@ -94,6 +94,10 @@ class WorktreeWorkflow(unittest.TestCase):
             record = self.launch(checkout)
             owner = record["id"]
             self.assertTrue(folder.is_dir())
+            grant = dict(path=str(folder), source_path=str(folder), readonly=False,
+                         sources=[dict(kind="extension", extension="worktrees")])
+            self.assertIn(grant, record["grants"])
+            self.assertEqual(self.sandbox(owner, "sessions.status", {})["grants"], record["grants"])
             self.assertEqual((record["worktree"], record["checkout"]), (None, str(checkout)))
             self.assertFalse(record.get("detail"))
             code, out, err = self.run_in(owner, 'echo "$GOBLINS_WORKTREES"; echo "$GOBLINS_CHECKOUT"; '
@@ -128,8 +132,9 @@ class WorktreeWorkflow(unittest.TestCase):
             code, out, err = self.run_in(owner, "goblin worktree --main")
             self.assertEqual((code, out), (0, str(checkout)), err)
             self.assertIsNone(self.d.get(owner)["worktree"])
-            record = self.d.wait(lambda: (r if (r := self.d.record(owner)) and r.get("version") == 3 else None))
+            record = self.d.wait(lambda: (r if (r := self.d.record(owner)) and r.get("version") == 4 else None))
             self.assertIsNone(record["worktree"])
+            self.assertIn(grant, record["grants"])
 
         with step("a helper inherits the folder, or starts in a worktree by name"):
             inherited = self.member(owner)
@@ -137,6 +142,8 @@ class WorktreeWorkflow(unittest.TestCase):
             self.assertEqual(self.run_in(inherited["id"], 'echo "$GOBLINS_WORKTREES"')[1], str(folder))
             member = self.member(owner, worktree="fix")
             self.assertEqual(member["state"], "running", member)
+            self.assertEqual(self.sandbox(owner, "sessions.get", {"session": member["id"]})["grants"],
+                             member["grants"])
             self.assertEqual((member["cwd"], member["worktree"]),
                              (str(folder / "fix"), {"name": "fix", "path": str(folder / "fix")}))
             code, out, err = self.run_in(

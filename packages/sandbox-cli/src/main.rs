@@ -325,6 +325,24 @@ fn run() -> Result<i32, String> {
                     },
                     record.id.as_deref().unwrap_or("unknown")
                 );
+                for grant in record.grants {
+                    println!(
+                        "Grant: {} {} from {} ({})",
+                        if grant.readonly { "ro" } else { "rw" },
+                        goblins_protocol::plain_text(&grant.path.display().to_string()),
+                        goblins_protocol::plain_text(&grant.source_path.display().to_string()),
+                        grant
+                            .sources
+                            .iter()
+                            .map(|s| match &s.extension {
+                                Some(name) =>
+                                    format!("{} {}", s.kind, goblins_protocol::plain_text(name)),
+                                None => s.kind.to_string(),
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                }
                 return Ok(0);
             }
             // Goblins do not attach to each other's terminals: a member always

@@ -115,7 +115,7 @@ os.execv({real!r}, [{real!r}, *sys.argv[1:]])
             line = first["id"]
             # A short random id of its own, unlike the goblin's.
             self.assertRegex(line, r"^[0-9a-hjkmnp-tv-z]{8}$")
-            self.assertEqual((first["version"], first["sessions"], first["configuration"]), (3, [goblin], "shell"))
+            self.assertEqual((first["version"], first["sessions"], first["configuration"]), (4, [goblin], "shell"))
             for package in ("cowsay", "neo-cowsay", "hello", "tree"):
                 self.assertEqual(self.decide(goblin, package, True)[0]["status"], "ready", package)
             self.assertEqual(self.decide(goblin, "nmap", False)[0]["status"], "denied")

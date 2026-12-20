@@ -393,7 +393,7 @@ Removes records that are not running. Every given criterion must match; at least
 
 History methods are host-only. Invalid parameter shapes or a missing prune criterion return -32602; an unavailable history store returns -32009. Individual durable-delete failures appear in failed rather than changing a successful RPC into an error. Named parameter objects are closed; history.list accepts the original empty positional form, and history.prune accepts =[older_than?, before?, keep?, dry_run?]= with null/null/null/false defaults. Null params are refused. These two methods retain direct Serde decoding of objects and positional arrays: excess elements produce the original length diagnostic, and invalid positional fields are checked in older_than/before/keep/dry_run order rather than sorted-object order. Decode precedes the no-criterion check, which precedes store availability. Age/before comparisons are strict; age subtraction saturates at zero, all specified criteria conjoin, keep uses newest-first ordering and selected IDs return oldest-first. Live and already-deleting records are excluded. A dry-run or empty selection replies immediately; durable deletion reports successes and individual failures after the existing writer finishes, with dry_run:false on that completion.
 
-List records sort descending by updated then id and omit deleting records. The 900-KiB cap sums each serialized record including running, excluding the wrapper, and stops before the first over-budget row. The daemon emits version3 and boolean running; the unlocked offline reader emits running:null. Generated public projections do not rewrite persisted files or change store ownership, recreate reservations, pruning locks or writer ordering.
+List records sort descending by updated then id and omit deleting records. The 900-KiB cap sums each serialized record including running, excluding the wrapper, and stops before the first over-budget row. The daemon emits version 4 and boolean running; the unlocked offline reader emits running:null. Generated public projections do not rewrite persisted files or change store ownership, recreate reservations, pruning locks or writer ordering.
 
 Compatible Rust list readers accept raw partial/future rows, default a missing or malformed records field to an empty list, and treat truncated as true only for the boolean true value. Display fields retain independent dash/unknown fallbacks. Prune readers require failed and removed arrays, decode failed before removed, require removed IDs to be strings, and retain malformed individual failed rows with dash fallbacks for id/reason. CLI wording uses requested dry_run rather than result dry_run. The original no-session-history error-text fallback to the offline store remains. Emacs resume readers use generated lazy record views without adding whole-record validation or tightening partial/malformed field behavior.
 
@@ -574,7 +574,7 @@ Pages through the communications audit log. Host only.
 
 * Sandbox endpoint
 
-A sandbox sees only itself and the goblins it controls. Results omit process identities and terminal sockets. The shared =Worktree.path= identifies the worktree in the host repository folder; sandbox session records omit other host paths.
+A sandbox sees only itself and the goblins it controls. Results omit process identities and terminal sockets. The shared =Worktree.path= identifies the worktree in the host repository folder; sandbox session records omit other host paths except the requested and resolved paths in =grants=.
 
 Sandbox requests pass transport and parameter validation, then configuration policy and implementation support, before live state and capacity checks. A running =allowNix= goblin that requests a package while another request is pending therefore gets =-32602= with =this goblin has Nix; use nix shell nixpkgs#NAME instead of a package request=, rather than a pending-request conflict. Likewise, a non-owner whose configuration permits no run targets gets =-32602= with =configuration 'reviewer' permits no run targets= when its configuration is =reviewer=, before the live raid-owner check; a non-owner requesting a permitted target still gets the raid-owner =-32009= refusal. After stop is requested and before the goblin stops, calls other than =initialize= and messaging get =conflict= before their method checks; calls before initialization still get =-32001=.
 
@@ -585,7 +585,7 @@ The self-reporting methods below have executable OpenRPC contracts and generated
 *** =sessions.status=
 
 - Input :: ={}=
-- Output :: ={"id", "agent_name", "name", "description", "state", "agent_state", "activity_problem", "scope", "docker_enabled", "dev_shell", "attached", "attached_since", "nix", "host_commands", "permission_bypass", "allowed_run_targets", "raid", "worktree", "created_by", "options", "ports", "port_requests"}=. =ports= is the caller's own =[PortMapping]=, as in =Session=; =port_requests= is whether it may ask for forwards (=ports.requests=). =worktree= is the =Worktree= the goblin works in, or null. =options= is the caller's own launch options, as in =Session=. =attached= is whether a frontend is attached. =attached_since= is when the attached client started, in Unix milliseconds, for a goblin with =onAttach=; otherwise null. =raid= is ={"id", "name", "role", "owner", "paused", "owner_name"}= or null.
+- Output :: ={"id", "agent_name", "name", "description", "state", "agent_state", "activity_problem", "scope", "docker_enabled", "dev_shell", "attached", "attached_since", "nix", "host_commands", "permission_bypass", "allowed_run_targets", "raid", "worktree", "created_by", "options", "ports", "port_requests", "grants"}=. =grants= lists the caller’s path grants as in =Session=. =ports= is the caller's own =[PortMapping]=, as in =Session=; =port_requests= is whether it may ask for forwards (=ports.requests=). =worktree= is the =Worktree= the goblin works in, or null. =options= is the caller's own launch options, as in =Session=. =attached= is whether a frontend is attached. =attached_since= is when the attached client started, in Unix milliseconds, for a goblin with =onAttach=; otherwise null. =raid= is ={"id", "name", "role", "owner", "paused", "owner_name"}= or null.
 
 *** =sessions.set-state=
 
@@ -698,7 +698,7 @@ A raid owner sees and stops only the goblins it ran in its raid, while it owns i
 *** =sessions.list= / =sessions.get=
 
 - Input :: ={}= / ={"session"}=
-- Output :: =[SandboxSession]= / =SandboxSession=. List includes only live controlled members: their runtime has not yet been released, so a retiring member can still have a stopped lifecycle state. Released-but-retained records are omitted. Get resolves an ID or live agent name and returns =-32004= when the member is absent or outside the caller's control. The record is a subset of =Session=: =id, agent_name, name, created_by, description, state, agent_state, activity_problem, initial_packages, packages, auto_approve, scope, docker_enabled, exit_code, stop_reason, terminal_complete, terminal_interrupted, terminal_detached, terminal_attached, worktree, options, ports=.
+- Output :: =[SandboxSession]= / =SandboxSession=. List includes only live controlled members: their runtime has not yet been released, so a retiring member can still have a stopped lifecycle state. Released-but-retained records are omitted. Get resolves an ID or live agent name and returns =-32004= when the member is absent or outside the caller's control. The record is a subset of =Session=: =id, agent_name, name, created_by, description, state, agent_state, activity_problem, initial_packages, packages, auto_approve, scope, docker_enabled, exit_code, stop_reason, terminal_complete, terminal_interrupted, terminal_detached, terminal_attached, worktree, options, ports, grants=.
 
 *** =sessions.start=
 
@@ -797,6 +797,7 @@ Publication aims for 900 KiB of serialized snapshot data, port mappings included
 | =scope=, =dev_shell=, =cwd=                   | Launch scope, dev shell reference and directory, or null                 |
 | =docker_enabled=                              | Whether Docker is attached                                               |
 | =created_by=                                  | ={"id", "agent_name"}= of the raid owner that ran it, or null            |
+| =grants= | =[PathGrant]= in launch mount order, empty before startup completes |
 | =worktree=                                    | =Worktree= the goblin works in, or null (see below)                      |
 | =options=                                     | ={OPTION: CHOICE}=: the launch options chosen by its raid owner or by the host launch, ={}= for none |
 | =checkout=                                    | Main checkout of a goblin with a worktree folder (=GOBLINS_CHECKOUT=), where it works without a =worktree=, or null |
@@ -847,6 +848,10 @@ A port mapping (ADR 0023). Readers accept an absent =ports= as empty, and keep =
 | =started_at= | When the program started                                                         |
 | =rows=, =cols= | Size: the creation size, or the last frontend's once the supervisor reports it attached (a refused attachment changes nothing), or =terminals.resize=; see the known limit under Attaching in [[file:specs/SANDBOX-TERMINALS.org][SANDBOX-TERMINALS.org]] |
 | =attached=   | Whether a frontend is attached                                                   |
+
+** PathGrant
+
+={"path", "source_path", "readonly", "sources": [{"kind", "extension"}]}= describes one mount. =path= is the absolute destination and =source_path= is the resolved path of the opened source on the daemon host. A remote client treats both as data. =readonly= is a boolean. Each distinct contribution appears once. A =configuration= source has =extension: null= and an =extension= source names =worktrees=. The working directory alone stays in =cwd=. A matching grant shares its mount. Parents precede descendants. Conflicting modes or objects at one destination fail planning. Optional worktree layout failures appear in session detail.
 
 ** Worktree
 
@@ -938,13 +943,13 @@ Emacs message-cache consumers use generated lazy record views from the canonical
 
 ** HistoryRecord
 
-={"version", "id", "configuration", "agent_name", "cwd", "scope", "dev_shell", "docker_enabled", "packages": {"approved", "denied", "auto_approve"}, "variables", "sessions", "skipped", "worktree", "created", "updated", "stopped", "running"}=
+={"version", "id", "configuration", "agent_name", "cwd", "scope", "dev_shell", "docker_enabled", "packages": {"approved", "denied", "auto_approve"}, "variables", "sessions", "skipped", "worktree", "grants", "created", "updated", "stopped", "running"}=
 
-Persisted Record remains a separate closed domain type; raw deserialization permits future u32 versions, while the file loader accepts only versions 1/2/3, normalizes in memory and leaves source files unchanged. Missing auto_approve defaults to an empty list and missing worktree defaults to null. API projections include all original fields plus running (boolean online, null offline), retain unknown client additions through raw readers and use generated nested package/worktree/skipped records. =version= is 3. Version 1 and 2 records read as the current version, with =worktree: null=. =worktree= is the =Worktree= the goblin works in, written whenever it changes. =goblins resume= launches in the recorded working directory and restores the worktree if its name is still a worktree in the new launch's worktree folder; otherwise the record's =skipped= lists ={"name": "worktree", "reason"}= and none is set. A record with =worktree: null= resumes without one, in the main checkout, even when its working directory is a worktree.
+Persisted Record remains a separate closed domain type; raw deserialization permits future u32 versions, while the file loader accepts only versions 1 through 4, normalizes in memory and leaves source files unchanged. Missing auto_approve defaults to an empty list and missing worktree defaults to null. API projections include all original fields plus running (boolean online, null offline), retain unknown client additions through raw readers and use generated nested package/worktree/skipped records. =version= is 4. Versions 1 through 3 default to an empty =grants= array. Resume derives configuration and worktree grants from the current launch. A lost contribution, changed mode or changed resolved path adds the previous destination and a reason to =skipped=. A missing required configuration bind still fails launch. Version 1 and 2 records read as the current version, with =worktree: null=. =worktree= is the =Worktree= the goblin works in, written whenever it changes. =goblins resume= launches in the recorded working directory and restores the worktree if its name is still a worktree in the new launch's worktree folder; otherwise the record's =skipped= lists ={"name": "worktree", "reason"}= and none is set. A record with =worktree: null= resumes without one, in the main checkout, even when its working directory is a worktree.
 
 | Field | Meaning |
 |-------+---------|
-| version | Current emitted version 3; historical file loading is described above |
+| version | Current emitted version 4; historical file loading is described above |
 | id | Stable recreation/conversation record ID |
 | configuration, agent_name | Configuration to launch and the goblin's recorded name |
 | cwd | Nullable recorded working directory, as a host path |
@@ -956,6 +961,7 @@ Persisted Record remains a separate closed domain type; raw deserialization perm
 | variables | Agent-reported string map, including an empty map before reporting or after removing all keys; session_id names its conversation and session_name optionally labels it. History preserves recorded string keys and values without applying mutation-request validation. |
 | sessions | Goblin session IDs that ran this record, oldest first |
 | skipped | Array of name/reason objects explaining restoration failures |
+| grants | Last effective =[PathGrant]=, with the same fields as the session |
 | worktree | Nullable object containing the worktree name and host path |
 | created, updated | Creation and latest-update Unix milliseconds |
 | stopped | Nullable informational stop time in Unix milliseconds |
@@ -1205,7 +1211,7 @@ All methods in this table are supervisor-to-daemon notifications. There is no co
 | =Event.ScopeFailed= | ={"name":STRING}= | Reports scope failure. |
 | =Event.ScopeNeeded= | ={"name":STRING}= | Requests scope membership. The daemon uses its captured executable pin. |
 | =Event.Preview= | ={"approval":U64,"result":Result<Preview,String>}= | Returns a package preview including the private output path. |
-| =Event.Started= | ={"docker_enabled":BOOL,"policy":Policy,"support":Support,"dev_shell":OPAQUE_OPTIONAL_DEV_SHELL_SUMMARY,"identity":Identity,"recreated":Recreated_OR_NULL,"auto":Auto,"worktrees":WorktreeReport}= | Publishes descriptor-free launch metadata; every PTY remains in the runtime. =WorktreeReport= is ={"folder":PATH_OR_NULL,"checkout":PATH_OR_NULL,"worktree":STRING_OR_NULL,"detail":STRING_OR_NULL}=: the mounted worktree folder (=GOBLINS_WORKTREES=), the main checkout (=GOBLINS_CHECKOUT=, set with the folder), the worktree the goblin starts in (its working directory is in one, or a resume restored the recorded one) and why a launch that should have worktree support has none, which the daemon adds to the session's =detail=. |
+| =Event.Started= | ={"docker_enabled":BOOL,"policy":Policy,"support":Support,"dev_shell":OPAQUE_OPTIONAL_DEV_SHELL_SUMMARY,"identity":Identity,"recreated":Recreated_OR_NULL,"auto":Auto,"worktrees":WorktreeReport,"grants":[PathGrant,...]}= | Publishes descriptor-free launch metadata; every PTY remains in the runtime. =WorktreeReport= is ={"folder":PATH_OR_NULL,"checkout":PATH_OR_NULL,"worktree":STRING_OR_NULL,"detail":STRING_OR_NULL}=: the mounted worktree folder (=GOBLINS_WORKTREES=), the main checkout (=GOBLINS_CHECKOUT=, set with the folder), the worktree the goblin starts in (its working directory is in one, or a resume restored the recorded one) and why a launch that should have worktree support has none, which the daemon adds to the session's =detail=. |
 | =Event.Progress= | ={"request":STRING,"state":STRING}= | Reports grant progress without restricting state to a compile-time string. |
 | =Event.Mode= | ={"server":BOOL}= | Announces whether the payload runs without a terminal. |
 | =Event.Refresh= | ={"approval":U64,"result":OPAQUE_RESULT}= | Contains =Result<[JSON_PREVIEW,CANDIDATE_ID],String>=. |

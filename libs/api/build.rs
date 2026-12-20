@@ -201,7 +201,13 @@ fn main() {
         [].into_iter(),
     );
     settings.with_replacement("CommunicationsLimit", "usize", [].into_iter());
-    for name in ["MessageQuestion", "MessageReadParams", "ThreadStatusParams"] {
+    for name in [
+        "PathGrant",
+        "PathGrantSource",
+        "MessageQuestion",
+        "MessageReadParams",
+        "ThreadStatusParams",
+    ] {
         settings.with_patch(
             name,
             typify::TypeSpacePatch::default()

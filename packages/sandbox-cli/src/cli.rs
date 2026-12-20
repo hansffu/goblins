@@ -338,9 +338,9 @@ pub enum Command {
     },
     /// The configurations this goblin may run, with their launch options
     Targets,
-    /// Show the name and identity of this sandbox
+    /// Show this sandbox’s identity, policy and path grants
     Status,
-    /// List the members created in the raid this goblin owns
+    /// List members created in this goblin’s raid and their path grants
     List,
     /// Stop a member created in the raid this goblin owns
     Kill { session: String },

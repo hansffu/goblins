@@ -194,7 +194,7 @@ pub enum Command {
     },
     /// Detach a sandbox's terminal by live name or immutable session ID
     Detach { id_or_name: String },
-    /// List agent names, session IDs, configurations and lifecycle state
+    /// List agent names, session IDs, configurations, path grants and lifecycle state
     List,
     /// Stop one agent by live name or immutable session ID
     Stop { id_or_name: String },
