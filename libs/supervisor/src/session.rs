@@ -1150,7 +1150,6 @@ impl Session {
             .collect();
         self.docker_filesystem = args.clone();
         self.docker_filesystem.extend(engine_only);
-        args.extend(["--dir", "/run/goblins/empty"].map(String::from));
         // The engine has its own PID namespace and mounts a fresh /proc.
         self.docker_filesystem
             .extend(["--proc", "/proc"].map(String::from));

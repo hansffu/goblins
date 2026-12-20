@@ -155,7 +155,10 @@ impl<'a> Grants<'a> {
         let name = format!(".goblins-stage-{}", std::process::id());
         cvt(unsafe { libc::mkdirat(parent.as_raw_fd(), c(&name).as_ptr(), 0o700) })?;
         let stage = beneath(parent.as_raw_fd(), &name)?;
-        let empty = beneath(self.root.as_raw_fd(), "run/goblins/empty")?;
+        // Keep the source of the cover under the staging pin itself. This
+        // leaves no extra entry in the payload's runtime directory.
+        cvt(unsafe { libc::mkdirat(stage.as_raw_fd(), c"empty".as_ptr(), 0o700) })?;
+        let empty = beneath(stage.as_raw_fd(), "empty")?;
         attach(&clone_tree(&empty, false)?, &stage, true, false)?;
         self.staging.insert(id, stage);
         Ok(())
