@@ -6474,7 +6474,7 @@
     },
     {
       "direction": "daemon-to-supervisor",
-      "frame": {"jsonrpc":"2.0","method":"Command.Paths","params":{"serial":1,"change":"{}"}},
+      "frame": {"jsonrpc":"2.0","method":"Command.Paths","params":{"serial":1,"change":"{}","owner":null,"pin":null}},
       "valid": true
     },
     {
@@ -6496,7 +6496,7 @@
       "frame": {
         "jsonrpc": "2.0",
         "method": "Event.Call",
-        "params": {"serial": 18446744073709551615, "result": "{\"Ok\":{\"$fd\":0}}"}
+        "params": {"serial": 18446744073709551615, "pin": null, "result": "{\"Ok\":{\"$fd\":0}}"}
       },
       "valid": true
     },
@@ -7658,6 +7658,7 @@
         "recreated": null,
         "auto": {"rooted": [], "skipped": []},
         "grants": [],
+        "inherited_cwd": null,
         "worktrees": {}
       },
       "valid": true
@@ -7696,6 +7697,7 @@
         },
         "auto": {"rooted": [], "skipped": []},
         "grants": [{"path": "/remote/alias", "source_path": "/remote/data", "readonly": true, "sources": [{"kind": "configuration", "extension": null}]}],
+        "inherited_cwd": {"source_path": "/remote/repo", "readonly": true},
         "worktrees": {"folder": "relative", "checkout": null, "worktree": "", "detail": null}
       },
       "valid": true
@@ -7725,6 +7727,7 @@
         "recreated": null,
         "auto": {"rooted": [], "skipped": []},
         "grants": [],
+        "inherited_cwd": null,
         "worktrees": {}
       },
       "valid": true
@@ -7754,6 +7757,7 @@
         "recreated": null,
         "auto": {"rooted": [], "skipped": []},
         "grants": [],
+        "inherited_cwd": null,
         "worktrees": {}
       },
       "valid": true
@@ -7783,6 +7787,7 @@
         "recreated": null,
         "auto": {"rooted": [], "skipped": []},
         "grants": [],
+        "inherited_cwd": null,
         "worktrees": {}
       },
       "valid": true
@@ -7812,6 +7817,7 @@
         "recreated": null,
         "auto": {"rooted": [], "skipped": []},
         "grants": [],
+        "inherited_cwd": null,
         "worktrees": {}
       },
       "valid": true
@@ -7841,6 +7847,7 @@
         "recreated": null,
         "auto": {"rooted": [], "skipped": []},
         "grants": [],
+        "inherited_cwd": null,
         "worktrees": {}
       },
       "valid": true
@@ -7870,6 +7877,7 @@
         "recreated": null,
         "auto": {"rooted": [], "skipped": []},
         "grants": [],
+        "inherited_cwd": null,
         "worktrees": {}
       },
       "valid": true
@@ -7898,6 +7906,7 @@
         "recreated": null,
         "auto": {"rooted": [], "skipped": []},
         "grants": [],
+        "inherited_cwd": null,
         "worktrees": {}
       },
       "valid": false
@@ -7932,6 +7941,7 @@
           "recreated": null,
           "auto": {"rooted": [], "skipped": []},
           "grants": [],
+          "inherited_cwd": null,
           "worktrees": {}
         }
       },
@@ -7974,6 +7984,7 @@
           },
           "auto": {"rooted": [], "skipped": []},
           "grants": [{"path": "/remote/alias", "source_path": "/remote/data", "readonly": true, "sources": [{"kind": "configuration", "extension": null}]}],
+          "inherited_cwd": {"source_path": "/remote/repo", "readonly": true},
           "worktrees": {"folder": "relative", "checkout": null, "worktree": "", "detail": null}
         }
       },
@@ -8007,6 +8018,7 @@
           "recreated": null,
           "auto": {"rooted": [], "skipped": []},
           "grants": [],
+          "inherited_cwd": null,
           "worktrees": {}
         }
       },
@@ -8040,6 +8052,7 @@
           "recreated": null,
           "auto": {"rooted": [], "skipped": []},
           "grants": [],
+          "inherited_cwd": null,
           "worktrees": {}
         }
       },
@@ -8073,6 +8086,7 @@
           "recreated": null,
           "auto": {"rooted": [], "skipped": []},
           "grants": [],
+          "inherited_cwd": null,
           "worktrees": {}
         }
       },
@@ -8106,6 +8120,7 @@
           "recreated": null,
           "auto": {"rooted": [], "skipped": []},
           "grants": [],
+          "inherited_cwd": null,
           "worktrees": {}
         }
       },
@@ -8139,6 +8154,7 @@
           "recreated": null,
           "auto": {"rooted": [], "skipped": []},
           "grants": [],
+          "inherited_cwd": null,
           "worktrees": {}
         }
       },
@@ -8172,6 +8188,7 @@
           "recreated": null,
           "auto": {"rooted": [], "skipped": []},
           "grants": [],
+          "inherited_cwd": null,
           "worktrees": {}
         }
       },
@@ -8204,6 +8221,7 @@
           "recreated": null,
           "auto": {"rooted": [], "skipped": []},
           "grants": [],
+          "inherited_cwd": null,
           "worktrees": {}
         }
       },
