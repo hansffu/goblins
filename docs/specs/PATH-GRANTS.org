@@ -1,0 +1,57 @@
+#+title: Path grants at launch and at runtime
+
+This is the implementation plan for [[file:../adr/0021-path-grants.md][ADR 0021]]. All phases are pending. The goal is to let a running goblin use a second checkout without restarting. Keep the existing worktree commands, session fields and Claude trust handling until ADR 0022. Its proposal lives on =adr-path-grants-worktrees=.
+
+* 0. Prove live mounts work before changing the public interface
+
+Use a Rust host test with the real Bubblewrap launch and =packages/mount-helper=, the same user and mount namespaces, capability drops and root as production. Record the kernel, namespace ownership, mount flags and failing syscall with errno for each failure. Test the two unknowns independently.
+
+- Open a directory and a regular file in the supervisor, pass each pinned descriptor over a private Unix socket with =SCM_RIGHTS= and clone it in the helper onto an existing destination. Rename and replace the source after opening it. The goblin must see the original object.
+- Try creating a missing parent and both placeholder types on the sandbox root. Verify the helper can identify the actual root mount, including when another tmpfs is nested inside it. Refuse symlink traversal, type mismatches and creation through a host bind. Verify the host tree stays unchanged.
+- Combine the two, check read-only and writable access from an already running process, detach and check fresh lookups and cleanup. Repeat with a writable child in a read-only directory and the inverse. Check the helper can detach the intended mount even if a writable ancestor is renamed.
+
+Record the results in the ADR. If cloning fails, try passing a detached mount prepared in the namespace that owns the source. If creation fails, determine which destinations launch can reserve and revisit arbitrary runtime paths before proceeding. Keep validation tied to the opened object and retain the production privilege boundary. Resolve any change to the promised interface before phase 1.
+
+* 1. Unify launch planning
+
+- In =libs/runtime/src/binds.rs= and =libs/supervisor/src/binds.rs= separate serializable grant descriptions from live descriptors. Use one destination map with mode, resolved source, pinned identity and source contributions. Merge matching contributions, reject conflicts and mount parents before children. Retain working-directory and legacy worktree ownership so neither can accidentally be detached. Keep injected files, scope storage, package mounts and =allowedDevices= separate.
+- Apply protected-path and private-state checks to requested and resolved paths. Preserve store-backed configuration binds. Exercise aliases, object replacement, overlap with managed mounts, both nesting orders and a working directory inside another grant.
+- Replace the four bind lists with =rw= and =ro= in Nix builders, wrappers, generated manifests, examples and fixtures. Infer type after opening. Bump manifest API from 5, reject old declarations clearly and test the Home Manager and discovered-manifest launch paths. Keep helper API 6 until its protocol changes.
+
+* 2. Make Docker understand the same view
+
+Before exposing nested grants, change =libs/supervisor/src/scope_docker.rs= and the engine mount code to compute the most specific covering mode per member, then combine those modes across members as ADR 0021 specifies. Keep identity conflicts and store boundaries. Exercise both arrival orders, including a new parent over existing children, and verify actual container reads and writes.
+
+Extend =ExtendDocker= to reserve filesystem changes, commit after the sandbox mounts and release reservations on cancellation or failure. Test concurrent conflicting members and engine exit between reservation and commit. Preserve the engine's retained access after sandbox revocation until engine shutdown. Document that lifetime and the wider access a shared engine can expose.
+
+* 3. Launch, inspect and resume
+
+- Add repeatable =--ro= and =--rw= to =goblins run= and optional grants to host =sessions.start=. Preserve positional callers and include grants in retry equality. Resolve relative CLI paths against the client working directory and validate on the daemon host. Pass launch directories to Claude and the read-only dev shell view. Never add a file's parent to Claude.
+- Expose grants and sources in both session views and the CLI. Version history in =libs/runtime/src/history.rs= and =packages/daemon/src/history.rs=. Read existing records, rederive configuration and extension contributions and replay launch paths. Report skipped grants individually. Test changed configurations, missing sources, duplicate sources, remote paths and earlier records.
+- Share the owner's pinned view with newly created members before enabling extra launch paths. Implement sandbox =sessions.start= and =goblin run= narrowing and =--cwd= together. Preserve all nested restrictions, reject broader modes and give the working directory its effective mode. Add member configuration separately. Test a narrower member, a renamed source and a read-only working directory.
+
+* 4. Add and revoke live grants from the host
+
+- Promote the prototype to a bounded private helper protocol and bump =helper_api=. Validate message length, descriptor count, destination and operation. Keep package traffic working. Reject runtime sources with submounts. Apply the ADR's mount flags before exposure. Track mount identity and remove only unused placeholders created by the helper.
+- Implement =goblins grant= and =goblins revoke= with host RPCs. Serialize each session's mutations through the supervisor and daemon controller. Pin and validate, reserve Docker access if attached, mount, commit the engine change, then publish the session and history update. On engine failure detach and discard the tentative grant. Reconcile an uncertain helper outcome before accepting further changes, stopping the session if its view cannot be verified.
+- Remove selected revocable sources only. Refuse changes that would hide existing descendants. Test duplicate requests, concurrent stop, helper disconnect, partial failure, restoring the outer mode and an open descriptor surviving detach. Restore approved grants before agent start under runtime rules, checking the recorded resolved path and submounts again.
+
+* 5. Propagate on explicit host request
+
+Implement =--propagate= for both host commands. Default to changing only the named session. A host can grant to a narrowed running member explicitly through propagation. Treat this as new host authority and preserve that member's own nested restrictions. Never send a new grant to an invited peer.
+
+- Serialize the owner's update with member launch snapshots. Capture the created members by session ID at that boundary. An earlier launch still starting must finish before applying its update or report failure. A later launch inherits the updated view. Recheck membership before delivery. Do no member work if the owner operation fails.
+- Track owner-derived contributions separately from independent member grants, including when a member starts after the owner grant. Retain the owner's source kind for filtering. A propagated revoke removes only matching owner contributions. A local revoke leaves members alone. Allow retry of failed member removals after the owner has already dropped the source.
+- Use the same per-session checks and Docker transaction for each target. Pass pinned objects. Report each success, conflict or departure and keep successful updates. Bind retries to the original operation and targets. Test two members with different outcomes, a reused name, independent access to the same path, invited peers and launches racing both operations.
+
+* 6. Let goblins request paths
+
+Wire =goblin grant --reason= into the sandbox RPC and existing approval queue, CLI and Emacs. Show requester, mode, requested and resolved paths and reason. Hold the validated object through approval, check it is still eligible at commit and release it on denial, withdrawal or stop. Reuse phase 4 for execution. Distinguish permission from successful mounting. Test denial, replacement during approval, cancellation and exactly one completion.
+
+Keep policy decisions in Goblins. Exercise the policy boundary with a test extension that can approve only while enabled. Revalidate policy grants on resume without creating anything. Leave Git-specific rules to ADR 0022.
+
+* Delivery checks
+
+For each RPC change update =libs/api/schema/=, coverage and =docs/API.org= together, then run =just api-generate=. Update =README.org=, CLI help and relevant skills with each visible feature. Map tests in =tests/features.toml= and run =just test-feature-check=. Follow =AGENTS.md= for review, feature selection and the final merge gate inside Git-backed =nix develop=. Run the real Docker integration and report any blocked checks.
+
+Finish with a live owner and two members. Grant a read-only reference tree at launch, request a writable checkout during the session, propagate access to running members, start a third member, then revoke with propagation. Verify independent access survives, ordinary fresh lookups lose the removed mount, the same agent and terminal remain live and resume restores only eligible grants. Repeat the engine lifetime checks with a shared scope.

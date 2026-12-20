@@ -2,7 +2,7 @@
 
 Date: 2026-11-23
 
-Status: Proposed.
+Status: Proposed. See the [implementation plan](../specs/PATH-GRANTS.org).
 
 ## Context
 
@@ -33,7 +33,7 @@ The mount helper already mounts into a running sandbox: for an approved package 
 ### At runtime
 
 - From the host, `goblins grant GOBLIN --rw PATH | --ro PATH` adds a grant to a running goblin, without approval. `goblins revoke GOBLIN PATH [--source KIND]` removes the path's revocable sources of that kind, or all of them without `--source`; a configuration source cannot be revoked, so a path that has one stays mounted.
-- From inside, `goblin grant --rw PATH | --ro PATH --reason TEXT` is a permission request, approved in the same views and queue as packages and host commands, unless a grant policy approves it. A policy is code in Goblins that belongs to an extension and applies only while the goblin's configuration enables that extension; [ADR 0022](0022-worktrees-on-grants.md) defines the first.
+- From inside, `goblin grant --rw PATH | --ro PATH --reason TEXT` is a permission request, approved in the same views and queue as packages and host commands, unless a grant policy approves it. A policy is code in Goblins that belongs to an extension and applies only while the goblin's configuration enables that extension; ADR 0022 (on branch `adr-path-grants-worktrees`) defines the first.
 - The supervisor resolves, pins and validates the source, and passes the descriptor to the mount helper over a private Unix socket with `SCM_RIGHTS`, beside the existing text channel, with the destination path. The helper's new command clones the descriptor with `open_tree`, sets `nosuid` and `nodev` (and `rdonly` for read-only) with `mount_setattr` before it is visible, and moves it onto the destination with `move_mount`. Destinations come from the supervisor, never from the sandbox; this replaces the helper's rule that only store basenames are accepted after startup, and raises `helper_api`.
 - The helper opens the destination beneath its pinned descriptor of the sandbox root with `RESOLVE_BENEATH` and `RESOLVE_NO_SYMLINKS`, checks that it has the source's type, and creates a missing placeholder only on the sandbox's own tmpfs, never inside an existing host grant.
 - Grants are serialized per session: a grant or revocation and its record update are one step, so the record never lists a mount that is not there.
@@ -44,7 +44,7 @@ The mount helper already mounts into a running sandbox: for an approved package 
 - A member a raid owner runs inherits the owner's effective view: every grant the owner has, from every source, with every read-only grant nested inside a writable one kept. The owner may narrow it with `goblin run --rw PATH --ro PATH`: a member grant must have, at its path, the same or a wider mode in the owner's view, and the owner's grants nested beneath it come with it, so a narrower grant inside is never dropped. Inherited grants keep the owner's pinned objects.
 - The member's working directory, `goblin run --cwd DIR`, must be visible in the owner's view, and the member gets it with the owner's mode there: a working directory inside a read-only grant is read-only.
 - The member's own configuration grants, such as the agent configuration directories `mkCodexGoblin` and `mkClaudeGoblin` add, are added as at any launch, because the configuration is yours and `allowedRunTargets` decides which a goblin may run. Grants an extension derives for the member at launch must lie within the owner's view like the owner's own subset; one outside it is skipped and the session detail says why.
-- Running members do not get grants their owner receives later.
+- Running members keep their existing view by default. On the host, `goblins grant` and `goblins revoke` accept `--propagate` for a raid owner. Apply the change to the owner first, then to members it created in this raid, including narrowed members. Invited peers are excluded. Report results per session and keep successful changes. A propagated revoke removes only matching access derived from that owner, including access inherited at launch. Independent member sources survive.
 
 ### Docker
 
@@ -79,7 +79,6 @@ The mount helper already mounts into a running sandbox: for an approved package 
 ## Open questions
 
 - A runtime grant whose destination is not inside an existing grant needs a placeholder in the sandbox's root, which Bubblewrap builds as a tmpfs: a directory for a directory, an empty file for a file. A prototype settles first whether the helper, holding `CAP_SYS_ADMIN` in the sandbox's parent user namespace, can create it there or launch must reserve it, and whether it can clone a descriptor received from the supervisor, which was opened in the host's mount namespace, rather than one it opened in its own source namespace.
-- Whether a grant to a running owner should optionally reach its running members.
 
 ## Consequences
 
