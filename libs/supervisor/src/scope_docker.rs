@@ -125,6 +125,10 @@ pub(crate) fn filesystem(args: &[String]) -> Result<Vec<Part>> {
                 };
                 parts.push(Part::Bind(file, destination, flag.starts_with("--ro-")));
             }
+        } else if flag == "--chdir" {
+            // A member's cwd can be inside a tree staged after engine
+            // bootstrap. The shared daemon needs no member-specific cwd.
+            parts.push(Part::Arguments(vec!["--chdir".into(), "/".into()]));
         } else {
             parts.push(Part::Arguments(args[i..i + count].to_vec()));
         }
@@ -580,6 +584,12 @@ fn shows(outer: &Granted, inner: &Granted) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn engine_bootstrap_does_not_require_a_staged_member_cwd() {
+        let parts = filesystem(&["--chdir".into(), "/work/project".into()]).unwrap();
+        assert!(matches!(parts.as_slice(), [Part::Arguments(args)] if args == &["--chdir", "/"]));
+    }
+
     #[test]
     fn engine_filesystem_pins_member_fds_and_omits_private_endpoints() {
         let root = goblins_unix::temp_directory().unwrap();
