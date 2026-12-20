@@ -2,6 +2,15 @@
   pkgs,
   helper,
 }:
+let
+  # ADR 0021 phase 0. Only this fixture has a descriptor channel.
+  prototype = helper.overrideAttrs (old: {
+    postPatch = old.postPatch + ''
+      cp ${./path-grants/prototype.rs} packages/mount-helper/src/prototype.rs
+      patch -p1 < ${./path-grants/helper.patch}
+    '';
+  });
+in
 {
   # Retain the already-realized mount gate and runtime-dependency fixtures.
   runtime = pkgs.writeText "goblins-runtime.json" (
@@ -19,6 +28,7 @@
       ];
       python = "${pkgs.python3}/bin/python3";
       helper = "${helper}/bin/goblins-mount-helper";
+      prototype = "${prototype}/bin/goblins-mount-helper";
       bwrap = "${pkgs.bubblewrap}/bin/bwrap";
     }
   );

@@ -1,6 +1,6 @@
 #+title: Path grants at launch and at runtime
 
-This is the implementation plan for [[file:../adr/0021-path-grants.md][ADR 0021]]. All phases are pending. The goal is to let a running goblin use a second checkout without restarting. Keep the existing worktree commands, session fields and Claude trust handling until ADR 0022. Its proposal lives on =adr-path-grants-worktrees=.
+This is the implementation plan for [[file:../adr/0021-path-grants.md][ADR 0021]]. Phase 0 has host results and awaits a decision on missing destinations on the read-only root. Later phases are pending. The goal is to let a running goblin use a second checkout without restarting. Keep the existing worktree commands, session fields and Claude trust handling until ADR 0022. Its proposal lives on =adr-path-grants-worktrees=.
 
 * 0. Prove live mounts work before changing the public interface
 
@@ -11,6 +11,12 @@ Use a Rust host test with the real Bubblewrap launch and =packages/mount-helper=
 - Combine the two, check read-only and writable access from an already running process, detach and check fresh lookups and cleanup. Repeat with a writable child in a read-only directory and the inverse. Check the helper can detach the intended mount even if a writable ancestor is renamed.
 
 Record the results in the ADR. If cloning fails, try passing a detached mount prepared in the namespace that owns the source. If creation fails, determine which destinations launch can reserve and revisit arbitrary runtime paths before proceeding. Keep validation tied to the opened object and retain the production privilege boundary. Resolve any change to the promised interface before phase 1.
+
+** Verification status
+
+All three =session::tests::host::path_grants= tests passed on Linux 7.3.9 with verified reopening in the session’s source namespace and launch-reserved destinations on the read-only root. Private staging and =renameat2(RENAME_NOREPLACE)= preserved a competing directory created before pinning in both home and =/tmp=. The [[file:../adr/0021-path-grants.md][ADR]] records the failed syscalls, mount flags and limits of the race checks. Before phase 1, decide whether to refuse a missing destination on read-only root and suggest granting the path at launch. Keep the supervisor’s original pin alive through identity verification and check submounts against the actual source used for cloning.
+
+To reproduce on a host with user namespaces enabled, run ~RUST_TEST_NOCAPTURE=1 CARGO_TARGET_DIR="$PWD/target/host" nix develop -c just test-rust-host~ from this Git checkout.
 
 * 1. Unify launch planning
 

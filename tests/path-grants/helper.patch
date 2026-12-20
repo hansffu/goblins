@@ -1,0 +1,50 @@
+--- a/packages/mount-helper/src/main.rs
++++ b/packages/mount-helper/src/main.rs
+@@ -32,2 +32,3 @@
+ const MAX_HELPER_COMMAND: u64 = 256;
++mod prototype;
+ mod docker_bind;
+@@ -405,6 +406,7 @@
+     if unsafe { libc::getuid() } == 0 {
+         return Err(io::Error::other("refusing host uid 0"));
+     }
++    let channel = prototype::connect(&args)?;
+     let proc = open("/proc", libc::O_PATH | libc::O_DIRECTORY)?;
+     if let Some((user, net, pid)) = network {
+         let owner = fd(unsafe { libc::ioctl(net.as_raw_fd(), NS_GET_USERNS) })?;
+@@ -458,3 +458,5 @@
+     ]);
++    let empty = open("/dev/null", libc::O_RDONLY)?;
++    cmd.args(["--dir", "/reserved/dir", "--file", &empty.as_raw_fd().to_string(), "/reserved/file"]);
+     cmd.args(&args[6..]);
+     // Duplicated stdio is unrelated to the controller's stdin/stdout.
+@@ -464,3 +466,4 @@
+     let mut keep = vec![info_w.as_raw_fd(), block_r.as_raw_fd(), seccomp];
++    keep.push(empty.as_raw_fd());
+     keep.extend(sources.iter().map(AsRawFd::as_raw_fd));
+     keep.extend(init_control.as_ref().map(AsRawFd::as_raw_fd));
+@@ -534,7 +536,7 @@
+     if inode(&host_mounts)? != inode(&open(&format!("/proc/{pid}/ns/mnt"), libc::O_RDONLY)?)? {
+         return Err(io::Error::other("sandbox PID namespace mapping mismatch"));
+     }
+-    drop((proc, host_mounts));
++    drop(host_mounts);
+     // info-fd precedes pivot_root. block-fd holds the payload. A trusted mount
+     // under the final root identifies completion of the pivot; no agent runs.
+     let mut root = None;
+@@ -609,6 +611,7 @@
+             ));
+         }
+     }
++    let probe = prototype::Probe::new(&root, &proc, &source_ns, &ns, &args)?;
+     writeln!(File::from(block_w), "x")?;
+     println!(
+         "READY2 {pid} {} {} {} {}",
+@@ -620,6 +623,7 @@
+     io::stdout().flush()?;
+     // Bound the PRIVATE protocol too; its errors terminate the disposable
+     // session. A refused grant is an answer, not a protocol error.
++    probe.serve(channel)?;
+     let mut input = io::stdin().lock();
+     loop {
+         if let Some(status) = session.0.try_wait()? {

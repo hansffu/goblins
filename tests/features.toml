@@ -29,10 +29,10 @@ broad = [
 docs = ["docs/*", "README.org", "emacs/README.org", "AGENTS.md", "CLAUDE.md"]
 
 [features.sandbox]
-description = "Filesystem isolation, binds, snapshots, GC retention and live package grants; kernel backstops are Rust host tests"
+description = "Filesystem isolation, binds, snapshots, GC retention, live package grants and path grant experiments; kernel backstops are Rust host tests"
 python = ["test_isolation", "test_binds", "test_workspace", "test_packages"]
 checks = ["rust", "rust-host"]
-paths = ["libs/supervisor/src/binds.rs", "libs/supervisor/src/snapshot.rs", "libs/supervisor/src/session/*"]
+paths = ["libs/supervisor/src/binds.rs", "libs/supervisor/src/snapshot.rs", "libs/supervisor/src/session/*", "tests/path-grants/*"]
 
 [features.lifecycle]
 description = "Daemon management, configuration discovery, names and responsiveness"
