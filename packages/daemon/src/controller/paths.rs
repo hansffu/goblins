@@ -3,6 +3,8 @@
 use super::*;
 use goblins_runtime::binds::Change;
 
+const RECEIPTS: usize = 4096;
+
 pub(super) struct Batch {
     key: Option<String>,
     owner: String,
@@ -108,7 +110,7 @@ impl Controller {
                     .collect();
                 return Ok(self.deliver(serial, b));
             }
-            if self.path_receipts.len() + self.path_batches.len() >= 4096 {
+            if self.path_batches.len() >= 4096 {
                 return Err(capacity());
             }
             let remaining = raid
@@ -242,7 +244,12 @@ impl Controller {
         if !partial {
             b.pin = None;
         }
-        if b.key.is_some() || partial && matches!(b.change, Change::Revoke { .. }) {
+        if (b.key.is_some() || partial && matches!(b.change, Change::Revoke { .. }))
+            && self.sessions.get(&b.owner).is_some_and(|a| a.live())
+        {
+            if self.path_receipts.len() == RECEIPTS {
+                self.path_receipts.remove(0);
+            }
             self.path_receipts.push(b);
         }
         Some(answer)
@@ -273,12 +280,8 @@ impl Controller {
     }
 
     pub(super) fn release_path_pins(&mut self, id: &str) {
-        for b in self
-            .path_receipts
-            .iter_mut()
-            .chain(self.path_batches.values_mut())
-            .filter(|b| b.owner == id)
-        {
+        self.path_receipts.retain(|b| b.owner != id);
+        for b in self.path_batches.values_mut().filter(|b| b.owner == id) {
             b.pin = None;
         }
     }

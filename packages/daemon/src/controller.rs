@@ -10265,6 +10265,31 @@ mod tests {
         results
     }
     #[test]
+    fn propagation_rotates_completed_receipts_and_releases_the_owners_history() {
+        let mut d = daemon();
+        let root = d.state.clone();
+        let (owner, _events, _commands) = raid_owner(&mut d);
+        let change = goblins_runtime::binds::Change::Revoke {
+            path: "/tmp/project".into(),
+            source: None,
+        };
+        for i in 0..=4096 {
+            let serial = d.number();
+            assert!(d.begin_paths(serial, owner.clone(), change.clone(), true, Some(format!("key{i}"))).unwrap().is_none());
+            d.path_calls.remove(&owner);
+            d.path_result(serial, &owner, Ok(json!({})), None).unwrap().unwrap();
+        }
+        assert_eq!(d.path_receipts.len(), 4096);
+        assert!(d.begin_paths(5000, owner.clone(), change.clone(), true, Some("key4096".into())).unwrap().is_some());
+        assert!(d.begin_paths(5001, owner.clone(), change, true, Some("key0".into())).unwrap().is_none());
+        d.release_path_pins(&owner);
+        assert!(d.path_receipts.is_empty());
+        assert!(d.path_batches.contains_key(&5001));
+        drop(d);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn propagation_serializes_launch_and_reports_unready_members() {
         use goblins_runtime::binds::Change;
         for change in [
