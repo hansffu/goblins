@@ -383,6 +383,93 @@ class DockerOnDemandWorkflow(DockerWorkflow):
 class DockerSharedScopeWorkflow(DockerWorkflow):
     """Goblins in one scope share its engine; another scope's goblins see none of it."""
 
+    def test_raid_path_grants_across_revoke_and_engine_restart(self):
+        d = self.start_daemon()
+        reference, checkout = self.root / "reference", self.root / "checkout"
+        reference.mkdir()
+        checkout.mkdir()
+        (reference / "marker").write_text("manual\n")
+        check_reference = f'read value < {reference}/marker && test "$value" = manual && ! echo bad > {reference}/bad'
+
+        def propagate(targets, *args):
+            result = json.loads(d.cli(*args, "--propagate").stdout)
+            self.assertCountEqual(result["propagation"], [
+                {"session": session, "error": None} for session in targets])
+
+        def terminal_step(marker):
+            d.cli("terminal", "send", owner, "probe", "--text", "next", "--keys", "enter")
+            d.cli("terminal", "wait", owner, "probe", "--regex", f"^{marker}$")
+
+        with step("two members inherit the reference and share the owner's engine"):
+            owner, agent = self.shell("scoped", grants=[{"path": str(reference), "readonly": True}])
+            self.enable(owner, agent)
+            self.load(agent)
+            engine, = self.engines()
+            independent, first = self.member(owner, "scoped", "first")
+            early, second = self.member(owner, "scoped", "second")
+            self.ok(agent, "original=$$")
+            for shell in (agent, first, second):
+                self.ok(shell, f"{check_reference} && test ! -e {checkout}")
+            d.cli("terminal", "create", owner, "--name", "probe", "--", "sh", "-ec",
+                  f"test ! -e {checkout}; echo hidden; read next; echo live > {checkout}/probe; "
+                  f"echo mounted; read next; test ! -e {checkout}; echo detached; read next")
+            d.cli("terminal", "wait", owner, "probe", "--regex", "^hidden$")
+
+        with step("approval changes only the owner until the host propagates it"):
+            n = self.send(agent, f"goblin grant --rw {checkout} --reason 'edit checkout'")
+            request = d.wait(lambda: next(iter(d.permissions(session=owner, state="pending")), None))
+            self.assertEqual(request["preview"]["grant"], {"path": str(checkout), "readonly": False})
+            d.decide(request, True)
+            output, code = self.end(agent, n)
+            self.assertEqual(code, 0, output)
+            terminal_step("mounted")
+            self.assertEqual((checkout / "probe").read_text(), "live\n")
+            for shell in (first, second):
+                self.ok(shell, f"test ! -e {checkout}")
+            propagate([owner, independent, early], "grant", owner, "--rw", checkout)
+            d.cli("grant", independent, "--rw", checkout)
+            late, third = self.member(owner, "scoped", "third")
+            for shell in (agent, first, second, third):
+                self.ok(shell, f"{check_reference} && echo shared > {checkout}/proof")
+
+        with step("revocation reaches both generations and preserves independent access"):
+            propagate([owner, independent, early, late], "revoke", owner, checkout)
+            terminal_step("detached")
+            self.ok(agent, 'test "$original" = "$$"')
+            for shell in (agent, second, third):
+                self.ok(shell, f"test ! -e {checkout}")
+            self.ok(first, f"echo retained > {checkout}/proof")
+            self.assertEqual((checkout / "proof").read_text(), "retained\n")
+
+        with step("the last member can still mount the checkout through the original engine"):
+            self.exit(independent, first)
+            self.exit(early, second)
+            self.exit(owner, agent)
+            self.assertEqual(self.engines(), {engine})
+            bind = f"docker run --rm --network none --mount type=bind,src={checkout},dst=/work goblins-test"
+            self.ok(third, f"{bind} sh -c 'echo engine > /work/proof'")
+            self.assertEqual((checkout / "proof").read_text(), "engine\n")
+            self.exit(late, third)
+            d.wait(lambda: not self.engines())
+
+        with step("resume rebuilds the engine from eligible grants only"):
+            for session in (late, owner, early, independent):
+                d.wait_record_released(d.record(session)["id"])
+                resumed, shell = self.shell(None, recreate=session)
+                self.assertTrue(d.get(resumed)["docker_enabled"])
+                self.ok(shell, check_reference)
+                if session == late:
+                    self.ok(shell, "docker run --rm --network none goblins-test true")
+                    output, code = self.end(shell, self.send(shell, f"{bind} true"))
+                    self.assertNotEqual(code, 0, output)
+                    self.assertIn("bind source path does not exist", output)
+                if session == independent:
+                    self.ok(shell, f"echo restored > {checkout}/proof")
+                    self.assertEqual((checkout / "proof").read_text(), "restored\n")
+                else:
+                    self.ok(shell, f"test ! -e {checkout}")
+                    self.assertNotIn(str(checkout), [g["path"] for g in d.get(resumed)["grants"]])
+
     def test_goblins_share_their_scope_engine(self):
         extra_ro, extra_rw = self.root / "extra-ro", self.root / "extra-rw"
         extra_ro.mkdir()
