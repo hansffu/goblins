@@ -401,7 +401,10 @@ class DockerSharedScopeWorkflow(DockerWorkflow):
             d.cli("terminal", "wait", owner, "probe", "--regex", f"^{marker}$")
 
         with step("two members inherit the reference and share the owner's engine"):
-            owner, agent = self.shell("scoped", grants=[{"path": str(reference), "readonly": True}])
+            # Independent resumes would each supply a different private /workspace to one engine.
+            project = self.root / "project"
+            project.mkdir()
+            owner, agent = self.shell("scoped", cwd=project, grants=[{"path": str(reference), "readonly": True}])
             self.enable(owner, agent)
             self.load(agent)
             engine, = self.engines()
