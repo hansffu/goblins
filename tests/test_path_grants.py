@@ -1,5 +1,6 @@
 """Host commands against a running agent and a recreated session."""
 import json
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -15,6 +16,106 @@ class LivePathGrants(unittest.TestCase):
         self.root = Path(temporary.name)
         self.d = Daemon()
         self.addCleanup(self.d.close)
+
+    def running(self, session):
+        record = self.d.wait(lambda: (r if (r := self.d.get(session))["state"] != "starting" else None), timeout=60)
+        self.assertEqual(record["state"], "running", record)
+        return record
+
+    def test_launch_permissions_revoke_and_resume(self):
+        d = self.d
+        cwd = self.root / "cwd"
+        tree = self.root / "tree"
+        cwd.mkdir()
+        tree.mkdir()
+        writable = tree / "writable"
+        private = self.root / "private"
+        writable.write_text("original")
+        private.write_text("private")
+        missing = self.root / "missing"
+        missing.mkdir()
+        result = subprocess.run([d.binary, "--runtime", d.manifest, "--state-dir", str(d.state),
+                                 "run", "shell", "--detached", "--rw", "../tree/writable",
+                                 "--ro", "../tree", "--ro", "../private", "--ro", "../tree",
+                                 "--rw", "../missing", "--rw", "."],
+                                cwd=cwd, env=d.env, text=True, capture_output=True, check=True, timeout=60)
+        first = json.loads(result.stdout)["session"]
+        record = self.running(first)
+        self.assertEqual(record["cwd"], str(cwd))
+        by_path = {g["path"]: g for g in record["grants"]}
+        self.assertEqual(by_path[str(tree)]["sources"], [{"kind": "launch", "extension": None}])
+        self.assertTrue(by_path[str(tree)]["readonly"])
+        self.assertFalse(by_path[str(writable)]["readonly"])
+        self.assertLess(list(by_path).index(str(tree)), list(by_path).index(str(writable)))
+
+        def exercise(session):
+            d.cli("exec", session, "--", "sh", "-ec",
+                  f"test -d {tree}; ! echo no > {tree}/no; echo yes > {writable}; echo yes > {cwd}/ok")
+            self.assertFalse((tree / "no").exists())
+            self.assertEqual(writable.read_text(), "yes\n")
+            self.assertEqual((cwd / "ok").read_text(), "yes\n")
+
+        exercise(first)
+        dirs = d.cli("exec", first, "--", "bash", "-c",
+                     'for key in "${!GOBLINS_GRANT_@}"; do echo "$key=${!key}"; done').stdout
+        self.assertIn(f"={tree}\n", dirs)
+        self.assertNotIn(f"={self.root}\n", dirs)
+        self.assertNotIn(f"={private}\n", dirs)
+        self.assertNotIn(f"={writable}\n", dirs)
+        d.cli("revoke", first, cwd, "--source", "launch")
+        d.cli("grant", first, "--ro", private)
+        shared = json.loads(d.cli("revoke", first, private, "--source", "launch").stdout)
+        self.assertEqual(next(g for g in shared["grants"] if g["path"] == str(private))["sources"],
+                         [{"kind": "approved", "extension": None}])
+        d.cli("exec", first, "--", "sh", "-ec", f"test -f {private}; echo still > {cwd}/ok")
+        d.cli("revoke", first, private)
+        line = d.wait(lambda: (r["id"] if (r := d.record(first)) and
+                               {str(missing), str(tree), str(writable)} <= {g["path"] for g in r["grants"]}
+                               and not any(g["path"] in (str(private), str(cwd)) for g in r["grants"]) else None))
+        d.cli("stop", first)
+        d.wait_record_released(line)
+        with self.assertRaisesRegex(ValueError, "-32602"):
+            d.rpc.call("sessions.start", {"key": "override", "configuration": str(d.manifest),
+                                          "rows": 24, "cols": 80, "recreate": line,
+                                          "grants": [{"path": str(tree), "readonly": False}]})
+        missing.rmdir()
+        writable.write_text("reset")
+        second = json.loads(d.cli("resume", line, "--detached").stdout)["session"]
+        resumed = self.running(second)
+        self.assertTrue(any(s["name"] == str(missing) for s in resumed["skipped"]), resumed)
+        self.assertEqual([g for g in resumed["grants"] if g["path"].startswith(str(self.root))],
+                         [by_path[str(tree)], by_path[str(writable)]])
+        exercise(second)
+        d.cli("revoke", second, writable, "--source", "launch")
+        d.cli("exec", second, "--", "sh", "-ec", f"test ! -e {private}; ! echo no > {writable}")
+        self.assertEqual(writable.read_text(), "yes\n")
+
+    def test_launch_retry_and_validation(self):
+        d = self.d
+        grant = {"path": str(self.root), "readonly": True}
+        params = {"key": "retry", "configuration": str(d.manifest), "name": "shell",
+                  "rows": 24, "cols": 80, "grants": [grant]}
+
+        def start(p):
+            return d.rpc.call("sessions.start", p)
+
+        first = start(params)
+        self.assertEqual(start(params), first)
+        for grants in ([], [dict(grant, readonly=False)]):
+            with self.assertRaisesRegex(ValueError, "-32009"):
+                start(dict(params, grants=grants))
+        with self.assertRaisesRegex(ValueError, "-32602"):
+            start(dict(params, key="relative", grants=[dict(grant, path="relative")]))
+        self.running(first["session"])
+        alias = self.root / "alias"
+        alias.symlink_to(d.state)
+        for key, grants, reason in [
+                ("private", [dict(grant, path=str(alias))], "protected"),
+                ("conflict", [grant, dict(grant, readonly=False)], "conflicting")]:
+            session = start(dict(params, key=key, grants=grants))["session"]
+            failed = d.wait(lambda: (r if (r := d.get(session))["state"] != "starting" else None), timeout=60)
+            self.assertEqual(failed["state"], "failed", failed)
+            self.assertIn(reason, failed["detail"])
 
     def test_same_agent_observes_mount_nested_modes_and_revoke(self):
         d = self.d

@@ -306,10 +306,18 @@ fn realize(
 /// sandbox itself can see.
 ///
 /// A goblin with a worktree folder also sees it, so the tree of a worktree of
-/// its repository is visible too.
-pub fn visible_tree(flake: &Path, cwd: &Path, folder: Option<&Path>) -> Result<PathBuf> {
+/// its repository is visible too. Explicit launch grants also qualify.
+pub fn visible_tree(
+    flake: &Path,
+    cwd: &Path,
+    folder: Option<&Path>,
+    evaluator: Option<&Evaluator>,
+) -> Result<PathBuf> {
     let tree = source_tree(flake);
-    if !tree.starts_with(cwd) && !folder.is_some_and(|f| tree.starts_with(f)) {
+    if !tree.starts_with(cwd)
+        && !folder.is_some_and(|f| tree.starts_with(f))
+        && !evaluator.is_some_and(|e| e.covers(&tree))
+    {
         return Err(format!(
             "the flake's source tree {} is outside the sandbox's working directory {}\n  \
              start the sandbox in {} or a directory containing it",
@@ -375,8 +383,7 @@ pub fn prepare(
     if !fs::metadata(&path)?.is_dir() {
         return Err(format!("dev shell flake {} is not a directory", path.display()).into());
     }
-    // Only the flake's own source tree is visible to evaluation.
-    let visible = [visible_tree(&path, cwd, folder)?];
+    let visible = [visible_tree(&path, cwd, folder, Some(evaluator))?];
     let (root, flake, _) = snapshot(
         evaluator,
         path.as_os_str(),
@@ -1960,9 +1967,11 @@ mod tests {
         fs::create_dir_all(repo.join(".git")).unwrap();
         fs::create_dir(&sub).unwrap();
         // A flake in a subdirectory keeps its whole repository as source.
-        assert_eq!(visible_tree(&sub, &repo, None).unwrap(), repo);
-        assert_eq!(visible_tree(&sub, &sub, Some(&repo)).unwrap(), repo);
-        let error = visible_tree(&sub, &sub, None).unwrap_err().to_string();
+        assert_eq!(visible_tree(&sub, &repo, None, None).unwrap(), repo);
+        assert_eq!(visible_tree(&sub, &sub, Some(&repo), None).unwrap(), repo);
+        let error = visible_tree(&sub, &sub, None, None)
+            .unwrap_err()
+            .to_string();
         assert!(
             error.starts_with(&format!(
                 "the flake's source tree {} is outside the sandbox's working directory {}\n",

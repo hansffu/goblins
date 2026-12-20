@@ -994,10 +994,13 @@ struct Start {
     /// and against the named configuration for a host launch.
     #[serde(default)]
     options: BTreeMap<String, String>,
+    #[serde(default)]
+    grants: Vec<contract::LaunchGrant>,
 }
 impl From<contract::HostLaunchParams> for Start {
     fn from(p: contract::HostLaunchParams) -> Self {
         Self {
+            grants: p.grants,
             key: p.key,
             configuration: p.configuration,
             name: p.name,
@@ -1482,6 +1485,9 @@ impl Controller {
                 -32602,
                 "resume takes the configuration, agent name, scope, dev shell and working directory from its record".into(),
             ));
+        }
+        if !p.grants.is_empty() {
+            return Err((-32602, "resume takes path grants from its record".into()));
         }
         // A resumed goblin runs its resumeCommand, which takes no options.
         if !p.options.is_empty() {
@@ -2364,6 +2370,9 @@ impl Controller {
             || !goblins_protocol::identifier(&p.name)
             || !(member || Path::new(&p.configuration).is_absolute())
             || p.cwd.as_ref().is_some_and(|cwd| !cwd.is_absolute())
+            || p.grants
+                .iter()
+                .any(|g| goblins_runtime::path_mount::check(&g.path).is_err())
             || p.scope
                 .as_deref()
                 .is_some_and(|s| !goblins_protocol::scope_name(s))
@@ -2517,6 +2526,7 @@ impl Controller {
                 arguments,
             },
             _ => Source::Host {
+                grants: p.grants.clone(),
                 configuration: p.configuration.clone().into(),
                 name: p.name.clone(),
                 scope: p.scope.clone(),
@@ -3008,6 +3018,7 @@ impl Controller {
                 let p = contract_params::<contract::sandbox::SessionsStart>(value)?;
                 let result = self.start(
                     Start {
+                        grants: vec![],
                         key: p.key,
                         name: p.name,
                         agent_name: p.agent_name,

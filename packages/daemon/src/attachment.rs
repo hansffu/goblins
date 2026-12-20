@@ -16,6 +16,7 @@ use std::{
 
 /// Host launch choices; the wire request also adds nonce, cwd and terminal size.
 pub struct Start {
+    pub grants: Vec<contract::LaunchGrant>,
     pub name: String,
     pub configuration: String,
     pub agent_name: Option<String>,
@@ -48,6 +49,7 @@ pub fn run(state: PathBuf, start: Start, detatched: bool) -> Result<i32> {
     let key: String = random.iter().map(|b| format!("{b:02x}")).collect();
     let params = contract::HostLaunchParams {
         key,
+        grants: start.grants,
         name: start.name,
         configuration: start.configuration,
         agent_name: start.agent_name,
@@ -105,6 +107,7 @@ pub fn resume(state: PathBuf, configuration: String, id: String, detached: bool)
             detached,
             raid: None,
             recreate: Some(id),
+            grants: vec![],
             options: Default::default(),
         },
     )?;
@@ -698,6 +701,7 @@ mod tests {
             run(
                 state,
                 Start {
+                    grants: vec![],
                     name: "shell".into(),
                     configuration: "/manifest.json".into(),
                     agent_name: None,
@@ -724,6 +728,7 @@ mod tests {
             run(
                 state,
                 Start {
+                    grants: vec![],
                     name: "shell".into(),
                     configuration: "/manifest.json".into(),
                     agent_name: None,

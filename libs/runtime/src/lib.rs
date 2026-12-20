@@ -86,6 +86,7 @@ pub enum Source {
         /// The digest of the manifest contents `arguments` were fixed from
         /// (`config::digest`). The launch fails when the contents changed.
         manifest_digest: Option<String>,
+        grants: Vec<goblins_protocol::contract::LaunchGrant>,
     },
     /// A goblin a raid owner runs, from the daemon's current manifest. It
     /// starts once the owner's handoff arrives.

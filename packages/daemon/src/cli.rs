@@ -45,7 +45,7 @@ pub enum Command {
     Revoke {
         id_or_name: String,
         path: PathBuf,
-        /// Limit removal to approved or extension sources
+        /// Limit removal to launch, approved or extension sources
         #[arg(long)]
         source: Option<goblins_protocol::contract::PathGrantKind>,
     },
@@ -125,6 +125,12 @@ pub enum Command {
         /// Start in this flake's dev shell, like `nix develop` (goblins it runs share it)
         #[arg(long, value_name = "FLAKE[#ATTR]", value_hint = clap::ValueHint::DirPath)]
         dev_shell: Option<String>,
+        /// Mount a file or directory read-only at launch (repeatable)
+        #[arg(long, value_name = "PATH")]
+        ro: Vec<PathBuf>,
+        /// Mount a file or directory read-write at launch (repeatable)
+        #[arg(long, value_name = "PATH")]
+        rw: Vec<PathBuf>,
         /// Start without attaching to its terminal
         #[arg(long, visible_alias = "detached")]
         detatched: bool,

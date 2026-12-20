@@ -39,6 +39,27 @@ fn signals() {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     }
 }
+// Resolve relative names lexically. Only the daemon host opens the source,
+// and an ordinary symlink must retain its requested mount destination.
+fn launch_grant(
+    path: PathBuf,
+    readonly: bool,
+) -> std::io::Result<goblins_protocol::contract::LaunchGrant> {
+    let mut absolute = PathBuf::new();
+    for component in std::path::absolute(path)?.components() {
+        match component {
+            std::path::Component::ParentDir => {
+                absolute.pop();
+            }
+            _ => absolute.push(component),
+        }
+    }
+    Ok(goblins_protocol::contract::LaunchGrant {
+        path: absolute,
+        readonly,
+    })
+}
+
 fn execute(cli: Cli) -> Result<i32> {
     let Some(command) = cli.command else {
         Cli::command().print_help()?;
@@ -350,6 +371,8 @@ fn execute(cli: Cli) -> Result<i32> {
             )?
         ),
         Command::Run {
+            ro,
+            rw,
             config,
             name,
             scope,
@@ -397,6 +420,12 @@ fn execute(cli: Cli) -> Result<i32> {
             return attachment::run(
                 state,
                 attachment::Start {
+                    grants: ro
+                        .into_iter()
+                        .map(|path| (path, true))
+                        .chain(rw.into_iter().map(|path| (path, false)))
+                        .map(|(path, readonly)| launch_grant(path, readonly))
+                        .collect::<std::io::Result<_>>()?,
                     name: config,
                     configuration,
                     agent_name: name,

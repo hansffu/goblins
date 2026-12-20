@@ -192,6 +192,7 @@ impl Worker {
                         sequence,
                         arguments,
                         manifest_digest,
+                        grants,
                     } => {
                         // Chosen launch options were fixed against one
                         // manifest's contents: launch those or nothing, so
@@ -293,6 +294,10 @@ impl Worker {
                         session.run_targets = run_targets;
                         session.arguments = arguments;
                         session.worktrees.detail = directory_error;
+                        let recorded = recreate.as_ref().map_or(&[][..], |r| r.grants.as_slice());
+                        if !grants.is_empty() || !recorded.is_empty() {
+                            session.prepare_binds(&grants, recorded)?;
+                        }
                         if let Some(reference) = dev_shell {
                             let cwd = dev_shell_cwd(session.launch.cwd.clone())?;
                             let mut evaluator = crate::evaluator::Evaluator::new(
@@ -303,18 +308,10 @@ impl Worker {
                                 // The host chose this flake; launch may use IFD.
                                 true,
                             )?;
-                            // The mounts are built later, at start: a flake in a
-                            // worktree needs the layout, and the checkout's
-                            // `.git`, now.
                             session.settle_layout()?;
                             let tree = goblins_runtime::devshell::parse_reference(&reference)
                                 .map(|(path, _)| crate::evaluator::source_tree(&path))?;
-                            if let Some(layout) = session.layout()
-                                && let Some((git, destination)) =
-                                    crate::worktrees::evaluator_git(layout, &tree)?
-                            {
-                                evaluator.bind_pinned(git, destination);
-                            }
+                            session.bind_evaluation_paths(&mut evaluator, &tree)?;
                             let folder = session.worktrees.folder.clone();
                             session.launch.dev_shell = Some(crate::devshell::prepare(
                                 &reference,
@@ -833,6 +830,7 @@ mod output_tests {
             recreate: None,
             sequence: 1,
             arguments: Some(vec!["--fast".into()]),
+            grants: vec![],
             manifest_digest: Some(digest),
         };
         let directory = root.join("session");

@@ -8,6 +8,8 @@ tools, variables and `shellHook` exports are already in your environment.
 `goblin status` shows the flake. Editing project files does not change the
 active generation.
 
+Evaluation sees files and directories shared at launch with `--ro` or `--rw` read-only. If a refresh loses access to a sibling flake, check `goblin status` for a revoked launch grant. A runtime grant alone does not expose a path to evaluation.
+
 There is no Nix executable in the sandbox. Use the Goblins commands below.
 Other Nix operations, such as build or flake check, are not available.
 

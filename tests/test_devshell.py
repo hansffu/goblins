@@ -332,6 +332,21 @@ class DevShellConfinementWorkflow(DevShellWorkflow):
         self.git(project, "add", "flake.nix", "flake.lock")
         return flake, safe, outside, fetch
 
+    def test_launch_grants_are_visible_to_the_evaluator_until_revoked(self):
+        flake, safe, outside, fetch = self.project()
+        cwd = outside.parent / "cwd"
+        cwd.mkdir()
+        flake.write_text(safe.replace('DEV_MARKER = "original";',
+                                      f'DEV_MARKER = builtins.readFile "${{{fetch}}}/token";'))
+        shell = self.run_cli(cwd, "--dev-shell", str(flake.parent), "--name", "granted",
+                             "--ro", str(flake.parent), "--rw", str(outside))
+        shell.expect(r"(?:^|\n)hook-ran in ")
+        self.assertEqual(self.entered_marker(shell), "host-secret")
+        self.d.cli("revoke", "granted", flake.parent, "--source", "launch")
+        output, code = self.run_in(shell, "goblin devshell diff")
+        self.assertNotEqual(code, 0, output)
+        self.assertIn("outside the sandbox", output)
+
     def test_evaluation_cannot_reach_the_host_or_build_before_approval(self):
         flake, safe, outside, fetch = self.project()
 

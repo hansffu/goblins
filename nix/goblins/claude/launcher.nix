@@ -43,5 +43,12 @@ pkgs.writeShellScriptBin binName ''
   worktrees=()
   if [ -n "''${GOBLINS_WORKTREES:-}" ]; then worktrees=(--add-dir "$GOBLINS_WORKTREES"); fi
   if [ -n "''${GOBLINS_CHECKOUT:-}" ]; then worktrees+=(--add-dir "$GOBLINS_CHECKOUT"); fi
+  for ((i=0; i<''${GOBLINS_GRANT_COUNT:-0}; i++)); do
+    key=GOBLINS_GRANT_$i
+    dir="''${!key}"
+    if [[ "$dir" != "''${GOBLINS_WORKTREES:-}" && "$dir" != "''${GOBLINS_CHECKOUT:-}" ]]; then
+      worktrees+=(--add-dir "$dir")
+    fi
+  done
   exec "$claude_executable" "''${worktrees[@]}" --plugin-dir ${lib.escapeShellArg plugin} "''${permissions[@]}" "$@"
 ''

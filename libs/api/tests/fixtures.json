@@ -877,6 +877,10 @@
       "valid": true,
       "decoded": true
     },
+    {"endpoint": "host", "method": "sessions.start", "params": ["launch-key", "/host/manifest", "shell", null, null, null, null, 24, 80, false, null, null, {}, [{"path": "/remote/ref", "readonly": true}]], "valid": true, "decoded": true},
+    {"endpoint": "host", "method": "sessions.start", "params": {"key": "launch-key", "configuration": "/host/manifest", "name": "shell", "rows": 24, "cols": 80, "grants": [{"path": "/remote/ref", "readonly": false}]}, "valid": true, "decoded": true},
+    {"endpoint": "host", "method": "sessions.start", "params": {"key": "launch-key", "configuration": "/host/manifest", "name": "shell", "rows": 24, "cols": 80, "grants": [{"path": "/remote/ref"}]}, "valid": false, "decoded": false},
+    {"endpoint": "host", "method": "sessions.start", "params": {"key": "launch-key", "configuration": "/host/manifest", "name": "shell", "rows": 24, "cols": 80, "grants": [{"path": "/remote/ref", "readonly": true, "source": "configuration"}]}, "valid": false, "decoded": false},
     {"endpoint": "host", "method": "sessions.start", "params": null, "valid": false, "decoded": false},
     {
       "endpoint": "sandbox",

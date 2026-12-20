@@ -49,7 +49,80 @@ pub(crate) enum Action {
     Keep,
 }
 
+// Explicit grants share the same opening rules at launch and at runtime.
+// Only configuration directories trigger a recursive store-link scan.
+fn pin_grant(
+    path: &Path,
+    readonly: bool,
+    private: &[PathBuf],
+    expected: Option<&Path>,
+) -> Result<(File, PathBuf)> {
+    goblins_runtime::path_mount::check(path)?;
+    validate(path, private)?;
+    let pin = open_source(path)?;
+    let source = fs::read_link(format!("/proc/self/fd/{}", pin.as_raw_fd()))?;
+    if source.starts_with("/nix/store") {
+        store_root(&source)?;
+        if !readonly {
+            return Err("Nix store bind sources must be read-only".into());
+        }
+    } else {
+        validate(&source, private)?;
+    }
+    if expected.is_some_and(|p| p != source) {
+        return Err("resolved source changed since approval".into());
+    }
+    let meta = pin.metadata()?;
+    if !meta.is_file() && !meta.is_dir() {
+        return Err("expected a directory or regular file".into());
+    }
+    Ok((pin, source))
+}
+
 impl Plan {
+    pub(crate) fn add_launch(
+        &mut self,
+        path: &Path,
+        readonly: bool,
+        private: &[PathBuf],
+    ) -> Result<()> {
+        let (source_fd, source) = pin_grant(path, readonly, private, None)?;
+        self.insert(Mount {
+            source_fd,
+            source,
+            destination: path.into(),
+            readonly,
+            cwd: false,
+            sources: vec![PathGrantSource {
+                kind: PathGrantKind::Launch,
+                extension: None,
+            }],
+        })
+    }
+
+    pub(crate) fn bind_launch(&self, evaluator: &mut crate::evaluator::Evaluator) -> Result<()> {
+        for mount in self.mounts() {
+            if mount
+                .sources
+                .iter()
+                .any(|s| s.kind == PathGrantKind::Launch)
+            {
+                evaluator.bind_pinned(mount.source_fd.try_clone()?, mount.destination.clone());
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn directories(&self) -> Result<Vec<&Path>> {
+        let mut dirs = vec![];
+        for mount in self.mounts() {
+            if !mount.sources.is_empty() && mount.source_fd.metadata()?.is_dir() {
+                dirs.push(mount.destination.as_path());
+            }
+        }
+        Ok(dirs)
+    }
+
     // Prepare the entire replacement, including descriptor duplication, before
     // changing the namespace. A refusal drops only the candidate.
     pub(crate) fn changed(
@@ -62,24 +135,7 @@ impl Plan {
         let mut next = self.snapshot()?;
         let action = match change {
             Change::Grant { path, readonly } => {
-                validate(path, private)?;
-                let pin = open_source(path)?;
-                let source = fs::read_link(format!("/proc/self/fd/{}", pin.as_raw_fd()))?;
-                if source.starts_with("/nix/store") {
-                    store_root(&source)?;
-                    if !readonly {
-                        return Err("Nix store bind sources must be read-only".into());
-                    }
-                } else {
-                    validate(&source, private)?;
-                }
-                if expected.is_some_and(|p| p != source) {
-                    return Err("resolved source changed since approval".into());
-                }
-                let meta = pin.metadata()?;
-                if !meta.is_file() && !meta.is_dir() {
-                    return Err("expected a directory or regular file".into());
-                }
+                let (pin, source) = pin_grant(path, *readonly, private, expected)?;
                 let exists = self.mounts.contains_key(path);
                 if !exists && self.destinations().any(|d| d.starts_with(path)) {
                     return Err("would hide an existing mount".into());
@@ -682,6 +738,42 @@ mod tests {
     }
 
     #[test]
+    fn launch_grants_use_pinned_types_and_preserve_independent_contributions() {
+        let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
+        let file = root.join("file");
+        fs::write(&file, "original").unwrap();
+        let mut binds = plan(
+            &Declarations {
+                ro_files: vec![file.display().to_string()],
+                ..Default::default()
+            },
+            &[],
+            &Cancellation::default(),
+        )
+        .unwrap();
+        binds.add_launch(&file, true, &[]).unwrap();
+        binds.add_launch(&file, true, &[]).unwrap();
+        assert_eq!(binds.grants()[0].sources.len(), 2);
+        assert!(binds.directories().unwrap().is_empty());
+        fs::rename(&file, root.join("old")).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(binds.add_launch(&file, true, &[]).is_err());
+        assert!(binds.directories().unwrap().is_empty());
+        let change = goblins_runtime::binds::Change::Revoke {
+            path: file,
+            source: Some(PathGrantKind::Launch),
+        };
+        let (next, action) = binds.changed(&change, &[], None).unwrap();
+        assert!(matches!(action, Action::Keep));
+        assert_eq!(next.grants()[0].sources.len(), 1);
+        assert_eq!(
+            next.grants()[0].sources[0].kind,
+            PathGrantKind::Configuration
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn configured_writable_parent_covers_cwd_without_losing_its_pin() {
         let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
         let child = root.join("project");
@@ -1086,8 +1178,7 @@ mod tests {
 
 #[cfg(test)]
 impl Plan {
-    // Exercise the installation path before launch flags are exposed. These
-    // have no configuration contribution and never go to a Docker engine.
+    // Non-revocable pins for the helper protection and replacement tests.
     pub(crate) fn test_launch_pin(&mut self, path: &Path, readonly: bool) -> Result<()> {
         self.insert(Mount {
             source_fd: open_source(path)?,

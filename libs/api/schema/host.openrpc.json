@@ -244,6 +244,13 @@
           "schema": {
             "$ref": "common.json#/definitions/HostLaunchParams/properties/options"
           }
+        },
+        {
+          "name": "grants",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/HostLaunchParams/properties/grants"
+          }
         }
       ],
       "result": {

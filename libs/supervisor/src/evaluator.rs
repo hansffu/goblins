@@ -1,7 +1,6 @@
 //! Host-side evaluator sandbox for flake commands (ADR 0007). Nix runs under
-//! Bubblewrap with the store, the daemon socket, the flake source and a
-//! private state directory only: no host home, SSH agent, netrc, access tokens
-//! or system Nix configuration. Builds still go through the host daemon.
+//! Bubblewrap with the store, daemon socket, flake source, explicit read-only
+//! launch grants and private state. Builds still go through the host daemon.
 use crate::Result;
 use crate::process;
 use crate::process::Cancellation;
@@ -133,10 +132,14 @@ impl Evaluator {
         })
     }
 
-    /// Bind `directory` read-only at `destination` in every command, by the
+    /// Bind a file or directory read-only at `destination` in every command, by the
     /// descriptor it was opened with, never by a path.
-    pub fn bind_pinned(&mut self, directory: std::fs::File, destination: PathBuf) {
-        self.pinned.push((directory, destination));
+    pub fn bind_pinned(&mut self, source: std::fs::File, destination: PathBuf) {
+        self.pinned.push((source, destination));
+    }
+
+    pub fn covers(&self, tree: &Path) -> bool {
+        self.pinned.iter().any(|(_, path)| tree.starts_with(path))
     }
 
     /// A private writable copy for computing a candidate lock.
@@ -203,16 +206,17 @@ impl Evaluator {
         }
         // An empty private home: no dotfiles, SSH keys or credentials.
         command.args(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
-        for dir in visible {
+        // Never reopen a launch grant by name, even for the flake itself.
+        for dir in visible.iter().filter(|dir| !self.covers(dir)) {
             command.arg("--ro-bind").arg(dir).arg(dir);
         }
-        for (directory, destination) in &self.pinned {
+        for (source, destination) in &self.pinned {
             use std::os::fd::AsRawFd;
             command
                 .arg("--ro-bind-fd")
-                .arg(directory.as_raw_fd().to_string())
+                .arg(source.as_raw_fd().to_string())
                 .arg(destination);
-            keep.push(directory.as_raw_fd());
+            keep.push(source.as_raw_fd());
         }
         command.arg("--bind").arg(&self.root).arg(&self.root);
         let env: [(&str, OsString); 9] = [

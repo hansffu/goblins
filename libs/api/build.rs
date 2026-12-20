@@ -202,6 +202,7 @@ fn main() {
     );
     settings.with_replacement("CommunicationsLimit", "usize", [].into_iter());
     for name in [
+        "LaunchGrant",
         "PathGrant",
         "PathGrantSource",
         "MessageQuestion",

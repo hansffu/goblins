@@ -55,6 +55,7 @@ fn source(root: &Path) -> Source {
         recreate: None,
         sequence: 1,
         arguments: None,
+        grants: vec![],
         manifest_digest: None,
     }
 }

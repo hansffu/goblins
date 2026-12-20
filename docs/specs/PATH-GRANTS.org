@@ -54,7 +54,7 @@ The host CLI and =sessions.grant= and =sessions.revoke= now return the updated s
 
 The helper stages home and =/tmp= after launch mounts and accepts replay under runtime rules before =Finish= releases startup. It verifies existing mounts for matching contributions and protects configuration and working-directory pins against detach. Recreated approvals are checked against the recorded resolved path, in parent-first order. Rejected approvals go to =skipped=. See =tests/test_path_grants.py=, the production path tests in =libs/supervisor/src/session/tests/host/path_grants.rs= and the on-demand Docker workflow.
 
-Host requests currently affect only the named session. Launch flags, member inheritance, propagation, sandbox requests and configuration migration remain in their later phases.
+Host requests currently affect only the named session. Member inheritance, propagation, sandbox requests and configuration migration remain in their later phases.
 
 * 4. Make Docker understand the same view
 
@@ -74,6 +74,10 @@ The scope tracks contributions by connection sequence number through engine shut
 - Give Alice a writable checkout and let Bob inherit it without independent access. Stop both, dissolve the raid and resume Bob alone twice. Check actual writes and retained provenance. Repeat with a narrowed read-only working directory and with a read-only child under a writable parent. Verify the restrictions survive even when the member independently grants the same parent.
 - Retarget a source or remove a restricted child before resume. Check skip reasons, ensure an inherited parent or working-directory bind cannot bypass the failed restriction, and verify that independent grants survive. Retarget the inherited working-directory symlink and verify that resume refuses with a reason. Check the same refusal when mounting that directory would bypass a skipped restriction.
 - Test replay with an inherited launch grant of =project= and a configuration restriction on =project/secrets=. Mark =project/state= private during replay so the parent fails validation while the child still passes. With no other covering mount, verify that both are skipped and the child stays inaccessible.
+
+** Phase 5a implementation
+
+Host launches accept repeated =--ro= and =--rw= and the trailing optional =grants= parameter. The supervisor pins the requested paths before dev shell evaluation, reuses them for startup and reopens recorded launch contributions on resume. Claude receives directory destinations only. See =tests/test_path_grants.py= for nested permissions, retry conflicts, revocation and replay, =tests/test_devshell.py= for evaluator visibility and =tests/claude_shell.py= for argument handling. Member delegation and narrowing remain in phase 5b.
 
 * 6. Propagate on explicit host request
 

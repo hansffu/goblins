@@ -2721,6 +2721,13 @@
         "options": {
           "$ref": "#/definitions/HostLaunchOptions",
           "default": {}
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/LaunchGrant"
+          },
+          "default": []
         }
       },
       "required": [
@@ -2730,7 +2737,7 @@
         "cols"
       ],
       "additionalProperties": false,
-      "description": "name is required/nonempty for an ordinary launch and empty/omitted for recreate. Recreate forbids explicit agent_name,cwd,scope,dev_shell,raid; it resolves the record and retries before ordinary validation. cwd must be absolute; dev_shell is an absolute PATH[#ATTR] reference; raid has the existing raid-name grammar. Domain validators retain diagnostics and refusal order."
+      "description": "name is required/nonempty for an ordinary launch and empty/omitted for recreate. Recreate forbids explicit agent_name,cwd,scope,dev_shell,raid and nonempty grants; it resolves the record and retries before ordinary validation. cwd must be absolute; dev_shell is an absolute PATH[#ATTR] reference; raid has the existing raid-name grammar. Domain validators retain diagnostics and refusal order."
     },
     "MemberLaunchParams": {
       "type": "object",
@@ -11228,6 +11235,21 @@
               "x-rust-type": "Option<Vec<String>>",
               "x-rust-default": true
             },
+            "grants": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/LaunchGrant"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "x-rust-type": "Option<Vec<crate::contract::LaunchGrant>>",
+              "x-rust-default": true
+            },
             "manifest_digest": {
               "type": [
                 "string",
@@ -11257,7 +11279,8 @@
             "recreate",
             "sequence",
             "arguments",
-            "manifest_digest"
+            "manifest_digest",
+            "grants"
           ]
         },
         {
@@ -16806,10 +16829,27 @@
       ],
       "additionalProperties": true
     },
+    "LaunchGrant": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "$ref": "#/definitions/HostPath"
+        },
+        "readonly": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "readonly"
+      ],
+      "additionalProperties": false
+    },
     "PathGrantKind": {
       "type": "string",
       "enum": [
         "configuration",
+        "launch",
         "extension",
         "approved"
       ]
@@ -17274,10 +17314,17 @@
         {
           "$ref": "#/definitions/HostLaunchOptions",
           "default": {}
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/LaunchGrant"
+          },
+          "default": []
         }
       ],
       "minItems": 9,
-      "maxItems": 13
+      "maxItems": 14
     },
     "HostSessionsStopPositional": {
       "type": "array",

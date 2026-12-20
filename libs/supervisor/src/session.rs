@@ -770,26 +770,14 @@ impl Session {
         );
         Ok(private)
     }
-    pub fn start(&mut self, terminal: Option<OwnedFd>) -> Result<()> {
-        let etc = crate::sandbox_etc::launch_mounts(&self.launch)?;
-        let private = self.private_paths()?;
-        // allowNix: the host store and the daemon's socket, as (what to bind at
-        // its own path, the socket). The default socket's directory holds
-        // nothing else, and binding it survives the socket being recreated; a
-        // socket elsewhere is bound alone, not its neighbours.
-        let nix_socket = if self.launch.allow_nix {
-            let socket = crate::evaluator::daemon_socket()?;
-            let default = Path::new(crate::evaluator::DAEMON_SOCKET);
-            if socket.parent() == Some(default) {
-                Some((default.to_path_buf(), socket))
-            } else {
-                crate::binds::validate(&socket, &private)?;
-                Some((socket.clone(), socket))
-            }
-        } else {
-            None
-        };
+    /// Pin once, before a dev shell evaluates, and keep these objects for startup.
+    pub(crate) fn prepare_binds(
+        &mut self,
+        grants: &[goblins_protocol::contract::LaunchGrant],
+        recorded: &[goblins_runtime::binds::PathGrant],
+    ) -> Result<()> {
         if self.binds.is_none() {
+            let mut private = self.private_paths()?;
             // Before the working directory is mounted: it is pinned here.
             self.settle_layout()?;
             let mut binds = crate::binds::plan(&self.launch.binds, &private, &self.cancel)?;
@@ -827,8 +815,57 @@ impl Session {
                     }
                 }
             }
+            if let Some(scope) = &self.launch.scope {
+                private.extend(scope.mounts.values().cloned());
+            }
+            if self.launch.allow_nix && (!grants.is_empty() || !recorded.is_empty()) {
+                private.push(crate::evaluator::daemon_socket()?);
+            }
+            for grant in grants {
+                self.cancel.check()?;
+                binds
+                    .add_launch(&grant.path, grant.readonly, &private)
+                    .map_err(|e| format!("launch grant {}: {e}", grant.path.display()))?;
+            }
+            for grant in recorded {
+                self.cancel.check()?;
+                if grant
+                    .sources
+                    .iter()
+                    .any(|s| s.kind == goblins_runtime::binds::PathGrantKind::Launch)
+                    && let Err(error) = binds.add_launch(&grant.path, grant.readonly, &private)
+                {
+                    self.skipped_paths
+                        .push(goblins_runtime::history::Skipped::new(
+                            &grant.path.to_string_lossy(),
+                            &error.to_string(),
+                        ));
+                }
+            }
             self.binds = Some(Arc::new(binds));
         }
+        Ok(())
+    }
+    pub fn start(&mut self, terminal: Option<OwnedFd>) -> Result<()> {
+        let etc = crate::sandbox_etc::launch_mounts(&self.launch)?;
+        let private = self.private_paths()?;
+        // allowNix: the host store and the daemon's socket, as (what to bind at
+        // its own path, the socket). The default socket's directory holds
+        // nothing else, and binding it survives the socket being recreated; a
+        // socket elsewhere is bound alone, not its neighbours.
+        let nix_socket = if self.launch.allow_nix {
+            let socket = crate::evaluator::daemon_socket()?;
+            let default = Path::new(crate::evaluator::DAEMON_SOCKET);
+            if socket.parent() == Some(default) {
+                Some((default.to_path_buf(), socket))
+            } else {
+                crate::binds::validate(&socket, &private)?;
+                Some((socket.clone(), socket))
+            }
+        } else {
+            None
+        };
+        self.prepare_binds(&[], &[])?;
         let binds = self.binds.as_ref().unwrap().clone();
         if self.workspace.is_none() {
             self.workspace = Some(Arc::new(SharedWorkspace {
@@ -1096,6 +1133,20 @@ impl Session {
         ]);
         for (name, value) in &self.launch.env {
             args.extend(["--setenv".into(), name.clone(), value.clone()]);
+        }
+        // One variable per directory keeps spaces, colons and newlines literal.
+        let directories = binds.directories()?;
+        args.extend([
+            "--setenv".into(),
+            "GOBLINS_GRANT_COUNT".into(),
+            directories.len().to_string(),
+        ]);
+        for (index, path) in directories.iter().enumerate() {
+            args.extend([
+                "--setenv".into(),
+                format!("GOBLINS_GRANT_{index}"),
+                path.display().to_string(),
+            ]);
         }
         // After the goblin's env: the launch uses --clearenv, so without these
         // the client would not find a socket outside the default path.
@@ -1688,13 +1739,15 @@ impl Session {
         }
         error
     }
-    /// A flake in a worktree is a Git flake whose common directory is the main
-    /// `.git`: the evaluator gets it read-only.
-    fn bind_checkout_git(
+    /// Expose the pinned launch grants and any linked checkout’s Git directory read-only.
+    pub(crate) fn bind_evaluation_paths(
         &self,
         evaluator: &mut crate::evaluator::Evaluator,
         tree: &Path,
     ) -> Result<()> {
+        if let Some(binds) = &self.binds {
+            binds.bind_launch(evaluator)?;
+        }
         if let Some(layout) = &self.layout
             && let Some((git, destination)) = crate::worktrees::evaluator_git(layout, tree)?
         {
@@ -1840,10 +1893,17 @@ impl Session {
         let cwd = self.launch.cwd.as_ref().ok_or(
             "dev shell refresh and diff are not supported with a daemon --workspace snapshot",
         )?;
-        let tree =
-            crate::devshell::visible_tree(&current.path, cwd, self.worktrees.folder.as_deref())?;
         let mut evaluator = self.evaluator()?;
-        self.bind_checkout_git(&mut evaluator, &tree)?;
+        self.bind_evaluation_paths(
+            &mut evaluator,
+            &crate::evaluator::source_tree(&current.path),
+        )?;
+        let tree = crate::devshell::visible_tree(
+            &current.path,
+            cwd,
+            self.worktrees.folder.as_deref(),
+            Some(&evaluator),
+        )?;
         // A flake whose evaluation never ends must not keep the request
         // pending until someone denies it.
         let cancel = cancel.with_limit(evaluation_limit());
@@ -1939,10 +1999,17 @@ impl Session {
             .cwd
             .as_ref()
             .ok_or("flake run is not supported with a daemon --workspace snapshot")?;
-        let tree =
-            crate::devshell::visible_tree(&current.path, cwd, self.worktrees.folder.as_deref())?;
         let mut evaluator = self.evaluator()?;
-        self.bind_checkout_git(&mut evaluator, &tree)?;
+        self.bind_evaluation_paths(
+            &mut evaluator,
+            &crate::evaluator::source_tree(&current.path),
+        )?;
+        let tree = crate::devshell::visible_tree(
+            &current.path,
+            cwd,
+            self.worktrees.folder.as_deref(),
+            Some(&evaluator),
+        )?;
         let app = crate::devshell::app(
             current,
             name,
