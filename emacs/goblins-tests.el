@@ -183,22 +183,6 @@ in unit tests, which run no client; others fail.")
                             (:session "session-a" :request "a" :approval "approval-a"
                              :approved :json-false)))))))
 
-(ert-deftest goblins-path-approval-shows-both-paths-before-acceptance ()
-  (let ((request '(:kind "path" :agent_name "morb" :package "read-only /link"
-                   :reason "compare sources" :state "pending" :id "p"
-                   :preview (:description "Access: read-only\nRequested path: /link\nResolved source: /tree"))))
-    (with-temp-buffer
-      (goblins--popup-insert-request nil (list request))
-      (dolist (text '("morb" "compare sources" "read-only" "/link" "/tree"))
-        (should (string-match-p text (buffer-string)))))
-    (goblins-test--buffer
-      (setq-local goblins--connection 'test)
-      (let (shown)
-        (cl-letf (((symbol-function 'goblins--review-request)
-                   (lambda (_source record) (setq shown record))))
-          (should-error (goblins--decide-record request t) :type 'user-error)
-          (should (eq shown request)))))))
-
 (ert-deftest goblins-docker-approval-shows-authority-description ()
   (goblins-test--buffer
     (let ((request (goblins-test--request "docker")))

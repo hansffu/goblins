@@ -58,17 +58,6 @@ impl PermissionParams {
     pub fn validate(&self) -> bool {
         let refresh = self.update.is_some() || self.lock;
         let host = self.host.is_some();
-        if self.kind == "path" {
-            return self.grant.as_ref().is_some_and(|g| g.path.is_absolute())
-                && self.package.is_empty()
-                && !host
-                && !refresh
-                && (1..=1024).contains(&self.reason.chars().count())
-                && !self.reason.trim().is_empty();
-        }
-        if self.grant.is_some() {
-            return false;
-        }
         ((self.kind == "package" && crate::package_name(&self.package) && !refresh && !host)
             || (self.kind == "docker" && self.package.is_empty() && !refresh && !host)
             || (self.kind == "devshell"

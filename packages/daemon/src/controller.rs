@@ -523,13 +523,7 @@ impl From<&Snapshot> for contract::StateSnapshot {
         }
     }
 }
-enum Prepared {
-    Host(host::Spec),
-    Path(paths::Spec),
-}
-
 struct Pending {
-    path: Option<paths::Spec>,
     initial_output: Option<PathBuf>,
     /// Identity of a prepared dev shell refresh candidate.
     dev_identity: Option<String>,
@@ -568,7 +562,7 @@ struct Active {
     /// Scope selected at acceptance or requested before startup completes.
     member_scope: Option<String>,
     pending: Option<Pending>,
-    /// A host command or path grant waiting for a validated source.
+    /// A host command waiting for its directory; it holds the pending slot.
     preparing: Option<host::Preparing>,
     terminal: TerminalStatus,
     directory: PathBuf,
@@ -674,12 +668,9 @@ impl Active {
         let scope = self.policy.as_deref()?.scope.as_ref()?;
         scope.docker.then_some(scope.name.as_str())
     }
-    /// End preparation. Path pins travel with the reply and drop if it arrives late.
+    /// End a parked host command's wait, releasing what its runtime pinned.
     fn take_preparing(&mut self) -> Option<host::Preparing> {
         let p = self.preparing.take()?;
-        if p.params.grant.is_some() {
-            return Some(p);
-        }
         if let Some(runtime) = &mut self.runtime {
             let _ = runtime.send(Command::CancelHostJob {
                 request: p.request.clone(),
@@ -3160,12 +3151,7 @@ impl Controller {
         if host {
             return self.decide_host(p, actor);
         }
-        if p.approved
-            && let Some(spec) = &a.pending.as_ref().unwrap().path
-        {
-            let command = spec.command(serial)?;
-            self.start_authorized_path(&p.session, serial, command)?;
-        } else if p.approved {
+        if p.approved {
             let r = self.permissions.iter().find(|r| r.id == p.request).unwrap();
             a.runtime
                 .as_mut()
@@ -3795,34 +3781,24 @@ impl Controller {
                     if p.kind == "package" && a.record.packages.len() >= 64 {
                         return Err(capacity());
                     }
-                    // Show the resolved host path only once its pin is held.
-                    if p.host.is_some() || p.grant.is_some() {
-                        if p.host.is_some() {
-                            self.host_check(&session)?;
-                        }
+                    // The approval shows the resolved host directory, and
+                    // approving runs exactly this: the request waits while
+                    // the runtime resolves and pins it.
+                    if p.kind == "host-command"
+                        && let Some(command) = &p.host
+                    {
+                        self.host_check(&session)?;
                         let serial = self.number();
                         let request = format!("{}-r{serial}", self.instance);
-                        let command = if let Some(grant) = &p.grant {
-                            Command::Paths {
-                                serial,
-                                change: goblins_runtime::binds::Change::Prepare {
-                                    path: grant.path.clone(),
-                                    readonly: grant.readonly,
-                                },
-                                owner: None,
-                                pin: None,
-                            }
-                        } else {
-                            Command::PrepareHostJob {
-                                request: request.clone(),
-                                cwd: PathBuf::from(&p.host.as_ref().unwrap().cwd),
-                            }
-                        };
+                        let cwd = PathBuf::from(&command.cwd);
                         let a = self.sessions.get_mut(&session).unwrap();
                         a.runtime
                             .as_mut()
                             .ok_or_else(conflict)?
-                            .send(command)
+                            .send(Command::PrepareHostJob {
+                                request: request.clone(),
+                                cwd,
+                            })
                             .map_err(|_| capacity())?;
                         c.waiting = Some((request.clone(), id.clone()));
                         a.preparing = Some(host::Preparing {
@@ -3852,7 +3828,7 @@ impl Controller {
     }
     /// Show a checked permission request from `session` for approval, or
     /// approve it at once when it is already this goblin's. `serial` is the
-    /// one reserved while preparing a host command or a path grant.
+    /// one a parked host command reserved; `host` is its checked command.
     fn submit(
         &mut self,
         c: &mut Connection,
@@ -3860,32 +3836,13 @@ impl Controller {
         session: &str,
         p: PermissionParams,
         serial: Option<u64>,
-        prepared: Option<Prepared>,
+        host: Option<host::Spec>,
     ) -> std::result::Result<Option<Value>, Fault> {
-        let (host, path) = match prepared {
-            Some(Prepared::Host(spec)) => (Some(spec), None),
-            Some(Prepared::Path(spec)) => (None, Some(spec)),
-            None => (None, None),
-        };
         let (session, mut p) = (session.to_string(), p);
         if let Some(spec) = &host {
             p.package = spec.subject();
         }
-        if let Some(spec) = &path {
-            p.package = spec.subject();
-        }
-        let preview = host
-            .as_ref()
-            .map(host::Spec::preview)
-            .or_else(|| path.as_ref().map(|s| json!(s.preview)));
-        if path.is_some() {
-            self.check_preview_size(
-                serde_json::to_vec(&(&preview, &p.package, &p.reason))
-                    .map_err(|_| capacity())?
-                    .len()
-                    + 1024,
-            )?;
-        }
+        let host_preview = host.as_ref().map(host::Spec::preview);
         let host_name = host.as_ref().map(host::Spec::label);
         let detached = host.as_ref().is_some_and(|h| h.detach);
         let docker_scope = self.sessions[&session].docker_scope().map(str::to_string);
@@ -3918,12 +3875,7 @@ impl Controller {
         } else {
             None
         };
-        let automatic_path = path.as_ref().filter(|s| s.preview.extension.is_some());
-        if let Some(spec) = automatic_path {
-            self.start_authorized_path(&session, serial, spec.command(serial)?)?;
-        }
-        let auto_approve = automatic_path.is_some()
-            || inherited_output.is_some()
+        let auto_approve = inherited_output.is_some()
             || (p.kind == "docker" && self.sessions[&session].record.docker_enabled);
         let a = self.sessions.get_mut(&session).unwrap();
         let notify = a
@@ -3943,7 +3895,7 @@ impl Controller {
                 })
                 .map_err(|_| capacity())?;
         }
-        if (auto_approve && path.is_none()) || p.kind == "package" {
+        if auto_approve || p.kind == "package" {
             runtime
                 .send(if auto_approve {
                     Command::Decide {
@@ -3971,7 +3923,6 @@ impl Controller {
             serial,
             connection: c.id,
             notify,
-            path,
             host,
             detached,
         });
@@ -3988,7 +3939,7 @@ impl Controller {
             reason: p.reason,
             state: if auto_approve { "realizing" } else { "pending" }.into(),
             approved: if auto_approve { Some(true) } else { None },
-            preview: preview
+            preview: host_preview
                 .or_else(|| docker_scope.filter(|_| p.kind == "docker").map(|scope| json!(contract::DockerApprovalPreview { description: format!("Attach to the shared Docker engine of scope '{scope}': members control the same containers, volumes, network, and combined filesystem grants. Goblins this one runs start attached.") })))
                 .or(port_preview),
             message: None,
@@ -4170,17 +4121,6 @@ impl Controller {
                     | Event::Exited { .. }
                     | Event::TerminalResult { .. }
                     | Event::InitLost => self.process_event(id, event),
-                    Event::Call {
-                        serial,
-                        result,
-                        pin,
-                    } if self.sessions[id]
-                        .preparing
-                        .as_ref()
-                        .is_some_and(|p| p.serial == serial && p.params.grant.is_some()) =>
-                    {
-                        self.prepared_path(id, result, pin);
-                    }
                     Event::HostJobPrepared { .. }
                     | Event::HostJobFailed { .. }
                     | Event::HostJobFinished { .. } => self.host_event(id, event),
@@ -4720,13 +4660,7 @@ impl Controller {
                     Some(Err(reason)) => Err(bounded(&reason)),
                     _ => Err("session stopped during path change".into()),
                 };
-                if self.sessions[&id]
-                    .pending
-                    .as_ref()
-                    .is_some_and(|p| p.serial == serial && p.path.is_some())
-                {
-                    self.finish_authorized_path(&id, result);
-                } else if let Some(result) = self.path_result(serial, &id, result, pin.flatten()) {
+                if let Some(result) = self.path_result(serial, &id, result, pin.flatten()) {
                     for c in &mut self.connections {
                         if let Some((key, rpc_id)) = &c.waiting
                             && *key == call_key(serial)
@@ -5108,7 +5042,6 @@ mod tests {
                     connection: 99,
                     notify: false,
                     host: None,
-                    path: None,
                     detached: false,
                 }),
                 terminal,
@@ -5269,7 +5202,6 @@ mod tests {
                 kind: "docker".into(),
                 package: format!("Docker scope: {scope}"),
                 reason: "tests".into(),
-                grant: None,
                 update: None,
                 lock: false,
                 host: None,
@@ -7506,7 +7438,6 @@ mod tests {
                 connection: 99,
                 notify: false,
                 host: None,
-                path: None,
                 detached: false,
             });
         }
@@ -10323,73 +10254,6 @@ mod tests {
             drop(d);
             fs::remove_dir_all(path).unwrap();
         }
-    }
-
-    #[test]
-    fn automatic_path_permission_waits_for_mount_completion() {
-        use goblins_runtime::binds::Change;
-        let mut d = daemon();
-        let root = d.state.clone();
-        live(&mut d, "a");
-        let (runtime, events, commands) = goblins_runtime::Fake::new();
-        d.sessions.get_mut("a").unwrap().runtime = Some(Box::new(runtime));
-        let (mut c, _peer) = connection(Role::Sandbox("a".into()));
-        c.id = d.number();
-        c.initialized = true;
-        d.dispatch(&mut c, rpc::Call {
-            jsonrpc: "2.0".into(), id: Some(json!(1)),
-            method: "permissions.request".into(),
-            params: json!({"kind":"path","reason":"read","grant":{"path":"/tmp/ref","readonly":true}}),
-        });
-        d.connections.push(c);
-        let Some(Command::Paths {
-            serial,
-            change: Change::Prepare { .. },
-            pin: None,
-            ..
-        }) = commands.lock().unwrap().pop_front()
-        else {
-            panic!("expected path preparation")
-        };
-        events
-            .send(Event::Call {
-                serial,
-                pin: Some(OwnedFd::from(File::open(&root).unwrap()).into()),
-                result: Ok(json!(["/tmp/ref", "test-path-policy"])),
-            })
-            .unwrap();
-        d.tick().unwrap();
-        let r = d.permissions.back().unwrap();
-        assert_eq!(r.approved, Some(true));
-        assert_eq!(r.state, "realizing");
-        assert!(d.sessions["a"].record.grants.is_empty());
-        let Some(Command::Paths {
-            serial,
-            change:
-                Change::Authorized {
-                    extension: Some(name),
-                    ..
-                },
-            pin: Some(_),
-            ..
-        }) = commands.lock().unwrap().pop_front()
-        else {
-            panic!("expected authorized grant with the prepared pin")
-        };
-        assert_eq!(name, "test-path-policy");
-        events
-            .send(Event::Call {
-                serial,
-                pin: None,
-                result: Err("mount refused".into()),
-            })
-            .unwrap();
-        d.tick().unwrap();
-        assert_eq!(d.permissions.back().unwrap().state, "failed");
-        assert!(d.sessions["a"].pending.is_none());
-        assert!(d.sessions["a"].record.grants.is_empty());
-        drop(d);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

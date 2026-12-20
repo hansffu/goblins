@@ -430,7 +430,7 @@ impl Plan {
     }
 }
 fn runtime_source(s: &PathGrantSource) -> bool {
-    matches!(s.original_kind, Some(Kind::Approved | Kind::Policy))
+    s.original_kind == Some(Kind::Approved)
 }
 
 #[cfg(test)]

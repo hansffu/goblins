@@ -960,6 +960,7 @@
     {"endpoint": "host", "method": "sessions.grant", "params": {"session":"a","path":"/tmp/a"}, "valid":false, "decoded":false},
     {"endpoint": "host", "method": "sessions.revoke", "params": {"session":"a","path":"/tmp/a","source":"approved"}, "valid":true, "decoded":true},
     {"endpoint": "host", "method": "sessions.revoke", "params": {"session":"a","path":"/tmp/a","source":"other"}, "valid":false, "decoded":false},
+    {"endpoint": "host", "method": "sessions.revoke", "params": {"session":"a","path":"/tmp/a","source":"policy"}, "valid":false, "decoded":false},
     {"endpoint": "host", "method": "sessions.stop", "params": {"session": "goblin"}, "valid": true, "decoded": true},
     {"endpoint": "host", "method": "sessions.stop", "params": ["session-id"], "valid": true, "decoded": true},
     {"endpoint": "host", "method": "sessions.stop", "params": null, "valid": false, "decoded": false},
@@ -1920,8 +1921,8 @@
     {"result": {"accepted": false, "request": "a", "approved": true}, "valid": false}
   ],
   "permission_request_parameter_cases": [
-    {"params": {"kind": "path", "reason": "read", "grant": {"path": "/tmp/reference", "readonly": true}}, "valid": true},
-    {"params": ["path", "", "edit", null, false, null, {"path": "/tmp/project", "readonly": false}], "valid": true},
+    {"params": {"kind": "path", "reason": "read", "grant": {"path": "/tmp/reference", "readonly": true}}, "valid": false},
+    {"params": ["path", "", "edit", null, false, null, {"path": "/tmp/project", "readonly": false}], "valid": false},
     {"params": {"kind": "path", "reason": "missing"}, "valid": false},
     {"params": {"kind": "docker", "reason": "mixed", "grant": {"path": "/tmp/x", "readonly": true}}, "valid": false},
     {"params": {"kind": "path", "reason": "spoof", "grant": {"path": "/tmp/x", "readonly": true, "extension": "test"}}, "valid": false},
@@ -2208,17 +2209,6 @@
     {"method": "permissions.get", "params": null, "valid": false}
   ],
   "permission_record_cases": [
-    {
-      "result": {
-        "kind": "path", "id": "fixture-r2", "session": "session-a", "agent_name": "snikk",
-        "approval": "fixture-a2", "created_at": 100, "package": "read-only /tmp/link",
-        "reason": "read", "state": "pending", "approved": null, "message": null,
-        "preview": {"grant": {"path": "/tmp/link", "readonly": true}, "source_path": "/tmp/tree",
-                    "extension": null, "description": "Access: read-only"}
-      },
-      "current": true,
-      "reader": true
-    },
     {
       "result": {
         "kind": "package",

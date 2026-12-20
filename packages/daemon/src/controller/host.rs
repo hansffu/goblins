@@ -124,7 +124,7 @@ fn hidden(c: char) -> bool {
 /// Shell-style quoting for display only; nothing is run through a shell.
 /// Words with hidden characters use $'...' with escapes, so the display is
 /// one line and reads as what runs.
-pub(super) fn quote_word(word: &str) -> String {
+fn quote_word(word: &str) -> String {
     if !word.is_empty()
         && word
             .bytes()
@@ -172,8 +172,8 @@ pub(super) struct Job {
     stopped: Option<String>,
 }
 
-/// A host command or path request holds the pending slot while the runtime
-/// validates and pins its source.
+/// A `host-command` request waiting for its runtime to pin the directory
+/// it would start in. It holds the goblin's pending slot.
 pub(super) struct Preparing {
     pub(super) request: String,
     pub(super) serial: u64,
@@ -225,11 +225,6 @@ impl Controller {
                 "this host command is too long to show for approval; put it in a script in the shared directory".into(),
             ));
         }
-        self.check_preview_size(size)?;
-        Ok(spec)
-    }
-
-    pub(super) fn check_preview_size(&self, size: usize) -> Result<(), Fault> {
         let mut pinned = self.snapshot();
         pinned
             .permissions
@@ -241,7 +236,7 @@ impl Controller {
                     .into(),
             ));
         }
-        Ok(())
+        Ok(spec)
     }
 
     /// A host-job event from goblin `session`'s runtime.
@@ -322,7 +317,7 @@ impl Controller {
                 session,
                 p.params,
                 Some(p.serial),
-                Some(super::Prepared::Host(spec)),
+                Some(spec),
             )
         })();
         if pinned && outcome.is_err() {
@@ -332,7 +327,7 @@ impl Controller {
         self.connections.push(c);
     }
 
-    /// A parked request whose goblin stopped first; the
+    /// A parked `host-command` request whose goblin stopped first; the
     /// caller took it with `Active::take_preparing`.
     pub(super) fn refuse_preparing(&mut self, p: Preparing) {
         if let Some(c) = self.connections.iter_mut().find(|c| c.id == p.connection) {
@@ -341,14 +336,14 @@ impl Controller {
         }
     }
 
-    /// A parked request's caller went away.
+    /// A parked `host-command` request's caller went away.
     pub(super) fn withdraw_preparing(&mut self, connection: u64) {
         let gone: Vec<_> = self
             .sessions
             .iter_mut()
             .filter_map(|(id, a)| {
                 let p = a.preparing.take_if(|p| p.connection == connection)?;
-                p.params.host.is_some().then(|| (id.clone(), p.request))
+                Some((id.clone(), p.request))
             })
             .collect();
         for (session, request) in gone {
@@ -867,7 +862,6 @@ mod tests {
             let active = controller.sessions.get_mut("a").unwrap();
             active.runtime = Some(Box::new(runtime));
             active.pending = Some(Pending {
-                path: None,
                 initial_output: None,
                 dev_identity: None,
                 id: "job".into(),
@@ -977,7 +971,6 @@ mod tests {
                 kind: "host-command".into(),
                 package: String::new(),
                 reason: "tests".into(),
-                grant: None,
                 host: None,
                 update: None,
                 lock: false,
@@ -985,14 +978,7 @@ mod tests {
             let mut host = spec(&["true"], "/work", &[]);
             host.detach = detached;
             let result = controller
-                .submit(
-                    &mut connection,
-                    &json!(7),
-                    "a",
-                    params,
-                    None,
-                    Some(super::super::Prepared::Host(host)),
-                )
+                .submit(&mut connection, &json!(7), "a", params, None, Some(host))
                 .unwrap();
             let request = controller.permissions.back().unwrap().id.clone();
             if detached {

@@ -5549,8 +5549,7 @@
         "docker",
         "devshell",
         "host-command",
-        "port",
-        "path"
+        "port"
       ]
     },
     "PermissionPackage": {
@@ -5688,16 +5687,6 @@
           "anyOf": [
             {
               "$ref": "#/definitions/HostCommandParams"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "grant": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/LaunchGrant"
             },
             {
               "type": "null"
@@ -6269,7 +6258,7 @@
         "boolean",
         "number"
       ],
-      "description": "Non-null JSON payload. Public path/package/Docker/host/raid preview producers use the generated approval DTOs. The private refresh Event carries arbitrary preview JSON unchanged until C17; its known current shape is DevShellPreview."
+      "description": "Non-null JSON payload. Public package/Docker/host/raid preview producers use the generated approval DTOs. The private refresh Event carries arbitrary preview JSON unchanged until C17; its known current shape is DevShellPreview."
     },
     "PermissionRecordKind": {
       "type": "string",
@@ -6279,8 +6268,7 @@
         "devshell",
         "host-command",
         "port",
-        "raid-owner",
-        "path"
+        "raid-owner"
       ]
     },
     "PermissionRecord": {
@@ -6485,22 +6473,6 @@
                     "type": "null"
                   }
                 ]
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "kind": {
-                "const": "path"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "preview": {
-                "$ref": "#/definitions/PathApprovalPreview"
               }
             }
           }
@@ -7607,7 +7579,7 @@
         "message"
       ],
       "additionalProperties": true,
-      "description": "Daemon-authored operation or terminal-exit notice. Existing kinds include package, path, docker, devshell, host-command and terminal; statuses include ready, denied, failed, withdrawn, cancelled, finished and exited. Strings remain open for future producers. message is a nullable sandbox-facing explanation, never a host diagnostic."
+      "description": "Daemon-authored operation or terminal-exit notice. Existing kinds include package, docker, devshell, host-command and terminal; statuses include ready, denied, failed, withdrawn, cancelled, finished and exited. Strings remain open for future producers. message is a nullable sandbox-facing explanation, never a host diagnostic."
     },
     "MailboxRaidNotice": {
       "type": "object",
@@ -16959,8 +16931,7 @@
         "launch",
         "extension",
         "approved",
-        "inherited",
-        "policy"
+        "inherited"
       ]
     },
     "PathGrantSource": {
@@ -17202,33 +17173,6 @@
       "required": [
         "session",
         "error"
-      ],
-      "additionalProperties": true
-    },
-    "PathApprovalPreview": {
-      "type": "object",
-      "properties": {
-        "description": {
-          "type": "string"
-        },
-        "grant": {
-          "$ref": "#/definitions/LaunchGrant"
-        },
-        "source_path": {
-          "$ref": "#/definitions/HostPath"
-        },
-        "extension": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "description",
-        "grant",
-        "source_path",
-        "extension"
       ],
       "additionalProperties": true
     }
@@ -18211,20 +18155,10 @@
               "type": "null"
             }
           ]
-        },
-        {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/LaunchGrant"
-            },
-            {
-              "type": "null"
-            }
-          ]
         }
       ],
       "minItems": 3,
-      "maxItems": 7
+      "maxItems": 6
     },
     "PermissionListParams": {
       "type": "array",
@@ -18861,9 +18795,6 @@
               },
               "host": {
                 "type": "null"
-              },
-              "grant": {
-                "type": "null"
               }
             },
             "required": [
@@ -18895,9 +18826,6 @@
               },
               "host": {
                 "type": "null"
-              },
-              "grant": {
-                "type": "null"
               }
             },
             "required": []
@@ -18920,9 +18848,6 @@
                 "const": ""
               },
               "host": {
-                "type": "null"
-              },
-              "grant": {
                 "type": "null"
               }
             },
@@ -18972,9 +18897,6 @@
               },
               "host": {
                 "type": "object"
-              },
-              "grant": {
-                "type": "null"
               }
             },
             "required": [
@@ -19007,9 +18929,6 @@
                 "const": false
               },
               "host": {
-                "type": "null"
-              },
-              "grant": {
                 "type": "null"
               }
             },
@@ -19045,54 +18964,6 @@
                 }
               }
             }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "kind": {
-                "const": "path"
-              }
-            },
-            "required": [
-              "kind"
-            ]
-          },
-          "then": {
-            "properties": {
-              "package": {
-                "const": ""
-              },
-              "update": {
-                "type": "null"
-              },
-              "lock": {
-                "const": false
-              },
-              "host": {
-                "type": "null"
-              },
-              "reason": {
-                "pattern": "\\S"
-              },
-              "grant": {
-                "allOf": [
-                  {
-                    "$ref": "#/definitions/LaunchGrant"
-                  },
-                  {
-                    "properties": {
-                      "path": {
-                        "pattern": "^/"
-                      }
-                    }
-                  }
-                ]
-              }
-            },
-            "required": [
-              "grant"
-            ]
           }
         }
       ]
@@ -19498,16 +19369,6 @@
             },
             {
               "$ref": "#/x-positional-schemas/HostCommandParams"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "grant": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/LaunchGrant"
             },
             {
               "type": "null"

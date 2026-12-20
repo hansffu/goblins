@@ -57,7 +57,7 @@ pub enum Command {
         #[arg(long, requires = "propagate")]
         key: Option<String>,
         path: PathBuf,
-        /// Limit removal to launch, approved, inherited, policy or extension sources
+        /// Limit removal to launch, approved, inherited or extension sources
         #[arg(long)]
         source: Option<goblins_protocol::contract::PathGrantKind>,
     },

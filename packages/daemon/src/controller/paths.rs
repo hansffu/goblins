@@ -150,14 +150,6 @@ impl Controller {
             })
             .map_err(|_| capacity())?;
         self.path_calls.insert(session.clone(), serial);
-        self.invalidate_retries(&session, &change);
-        if let Some(b) = batch {
-            self.path_batches.insert(serial, b);
-        }
-        Ok(None)
-    }
-
-    fn invalidate_retries(&mut self, session: &str, change: &Change) {
         // A new mutation supersedes outstanding retries of an older change
         // to the same path. Keep explicit keys as tombstones.
         for old in self
@@ -170,6 +162,10 @@ impl Controller {
         }
         self.path_receipts
             .retain(|b| b.key.is_some() || !b.raid.is_empty());
+        if let Some(b) = batch {
+            self.path_batches.insert(serial, b);
+        }
+        Ok(None)
     }
 
     fn deliver(&mut self, serial: u64, mut batch: Batch) -> Option<Value> {
@@ -206,7 +202,6 @@ impl Controller {
                         .into(),
                     ),
                     Change::Revoke { .. } => None,
-                    _ => return Err("sandbox requests cannot propagate".into()),
                 };
                 a.runtime
                     .as_mut()
@@ -287,157 +282,5 @@ impl Controller {
         for b in self.path_batches.values_mut().filter(|b| b.owner == id) {
             b.pin = None;
         }
-    }
-}
-
-/// Only the controller owns this descriptor while the approval is pending.
-/// Taking Pending on denial, stop or withdrawal releases it.
-pub(super) struct Spec {
-    pub(super) preview: contract::PathApprovalPreview,
-    pin: OwnedFd,
-}
-
-impl Spec {
-    pub(super) fn subject(&self) -> String {
-        let grant = &self.preview.grant;
-        let mode = if grant.readonly {
-            "read-only"
-        } else {
-            "read-write"
-        };
-        format!("{mode} {}", host::quote_word(&grant.path.to_string_lossy()))
-    }
-
-    pub(super) fn command(&self, serial: u64) -> std::result::Result<Command, Fault> {
-        let p = &self.preview;
-        Ok(Command::Paths {
-            serial,
-            change: Change::Authorized {
-                path: p.grant.path.clone(),
-                readonly: p.grant.readonly,
-                source_path: p.source_path.clone(),
-                extension: p.extension.clone(),
-            },
-            owner: None,
-            pin: Some(self.pin.try_clone().map_err(|_| capacity())?.into()),
-        })
-    }
-}
-
-impl Controller {
-    pub(super) fn prepared_path(
-        &mut self,
-        id: &str,
-        result: std::result::Result<Value, String>,
-        pin: Option<goblins_runtime::Fd>,
-    ) {
-        let p = self.sessions.get_mut(id).unwrap().preparing.take().unwrap();
-        let Some(index) = self
-            .connections
-            .iter()
-            .position(|c| c.id == p.connection && !c.dead)
-        else {
-            return;
-        };
-        let mut c = self.connections.remove(index);
-        c.waiting = None;
-        let outcome = (|| {
-            let a = &self.sessions[id];
-            if self.shutdown.is_some() || a.record.state != "running" || a.pending.is_some() {
-                return Err(conflict());
-            }
-            let (source_path, extension): (PathBuf, Option<String>) =
-                serde_json::from_value(result.map_err(|_| {
-                    (
-                        -32602,
-                        "host path unavailable or not eligible for a grant".into(),
-                    )
-                })?)
-                .map_err(|_| conflict())?;
-            let grant = p.params.grant.clone().ok_or_else(conflict)?;
-            let mode = if grant.readonly {
-                "read-only"
-            } else {
-                "read-write"
-            };
-            let description = format!(
-                "Access: {mode}\nRequested path: {}\nResolved source: {}",
-                host::quote_word(&grant.path.to_string_lossy()),
-                host::quote_word(&source_path.to_string_lossy())
-            );
-            let spec = Spec {
-                preview: contract::PathApprovalPreview {
-                    grant,
-                    source_path,
-                    extension,
-                    description,
-                },
-                pin: pin.ok_or_else(conflict)?.into(),
-            };
-            self.submit(
-                &mut c,
-                &p.rpc,
-                id,
-                p.params,
-                Some(p.serial),
-                Some(Prepared::Path(spec)),
-            )
-        })();
-        c.answer(p.rpc, outcome);
-        self.connections.push(c);
-    }
-
-    pub(super) fn start_authorized_path(
-        &mut self,
-        id: &str,
-        serial: u64,
-        command: Command,
-    ) -> std::result::Result<(), Fault> {
-        if self.shutdown.is_some()
-            || self.path_calls.contains_key(id)
-            || self.path_batches.values().any(|b| b.owner == id)
-        {
-            return Err(conflict());
-        }
-        let Command::Paths { ref change, .. } = command else {
-            return Err(conflict());
-        };
-        let change = change.clone();
-        let a = self
-            .sessions
-            .get_mut(id)
-            .filter(|a| a.live() && a.record.state == "running")
-            .ok_or_else(conflict)?;
-        a.runtime
-            .as_mut()
-            .ok_or_else(conflict)?
-            .send(command)
-            .map_err(|_| capacity())?;
-        self.path_calls.insert(id.into(), serial);
-        self.invalidate_retries(id, &change);
-        Ok(())
-    }
-
-    pub(super) fn finish_authorized_path(
-        &mut self,
-        id: &str,
-        result: std::result::Result<Value, String>,
-    ) {
-        let p = self.sessions.get_mut(id).unwrap().pending.take().unwrap();
-        let message = result.err();
-        let (state, status) = if message.is_some() {
-            ("failed", "error")
-        } else {
-            ("ready", "ready")
-        };
-        let r = self.permission_mut(&p.id).unwrap();
-        r.state = state.into();
-        r.message = message.clone();
-        // A changed link or a Docker failure can expose host-only diagnostics.
-        let message = message
-            .map(|_| "path grant failed after approval; see host request details".to_string());
-        self.reply_permission(&p.id, status, message.clone());
-        self.operation_finished(&p.id, p.notify, message);
-        self.dirty = true;
     }
 }

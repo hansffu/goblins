@@ -111,11 +111,7 @@ impl Session {
         }
         let mut replay = std::mem::take(&mut self.replay_paths);
         replay.sort_by(|a, b| a.path.cmp(&b.path));
-        use goblins_runtime::binds::PathGrantKind as Kind;
-        for grant in replay
-            .iter()
-            .filter(|g| g.sources.iter().any(|s| s.kind == Kind::Approved))
-        {
+        for grant in replay {
             let change = Change::Grant {
                 path: grant.path.clone(),
                 readonly: grant.readonly,
@@ -126,35 +122,6 @@ impl Session {
                         &grant.path.to_string_lossy(),
                         &reason,
                     ));
-            }
-        }
-        // Own policy sources are evaluated after all other access is in place.
-        // Inherited policy access has already passed inherited runtime checks.
-        for grant in replay {
-            for source in grant.sources.iter().filter(|s| s.kind == Kind::Policy) {
-                let result = match self.prepare_path(&grant.path, grant.readonly) {
-                    Ok((resolved, Some(name), pin))
-                        if source.extension.as_ref() == Some(&name)
-                            && resolved == grant.source_path =>
-                    {
-                        let change = Change::Authorized {
-                            path: grant.path.clone(),
-                            readonly: grant.readonly,
-                            source_path: resolved,
-                            extension: Some(name),
-                        };
-                        self.apply_path(change, None, None, Some(pin))?
-                    }
-                    Ok(_) => Err("policy disabled, refused or resolved source changed".into()),
-                    Err(e) => Err(e.to_string()),
-                };
-                if let Err(reason) = result {
-                    self.skipped_paths
-                        .push(goblins_runtime::history::Skipped::new(
-                            &grant.path.to_string_lossy(),
-                            &format!("policy: {reason}"),
-                        ));
-                }
             }
         }
         Request::Finish.send(self.path_socket()?, None)?;
@@ -169,39 +136,6 @@ impl Session {
             .ok_or("session not started")?
             .grant_pin(path)
     }
-    fn path_exclusions(&self) -> Result<Vec<PathBuf>> {
-        let mut private = self.private_paths()?;
-        if let Some(scope) = &self.launch.scope {
-            private.extend(scope.mounts.values().cloned());
-        }
-        if self.launch.allow_nix {
-            private.push(crate::evaluator::daemon_socket()?);
-        }
-        Ok(private)
-    }
-
-    // Validation only, including on resume. No sandbox-supplied policy names
-    // or configuration scripts. No production extension opts in yet.
-    fn path_policy(&self, _path: &Path, _source: &Path, _readonly: bool) -> Option<&'static str> {
-        #[cfg(test)]
-        if self.configuration == "test-path-policy" && _readonly && _path == _source {
-            return Some("test-path-policy");
-        }
-        None
-    }
-
-    pub(crate) fn prepare_path(
-        &self,
-        path: &Path,
-        readonly: bool,
-    ) -> Result<(PathBuf, Option<String>, goblins_runtime::Fd)> {
-        let (pin, source) =
-            crate::binds::pin_grant(path, readonly, &self.path_exclusions()?, None)?;
-        source.to_str().ok_or("source path is not UTF-8")?;
-        let extension = self.path_policy(path, &source, readonly).map(str::to_owned);
-        Ok((source, extension, OwnedFd::from(pin).into()))
-    }
-
     pub(crate) fn apply_path(
         &mut self,
         change: Change,
@@ -212,16 +146,12 @@ impl Session {
         let path = change.path();
         let prepare = || -> Result<_> {
             path_mount::check(path)?;
-            let private = self.path_exclusions()?;
-            if let Change::Authorized {
-                readonly,
-                source_path,
-                extension: Some(name),
-                ..
-            } = &change
-                && self.path_policy(path, source_path, *readonly) != Some(name.as_str())
-            {
-                return Err("grant policy no longer permits this path".into());
+            let mut private = self.private_paths()?;
+            if let Some(scope) = &self.launch.scope {
+                private.extend(scope.mounts.values().cloned());
+            }
+            if self.launch.allow_nix {
+                private.push(crate::evaluator::daemon_socket()?);
             }
             self.binds.as_ref().ok_or("session not started")?.changed(
                 &change,

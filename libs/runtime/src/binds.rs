@@ -13,16 +13,6 @@ pub struct Delegation {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Change {
-    Prepare {
-        path: PathBuf,
-        readonly: bool,
-    },
-    Authorized {
-        path: PathBuf,
-        readonly: bool,
-        source_path: PathBuf,
-        extension: Option<String>,
-    },
     Grant {
         path: PathBuf,
         readonly: bool,
@@ -36,10 +26,7 @@ pub enum Change {
 impl Change {
     pub fn path(&self) -> &Path {
         match self {
-            Self::Prepare { path, .. }
-            | Self::Authorized { path, .. }
-            | Self::Grant { path, .. }
-            | Self::Revoke { path, .. } => path,
+            Self::Grant { path, .. } | Self::Revoke { path, .. } => path,
         }
     }
 }

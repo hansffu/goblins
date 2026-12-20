@@ -237,12 +237,7 @@ class DockerOnDemandWorkflow(DockerWorkflow):
             self.ok(shell, f"docker run --rm -v {extra}:/live:ro goblins-test grep live /live")
             requested = self.ro / "requested"
             requested.mkdir()
-            n = self.send(shell, f"goblin grant --rw {shlex.quote(str(requested))} --reason 'container output'")
-            request = self.d.wait(lambda: next(iter(self.d.permissions(session=session, state="pending")), None))
-            self.assertEqual(request["preview"]["source_path"], str(requested))
-            self.d.decide(request, True)
-            output, code = self.end(shell, n)
-            self.assertEqual(code, 0, output)
+            self.d.cli("grant", session, "--rw", requested)
             self.ok(shell, f"docker run --rm -v {requested}:/w goblins-test sh -c 'echo approved > /w/marker'")
             self.assertEqual((requested / "marker").read_text(), "approved\n")
             self.d.cli("revoke", session, requested)
@@ -418,13 +413,8 @@ class DockerSharedScopeWorkflow(DockerWorkflow):
                   f"echo mounted; read next; test ! -e {checkout}; echo detached; read next")
             d.cli("terminal", "wait", owner, "probe", "--regex", "^hidden$")
 
-        with step("approval changes only the owner until the host propagates it"):
-            n = self.send(agent, f"goblin grant --rw {checkout} --reason 'edit checkout'")
-            request = d.wait(lambda: next(iter(d.permissions(session=owner, state="pending")), None))
-            self.assertEqual(request["preview"]["grant"], {"path": str(checkout), "readonly": False})
-            d.decide(request, True)
-            output, code = self.end(agent, n)
-            self.assertEqual(code, 0, output)
+        with step("a host grant changes only the owner until propagation"):
+            d.cli("grant", owner, "--rw", checkout)
             terminal_step("mounted")
             self.assertEqual((checkout / "probe").read_text(), "live\n")
             for shell in (first, second):

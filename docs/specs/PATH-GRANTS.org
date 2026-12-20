@@ -1,6 +1,6 @@
 #+title: Path grants at launch and at runtime
 
-This is the implementation plan for [[file:../adr/0021-path-grants.md][ADR 0021]]. Phases 0 through 8 are implemented. The delivery checks below cover the combined workflow before merge. The goal is to let a running goblin use a second checkout without restarting. Keep the existing worktree commands, session fields and Claude trust handling until ADR 0022. Its proposal lives on =adr-path-grants-worktrees=.
+This is the implementation plan for [[file:../adr/0021-path-grants.md][ADR 0021]]. Phases 0 through 6 and 8 are implemented. Phase 7 is superseded. The delivery checks below cover the combined workflow before merge. The goal is to let a running goblin use a second checkout without restarting. Keep the existing worktree commands, session fields and Claude trust handling. Further worktree design is deferred.
 
 * 0. Prove live mounts work before changing the public interface
 
@@ -54,7 +54,7 @@ The host CLI and =sessions.grant= and =sessions.revoke= now return the updated s
 
 The helper stages home and =/tmp= after launch mounts and accepts replay under runtime rules before =Finish= releases startup. It verifies existing mounts for matching contributions and protects configuration and working-directory pins against detach. Recreated approvals are checked against the recorded resolved path, in parent-first order. Rejected approvals go to =skipped=. See =tests/test_path_grants.py=, the production path tests in =libs/supervisor/src/session/tests/host/path_grants.rs= and the on-demand Docker workflow.
 
-Host requests default to the named session. Phases 5b and 6 add member inheritance and explicit propagation. Phases 7 and 8 cover sandbox requests and configuration migration.
+Host requests default to the named session. Phases 5b and 6 add member inheritance and explicit propagation. Phase 8 covers configuration migration.
 
 * 4. Make Docker understand the same view
 
@@ -92,15 +92,9 @@ Implement =--propagate= for both host commands. Default to changing only the nam
 
 The controller captures created session IDs at owner admission and rechecks the raid generation when dispatching. A member still starting receives an explicit failure. The worker returns the confirmed grant descriptor for forwarding. Each target verifies identity and uses the existing Docker and mount transaction. A propagation key identifies the original change and target set for retries. The owner session response includes per-session outcomes. See =packages/daemon/src/controller/paths.rs= and =tests/test_path_grants.py=.
 
-* 7. Let goblins request paths
+* 7. Sandbox requests and runtime policies (superseded)
 
-Wire =goblin grant --reason= into the sandbox RPC and existing approval queue, CLI and Emacs. Show requester, mode, requested and resolved paths and reason. Hold the validated object through approval, check it is still eligible at commit and release it on denial, withdrawal or stop. Reuse phase 3 for execution. Distinguish permission from successful mounting. Test denial, replacement during approval, cancellation and exactly one completion.
-
-Keep policy decisions in Goblins. Exercise the policy boundary with a test extension that can approve only while enabled. Revalidate the member’s own policy grants on resume without creating anything. Verify that an inherited policy grant uses the recorded path and runtime checks even when the owner is gone. Leave Git-specific rules to ADR 0022.
-
-** Phase 7 implementation
-
-The sandbox CLI sends a =path= permission. The supervisor returns the checked pin and source to the controller before display. The controller retains the descriptor through the decision and returns it for identity checks and the normal live transaction. The host queue and Emacs show both paths. Only a test configuration enables a policy. See =tests/test_path_grants.py=, =tests/test_operation_notices.py= and =tests/test_docker.py= for lifecycle and engine coverage, and =session/tests/host/path_grants.rs= for own and inherited policy resume.
+Only the host adds runtime paths. The sandbox permission API rejects path requests before any source lookup. Extension grants are derived at launch. Resume rechecks host grants and inherited runtime access under the same mount rules. See =tests/test_path_grants.py= for rejection and replay coverage.
 
 * 8. Migrate configuration
 
@@ -114,8 +108,8 @@ Manifest API 6 carries =binds.rw= and =binds.ro= through generic and agent build
 
 For each RPC change update =libs/api/schema/=, coverage and =docs/API.org= together, including inherited source fields, retry behavior and resume rules where applicable, then run =just api-generate=. Update =README.org=, CLI help and relevant skills with each visible feature. Map tests in =tests/features.toml= and run =just test-feature-check=. Follow =AGENTS.md= for review, feature selection and the final merge gate inside Git-backed =nix develop=. Run the real Docker integration and report any blocked checks.
 
-Finish with a live owner and two members. Grant a read-only reference tree at launch, request a writable checkout during the session, use the host grant command on that same path to propagate access to running members, start a third member, then revoke with propagation. Verify independent access survives, ordinary fresh lookups lose the removed mount, the same agent and terminal remain live and resume restores only eligible grants. Repeat the engine lifetime checks with a shared scope.
+Finish with a live owner and two members. Grant a read-only reference tree at launch, grant a writable checkout to the owner from the host during the session, use the host grant command on that same path to propagate access to running members, start a third member, then revoke with propagation. Verify independent access survives, ordinary fresh lookups lose the removed mount, the same agent and terminal remain live and resume restores only eligible grants. Repeat the engine lifetime checks with a shared scope.
 
 ** Delivery coverage
 
-=tests/test_docker.py= exercises the combined workflow in =DockerSharedScopeWorkflow.test_raid_path_grants_across_revoke_and_engine_restart=. A named terminal remains open across approval and revocation. The last member uses the retained checkout through Docker after the other three sessions exit. Resume starts a new engine without the checkout before the independently authorized member returns. Run =just test-feature docker= for this workflow and =just test-feature slow= for the optional tool integrations. The Testcontainers case needs =GOBLINS_TESTCONTAINERS_CLASSPATH= as described in [[file:../USAGE.org][USAGE.org]].
+=tests/test_docker.py= exercises the combined workflow in =DockerSharedScopeWorkflow.test_raid_path_grants_across_revoke_and_engine_restart=. A named terminal remains open across the host grant and revocation. The last member uses the retained checkout through Docker after the other three sessions exit. Resume starts a new engine without the checkout before the independently authorized member returns. Run =just test-feature docker= for this workflow and =just test-feature slow= for the optional tool integrations. The Testcontainers case needs =GOBLINS_TESTCONTAINERS_CLASSPATH= as described in [[file:../USAGE.org][USAGE.org]].

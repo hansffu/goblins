@@ -56,7 +56,7 @@ pub(crate) enum Action {
 
 // Explicit grants share the same opening rules at launch and at runtime.
 // Only configuration directories trigger a recursive store-link scan.
-pub(crate) fn pin_grant(
+fn pin_grant(
     path: &Path,
     readonly: bool,
     private: &[PathBuf],
@@ -157,26 +157,11 @@ impl Plan {
         use goblins_runtime::binds::Change;
         let mut next = self.snapshot()?;
         let action = match change {
-            Change::Prepare { .. } => return Err("preparation cannot mutate grants".into()),
-            Change::Authorized { path, readonly, .. } | Change::Grant { path, readonly } => {
-                let (expected, extension) = match change {
-                    Change::Authorized {
-                        source_path,
-                        extension,
-                        ..
-                    } => {
-                        if owner.is_some() || forwarded.is_none() {
-                            return Err("missing approval pin".into());
-                        }
-                        (Some(source_path.as_path()), extension.clone())
-                    }
-                    _ => (expected, None),
-                };
+            Change::Grant { path, readonly } => {
                 let (checked, source) = pin_grant(path, *readonly, private, expected)?;
                 let pin = match (owner, forwarded) {
                     (None, None) => checked,
-                    (_, Some(pin)) if same_object(&pin, &checked)? => pin,
-                    (None, Some(_)) => return Err("source identity changed since approval".into()),
+                    (Some(_), Some(pin)) if same_object(&pin, &checked)? => pin,
                     _ => return Err("propagated source identity changed".into()),
                 };
                 let exists = self.mounts.contains_key(path);
@@ -196,12 +181,10 @@ impl Plan {
                         original_kind: owner.map(|_| PathGrantKind::Approved),
                         kind: if owner.is_some() {
                             PathGrantKind::Inherited
-                        } else if extension.is_some() {
-                            PathGrantKind::Policy
                         } else {
                             PathGrantKind::Approved
                         },
-                        extension,
+                        extension: None,
                     }],
                 })
                 .map_err(|e| format!("{e} (resolved path {})", source.display()))?;
