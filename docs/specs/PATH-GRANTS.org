@@ -37,21 +37,23 @@ Reuse =ExtendDocker= grant parts to reserve filesystem changes, commit after the
 
 - Add repeatable =--ro= and =--rw= to =goblins run= and optional grants to host =sessions.start=. Preserve positional callers and include grants in retry equality. Resolve relative CLI paths against the client working directory and validate on the daemon host. Pass launch directories to Claude and the read-only dev shell view. Never add a file's parent to Claude.
 - Implement sandbox =sessions.start= narrowing and =goblin run --cwd= with pinned inheritance. Test a Codex owner and a Claude member. Neither default inheritance, narrowing nor working-directory selection may confer the owner's configuration-only access. Preserve nested read-only restrictions or refuse. Test a renamed source and a read-only working directory. Explain the shared Docker exception in =goblin run --ro= help.
-- Record inherited and narrowed sources with owner session and original kind. Test standalone resume with independent and inherited access to one path, a delegated working directory and a nested restriction. With an independent writable parent and an inherited read-only child, verify that resume starts, reports the lost restriction and permits writes through the independent parent. Without independent access, verify that the delegated path stays unavailable.
+- Persist each inherited contribution in the member's history with owner session, original kind, extension where applicable, resolved path and effective mode. Record the working-directory mode separately. Resume from this record without looking up the owner. Apply the ADR's inherited replay rules before starting the agent.
+- Give Alice a writable checkout and let Bob inherit it without independent access. Stop both, dissolve the raid and resume Bob alone twice. Check actual writes and retained provenance. Repeat with a narrowed read-only working directory and with a read-only child under a writable parent. Verify the restrictions survive even when the member independently grants the same parent.
+- Retarget a source or remove a restricted child before resume. Check skip reasons, ensure an inherited parent or working-directory bind cannot bypass the failed restriction, and verify that independent grants survive.
 
 * 6. Propagate on explicit host request
 
 Implement =--propagate= for both host commands. Default to changing only the named session. A host can grant to a narrowed running member explicitly through propagation. Treat this as new host authority and preserve that member's own nested restrictions. Never send a new grant to an invited peer. After ownership transfer, test that members created by the former owner are excluded.
 
 - Serialize the owner's update with member launch snapshots. Capture the created members by session ID at that boundary. An earlier launch still starting must finish before applying its update or report failure. A later launch inherits the updated view. Recheck membership before delivery. Do no member work if the owner operation fails.
-- Track owner-derived contributions separately from independent member grants, including when a member starts after the owner grant. Retain the owner's source kind for filtering. A propagated revoke removes only matching owner contributions. A local revoke leaves members alone. Allow retry of failed member removals after the owner has already dropped the source.
+- Track owner-derived contributions separately from independent member grants, including when a member starts after the owner grant. Retain the owner's source kind for filtering. A propagated revoke removes only matching owner contributions. A local revoke leaves members alone. Resume after the owner exits in both cases. A propagated grant survives an owner-only revoke, while a successful propagated revoke stays removed. Allow retry of failed member removals after the owner has already dropped the source.
 - Use the same per-session checks and Docker transaction for each target. Pass pinned objects. Report each success, conflict or departure and keep successful updates. Bind retries to the original operation and targets. Test two members with different outcomes, a reused name, independent access to the same path, invited peers and launches racing both operations.
 
 * 7. Let goblins request paths
 
 Wire =goblin grant --reason= into the sandbox RPC and existing approval queue, CLI and Emacs. Show requester, mode, requested and resolved paths and reason. Hold the validated object through approval, check it is still eligible at commit and release it on denial, withdrawal or stop. Reuse phase 3 for execution. Distinguish permission from successful mounting. Test denial, replacement during approval, cancellation and exactly one completion.
 
-Keep policy decisions in Goblins. Exercise the policy boundary with a test extension that can approve only while enabled. Revalidate policy grants on resume without creating anything. Leave Git-specific rules to ADR 0022.
+Keep policy decisions in Goblins. Exercise the policy boundary with a test extension that can approve only while enabled. Revalidate the member’s own policy grants on resume without creating anything. Verify that an inherited policy grant uses the recorded path and runtime checks even when the owner is gone. Leave Git-specific rules to ADR 0022.
 
 * 8. Migrate configuration
 
