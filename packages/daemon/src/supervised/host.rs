@@ -47,8 +47,18 @@ impl Run {
         let controller = std::env::var_os("GOBLINS_TEST_CONTROLLER_EXECUTABLE")
             .expect("run CLI host tests with just test-rust-host");
         let pin = executable(root, mode);
+        // The signal and terminal checks must not discover an installation
+        // from the invoking user's environment or the system configuration.
+        let manifest = root.join("manifest.json");
+        fs::write(
+            &manifest,
+            r#"{"api":5,"helper_api":6,"goblins":{},"scopes":{}}"#,
+        )
+        .unwrap();
         let mut command = Command::new(controller);
         command
+            .arg("--runtime")
+            .arg(&manifest)
             .arg("--state-dir")
             .arg(root.join("state"))
             .args(["scope", "clear", "--all", "--dry-run"])
