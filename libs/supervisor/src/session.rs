@@ -792,8 +792,11 @@ impl Session {
             self.settle_layout()?;
             let mut binds = crate::binds::plan(&self.launch.binds, &private, &self.cancel)?;
             let delegated = self.delegated.take();
-            if let Some(view) = &delegated {
-                binds.merge_delegated(view.snapshot()?, &private)?;
+            // A handed-off pin can name a different object from the path
+            // currently visible on the host. Never reopen its destination.
+            if let Some((fd, source, destination)) = self.inherited_cwd.take() {
+                let readonly = self.cwd_record.as_ref().is_some_and(|r| r.readonly);
+                binds.restore_cwd(fd, source, destination, readonly)?;
             } else if let Some(record) = &self.cwd_record {
                 let cwd = self
                     .launch
@@ -812,6 +815,9 @@ impl Session {
                 binds.use_working_directory(fd, source, self.launch.cwd.clone().unwrap())?;
             } else if let Some(cwd) = &self.launch.cwd {
                 binds.add_working_directory(cwd, &private)?;
+            }
+            if let Some(view) = &delegated {
+                binds.merge_delegated(view.snapshot()?, &private)?;
             }
             if let Some(scope) = &self.launch.scope {
                 private.extend(scope.mounts.values().cloned());
