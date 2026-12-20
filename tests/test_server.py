@@ -179,9 +179,9 @@ raise SystemExit(not result.wasSuccessful())
         binary, original = launcher_paths(self.app)
         self.env.pop("GOBLINS_DEFAULT_MANIFEST", None)
         self.env["XDG_CONFIG_HOME"] = self.temp.name
-        # Install the manifest after startup so the launch must discover it.
-        subprocess.run([binary, "--state-dir", self.state, "server", "start"],
-                       env=self.env, check=True, timeout=25)
+        # The launcher pins the server's supervisor. The bare client below
+        # must discover the XDG manifest installed after server startup.
+        self.cli("server", "start")
         root = Path(self.temp.name)
         user = root / "goblins/manifest.json"
         user.parent.mkdir()
