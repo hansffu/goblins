@@ -599,16 +599,13 @@ impl Plan {
             .map(|p| store_root(p))
             .collect()
     }
-    /// Bubblewrap arguments for the declared mounts and, with a staging store
-    /// (`Some`), the store targets they select. A sandbox that sees the host
-    /// store (`None`) already has every target.
-    pub fn append_args(
+    /// Prepare configuration store targets once, before launch.
+    pub fn append_store_args(
         &self,
         args: &mut Vec<String>,
         staging: Option<&Path>,
         initial: &BTreeSet<PathBuf>,
-    ) -> Result<Vec<String>> {
-        let mut engine_only = Vec::new();
+    ) -> Result<()> {
         if let Some(staging) = staging {
             for (destination, source) in &self.store_targets {
                 if initial.iter().any(|p| destination.starts_with(p)) {
@@ -630,6 +627,12 @@ impl Plan {
                 ]);
             }
         }
+        Ok(())
+    }
+
+    /// Descriptor numbers are valid only for the lifetime of this plan.
+    pub fn append_args(&self, args: &mut Vec<String>) -> Result<Vec<String>> {
+        let mut engine_only = Vec::new();
         for mount in self.mounts() {
             let covered = self.covered_cwd(mount);
             for ancestor in mount.destination.ancestors().skip(1) {
@@ -720,9 +723,7 @@ mod tests {
         .unwrap();
         binds.add_working_directory(&child, &[]).unwrap();
         let mut args = vec![];
-        binds
-            .append_args(&mut args, None, &BTreeSet::new())
-            .unwrap();
+        binds.append_args(&mut args).unwrap();
         let parent_fd = binds.mounts[&root].source_fd.as_raw_fd();
         assert_eq!(binds.source_fds().collect::<Vec<_>>(), [parent_fd]);
         assert_eq!(
@@ -743,11 +744,7 @@ mod tests {
         fs::rename(&child, root.join("original")).unwrap();
         fs::create_dir(&child).unwrap();
         assert!(!same_object(&pin, &open_source(&child).unwrap()).unwrap());
-        assert!(
-            binds
-                .append_args(&mut vec![], None, &BTreeSet::new())
-                .is_err()
-        );
+        assert!(binds.append_args(&mut vec![]).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -774,7 +771,7 @@ mod tests {
             );
             assert!(
                 binds
-                    .append_args(&mut vec![], None, &BTreeSet::new())
+                    .append_args(&mut vec![])
                     .unwrap_err()
                     .to_string()
                     .contains("pinned destination")
@@ -800,11 +797,7 @@ mod tests {
         binds.add_working_directory(&parent, &[]).unwrap();
         fs::rename(&child, root.join("old")).unwrap();
         std::os::unix::fs::symlink(&outside, &child).unwrap();
-        assert!(
-            binds
-                .append_args(&mut vec![], None, &BTreeSet::new())
-                .is_err()
-        );
+        assert!(binds.append_args(&mut vec![]).is_err());
         let mut alias = plan(&declared, &[], &cancel).unwrap();
         assert_eq!(alias.grants()[0].source_path, outside);
         assert!(alias.add_working_directory(&parent, &[]).is_err());
@@ -982,7 +975,7 @@ mod tests {
             "{case}"
         );
         let mut args = vec![];
-        plan.append_args(&mut args, None, &BTreeSet::new()).unwrap();
+        plan.append_args(&mut args).unwrap();
         assert_eq!(
             args,
             [
@@ -1101,8 +1094,9 @@ mod tests {
         );
         let mut args = vec![];
         child
-            .append_args(&mut args, Some(&root), &BTreeSet::new())
+            .append_store_args(&mut args, Some(&root), &BTreeSet::new())
             .unwrap();
+        child.append_args(&mut args).unwrap();
         assert_eq!(
             args,
             [

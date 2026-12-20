@@ -1136,7 +1136,7 @@ impl Session {
         if let Some((mount, _)) = &nix_socket {
             binds.check_managed(mount)?;
         }
-        let engine_only = binds.append_args(
+        binds.append_store_args(
             &mut args,
             (!self.launch.allow_nix).then_some(staging.as_path()),
             &initial,
@@ -1152,8 +1152,10 @@ impl Session {
             .source_fds()
             .chain(std::iter::once(workspace_fd))
             .collect();
+        // A live grant or revoke replaces the plan and closes its old pins.
+        // Keep only the fixed arguments until the engine actually attaches.
         self.docker_filesystem = args.clone();
-        self.docker_filesystem.extend(engine_only);
+        binds.append_args(&mut args)?;
         // The engine has its own PID namespace and mounts a fresh /proc.
         self.docker_filesystem
             .extend(["--proc", "/proc"].map(String::from));
@@ -2003,10 +2005,10 @@ impl Session {
         let closure = self.closure(&[package(&config.daemon)?, package(&self.launch.helper)?])?;
         self.placeholders(&closure)?;
         let mut filesystem = self.docker_filesystem.clone();
-        let mut grants: Vec<(File, PathBuf, bool)> = self
-            .binds
-            .as_ref()
-            .unwrap()
+        let binds = self.binds.as_ref().unwrap();
+        let nested = binds.append_args(&mut filesystem)?;
+        filesystem.extend(nested);
+        let mut grants: Vec<(File, PathBuf, bool)> = binds
             .mounts()
             .map(crate::binds::Mount::docker_grant)
             .collect::<std::io::Result<_>>()?;
