@@ -132,7 +132,13 @@ class WorktreeWorkflow(unittest.TestCase):
             code, out, err = self.run_in(owner, "goblin worktree --main")
             self.assertEqual((code, out), (0, str(checkout)), err)
             self.assertIsNone(self.d.get(owner)["worktree"])
-            record = self.d.wait(lambda: (r if (r := self.d.record(owner)) and r.get("version") == 4 else None))
+            # History writes are asynchronous. The previous worktree record
+            # has the same format version, so wait for the committed update.
+            committed = next(r for r in self.d.rpc.call("history.list", {})["records"]
+                             if owner in r["sessions"])
+            self.assertIsNone(committed["worktree"])
+            record = self.d.wait(lambda: (r if (r := self.d.record(owner)) and r.get("version") == 4
+                                          and r["updated"] >= committed["updated"] else None))
             self.assertIsNone(record["worktree"])
             self.assertIn(grant, record["grants"])
 
