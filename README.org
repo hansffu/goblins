@@ -453,6 +453,8 @@ goblins tui                          # approvals; add --plain for a line-based U
 
 goblins configurations               # configured names, as JSON
 goblins run CONFIG [--ro PATH]... [--rw PATH]... [--name NAME] [--detached] [--scope S] [--dev-shell FLAKE] [--raid R]
+goblins grant NAME (--ro PATH | --rw PATH) [--propagate [--key ID]]
+goblins revoke NAME PATH [--source KIND] [--propagate [--key ID]]
 goblins list                         # running goblins and recent history
 goblins history                      # conversations that can be resumed
 goblins resume ID [--detached]       # resume one in a new goblin with the same environment
@@ -486,6 +488,7 @@ Inside a goblin the command is =goblin=, so that a project's dev shell that ship
 goblin status                         # name, configuration, scope, raid
 goblin request-package NAME --reason TEXT
 goblin enable-docker --reason TEXT
+goblin grant (--ro PATH | --rw PATH) --reason TEXT
 goblin request-port [HOST:]PORT --reason TEXT  # a forward from the host's 127.0.0.1
 goblin port list | remove SELECTOR    # the mappings in this goblin's network; removes forwards only
 goblin devshell refresh | diff | restore-lock
@@ -582,7 +585,7 @@ See [[file:emacs/README.org][the Emacs guide]] for all keys, the workspace layou
 
 - Goblins is shared-kernel confinement built on Linux namespaces and seccomp, not a virtual machine. It has not been audited.
 - Network access is open by default. Set =allowedDomains = []= for an offline goblin.
-- The working directory and every =rw*= path you grant are your real files: the goblin can change or delete them. Use =goblins server start --workspace DIR= to give each top-level goblin a disposable copy at =/workspace= instead.
+- The working directory and every writable path you grant are your real files: the goblin can change or delete them. Use =goblins server start --workspace DIR= to give each top-level goblin a disposable copy at =/workspace= instead.
 - Agent config directories are mounted writable, so agents can read your credentials there.
 - An agent's own permission prompts are a second check inside the sandbox, not part of it. With =bypassPermissions=, the agent does whatever the sandbox allows without asking; without it, it asks as its own settings say, which your settings can also turn off. =goblin status= shows what the configuration requests, not the agent's effective mode.
 - Package grants can only add packages from Goblins' pinned nixpkgs. They do not activate development setup hooks; use a dev shell for that.
@@ -590,8 +593,8 @@ See [[file:emacs/README.org][the Emacs guide]] for all keys, the workspace layou
 - A host command (=hostCommands.enable=) runs as you, outside the sandbox, once you approve it, with your files, services, credentials and the server's environment. It runs whatever the files it reads say, such as scripts, build files and tests the goblin can change, also after you approved. Approve each one as you would let the goblin run anything as you.
 - A port forward makes a goblin's server reachable from every program on the host that can reach the host side, and from the network when you configure an address such as =0.0.0.0=. A goblin can only ask for forwards on =127.0.0.1=, each needing your approval; servers it starts are reachable only through the ports you forwarded.
 - A reverse exposes that host service to every process in the goblin, or in its whole scope, including an offline one. A service that does not authenticate local connections, such as many databases, dev servers and debugging ports, is then fully exposed to the goblin. Reverse only what you would let the goblin use as you.
-- A raid owner runs only the configurations its =allowedRunTargets= lists, by default none; a goblin it runs has its own configuration's access, not the owner's. One with host commands or =allowNix= has them whatever its owner has.
-- Goblins do not survive a server restart; a resumed one starts afresh apart from its packages, Docker and agent conversation. Resume also rechecks approved file and directory grants. There is no domain allowlist.
+- A raid owner runs only the configurations its =allowedRunTargets= lists, by default none. Created members inherit transferable path grants and have their own configuration’s access, including host commands or =allowNix= when enabled.
+- Goblins stop on a server restart. Resume attempts to restore packages, Docker and the agent conversation. Resume rechecks recorded path grants and reports skipped paths. There is no domain allowlist.
 - At most 16 goblins run at once.
 
 * Documentation

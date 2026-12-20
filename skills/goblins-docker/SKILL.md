@@ -32,6 +32,11 @@ itself, with its own host approval, before it uses Docker. A member you run
 after this goblin is attached starts attached. When you hand container work to
 another goblin, tell it to check `goblin status` and enable Docker if needed.
 
+Containers can reach the combined path grants of attached scope members.
+A path read-only in your sandbox can be writable through Docker if another
+member has write access. The engine retains grants after revocation or member
+exit until it stops.
+
 If `DOCKER_HOST` is unset, this goblin has no Docker engine. Say so instead of
 requesting approval. Never install a Docker package or start your own daemon:
 a Docker client provides no engine. Do not change

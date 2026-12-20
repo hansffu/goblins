@@ -24,7 +24,10 @@ you cannot reach them. A goblin belongs to at most one raid.
   digits and hyphens.
 - As owner, `goblin run CONFIG --name NAME` runs a new goblin that joins your
   raid as a created member (see [goblins-spawn](../goblins-spawn/SKILL.md)).
-  It follows your configuration's run targets.
+  It follows your configuration's run targets. New members inherit launch
+  and runtime grants by default. For existing members, the host can use
+  `goblins grant OWNER --rw PATH --propagate` or `--ro`. Propagation reaches
+  members created by that owner in this raid, excluding invited peers.
 - `goblin list` shows the members created in your raid and `goblin stop NAME`
   stops one. You cannot stop members the host invited.
 - Only the host invites goblins that already run, and a goblin already in

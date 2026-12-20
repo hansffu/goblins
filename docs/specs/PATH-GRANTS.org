@@ -1,6 +1,6 @@
 #+title: Path grants at launch and at runtime
 
-This is the implementation plan for [[file:../adr/0021-path-grants.md][ADR 0021]]. Phase 0 is complete. Phases 1 and 2 cover planning and recording. Phase 3a adds the private mount channel and phase 3b exposes host changes and resume. Phase 4 enables nested configuration layouts and Docker path transactions. The goal is to let a running goblin use a second checkout without restarting. Keep the existing worktree commands, session fields and Claude trust handling until ADR 0022. Its proposal lives on =adr-path-grants-worktrees=.
+This is the implementation plan for [[file:../adr/0021-path-grants.md][ADR 0021]]. Phases 0 through 8 are implemented. The delivery checks below cover the combined workflow before merge. The goal is to let a running goblin use a second checkout without restarting. Keep the existing worktree commands, session fields and Claude trust handling until ADR 0022. Its proposal lives on =adr-path-grants-worktrees=.
 
 * 0. Prove live mounts work before changing the public interface
 
@@ -54,7 +54,7 @@ The host CLI and =sessions.grant= and =sessions.revoke= now return the updated s
 
 The helper stages home and =/tmp= after launch mounts and accepts replay under runtime rules before =Finish= releases startup. It verifies existing mounts for matching contributions and protects configuration and working-directory pins against detach. Recreated approvals are checked against the recorded resolved path, in parent-first order. Rejected approvals go to =skipped=. See =tests/test_path_grants.py=, the production path tests in =libs/supervisor/src/session/tests/host/path_grants.rs= and the on-demand Docker workflow.
 
-Host requests default to the named session. Phases 5b and 6 add member inheritance and explicit propagation. Sandbox requests and configuration migration remain in their later phases.
+Host requests default to the named session. Phases 5b and 6 add member inheritance and explicit propagation. Phases 7 and 8 cover sandbox requests and configuration migration.
 
 * 4. Make Docker understand the same view
 
@@ -115,3 +115,7 @@ Manifest API 6 carries =binds.rw= and =binds.ro= through generic and agent build
 For each RPC change update =libs/api/schema/=, coverage and =docs/API.org= together, including inherited source fields, retry behavior and resume rules where applicable, then run =just api-generate=. Update =README.org=, CLI help and relevant skills with each visible feature. Map tests in =tests/features.toml= and run =just test-feature-check=. Follow =AGENTS.md= for review, feature selection and the final merge gate inside Git-backed =nix develop=. Run the real Docker integration and report any blocked checks.
 
 Finish with a live owner and two members. Grant a read-only reference tree at launch, request a writable checkout during the session, use the host grant command on that same path to propagate access to running members, start a third member, then revoke with propagation. Verify independent access survives, ordinary fresh lookups lose the removed mount, the same agent and terminal remain live and resume restores only eligible grants. Repeat the engine lifetime checks with a shared scope.
+
+** Delivery coverage
+
+=tests/test_docker.py= exercises the combined workflow in =DockerSharedScopeWorkflow.test_raid_path_grants_across_revoke_and_engine_restart=. A named terminal remains open across approval and revocation. The last member uses the retained checkout through Docker after the other three sessions exit. Resume starts a new engine without the checkout before the independently authorized member returns. Run =just test-feature docker= for this workflow and =just test-feature slow= for the optional tool integrations. The Testcontainers case needs =GOBLINS_TESTCONTAINERS_CLASSPATH= as described in [[file:../USAGE.org][USAGE.org]].
