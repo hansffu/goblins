@@ -1,5 +1,7 @@
 //! Serialized supervisor side of the private descriptor channel.
 use super::*;
+use crate::binds::Action;
+use goblins_runtime::binds::Change;
 use goblins_runtime::path_mount::{self, Reply, Request};
 use std::os::fd::RawFd;
 
@@ -41,11 +43,12 @@ impl Session {
         binds: &crate::binds::Plan,
         deadline: Instant,
     ) -> Result<()> {
-        for (path, pin, readonly) in binds.launch_mounts() {
+        for (path, pin, readonly, revocable) in binds.launch_mounts() {
             let request = Request::Launch {
                 path: path.into(),
                 hint: hint(pin)?,
                 readonly,
+                revocable,
             };
             self.path_request(request, Some(pin), deadline)??;
         }
@@ -57,16 +60,88 @@ impl Session {
                 .flat_map(|s| s.mounts.values())
                 .any(|p| base.starts_with(p))
         };
-        Request::Finish {
+        Request::Stage {
             home: uncovered(&binds.home).then(|| binds.home.clone()),
             tmp: uncovered(Path::new("/tmp")),
         }
         .send(self.path_socket()?, None)?;
+        let mut replay = std::mem::take(&mut self.replay_paths);
+        replay.sort_by(|a, b| a.path.cmp(&b.path));
+        for grant in replay {
+            let change = Change::Grant {
+                path: grant.path.clone(),
+                readonly: grant.readonly,
+            };
+            if let Err(reason) = self.change_path(change, Some(&grant.source_path))? {
+                self.skipped_paths
+                    .push(goblins_runtime::history::Skipped::new(
+                        &grant.path.to_string_lossy(),
+                        &reason,
+                    ));
+            }
+        }
+        Request::Finish.send(self.path_socket()?, None)?;
         Ok(())
+    }
+    pub(crate) fn change_path(&mut self, change: Change, expected: Option<&Path>) -> Result<Reply> {
+        let path = match &change {
+            Change::Grant { path, .. } | Change::Revoke { path, .. } => path,
+        };
+        let prepare = || -> Result<_> {
+            path_mount::check(path)?;
+            if self.docker_enabled() {
+                return Err("cannot change path grants while Docker is attached".into());
+            }
+            let mut private = self.private_paths()?;
+            if let Some(scope) = &self.launch.scope {
+                private.extend(scope.mounts.values().cloned());
+            }
+            if self.launch.allow_nix {
+                private.push(crate::evaluator::daemon_socket()?);
+            }
+            self.binds
+                .as_ref()
+                .ok_or("session not started")?
+                .changed(&change, &private, expected)
+        };
+        let (next, action) = match prepare() {
+            Ok(plan) => plan,
+            Err(e) => return Ok(Err(e.to_string())),
+        };
+        let reply = match action {
+            Action::Mount(pin, readonly) => self.mount_path(path, &pin, readonly)?,
+            Action::Verify(pin) => self.path_request(
+                Request::Verify {
+                    path: path.clone(),
+                    hint: hint(&pin)?,
+                },
+                Some(&pin),
+                Instant::now() + Duration::from_secs(15),
+            )?,
+            Action::Detach => self.detach_path(path)?,
+            Action::Keep => Ok(()),
+        };
+        match reply {
+            Ok(()) => {
+                self.binds = Some(Arc::new(next));
+                Ok(Ok(()))
+            }
+            Err(e) => {
+                let resolved = next
+                    .grants()
+                    .into_iter()
+                    .find(|g| g.path == *path)
+                    .map(|g| g.source_path);
+                Ok(Err(format!(
+                    "{}: {e} (resolved path {})",
+                    path.display(),
+                    resolved.as_deref().unwrap_or(path).display()
+                )))
+            }
+        }
     }
     /// The caller owns policy, validation and record updates. An outer error
     /// may mean a lost reply. Stop the session before publishing any change.
-    #[allow(dead_code)]
     pub(crate) fn mount_path(&mut self, path: &Path, pin: &File, readonly: bool) -> Result<Reply> {
         self.path_request(
             Request::Mount {
@@ -78,7 +153,6 @@ impl Session {
             Instant::now() + Duration::from_secs(15),
         )
     }
-    #[allow(dead_code)]
     pub(crate) fn detach_path(&mut self, path: &Path) -> Result<Reply> {
         self.path_request(
             Request::Detach { path: path.into() },

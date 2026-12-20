@@ -101,8 +101,8 @@ fn relative(path: &Path) -> &str {
 }
 
 struct Mounted {
+    revocable: bool,
     root: OwnedFd,
-    live: bool,
 }
 struct Placeholder {
     path: PathBuf,
@@ -307,6 +307,7 @@ impl<'a> Grants<'a> {
         hint: &Path,
         ro: bool,
         launch: bool,
+        revocable: bool,
     ) -> io::Result<()> {
         if self.mounts.keys().any(|p| p.starts_with(&path)) {
             return Err(io::Error::other("would cover another grant"));
@@ -331,7 +332,7 @@ impl<'a> Grants<'a> {
             if !same(&root, &pin)? {
                 return Err(io::Error::other("launch destination changed"));
             }
-            self.mounts.insert(path, Mounted { root, live: false });
+            self.mounts.insert(path, Mounted { root, revocable });
             return Ok(());
         } else {
             match self.lookup(&path) {
@@ -358,7 +359,7 @@ impl<'a> Grants<'a> {
             path,
             Mounted {
                 root: tree,
-                live: !launch,
+                revocable,
             },
         );
         Ok(())
@@ -370,8 +371,8 @@ impl<'a> Grants<'a> {
         Ok(())
     }
     fn detach(&mut self, path: &Path) -> io::Result<()> {
-        let Some(mount) = self.mounts.get(path).filter(|m| m.live) else {
-            return Err(io::Error::other("no live mount"));
+        let Some(mount) = self.mounts.get(path).filter(|m| m.revocable) else {
+            return Err(io::Error::other("no revocable mount"));
         };
         if self.mounts.keys().any(|p| p != path && p.starts_with(path)) {
             return Err(io::Error::other("nested grants remain"));
@@ -388,15 +389,23 @@ impl<'a> Grants<'a> {
                     path,
                     hint,
                     readonly,
-                } => self.install(path, pin.unwrap(), &hint, readonly, true)?,
-                Request::Finish { home, tmp } => {
+                    revocable,
+                } => self.install(path, pin.unwrap(), &hint, readonly, true, revocable)?,
+                Request::Stage { home, tmp } => {
                     if let Some(home) = home {
                         self.stage(&home)?;
                     }
                     if tmp {
                         self.stage(Path::new("/tmp"))?;
                     }
-                    return Ok(());
+                    // Only runtime rules apply from here, including replay.
+                    loop {
+                        let (request, pin) = Request::receive(socket)?;
+                        if matches!(request, Request::Finish) {
+                            return Ok(());
+                        }
+                        self.respond(socket, request, pin)?;
+                    }
                 }
                 _ => return Err(io::Error::other("expected launch mount")),
             }
@@ -405,12 +414,22 @@ impl<'a> Grants<'a> {
     }
     pub fn serve(&mut self, socket: RawFd) -> io::Result<()> {
         let (request, pin) = Request::receive(socket)?;
+        self.respond(socket, request, pin)
+    }
+    fn respond(&mut self, socket: RawFd, request: Request, pin: Option<OwnedFd>) -> io::Result<()> {
         let result = match request {
+            Request::Verify { path, hint } => (|| {
+                let pin = pin.unwrap();
+                if !same(&self.lookup(&path)?, &pin)? {
+                    return Err(io::Error::other("mounted object changed"));
+                }
+                self.clone_source(&pin, &hint, false).map(drop)
+            })(),
             Request::Mount {
                 path,
                 hint,
                 readonly,
-            } => self.install(path, pin.unwrap(), &hint, readonly, false),
+            } => self.install(path, pin.unwrap(), &hint, readonly, false, true),
             Request::Detach { path } => self.detach(&path),
             _ => return Err(io::Error::other("unexpected launch request")),
         };

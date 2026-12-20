@@ -36,6 +36,8 @@ pub const NIX_DEV_SHELL: &str =
 /// What a recreated goblin takes from its record.
 #[derive(Serialize, Deserialize)]
 pub struct Recreate {
+    #[serde(default)]
+    pub grants: Vec<binds::PathGrant>,
     /// Approved package names, in grant order.
     pub packages: Vec<String>,
     /// Auto-approved names, resolved again but not mounted.
@@ -211,6 +213,10 @@ pub use goblins_protocol::contract::Replay;
 /// What the daemon asks of a runtime.
 #[derive(Debug)]
 pub enum Command {
+    Paths {
+        serial: u64,
+        change: binds::Change,
+    },
     /// Best-effort diagnostic logging, independent of request admission.
     RecordEvent {
         event: String,

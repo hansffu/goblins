@@ -10990,6 +10990,22 @@
           "x-rust-field-name": "worktree",
           "x-rust-type": "Option<crate::contract::Worktree>",
           "x-rust-default": true
+        },
+        "grants": {
+          "x-rust-field-name": "grants",
+          "x-rust-type": "Option<Vec<crate::contract::PathGrant>>",
+          "x-rust-default": true,
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/PathGrant"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -11005,7 +11021,8 @@
         "auto_approve",
         "docker",
         "variables",
-        "worktree"
+        "worktree",
+        "grants"
       ],
       "x-rust-derives": [
         "Clone",
@@ -16745,7 +16762,8 @@
       "type": "string",
       "enum": [
         "configuration",
-        "extension"
+        "extension",
+        "approved"
       ]
     },
     "PathGrantSource": {
@@ -16793,6 +16811,68 @@
         "sources"
       ],
       "additionalProperties": true
+    },
+    "SupervisorCommandPathsParams": {
+      "type": "object",
+      "properties": {
+        "serial": {
+          "$ref": "#/definitions/SupervisorSequence"
+        },
+        "change": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "serial",
+        "change"
+      ],
+      "additionalProperties": false
+    },
+    "SessionsGrantParams": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "path": {
+          "$ref": "#/definitions/HostPath"
+        },
+        "readonly": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "session",
+        "path",
+        "readonly"
+      ],
+      "additionalProperties": false
+    },
+    "SessionsRevokeParams": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "path": {
+          "$ref": "#/definitions/HostPath"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PathGrantKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "session",
+        "path"
+      ],
+      "additionalProperties": false
     }
   },
   "x-api-version": 1,
@@ -19953,6 +20033,18 @@
       "kind": "notification",
       "method": "state.changed",
       "direction": "server-to-client"
+    },
+    {
+      "name": "goblins-api-sessions-grant",
+      "endpoint": "host",
+      "kind": "method",
+      "method": "sessions.grant"
+    },
+    {
+      "name": "goblins-api-sessions-revoke",
+      "endpoint": "host",
+      "kind": "method",
+      "method": "sessions.revoke"
     }
   ],
   "x-rust-tagged-enums": [

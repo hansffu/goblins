@@ -356,6 +356,8 @@ pub struct Session {
     pub(crate) run_targets: Arc<[String]>,
     /// A recreated goblin's recorded grants, staged before the agent starts.
     /// They are this session's own grants, not initial packages.
+    pub(crate) replay_paths: Vec<goblins_runtime::binds::PathGrant>,
+    pub(crate) skipped_paths: Vec<goblins_runtime::history::Skipped>,
     pub(crate) recreated: Vec<(String, PathBuf)>,
     /// The agent's arguments for this sandbox only, instead of
     /// `launch.shell_args` (a resumed conversation).
@@ -438,6 +440,8 @@ impl Session {
             candidate: None,
             configuration: String::new(),
             run_targets: Arc::new([]),
+            replay_paths: vec![],
+            skipped_paths: vec![],
             recreated: Vec::new(),
             arguments: None,
             worktrees: Default::default(),
@@ -1969,6 +1973,9 @@ impl Session {
     pub fn enable_docker(&mut self) -> Result<()> {
         if self.docker_enabled() {
             return Ok(());
+        }
+        if self.binds.as_ref().is_some_and(|plan| plan.has_approved()) {
+            return Err("Docker cannot attach while approved path grants remain".into());
         }
         let selected = self
             .scope

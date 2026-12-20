@@ -826,7 +826,7 @@ def check_supervisor_source_stdio_metadata():
         check(name,{"oneOf":branches,"x-rust-name":rust,"x-rust-derives":serde if derives is None else derives})
     def fields(*rows):return [(*row,False) for row in rows]
     record("SupervisorWorktree","Worktree",[("name","String",string),("path","::std::path::PathBuf",path)],["Clone","Debug","PartialEq","Eq"]+serde)
-    record("SupervisorRecreate","Recreate",[("packages","Vec<String>",strings),("auto_approve","Vec<String>",strings),("docker","bool",boolean),("variables","::std::collections::BTreeMap<String, String>",{"type":"object","additionalProperties":string}),("worktree","Option<crate::contract::Worktree>",optional(ref("SupervisorWorktree")))],["Clone","Debug"]+serde,closed=False,defaults=("worktree",))
+    record("SupervisorRecreate","Recreate",[("packages","Vec<String>",strings),("auto_approve","Vec<String>",strings),("docker","bool",boolean),("variables","::std::collections::BTreeMap<String, String>",{"type":"object","additionalProperties":string}),("worktree","Option<crate::contract::Worktree>",optional(ref("SupervisorWorktree"))),("grants","Option<Vec<crate::contract::PathGrant>>",optional({"type":"array","items":ref("PathGrant")}))],["Clone","Debug"]+serde,closed=False,defaults=("worktree","grants"))
     enum("SupervisorStdio","WireStdio",[
         ("Fds",fields(("fds","[crate::contract::Descriptor; 3]",{"type":"array","items":descriptor,"minItems":3,"maxItems":3}))),
         ("Tty",fields(("slave","crate::contract::Descriptor",descriptor))),
@@ -1340,6 +1340,7 @@ def check_private_contracts():
         'Event.Granted':('supervisor-to-daemon','SupervisorEventGrantedParams',['reply', 'detail', 'output']),
         'Command.Refresh':('daemon-to-supervisor','SupervisorCommandRefreshParams',['approval', 'changes']),
         'Command.Run':('daemon-to-supervisor','SupervisorCommandRunParams',['serial', 'app']),
+        'Command.Paths':('daemon-to-supervisor','SupervisorCommandPathsParams',['serial','change']),
         'Command.Diff':('daemon-to-supervisor','SupervisorCommandDiffParams',['serial', 'changes']),
         'Event.Refresh':('supervisor-to-daemon','SupervisorEventRefreshParams',['approval', 'result']),
         'Event.Call':('supervisor-to-daemon','SupervisorEventCallParams',['serial', 'result']),

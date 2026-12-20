@@ -28,6 +28,27 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Mount one host file or directory in a running goblin
+    Grant {
+        id_or_name: String,
+        #[arg(
+            long,
+            value_name = "PATH",
+            required_unless_present = "ro",
+            conflicts_with = "ro"
+        )]
+        rw: Option<PathBuf>,
+        #[arg(long, value_name = "PATH")]
+        ro: Option<PathBuf>,
+    },
+    /// Remove revocable access for fresh lookups (open descriptors survive)
+    Revoke {
+        id_or_name: String,
+        path: PathBuf,
+        /// Limit removal to approved or extension sources
+        #[arg(long)]
+        source: Option<goblins_protocol::contract::PathGrantKind>,
+    },
     /// Clear persistent scope storage and Docker data
     Scope {
         #[command(subcommand)]
@@ -659,7 +680,9 @@ fn completion_target(words: Vec<String>) -> Option<(Option<PathBuf>, Slot)> {
             instance: None,
             ..
         } if goblin == TARGET => Slot::Goblin,
-        Command::Detach { id_or_name }
+        Command::Grant { id_or_name, .. }
+        | Command::Revoke { id_or_name, .. }
+        | Command::Detach { id_or_name }
         | Command::Kill { id_or_name, .. }
         | Command::Stop { id_or_name, .. }
             if id_or_name == TARGET =>

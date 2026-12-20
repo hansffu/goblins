@@ -183,7 +183,9 @@ fn refuse(command: Command, engine: &Engine) -> Result<Option<Event>> {
             approval,
             result: Err(CAPACITY.into()),
         },
-        Command::Run { serial, .. } | Command::Diff { serial, .. } => Event::Call {
+        Command::Run { serial, .. }
+        | Command::Diff { serial, .. }
+        | Command::Paths { serial, .. } => Event::Call {
             serial,
             result: Err(CAPACITY.into()),
         },

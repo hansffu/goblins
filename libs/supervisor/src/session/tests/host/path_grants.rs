@@ -613,3 +613,86 @@ fn production_changed_nested_launch_aborts_before_payload() {
     assert!(!outer.join("payload-started").exists());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+#[ignore = "real namespaces; just test-rust-host"]
+fn approved_sources_share_pins_and_uncertain_detach_never_commits() {
+    use goblins_runtime::binds::{Change, PathGrantKind};
+    let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
+    let config = root.join("configured");
+    let live = root.join("live");
+    fs::write(&config, "configured").unwrap();
+    fs::write(&live, "original\n").unwrap();
+    let mut shell = Shell::start(|s| s.launch.binds.ro_files.push(config.display().to_string()));
+    let grant = |path: &Path| Change::Grant {
+        path: path.into(),
+        readonly: true,
+    };
+    let revoke = |path: &Path| Change::Revoke {
+        path: path.into(),
+        source: Some(PathGrantKind::Approved),
+    };
+    let initial = shell.session.grants();
+    shell
+        .session
+        .change_path(grant(&config), None)
+        .unwrap()
+        .unwrap();
+    let grants = shell.session.grants();
+    assert_eq!(
+        grants
+            .iter()
+            .find(|g| g.path == config)
+            .unwrap()
+            .sources
+            .len(),
+        2
+    );
+    shell
+        .session
+        .change_path(revoke(&config), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(shell.session.grants(), initial);
+    shell
+        .session
+        .change_path(grant(&live), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        shell.run(&format!("exec 8<'{}'; echo opened", live.display())),
+        "opened"
+    );
+    fs::rename(&live, root.join("saved")).unwrap();
+    fs::write(&live, "replacement").unwrap();
+    assert!(
+        shell
+            .session
+            .change_path(grant(&live), None)
+            .unwrap()
+            .is_err()
+    );
+    shell
+        .session
+        .change_path(revoke(&live), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        shell.run(&format!(
+            "test ! -e '{}' && read line <&8 && echo \"$line\"",
+            live.display()
+        )),
+        "original"
+    );
+    shell
+        .session
+        .change_path(grant(&live), None)
+        .unwrap()
+        .unwrap();
+    let before = shell.session.grants();
+    drop(shell.session.path_control.take());
+    assert!(shell.session.change_path(revoke(&live), None).is_err());
+    assert_eq!(shell.session.grants(), before);
+    drop(shell);
+    fs::remove_dir_all(root).unwrap();
+}

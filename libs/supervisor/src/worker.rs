@@ -60,7 +60,9 @@ pub(super) fn cancelled(command: Command) -> Event {
             approval,
             result: Err(message),
         },
-        Command::Run { serial, .. } | Command::Diff { serial, .. } => Event::Call {
+        Command::Run { serial, .. }
+        | Command::Diff { serial, .. }
+        | Command::Paths { serial, .. } => Event::Call {
             serial,
             result: Err(message),
         },
@@ -208,7 +210,9 @@ impl Worker {
                         // that cannot be rooted only does not become current:
                         // the launch reports its own errors, such as no Nix daemon.
                         let checked = match digest {
-                            Some(digest) => crate::config::validate_matching(&configuration, digest)?,
+                            Some(digest) => {
+                                crate::config::validate_matching(&configuration, digest)?
+                            }
                             None => crate::config::validate(&configuration)?,
                         };
                         // Before the slow work, rooting the manifest included:
@@ -401,6 +405,9 @@ impl Worker {
                     ports_network: session.ports_network()?,
                 }))?;
                 let inheritance = session.inheritance();
+                if let Some(r) = &mut recreated {
+                    r.skipped.append(&mut session.skipped_paths);
+                }
                 let started = Event::Started {
                     docker_enabled: session.docker_enabled(),
                     policy: Box::new(inheritance.policy()),
@@ -456,6 +463,18 @@ impl Worker {
                             if results.send(Event::Call { serial, result }).is_err() {
                                 break;
                             }
+                        }
+                        Ok((Command::Paths { serial, change }, _)) => {
+                            // A lost acknowledgement ends the worker and drops the session.
+                            let result = match session.change_path(change, None)? {
+                                Ok(()) => {
+                                    *published.lock().map_err(|_| "inheritance unavailable")? =
+                                        Some(session.inheritance());
+                                    Ok(serde_json::to_value(session.grants())?)
+                                }
+                                Err(reason) => Err(reason),
+                            };
+                            results.send(Event::Call { serial, result })?;
                         }
                         Ok((Command::Diff { serial, changes }, cancel)) => {
                             let result = session
@@ -534,7 +553,8 @@ impl Worker {
                                             detail.chars().take(400).collect::<String>()
                                         )
                                     } else if req.kind == "docker" {
-                                        if detail.starts_with("Docker requires a scope")
+                                        if detail.starts_with("Docker cannot attach")
+                                            || detail.starts_with("Docker requires a scope")
                                             || detail.contains("does not enable Docker")
                                         {
                                             detail.clone()
@@ -646,6 +666,15 @@ fn protected_paths(
 fn prepare_recreate(session: &mut Session, recreate: Recreate) -> Result<Recreated> {
     // Best effort: what cannot be restored is skipped with a reason.
     let mut skipped = vec![];
+    session.replay_paths = recreate
+        .grants
+        .into_iter()
+        .filter(|g| {
+            g.sources
+                .iter()
+                .any(|s| s.kind == goblins_runtime::binds::PathGrantKind::Approved)
+        })
+        .collect();
     if recreate.docker
         && let Err(reason) = session.attach_docker_at_start()
     {
@@ -912,6 +941,7 @@ mod output_tests {
             session
         };
         let recreate = |worktree: Option<&str>, docker: bool, session_id: Option<&str>| Recreate {
+            grants: vec![],
             packages: vec![],
             auto_approve: vec![],
             docker,

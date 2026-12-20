@@ -1,5 +1,18 @@
 use serde::Deserialize;
 
+#[derive(Debug, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum Change {
+    Grant {
+        path: PathBuf,
+        readonly: bool,
+    },
+    Revoke {
+        path: PathBuf,
+        source: Option<PathGrantKind>,
+    },
+}
+
 pub use goblins_protocol::contract::{PathGrant, PathGrantKind, PathGrantSource};
 
 #[derive(Clone, Default, Deserialize)]

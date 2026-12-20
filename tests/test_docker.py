@@ -198,10 +198,27 @@ class DockerOnDemandWorkflow(DockerWorkflow):
             self.assertFalse(self.d.record(session)["docker_enabled"])
             self.ok(shell, "! command -v docker")
 
+        with step("Docker attachment waits for the host to revoke live grants"):
+            extra = self.root / "live"
+            extra.write_text("live")
+            self.d.cli("grant", session, "--ro", extra)
+            n = self.send(shell, "goblin enable-docker --reason 'live grant exclusion'")
+            request = self.d.wait(lambda: next(iter(self.d.permissions(session=session, state="pending")), None))
+            self.d.decide(request, True)
+            output, code = self.end(shell, n)
+            self.assertNotEqual(code, 0, output)
+            self.assertIn("approved path grants", output)
+            self.assertFalse(self.d.get(session)["docker_enabled"])
+            self.d.cli("revoke", session, extra)
+
         with step("an approved request attaches the running shell, whose server stays reachable"):
             self.enable(session, shell)
             record = self.d.get(session)
             self.assertTrue(record["docker_enabled"])
+            refused = self.d.cli("grant", session, "--ro", extra, check=False)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("Docker is attached", refused.stderr)
+            self.assertNotIn(str(extra), [g["path"] for g in self.d.get(session)["grants"]])
             self.assertNotIn("Docker engine", record["packages"])
             self.d.wait(lambda: self.d.record(session)["docker_enabled"])
             self.assertGreaterEqual(len(os.fsencode(resources / "docker-socket/docker.sock")), 108)

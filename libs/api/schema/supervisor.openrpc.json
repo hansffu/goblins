@@ -2081,6 +2081,38 @@
       "sender": "supervisor",
       "receiver": "daemon",
       "connection-state": "starting or operational port forward event"
+    },
+    {
+      "name": "Command.Paths",
+      "x-rust-name": "CommandPaths",
+      "direction": "daemon-to-supervisor",
+      "paramStructure": "by-name",
+      "description": "Apply a host path change encoded as JSON and return grants through Event.Call.",
+      "params": [
+        {
+          "name": "serial",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/SupervisorCommandPathsParams/properties/serial"
+          }
+        },
+        {
+          "name": "change",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/SupervisorCommandPathsParams/properties/change"
+          }
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/SupervisorCommandPathsParams"
+      },
+      "x-positional-schema": {
+        "not": {}
+      },
+      "sender": "daemon",
+      "receiver": "supervisor",
+      "connection-state": "operational host path mutation"
     }
   ],
   "x-contract-chunk": "supervisor-complete",

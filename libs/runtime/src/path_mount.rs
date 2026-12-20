@@ -18,11 +18,17 @@ pub enum Request {
         path: PathBuf,
         hint: PathBuf,
         readonly: bool,
+        revocable: bool,
     },
+    Finish,
     /// Only uncovered tmpfs bases are eligible for staging.
-    Finish {
+    Stage {
         home: Option<PathBuf>,
         tmp: bool,
+    },
+    Verify {
+        path: PathBuf,
+        hint: PathBuf,
     },
     Mount {
         path: PathBuf,
@@ -35,7 +41,7 @@ pub enum Request {
 }
 pub type Reply = Result<(), String>;
 
-fn check(path: &Path) -> io::Result<()> {
+pub fn check(path: &Path) -> io::Result<()> {
     let bytes = path.as_os_str().as_encoded_bytes();
     if !path.is_absolute()
         || bytes.len() >= libc::PATH_MAX as usize
@@ -51,11 +57,14 @@ fn check(path: &Path) -> io::Result<()> {
 impl Request {
     fn validate(&self, count: usize) -> io::Result<()> {
         let (destination, expected) = match self {
-            Self::Launch { path, hint, .. } | Self::Mount { path, hint, .. } => {
+            Self::Verify { path, hint }
+            | Self::Launch { path, hint, .. }
+            | Self::Mount { path, hint, .. } => {
                 check(hint)?;
                 (Some(path), 1)
             }
-            Self::Finish { home, .. } => (home.as_ref(), 0),
+            Self::Finish => (None, 0),
+            Self::Stage { home, .. } => (home.as_ref(), 0),
             Self::Detach { path } => (Some(path), 0),
         };
         if count != expected {
@@ -120,7 +129,7 @@ mod tests {
                 vec![],
             ),
             (
-                br#"{"Launch":{"path":"/tmp/a","hint":"/tmp/b","readonly":true}}"#.to_vec(),
+                br#"{"Launch":{"path":"/tmp/a","hint":"/tmp/b","readonly":true,"revocable":false}}"#.to_vec(),
                 vec![fd, fd],
             ),
         ] {

@@ -1524,6 +1524,8 @@ mod tests {
         }
         match (endpoint, method) {
             ("host", "sessions.start") => decode::<host::SessionsStart>(value),
+            ("host", "sessions.grant") => decode::<host::SessionsGrant>(value),
+            ("host", "sessions.revoke") => decode::<host::SessionsRevoke>(value),
             ("host", "sessions.stop") => decode::<host::SessionsStop>(value),
             ("host", "sessions.detach") => decode::<host::SessionsDetach>(value),
             ("host", "sessions.resize") => decode::<host::SessionsResize>(value),

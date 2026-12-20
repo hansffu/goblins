@@ -268,6 +268,39 @@ fn execute(cli: Cli) -> Result<i32> {
                 tui::serve(state)?;
             }
         }
+        Command::Grant {
+            id_or_name: session,
+            rw,
+            ro,
+        } => {
+            let readonly = ro.is_some();
+            let path = std::path::absolute(ro.or(rw).expect("clap requires a path"))?;
+            let (_, value) = Client::connect(&state)?
+                .call_typed_with_wire::<goblins_protocol::contract::host::SessionsGrant>(
+                goblins_protocol::contract::SessionsGrantParams {
+                    session,
+                    path,
+                    readonly,
+                },
+            )?;
+            println!("{value}");
+        }
+        Command::Revoke {
+            id_or_name: session,
+            path,
+            source,
+        } => {
+            let path = std::path::absolute(path)?;
+            let (_, value) = Client::connect(&state)?
+                .call_typed_with_wire::<goblins_protocol::contract::host::SessionsRevoke>(
+                goblins_protocol::contract::SessionsRevokeParams {
+                    session,
+                    path,
+                    source,
+                },
+            )?;
+            println!("{value}");
+        }
         Command::List => println!("{}", sessions_list(&mut Client::connect(&state)?)?),
         Command::Stop { id_or_name } | Command::Kill { id_or_name } => println!(
             "{}",

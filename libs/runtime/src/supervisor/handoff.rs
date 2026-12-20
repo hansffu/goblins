@@ -37,6 +37,7 @@ pub(super) fn decode_stdio(value: Value, d: &mut Descriptors) -> io::Result<Stdi
 
 fn recreate_to_wire(value: &crate::Recreate) -> contract::Recreate {
     contract::Recreate {
+        grants: Some(value.grants.clone()),
         packages: value.packages.clone(),
         auto_approve: value.auto_approve.clone(),
         docker: value.docker,
@@ -49,6 +50,7 @@ fn recreate_to_wire(value: &crate::Recreate) -> contract::Recreate {
 }
 fn recreate_from_wire(value: contract::Recreate) -> crate::Recreate {
     crate::Recreate {
+        grants: value.grants.unwrap_or_default(),
         packages: value.packages,
         auto_approve: value.auto_approve,
         docker: value.docker,

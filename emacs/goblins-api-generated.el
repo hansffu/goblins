@@ -337,5 +337,9 @@
 
 (defconst goblins-api-state-changed 'state.changed)
 
+(defconst goblins-api-sessions-grant 'sessions.grant)
+
+(defconst goblins-api-sessions-revoke 'sessions.revoke)
+
 (provide 'goblins-api-generated)
 ;;; goblins-api-generated.el ends here

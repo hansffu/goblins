@@ -604,6 +604,13 @@ fn encode_command(command: &Command, b: &mut Builder) -> io::Result<()> {
                     app: app.clone(),
                 },
             )?,
+        Command::Paths { serial, change } => b
+            .notification::<contract::supervisor_notifications::CommandPaths>(
+                contract::SupervisorCommandPathsParams {
+                    serial: *serial,
+                    change: serde_json::to_string(change)?,
+                },
+            )?,
         Command::Diff { serial, changes } => b
             .notification::<contract::supervisor_notifications::CommandDiff>(
                 contract::SupervisorCommandDiffParams {
@@ -849,6 +856,16 @@ fn decode_command(method: &str, mut p: Params, d: &mut Descriptors) -> io::Resul
             Command::Run {
                 serial: wire.serial,
                 app: wire.app,
+            }
+        }
+        name if name == contract::supervisor_notifications::CommandPaths::NAME => {
+            let wire = contract::SupervisorCommandPathsParams {
+                serial: p.take("serial")?,
+                change: p.take("change")?,
+            };
+            Command::Paths {
+                serial: wire.serial,
+                change: serde_json::from_str(&wire.change).map_err(other)?,
             }
         }
         name if name == contract::supervisor_notifications::CommandDiff::NAME => {

@@ -17,6 +17,7 @@ fn host() -> Source {
         state: "/state".into(),
         history: Some("/history".into()),
         recreate: Some(Recreate {
+            grants: vec![],
             packages: vec!["hello".into()],
             auto_approve: vec!["jq".into()],
             docker: true,
@@ -172,6 +173,13 @@ fn all_commands_roundtrip_their_parameters_and_stdio_shapes() {
         Command::Diff {
             serial: 5,
             changes: Default::default(),
+        },
+        Command::Paths {
+            serial: 6,
+            change: crate::binds::Change::Revoke {
+                path: "/tmp/dir".into(),
+                source: Some(crate::binds::PathGrantKind::Approved),
+            },
         },
         Command::Cancel(3),
         Command::Spawn {
@@ -1580,7 +1588,7 @@ fn c16a_bootstrap_and_maintenance_pin_exact_frames_and_fd_indexes() {
         "source":{"kind":"Host","configuration":"/config.json","name":"shell","scope":"shared",
             "dev_shell":"/flake#dev","workspace":"/workspace","cwd":"/workspace/sub","state":"/state",
             "history":"/history","sequence":23,"recreate":{"packages":["hello"],"auto_approve":["jq"],
-            "docker":true,"variables":{"session":"abc"},"worktree":null},
+            "docker":true,"variables":{"session":"abc"},"worktree":null,"grants":[]},
             "arguments":["--model","x={a}"],"manifest_digest":"ab".repeat(32)}
     }});
     assert_eq!(prepared.frames[0].value, expected);

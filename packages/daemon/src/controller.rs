@@ -1152,6 +1152,9 @@ pub struct Controller {
     scopes: crate::scopes::Scopes,
     /// Every port mapping and reservation (ADR 0023).
     ports: ports::Ports,
+    // Kept even if the host disconnects. An admitted mount must still
+    // reach the session record, or the session must end.
+    path_calls: BTreeMap<String, u64>,
     /// Host calls waiting on a forwarder's owner, by request.
     port_calls: BTreeMap<u64, ports::Pending>,
     /// Aborts an owner could not take yet: holder, request, reason.
@@ -1270,6 +1273,7 @@ impl Controller {
             sessions: BTreeMap::new(),
             scopes: crate::scopes::Scopes::new(executable),
             ports: ports::Ports::default(),
+            path_calls: BTreeMap::new(),
             port_calls: BTreeMap::new(),
             port_aborts: vec![],
             scope_port_calls: vec![],
@@ -2522,6 +2526,7 @@ impl Controller {
                 state: self.state.clone(),
                 history: self.history_directory.clone(),
                 recreate: recorded.as_ref().map(|r| goblins_runtime::Recreate {
+                    grants: r.grants.clone(),
                     packages: r.packages.approved.clone(),
                     auto_approve: r.packages.auto_approve.clone(),
                     docker: r.docker_enabled,
@@ -3348,6 +3353,28 @@ impl Controller {
             _ => Err((-32601, "method unavailable on host endpoint".into())),
         }
     }
+    fn publish_paths(&mut self, id: &str, value: Value) -> std::result::Result<Value, String> {
+        let line = self.sessions[id].line.clone();
+        let commit = || -> std::result::Result<Vec<contract::PathGrant>, String> {
+            let grants: Vec<contract::PathGrant> =
+                serde_json::from_value(value).map_err(|e| e.to_string())?;
+            self.update_record(&line, |r| r.update(|r| r.grants = grants.clone()))?;
+            Ok(grants)
+        };
+        match commit() {
+            Ok(grants) => {
+                let a = self.sessions.get_mut(id).unwrap();
+                a.record.grants = grants;
+                self.dirty = true;
+                Ok(json!(contract::HostSession::from(&a.record)))
+            }
+            Err(e) => {
+                let reason = format!("cannot record path change, stopping session: {e}");
+                let _ = self.stop(id, Some(reason.clone()));
+                Err(reason)
+            }
+        }
+    }
     fn dispatch(&mut self, c: &mut Connection, call: rpc::Call) {
         // Older controller fixtures dispatch a sandbox call directly. Feed
         // those through the real gate; production calls arrive already gated.
@@ -3445,6 +3472,7 @@ impl Controller {
                             "scopes",
                             "docker-enable",
                             "package-grants",
+                            "path-grants",
                             "same-daemon-reconnect",
                             "state-subscribe",
                             "agent-activity-v1",
@@ -3531,6 +3559,53 @@ impl Controller {
                 return Ok(None);
             }
             match &c.role {
+                Role::Host
+                    if matches!(
+                        call.method.as_str(),
+                        contract::host::SessionsGrant::NAME | contract::host::SessionsRevoke::NAME
+                    ) =>
+                {
+                    use goblins_runtime::binds::Change;
+                    let (selector, change) = if call.method == contract::host::SessionsGrant::NAME {
+                        let p = contract_params::<contract::host::SessionsGrant>(call.params)?;
+                        (
+                            p.session,
+                            Change::Grant {
+                                path: p.path,
+                                readonly: p.readonly,
+                            },
+                        )
+                    } else {
+                        let p = contract_params::<contract::host::SessionsRevoke>(call.params)?;
+                        (
+                            p.session,
+                            Change::Revoke {
+                                path: p.path,
+                                source: p.source,
+                            },
+                        )
+                    };
+                    let session = self.resolve_session(&selector)?;
+                    if self.shutdown.is_some() || self.path_calls.contains_key(&session) {
+                        return Err((
+                            -32009,
+                            "server stopping or path change already pending".into(),
+                        ));
+                    }
+                    let serial = self.number();
+                    let a = self.sessions.get_mut(&session).ok_or_else(missing)?;
+                    if a.record.state != "running" || !a.live() {
+                        return Err(conflict());
+                    }
+                    a.runtime
+                        .as_mut()
+                        .ok_or_else(conflict)?
+                        .send(Command::Paths { serial, change })
+                        .map_err(|_| capacity())?;
+                    self.path_calls.insert(session, serial);
+                    c.waiting = Some((call_key(serial), id.clone()));
+                    Ok(None)
+                }
                 Role::Host if call.method == contract::host::SessionsExec::NAME => {
                     self.exec_start(c, id.clone(), call.params).map(|()| None)
                 }
@@ -4054,6 +4129,7 @@ impl Controller {
         for id in ids {
             let mut a = self.sessions.remove(&id).unwrap();
             let (results, runtime_ended) = polled.remove(&id).unwrap_or_default();
+            let mut path_reply = None;
             let mut port_replies = vec![];
             let mut payload_exited = false;
             for result in results {
@@ -4174,10 +4250,15 @@ impl Controller {
                             }
                             a.record.skipped = recreated.skipped;
                             if let Some(previous) = &a.recreated_from {
-                                a.record.skipped.extend(goblins_runtime::history::skipped_grants(
+                                let derived = goblins_runtime::history::skipped_grants(
                                     &previous.grants,
                                     &a.record.grants,
-                                ));
+                                );
+                                for item in derived {
+                                    if !a.record.skipped.iter().any(|s| s.name == item.name) {
+                                        a.record.skipped.push(item);
+                                    }
+                                }
                             }
                             if let Some(reason) = recreated.fresh {
                                 let note = format!("resumed in a fresh conversation: {reason}");
@@ -4309,7 +4390,9 @@ impl Controller {
                         self.dirty = true;
                     }
                     Event::Call { serial, result } => {
-                        if a.call.as_ref().is_some_and(|w| w.serial == serial) {
+                        if self.path_calls.get(&id) == Some(&serial) {
+                            path_reply = Some(result);
+                        } else if a.call.as_ref().is_some_and(|w| w.serial == serial) {
                             a.call.take();
                             self.reply_waiting(&call_key(serial), result.map_err(|e| bounded(&e)));
                         }
@@ -4531,6 +4614,28 @@ impl Controller {
                 }
                 self.end_edits(&id);
                 self.end_host_jobs(&id);
+            }
+            if let Some(serial) = self.path_calls.get(&id).copied()
+                && (path_reply.is_some() || stopped || runtime_ended || exited)
+            {
+                self.path_calls.remove(&id);
+                let result = match path_reply {
+                    Some(Ok(value)) if self.sessions[&id].record.state == "running" => {
+                        self.publish_paths(&id, value)
+                    }
+                    Some(Err(reason)) => Err(bounded(&reason)),
+                    _ => Err("session stopped during path change".into()),
+                };
+                for c in &mut self.connections {
+                    if let Some((key, rpc_id)) = &c.waiting
+                        && *key == call_key(serial)
+                    {
+                        let rpc_id = rpc_id.clone();
+                        c.waiting = None;
+                        c.answer(rpc_id, result.map(Some).map_err(|e| (-32009, e)));
+                        break;
+                    }
+                }
             }
             // Port replies come after the batch's exits and withdrawals are
             // applied: readiness never outruns a known end.
@@ -10045,6 +10150,51 @@ mod tests {
         a.record.agent_name = id.into();
         results
     }
+    #[test]
+    fn path_changes_serialize_across_disconnect_and_stop() {
+        let mut d = daemon();
+        let root = d.state.clone();
+        live(&mut d, "a");
+        let (runtime, events, commands) = goblins_runtime::Fake::new();
+        d.sessions.get_mut("a").unwrap().runtime = Some(Box::new(runtime));
+        let request = |d: &mut Controller| {
+            let (mut c, _peer) = connection(Role::Host);
+            c.id = d.number();
+            c.initialized = true;
+            d.dispatch(&mut c, rpc::Call {
+                jsonrpc: "2.0".into(), id: Some(json!(1)),
+                method: "sessions.grant".into(),
+                params: json!({"session":"a","path":"/tmp/a","readonly":true}),
+            });
+            c
+        };
+        let first = request(&mut d);
+        assert!(first.waiting.is_some());
+        d.withdraw(first.id);
+        drop(first);
+        let competing = request(&mut d);
+        assert!(competing.waiting.is_none() && !competing.output.is_empty());
+        let Some(Command::Paths { serial, .. }) = commands.lock().unwrap().pop_front() else {
+            panic!("expected a path change")
+        };
+        assert!(commands.lock().unwrap().is_empty());
+        assert!(d.sessions["a"].record.grants.is_empty());
+        events.send(Event::Call { serial, result: Ok(json!([{
+            "path":"/tmp/a","source_path":"/tmp/a","readonly":true,
+            "sources":[{"kind":"approved","extension":null}]
+        }])) }).unwrap();
+        d.tick().unwrap();
+        assert_eq!(d.sessions["a"].record.grants.len(), 1);
+        let pending = request(&mut d);
+        assert!(pending.waiting.is_some());
+        d.stop("a", None).unwrap();
+        events.send(Event::Stopped {exit_code:None}).unwrap();
+        d.tick().unwrap();
+        assert!(d.path_calls.is_empty());
+        assert_eq!(d.sessions["a"].record.grants.len(), 1);
+        drop(d);
+        fs::remove_dir_all(root).unwrap();
+    }
     fn sandbox_event(connection: u64, id: u64, method: &str, params: Value) -> Event {
         Event::SandboxCall {
             connection,
@@ -10978,6 +11128,7 @@ mod tests {
         fs::remove_dir_all(path).unwrap();
     }
 
+
     #[test]
     fn c14_recreate_preparation_preserves_record_fields_and_refusal_order() {
         let _no_forks = unix::no_forks();
@@ -11067,7 +11218,6 @@ mod tests {
         fs::remove_dir_all(path).unwrap();
     }
 
-
     #[test]
     fn c14_review_full_history_record_producer_matches_original_json() {
         let _no_forks = unix::no_forks();
@@ -11143,6 +11293,7 @@ mod tests {
         let start = bytes.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
         rpc::parse(&bytes[start..]).unwrap()
     }
+
 
     #[test]
     fn c15_subscription_order_results_and_cancellation_preserve_original_behavior() {
@@ -11347,7 +11498,6 @@ mod tests {
         drop(d);
         fs::remove_dir_all(path).unwrap();
     }
-
 
     #[test]
     fn c15b_resize_success_keeps_acceptance_and_forwards_original_dimensions() {

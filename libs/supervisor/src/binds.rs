@@ -42,7 +42,99 @@ pub struct Plan {
     mounts: BTreeMap<PathBuf, Mount>,
     pub store_targets: BTreeMap<PathBuf, PathBuf>,
 }
+pub(crate) enum Action {
+    Mount(File, bool),
+    Verify(File),
+    Detach,
+    Keep,
+}
+
 impl Plan {
+    pub(crate) fn has_approved(&self) -> bool {
+        self.mounts
+            .values()
+            .any(|m| m.sources.iter().any(|s| s.kind == PathGrantKind::Approved))
+    }
+
+    // Prepare the entire replacement, including descriptor duplication, before
+    // changing the namespace. A refusal drops only the candidate.
+    pub(crate) fn changed(
+        &self,
+        change: &goblins_runtime::binds::Change,
+        private: &[PathBuf],
+        expected: Option<&Path>,
+    ) -> Result<(Self, Action)> {
+        use goblins_runtime::binds::Change;
+        let mut next = self.snapshot()?;
+        let action = match change {
+            Change::Grant { path, readonly } => {
+                validate(path, private)?;
+                let pin = open_source(path)?;
+                let source = fs::read_link(format!("/proc/self/fd/{}", pin.as_raw_fd()))?;
+                if source.starts_with("/nix/store") {
+                    store_root(&source)?;
+                    if !readonly {
+                        return Err("Nix store bind sources must be read-only".into());
+                    }
+                } else {
+                    validate(&source, private)?;
+                }
+                if expected.is_some_and(|p| p != source) {
+                    return Err("resolved source changed since approval".into());
+                }
+                let meta = pin.metadata()?;
+                if !meta.is_file() && !meta.is_dir() {
+                    return Err("expected a directory or regular file".into());
+                }
+                let exists = self.mounts.contains_key(path);
+                if !exists && self.destinations().any(|d| d.starts_with(path)) {
+                    return Err("would hide an existing mount".into());
+                }
+                next.insert(Mount {
+                    source_fd: pin.try_clone()?,
+                    source: source.clone(),
+                    destination: path.clone(),
+                    readonly: *readonly,
+                    cwd: false,
+                    sources: vec![PathGrantSource {
+                        kind: PathGrantKind::Approved,
+                        extension: None,
+                    }],
+                })
+                .map_err(|e| format!("{e} (resolved path {})", source.display()))?;
+                if exists {
+                    Action::Verify(pin)
+                } else {
+                    Action::Mount(pin, *readonly)
+                }
+            }
+            Change::Revoke { path, source } => {
+                if *source == Some(PathGrantKind::Configuration) {
+                    return Err("configuration grants cannot be revoked".into());
+                }
+                let mount = next.mounts.get_mut(path).ok_or("path is not granted")?;
+                let before = mount.sources.len();
+                mount.sources.retain(|s| {
+                    s.kind == PathGrantKind::Configuration
+                        || source.as_ref().is_some_and(|k| *k != s.kind)
+                });
+                if mount.sources.len() == before {
+                    return Err("no matching revocable source".into());
+                }
+                if mount.cwd || !mount.sources.is_empty() {
+                    Action::Keep
+                } else {
+                    next.mounts.remove(path);
+                    if next.destinations().any(|d| d.starts_with(path)) {
+                        return Err("revoke nested grants first".into());
+                    }
+                    Action::Detach
+                }
+            }
+        };
+        Ok((next, action))
+    }
+
     // Path component ordering places ancestors first. Keep the cwd branch
     // ahead of unrelated declarations for launch and descriptor handoff.
     pub(crate) fn mounts(&self) -> impl Iterator<Item = &Mount> {
@@ -320,16 +412,11 @@ impl Plan {
         let (source_fd, source) = pin_directory(cwd, private)?;
         self.use_working_directory(source_fd, source, cwd.to_path_buf())
     }
-    /// Mount a repository's worktree folder and, for a goblin in a worktree,
-    /// its main checkout, each read-write at its own path and validated as the
-    /// working directory is.
-    pub(crate) fn add_worktrees(&mut self, paths: &[&Path], private: &[PathBuf]) -> Result<()> {
-        // Worktrees are optional. Commit the whole layout or leave the
-        // configuration and working directory exactly as they were.
+    fn snapshot(&self) -> Result<Self> {
         let mut candidate = Plan {
             home: self.home.clone(),
             mounts: BTreeMap::new(),
-            store_targets: BTreeMap::new(),
+            store_targets: self.store_targets.clone(),
         };
         for m in self.mounts.values() {
             candidate.mounts.insert(
@@ -344,6 +431,15 @@ impl Plan {
                 },
             );
         }
+        Ok(candidate)
+    }
+    /// Mount a repository's worktree folder and, for a goblin in a worktree,
+    /// its main checkout, each read-write at its own path and validated as the
+    /// working directory is.
+    pub(crate) fn add_worktrees(&mut self, paths: &[&Path], private: &[PathBuf]) -> Result<()> {
+        // Worktrees are optional. Commit the whole layout or leave the
+        // configuration and working directory exactly as they were.
+        let mut candidate = self.snapshot()?;
         for path in paths {
             let (source_fd, source) = pin_directory(path, private)?;
             candidate.insert(Mount {
@@ -470,10 +566,15 @@ impl Plan {
         Ok(Some((meta.dev(), meta.ino())))
     }
 
-    pub(crate) fn launch_mounts(&self) -> impl Iterator<Item = (&Path, &File, bool)> {
-        self.mounts()
-            .filter(|m| !self.covered_cwd(m))
-            .map(|m| (m.destination.as_path(), &m.source_fd, m.readonly))
+    pub(crate) fn launch_mounts(&self) -> impl Iterator<Item = (&Path, &File, bool, bool)> {
+        self.mounts().filter(|m| !self.covered_cwd(m)).map(|m| {
+            let revocable = !m.cwd
+                && !m.sources.is_empty()
+                && m.sources
+                    .iter()
+                    .all(|s| s.kind != PathGrantKind::Configuration);
+            (m.destination.as_path(), &m.source_fd, m.readonly, revocable)
+        })
     }
     fn nested(&self, m: &Mount) -> bool {
         m.destination

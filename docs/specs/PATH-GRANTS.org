@@ -1,6 +1,6 @@
 #+title: Path grants at launch and at runtime
 
-This is the implementation plan for [[file:../adr/0021-path-grants.md][ADR 0021]]. Phase 0 is complete. Phases 1 and 2 cover planning and recording. Phase 3a adds the private mount channel. New configuration layouts remain guarded until Docker can enforce their modes. The goal is to let a running goblin use a second checkout without restarting. Keep the existing worktree commands, session fields and Claude trust handling until ADR 0022. Its proposal lives on =adr-path-grants-worktrees=.
+This is the implementation plan for [[file:../adr/0021-path-grants.md][ADR 0021]]. Phase 0 is complete. Phases 1 and 2 cover planning and recording. Phase 3a adds the private mount channel and phase 3b exposes host changes and resume. New configuration layouts remain guarded until Docker can enforce their modes. The goal is to let a running goblin use a second checkout without restarting. Keep the existing worktree commands, session fields and Claude trust handling until ADR 0022. Its proposal lives on =adr-path-grants-worktrees=.
 
 * 0. Prove live mounts work before changing the public interface
 
@@ -47,6 +47,14 @@ The supervisor and helper speak =helper_api= 7. The supervisor sends one bounded
 =Session::mount_path= takes a destination, an already validated source file descriptor and a read-only flag. =Session::detach_path= takes the original destination. The inner result reports a definite helper refusal or success. Treat a transport failure as uncertain and stop the session unless the actual view can be reconciled. The supervisor must supply the policy and private-state checks, serialize mutations with record updates, protect non-revocable contributions and enforce Docker exclusions in phase 3b. No running daemon request invokes these methods yet.
 
 The helper creates missing live destinations only on the private home and =/tmp= mounts. It refuses pre-existing standalone entries and missing paths on the read-only root. Cleanup is best effort. An ancestor rename can leave an empty placeholder at its new location, while detach follows the held mount descriptor. No runtime grant scans store links.
+
+** Phase 3b handoff
+
+The host CLI and =sessions.grant= and =sessions.revoke= now return the updated session. The daemon holds one request per session until the supervisor replies or the session ends, including when the caller disconnects. A concurrent mutation gets a conflict. The worker checks a candidate plan before mounting and replaces the pinned plan after success. A definite refusal leaves it unchanged. A transport error drops the session. The daemon updates the available history record and publishes the snapshot together. If it cannot commit the returned snapshot it stops the session.
+
+The helper stages home and =/tmp= after launch mounts and accepts replay under runtime rules before =Finish= releases startup. It verifies existing mounts for matching contributions and protects configuration and working-directory pins against detach. Recreated approvals are checked against the recorded resolved path, in parent-first order. Rejected approvals go to =skipped=. See =tests/test_path_grants.py=, the production path tests in =libs/supervisor/src/session/tests/host/path_grants.rs= and the on-demand Docker workflow.
+
+Phase 4 should replace the two exclusions in =Session::change_path= and =Session::enable_docker= with engine transactions and update the attachment-order tests. Keep the nested configuration guard until the engine implements the effective view. Host requests currently affect only the named session. Launch flags, member inheritance, propagation, sandbox requests and configuration migration remain in their later phases.
 
 * 4. Make Docker understand the same view
 
