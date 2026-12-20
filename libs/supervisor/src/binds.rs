@@ -676,14 +676,16 @@ impl Plan {
     }
 
     pub(crate) fn launch_mounts(&self) -> impl Iterator<Item = (&Path, &File, bool, bool)> {
-        self.mounts().filter(|m| !self.covered_cwd(m)).map(|m| {
-            let revocable = !m.cwd
-                && !m.sources.is_empty()
-                && m.sources
-                    .iter()
-                    .all(|s| s.kind != PathGrantKind::Configuration);
-            (m.destination.as_path(), &m.source_fd, m.readonly, revocable)
-        })
+        self.mounts()
+            .filter(|m| !self.covered_cwd(m) && !self.stage_runtime(m))
+            .map(|m| {
+                let revocable = !m.cwd
+                    && !m.sources.is_empty()
+                    && m.sources
+                        .iter()
+                        .all(|s| s.kind != PathGrantKind::Configuration);
+                (m.destination.as_path(), &m.source_fd, m.readonly, revocable)
+            })
     }
     fn nested(&self, m: &Mount) -> bool {
         m.destination
@@ -693,7 +695,7 @@ impl Plan {
     }
     pub fn source_fds(&self) -> impl Iterator<Item = RawFd> + '_ {
         self.mounts()
-            .filter(|m| !self.nested(m))
+            .filter(|m| !self.nested(m) && !self.stage_runtime(m))
             .map(|m| m.source_fd.as_raw_fd())
     }
     pub fn store_roots(&self) -> Result<BTreeSet<PathBuf>> {
@@ -748,7 +750,7 @@ impl Plan {
                     check_nested(parent, mount)?;
                 }
             }
-            if covered || self.nested(mount) {
+            if covered || self.nested(mount) || self.stage_runtime(mount) {
                 continue;
             }
             args.extend([

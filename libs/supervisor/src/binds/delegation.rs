@@ -321,11 +321,32 @@ impl Plan {
             }
         }
     }
-    pub(crate) fn verify_runtime(&self) -> impl Iterator<Item = (&Path, &File)> {
+    // Let the helper create standalone runtime destinations so it holds the
+    // placeholder pin for cleanup after detach. Launch parents and cwd pins
+    // must already exist when the nested launch tree is assembled.
+    pub(super) fn stage_runtime(&self, m: &Mount) -> bool {
+        !m.cwd
+            && !m.sources.is_empty()
+            && m.sources.iter().all(runtime_source)
+            && !self.nested(m)
+            && (m.destination.starts_with(&self.home) || m.destination.starts_with("/tmp"))
+            && !self
+                .mounts
+                .keys()
+                .any(|p| p != &m.destination && p.starts_with(&m.destination))
+    }
+
+    pub(crate) fn inherited_runtime(&self) -> impl Iterator<Item = (&Path, &File, Option<bool>)> {
         self.mounts
             .values()
             .filter(|m| m.sources.iter().any(runtime_source))
-            .map(|m| (m.destination.as_path(), &m.source_fd))
+            .map(|m| {
+                (
+                    m.destination.as_path(),
+                    &m.source_fd,
+                    self.stage_runtime(m).then_some(m.readonly),
+                )
+            })
     }
 }
 fn runtime_source(s: &PathGrantSource) -> bool {
@@ -336,6 +357,39 @@ fn runtime_source(s: &PathGrantSource) -> bool {
 mod tests {
     use super::*;
     use goblins_protocol::contract::LaunchGrant;
+    #[test]
+    fn standalone_inherited_approval_uses_helper_staging_until_needed_at_launch() {
+        let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
+        let checkout = root.join("checkout");
+        fs::create_dir(&checkout).unwrap();
+        let mut plan = Plan::empty();
+        plan.home = root.clone();
+        let change = goblins_runtime::binds::Change::Grant {
+            path: checkout.clone(),
+            readonly: false,
+        };
+        let (mut plan, _) = plan
+            .changed(
+                &change,
+                &[],
+                None,
+                Some("alice"),
+                Some(open_source(&checkout).unwrap()),
+            )
+            .unwrap();
+        assert_eq!(plan.source_fds().count(), 0);
+        assert_eq!(plan.launch_mounts().count(), 0);
+        let mut args = vec![];
+        plan.append_args(&mut args).unwrap();
+        assert!(args.is_empty());
+        assert_eq!(plan.inherited_runtime().next().unwrap().2, Some(false));
+        plan.add_working_directory(&checkout, &[]).unwrap();
+        assert_eq!(plan.source_fds().count(), 1);
+        assert_eq!(plan.launch_mounts().count(), 1);
+        assert_eq!(plan.inherited_runtime().next().unwrap().2, None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn selectable_paths_require_authority_and_keep_the_original_pin() {
         let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();

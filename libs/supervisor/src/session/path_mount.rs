@@ -74,17 +74,20 @@ impl Session {
             tmp: uncovered(Path::new("/tmp")),
         }
         .send(self.path_socket()?, None)?;
-        // Recheck inherited runtime pins in the helper's source namespace
-        // before releasing the agent, including parents of nested binds.
-        for (path, pin) in binds.verify_runtime() {
-            self.path_request(
-                Request::Verify {
-                    path: path.into(),
-                    hint: hint(pin)?,
+        // Install standalone approvals under runtime rules. For paths
+        // already needed at launch, verify the same pin before release.
+        for (path, pin, install) in binds.inherited_runtime() {
+            let path = path.to_owned();
+            let hint = hint(pin)?;
+            let request = match install {
+                Some(readonly) => Request::Mount {
+                    path,
+                    hint,
+                    readonly,
                 },
-                Some(pin),
-                deadline,
-            )??;
+                None => Request::Verify { path, hint },
+            };
+            self.path_request(request, Some(pin), deadline)??;
         }
         let mut replay = std::mem::take(&mut self.replay_paths);
         replay.sort_by(|a, b| a.path.cmp(&b.path));
