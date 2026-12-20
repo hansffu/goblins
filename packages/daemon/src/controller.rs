@@ -10268,7 +10268,7 @@ mod tests {
     fn propagation_rotates_completed_receipts_and_releases_the_owners_history() {
         let mut d = daemon();
         let root = d.state.clone();
-        let (owner, _events, _commands) = raid_owner(&mut d);
+        let (owner, _events, commands) = raid_owner(&mut d);
         let change = goblins_runtime::binds::Change::Revoke {
             path: "/tmp/project".into(),
             source: None,
@@ -10276,6 +10276,8 @@ mod tests {
         for i in 0..=4096 {
             let serial = d.number();
             assert!(d.begin_paths(serial, owner.clone(), change.clone(), true, Some(format!("key{i}"))).unwrap().is_none());
+            assert!(matches!(commands.lock().unwrap().pop_front(),
+                Some(Command::Paths { serial: sent, .. }) if sent == serial));
             d.path_calls.remove(&owner);
             d.path_result(serial, &owner, Ok(json!({})), None).unwrap().unwrap();
         }

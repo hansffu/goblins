@@ -245,7 +245,10 @@ impl Controller {
             b.pin = None;
         }
         if (b.key.is_some() || partial && matches!(b.change, Change::Revoke { .. }))
-            && self.sessions.get(&b.owner).is_some_and(|a| a.live())
+            && self
+                .sessions
+                .get(&b.owner)
+                .is_some_and(|a| a.record.state == "running" && a.live())
         {
             if self.path_receipts.len() == RECEIPTS {
                 self.path_receipts.remove(0);
