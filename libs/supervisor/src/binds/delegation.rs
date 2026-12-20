@@ -178,11 +178,18 @@ impl Plan {
         // when that root is already read-only (an independent grant could
         // otherwise widen it on a later launch).
         for m in view.mounts.values().filter(|m| m.readonly) {
-            if selected.covering(&m.destination).is_some()
-                && !selected.mounts.contains_key(&m.destination)
+            if m.destination
+                .parent()
+                .and_then(|p| selected.covering(p))
+                .is_some()
             {
                 let mut restriction = view.select(&m.destination, &d.owner)?;
                 restriction.sources = m.inherited(&d.owner);
+                // A separately selected slice already has its own authority.
+                // Keep any configuration overlay underneath that contribution.
+                if selected.mounts.contains_key(&m.destination) {
+                    restriction.sources.retain(configuration);
+                }
                 if !restriction.sources.is_empty() {
                     selected.insert(restriction)?;
                 }
@@ -552,6 +559,35 @@ mod tests {
             )
             .is_err()
         );
+        let explicit = select(
+            None,
+            vec![
+                LaunchGrant {
+                    path: project.clone(),
+                    readonly: false,
+                },
+                LaunchGrant {
+                    path: child.clone(),
+                    readonly: true,
+                },
+            ],
+        )
+        .unwrap();
+        let (restricted, action) = explicit
+            .changed(
+                &goblins_runtime::binds::Change::Revoke {
+                    path: child.clone(),
+                    source: None,
+                },
+                &[],
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(matches!(action, Action::Keep));
+        assert!(restricted.mounts[&child].sources.iter().all(configuration));
+        assert_eq!(restricted.mounts[&child].sources.len(), 1);
         let moved = root.join("moved");
         fs::rename(&project, &moved).unwrap();
         fs::create_dir(&project).unwrap();
