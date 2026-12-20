@@ -5732,7 +5732,7 @@ mod tests {
             value
         };
         let requested = json!({
-            "api": 5, "helper_api": 6,
+            "api": 5, "helper_api": 7,
             "scopes": {"work": {"persistent": false, "pid": true},
                        "other": {"persistent": false, "pid": true}},
             "goblins": {"shell": record(json!({

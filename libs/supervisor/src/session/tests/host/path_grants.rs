@@ -1,4 +1,4 @@
-//! ADR 0021 phase 0. Only the experimental Nix fixture accepts this socket.
+//! ADR 0021 phase 0 experiments and production path grant tests.
 use super::*;
 use std::{
     io::{BufRead, BufReader},
@@ -349,4 +349,267 @@ fn live_sibling_nested_modes_and_detach_after_rename() {
     assert_eq!(e.shell.probe("import os; os.rename('/tmp/before','/tmp/after'); os.mkdir('/tmp/before'); open('/tmp/before/file','w').write('replacement'); print('true')"),true);
     e.detach();
     assert_eq!(e.shell.probe("import os,json; print(json.dumps([open('/tmp/'+d+'/file').read() for d in ['before','after']])); os.unlink('/tmp/after/file'); os.rmdir('/tmp/after')"),json!(["replacement",""]));
+}
+
+// The tests below use the unmodified production helper and supervisor.
+#[test]
+#[ignore = "real namespaces; just test-rust-host"]
+fn production_nested_launch_is_in_effect_for_the_first_command() {
+    let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
+    let child = root.join("child");
+    fs::create_dir(&child).unwrap();
+    for ro in [true, false] {
+        let mut plan =
+            crate::binds::plan(&Declarations::default(), &[], &Cancellation::default()).unwrap();
+        for path in if ro { [&child, &root] } else { [&root, &child] } {
+            plan.test_launch_pin(path, if path == &root { ro } else { !ro })
+                .unwrap();
+        }
+        let mut shell = Shell::start(|s| {
+            s.binds = Some(Arc::new(plan));
+            s.launch.cwd = Some(root.clone());
+        });
+        assert_eq!(shell.probe("import os,json;print(json.dumps([os.statvfs(p).f_flag & os.ST_RDONLY for p in ['.','child']]))"),json!([ro as u8,(!ro) as u8]));
+        for (p, denied) in [("outer", ro), ("child/inner", !ro)] {
+            assert_eq!(
+                shell.run(&format!(
+                    "{{ echo x > {p}; }} 2>/dev/null && echo yes || echo no"
+                )),
+                if denied { "no" } else { "yes" }
+            );
+        }
+        assert!(shell.session.detach_path(&child).unwrap().is_err());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "real namespaces; just test-rust-host"]
+fn production_live_pins_modes_packages_and_cleanup() {
+    let mut shell = Shell::start(|_| ());
+    let host = shell.session.directory.join("large tree");
+    fs::create_dir_all(host.join("child")).unwrap();
+    fs::write(host.join("child/value"), "original").unwrap();
+    let jq = fixture("GOBLINS_TEST_JQ");
+    for i in 0..1024 {
+        symlink(&jq, host.join(format!("link{i}"))).unwrap();
+    }
+    // An unreadable subtree would fail the recursive configuration scan.
+    fs::create_dir(host.join("closed")).unwrap();
+    fs::set_permissions(host.join("closed"), fs::Permissions::from_mode(0)).unwrap();
+    let source = pin(&host);
+    let moved = host.with_file_name("renamed tree");
+    fs::rename(&host, &moved).unwrap();
+    fs::create_dir(&host).unwrap();
+    let outer = PathBuf::from(std::env::var("HOME").unwrap()).join("second/project");
+    let child = outer.join("child");
+    for ro in [true, false] {
+        shell
+            .session
+            .mount_path(&outer, &source, ro)
+            .unwrap()
+            .unwrap();
+        let file = child.join("value");
+        assert_eq!(
+            shell.run(&format!(
+                "test ! -e '{}/link0' && echo dangling",
+                outer.display()
+            )),
+            "dangling"
+        );
+        assert_eq!(
+            shell.probe(&format!(
+                "import os,json; print(json.dumps(open('{}').read()))",
+                file.display()
+            )),
+            json!("original")
+        );
+        assert!(
+            shell
+                .session
+                .mount_path(&child, &pin(&host), ro)
+                .unwrap()
+                .is_err()
+        );
+        shell
+            .session
+            .mount_path(&child, &pin(&moved.join("child")), !ro)
+            .unwrap()
+            .unwrap();
+        assert!(shell.session.detach_path(&outer).unwrap().is_err());
+        let flags = |shell: &mut Shell| {
+            shell
+                .probe(&format!(
+                    "import os,json; print(json.dumps(os.statvfs('{}').f_flag))",
+                    file.display()
+                ))
+                .as_u64()
+                .unwrap()
+        };
+        let required = libc::ST_NOSUID | libc::ST_NODEV;
+        assert_eq!(
+            flags(&mut shell) & (required | libc::ST_RDONLY),
+            required | u64::from(!ro)
+        );
+        assert_eq!(
+            shell.run(&format!(
+                "{{ : >> '{}'; }} 2>/dev/null && echo yes || echo no",
+                file.display()
+            )),
+            if ro { "yes" } else { "no" }
+        );
+        shell.session.detach_path(&child).unwrap().unwrap();
+        assert_eq!(flags(&mut shell) & libc::ST_RDONLY, u64::from(ro));
+        shell.session.detach_path(&outer).unwrap().unwrap();
+        assert_eq!(shell.run("test ! -e ~/second && echo clean"), "clean");
+    }
+    fs::set_permissions(moved.join("closed"), fs::Permissions::from_mode(0o700)).unwrap();
+    shell.session.grant("jq", Some(&jq)).unwrap();
+    assert_eq!(shell.run("jq -nc true"), "true");
+    let file = pin(&moved.join("child/value"));
+    for path in ["/tmp/shared/one", "/tmp/shared/two"] {
+        shell
+            .session
+            .mount_path(Path::new(path), &file, false)
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(shell.run("exec 8</tmp/shared/one; echo open"), "open");
+    shell
+        .session
+        .detach_path(Path::new("/tmp/shared/one"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        shell.run("test ! -e /tmp/shared/one && test -f /tmp/shared/two && echo ok"),
+        "ok"
+    );
+    shell
+        .session
+        .detach_path(Path::new("/tmp/shared/two"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        shell.run("test ! -e /tmp/shared && { read -r x <&8; echo $x; }"),
+        "original"
+    );
+}
+
+#[test]
+#[ignore = "real namespaces; just test-rust-host"]
+fn production_refusals_and_renamed_ancestor_preserve_content() {
+    let mut shell = Shell::start(|_| ());
+    let source = shell.session.directory.join("source");
+    fs::write(&source, "original").unwrap();
+    let file = pin(&source);
+    let mount = |shell: &mut Shell, path: &str| {
+        shell
+            .session
+            .mount_path(Path::new(path), &file, true)
+            .unwrap()
+    };
+    let err = mount(&mut shell, "/missing/new").unwrap_err();
+    assert!(
+        err.contains("/missing/new") && err.contains("at launch"),
+        "{err}"
+    );
+    let err = shell
+        .session
+        .mount_path(
+            Path::new("/tmp/rejected/dev"),
+            &pin(Path::new("/dev")),
+            true,
+        )
+        .unwrap()
+        .unwrap_err();
+    assert!(err.contains("submounts"), "{err}");
+    assert_eq!(shell.probe("import os; assert not os.path.exists('/tmp/rejected'); os.mkdir('/tmp/existing'); open('/tmp/existing/value','w').write('keep'); os.symlink('/tmp/existing','/tmp/link'); print('true')"),true);
+    for p in ["/tmp/existing", "/tmp/existing/value", "/tmp/link/new"] {
+        assert!(mount(&mut shell, p).is_err());
+    }
+    mount(&mut shell, "/tmp/before/file").unwrap();
+    assert_eq!(shell.probe("import os; os.rename('/tmp/before','/tmp/after'); os.mkdir('/tmp/before'); open('/tmp/before/file','w').write('replacement'); print('true')"),true);
+    shell
+        .session
+        .detach_path(Path::new("/tmp/before/file"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(shell.probe("import os,json; assert not os.path.exists('/tmp/existing/new'); print(json.dumps([open('/tmp/'+p).read() for p in ['existing/value','before/file','after/file']]))"),json!(["keep","replacement",""]));
+}
+
+#[test]
+#[ignore = "real namespaces; just test-rust-host"]
+fn production_install_rolls_back_destination_swaps() {
+    use goblins_runtime::path_mount::{Request, answer};
+    let mut e = Experiment::start();
+    e.channel.get_mut().write_all(b"!").unwrap();
+    let source = e.host.join("cwd");
+    fs::write(source.join("secret"), "secret").unwrap();
+    let pin = pin(&source);
+    let socket = e.shell.session.path_control.as_ref().unwrap().as_raw_fd();
+    for (index, attached) in [false, true].into_iter().enumerate() {
+        let base = format!("/tmp/race{index}");
+        Request::Mount {
+            path: format!("{base}/dir").into(),
+            hint: source.clone(),
+            readonly: true,
+        }
+        .send(socket, Some(pin.as_raw_fd()))
+        .unwrap();
+        assert_eq!(e.line(), "pinned");
+        if attached {
+            e.channel.get_mut().write_all(b"g").unwrap();
+            assert_eq!(e.line(), "attached");
+        }
+        assert_eq!(e.shell.probe(&format!("import os; p='{base}'; os.rename(p,p+'.old'); os.mkdir(p); os.mkdir(p+'/dir'); open(p+'/dir/value','w').write('keep'); print('true')")),true);
+        e.channel.get_mut().write_all(b"g").unwrap();
+        assert!(unix::readable(socket, 10000).unwrap());
+        assert!(answer(socket).unwrap().is_err());
+        assert_eq!(e.shell.probe(&format!("import os; p='{base}'; assert not os.listdir(p+'.old/dir'); assert open(p+'/dir/value').read()=='keep'; print('true')")),true);
+    }
+}
+
+#[test]
+#[ignore = "real namespaces; just test-rust-host"]
+fn production_changed_nested_launch_aborts_before_payload() {
+    let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
+    let outer = root.join("outer");
+    let child = outer.join("child");
+    fs::create_dir_all(&child).unwrap();
+    let mut plan =
+        crate::binds::plan(&Declarations::default(), &[], &Cancellation::default()).unwrap();
+    plan.add_working_directory(&outer, &[]).unwrap();
+    plan.test_launch_pin(&child, true).unwrap();
+    let (mut launch, _) = runtime();
+    // Interpose after argument generation and before the helper can see the
+    // sandbox root. The replacement is a real directory on the same mount.
+    let wrapper = root.join("swap");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!{}\nset -eu\nmv '{}' '{}.old'\nmkdir '{}'\nexec '{}' \"$@\"\n",
+            launch.posix_shell.display(),
+            child.display(),
+            child.display(),
+            child.display(),
+            launch.bwrap.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    launch.bwrap = wrapper;
+    launch.cwd = Some(outer.clone());
+    launch.shell_args = vec!["-c".into(), "echo ran > payload-started".into()];
+    let mut session = Session::new(launch, None, Cancel::default()).unwrap();
+    session.binds = Some(Arc::new(plan));
+    let error = {
+        let _forking = unix::forking();
+        session.start(None).unwrap_err()
+    };
+    session.stop();
+    let log = fs::read_to_string(session.directory.join("helper.log")).unwrap();
+    assert!(log.contains("nested destination changed"), "{error}: {log}");
+    assert!(child.is_dir() && outer.join("child.old").is_dir());
+    assert!(!outer.join("payload-started").exists());
+    fs::remove_dir_all(root).unwrap();
 }

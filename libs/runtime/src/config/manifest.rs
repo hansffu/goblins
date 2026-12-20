@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, path::Path};
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 /// The manifest API this daemon reads, and the mount helper API it speaks.
 const API: u32 = 5;
-const HELPER_API: u32 = 6;
+const HELPER_API: u32 = 7;
 fn bytes(path: &Path) -> Result<Vec<u8>> {
     goblins_unix::read_regular(path, MAX_MANIFEST_BYTES, "configuration")
 }
@@ -310,7 +310,7 @@ mod tests {
     }
     fn manifest(goblins: Value) -> Value {
         json!({
-            "api": 5, "helper_api": 6, "goblins": goblins,
+            "api": 5, "helper_api": 7, "goblins": goblins,
             "scopes": {
                 "work": {"persistent": false, "pid": true},
                 "other": {"persistent": false, "pid": true},
@@ -328,6 +328,16 @@ mod tests {
         let result = crate::config::validate(&path);
         std::fs::remove_dir_all(directory).unwrap();
         result
+    }
+
+    #[test]
+    fn the_old_package_only_helper_cannot_launch_a_session() {
+        let mut old = manifest(json!({"shell": goblin(json!({}))}));
+        old["helper_api"] = json!(6);
+        assert_eq!(
+            validated(&old).err().unwrap().to_string(),
+            "incompatible manifest/helper API"
+        );
     }
 
     #[test]
@@ -386,7 +396,7 @@ mod tests {
     fn a_version_2_manifest_fails_validation_with_the_version_error() {
         // A goblin record as manifest API 2 wrote it.
         let v2 = json!({
-            "api": 2, "helper_api": 6, "scopes": {},
+            "api": 2, "helper_api": 7, "scopes": {},
             "goblins": {"shell": {
                 "build_spec": "/nix/store/00000000000000000000000000000000-spec.json",
                 "args": [], "env": {}, "client_package": "/unused",

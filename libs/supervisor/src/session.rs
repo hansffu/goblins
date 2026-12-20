@@ -37,6 +37,7 @@ use std::{
 };
 
 use goblins_runtime::NIX_PACKAGES;
+mod path_mount;
 
 fn append_devices(args: &mut Vec<String>, devices: &[String]) -> Result<()> {
     for device in devices {
@@ -337,6 +338,7 @@ pub struct Session {
     docker_filesystem: Vec<String>,
     pub exit_code: Option<i32>,
     helper_input: Option<File>,
+    path_control: Option<OwnedFd>,
     helper_output: Option<File>,
     cancel: Cancellation,
     /// The leases on this session's resources, its own first, then those it
@@ -427,6 +429,7 @@ impl Session {
             docker_filesystem: Vec::new(),
             exit_code: None,
             helper_input: None,
+            path_control: None,
             helper_output: None,
             cancel,
             binds: None,
@@ -1129,7 +1132,7 @@ impl Session {
         if let Some((mount, _)) = &nix_socket {
             binds.check_managed(mount)?;
         }
-        binds.append_args(
+        let engine_only = binds.append_args(
             &mut args,
             (!self.launch.allow_nix).then_some(staging.as_path()),
             &initial,
@@ -1146,6 +1149,8 @@ impl Session {
             .chain(std::iter::once(workspace_fd))
             .collect();
         self.docker_filesystem = args.clone();
+        self.docker_filesystem.extend(engine_only);
+        args.extend(["--dir", "/run/goblins/empty"].map(String::from));
         // The engine has its own PID namespace and mounts a fresh /proc.
         self.docker_filesystem
             .extend(["--proc", "/proc"].map(String::from));
@@ -1235,6 +1240,8 @@ impl Session {
         let (reply_r, reply_w) = unix::pipe()?;
         let (init_control, init_peer) = goblins_init::pair()?;
         let mut command = Command::new(&self.launch.helper);
+        let (path_control, path_peer) = goblins_init::pair()?;
+        command.args(["--path-control".into(), path_peer.as_raw_fd().to_string()]);
         command.args(["--init-control".into(), init_peer.as_raw_fd().to_string()]);
         if self.scope.is_some() {
             command.arg("--register-scope");
@@ -1311,6 +1318,7 @@ impl Session {
             input.as_raw_fd(),
             output.as_raw_fd(),
             filter.as_raw_fd(),
+            path_peer.as_raw_fd(),
             init_peer.as_raw_fd(),
         ];
         if let Some((user, net, pid)) = namespaces {
@@ -1344,10 +1352,18 @@ impl Session {
         // Retain the pinned handles in the inheritance capability for future
         // children; these temporary command references are no longer needed.
         drop(command);
-        drop(binds);
+        drop(path_peer);
+        self.path_control = Some(path_control);
         self.helper_input = Some(File::from(control_w));
         self.helper_output = Some(File::from(reply_r));
         let startup_deadline = Instant::now() + Duration::from_secs(15);
+        self.launch_paths(&binds, startup_deadline).map_err(|e| {
+            format!(
+                "{e}: {}",
+                process::diagnostic(&self.directory.join("helper.log"))
+            )
+        })?;
+        drop(binds);
         if let Some(scope) = self.scope.clone() {
             let registration =
                 self.helper_reply(startup_deadline.saturating_duration_since(Instant::now()))?;
@@ -2074,6 +2090,7 @@ impl Session {
         // EOF lets the helper kill the sandbox and wait for Bubblewrap to reap
         // it. Bound this handshake: a stuck mount must not block shutdown.
         self.helper_input.take();
+        self.path_control.take();
         if let Some(mut helper) = self.helper.take() {
             if let Ok(Some(status)) = helper.try_wait() {
                 // Scope failure already has its required exit code. Cleanup's

@@ -8,7 +8,7 @@
      if unsafe { libc::getuid() } == 0 {
          return Err(io::Error::other("refusing host uid 0"));
      }
-+    let channel = prototype::connect(&args)?;
++    let probe_channel = prototype::connect(&args)?;
      let proc = open("/proc", libc::O_PATH | libc::O_DIRECTORY)?;
      if let Some((user, net, pid)) = network {
          let owner = fd(unsafe { libc::ioctl(net.as_raw_fd(), NS_GET_USERNS) })?;
@@ -23,15 +23,6 @@
 +    keep.push(empty.as_raw_fd());
      keep.extend(sources.iter().map(AsRawFd::as_raw_fd));
      keep.extend(init_control.as_ref().map(AsRawFd::as_raw_fd));
-@@ -534,7 +536,7 @@
-     if inode(&host_mounts)? != inode(&open(&format!("/proc/{pid}/ns/mnt"), libc::O_RDONLY)?)? {
-         return Err(io::Error::other("sandbox PID namespace mapping mismatch"));
-     }
--    drop((proc, host_mounts));
-+    drop(host_mounts);
-     // info-fd precedes pivot_root. block-fd holds the payload. A trusted mount
-     // under the final root identifies completion of the pivot; no agent runs.
-     let mut root = None;
 @@ -609,6 +611,7 @@
              ));
          }
@@ -44,7 +35,19 @@
      io::stdout().flush()?;
      // Bound the PRIVATE protocol too; its errors terminate the disposable
      // session. A refused grant is an answer, not a protocol error.
-+    probe.serve(channel)?;
++    probe.serve(probe_channel)?;
      let mut input = io::stdin().lock();
      loop {
          if let Some(status) = session.0.try_wait()? {
+--- a/packages/mount-helper/src/path_mount.rs
++++ b/packages/mount-helper/src/path_mount.rs
+@@ -339,3 +339,4 @@
+         let tree = self.clone_source(&pin, hint, launch)?;
++        prototype::barrier("pinned")?;
+         let now = self.lookup(&path)?;
+         if !same(&dst, &now)? || mount_id(&dst)? != mount_id(&now)? {
+@@ -345,3 +346,4 @@
+         attach(&tree, &dst, ro, launch)?;
++        prototype::barrier("attached")?;
+         if self.lookup(&path).and_then(|p| mount_id(&p)).ok() != Some(expected) {
+             if let Err(e) = self.unmount(&tree) {

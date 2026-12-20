@@ -470,9 +470,20 @@ impl Plan {
         Ok(Some((meta.dev(), meta.ino())))
     }
 
-    pub fn source_fds(&self) -> impl Iterator<Item = RawFd> + '_ {
+    pub(crate) fn launch_mounts(&self) -> impl Iterator<Item = (&Path, &File, bool)> {
         self.mounts()
             .filter(|m| !self.covered_cwd(m))
+            .map(|m| (m.destination.as_path(), &m.source_fd, m.readonly))
+    }
+    fn nested(&self, m: &Mount) -> bool {
+        m.destination
+            .ancestors()
+            .skip(1)
+            .any(|p| self.mounts.contains_key(p))
+    }
+    pub fn source_fds(&self) -> impl Iterator<Item = RawFd> + '_ {
+        self.mounts()
+            .filter(|m| !self.nested(m))
             .map(|m| m.source_fd.as_raw_fd())
     }
     pub fn store_roots(&self) -> Result<BTreeSet<PathBuf>> {
@@ -495,7 +506,8 @@ impl Plan {
         args: &mut Vec<String>,
         staging: Option<&Path>,
         initial: &BTreeSet<PathBuf>,
-    ) -> Result<()> {
+    ) -> Result<Vec<String>> {
+        let mut engine_only = Vec::new();
         if let Some(staging) = staging {
             for (destination, source) in &self.store_targets {
                 if initial.iter().any(|p| destination.starts_with(p)) {
@@ -522,8 +534,8 @@ impl Plan {
             for ancestor in mount.destination.ancestors().skip(1) {
                 if let Some(parent) = self.mounts.get(ancestor) {
                     check_nested(parent, mount)?;
-                    // Bubblewrap binds a pinned source to a pathname. Keep
-                    // new layouts closed until the helper pins destinations.
+                    // Keep new layouts closed until the shared engine also
+                    // enforces nested modes through pinned destinations.
                     if !covered
                         && parent
                             .sources
@@ -541,7 +553,12 @@ impl Plan {
             if covered {
                 continue;
             }
-            args.extend([
+            let target = if self.nested(mount) {
+                &mut engine_only
+            } else {
+                &mut *args
+            };
+            target.extend([
                 if mount.readonly {
                     "--ro-bind-fd"
                 } else {
@@ -552,7 +569,7 @@ impl Plan {
                 mount.destination.display().to_string(),
             ]);
         }
-        Ok(())
+        Ok(engine_only)
     }
 }
 
@@ -998,5 +1015,21 @@ mod tests {
         );
         drop((parent, child));
         fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+impl Plan {
+    // Exercise the installation path before launch flags are exposed. These
+    // have no configuration contribution and never go to a Docker engine.
+    pub(crate) fn test_launch_pin(&mut self, path: &Path, readonly: bool) -> Result<()> {
+        self.insert(Mount {
+            source_fd: open_source(path)?,
+            source: path.into(),
+            destination: path.into(),
+            readonly,
+            cwd: false,
+            sources: vec![],
+        })
     }
 }

@@ -998,7 +998,7 @@ mkGoblins {
 
 =mkGoblins { goblins = { NAME = mkGoblin { ... }; }; }= returns a Nix derivation providing the host =bin/goblins= executable, with =config= and =goblins= attributes for inspection. Names select entries through =goblins run NAME=. Each =run NAME= supplies its Nix-generated manifest to the same live daemon. Changed definitions and new names can launch concurrently without restarting the daemon; existing sessions keep their configuration.
 
-The manifest records its own version (=api= 5) and the mount helper's (=helper_api= 6). The CLI checks both for =configurations=, configuration completion and =run=. The daemon validates the manifest at startup and on launch. If startup validation fails, the daemon logs the error and starts without a current configuration. A later valid host launch can supply one. Restart the daemon when upgrading to an incompatible version.
+The manifest records its own version (=api= 5) and the mount helper's (=helper_api= 7). The CLI checks both for =configurations=, configuration completion and =run=. The daemon validates the manifest at startup and on launch. If startup validation fails, the daemon logs the error and starts without a current configuration. A later valid host launch can supply one. Restart the daemon when upgrading to an incompatible version.
 
 The daemon reads the manifest with a 1 MiB limit, a budget for the whole manifest: every configuration, and each scope variant of it, carries its own initial packages, binds and environment. =mkGoblins= fails evaluation with a message naming the limit when the manifest exceeds it.
 

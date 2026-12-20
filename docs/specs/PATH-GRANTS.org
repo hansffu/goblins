@@ -1,6 +1,6 @@
 #+title: Path grants at launch and at runtime
 
-This is the implementation plan for [[file:../adr/0021-path-grants.md][ADR 0021]]. Phase 0 is complete. Phases 1 and 2 cover planning and recording. Installing new nested layouts depends on phase 3. The goal is to let a running goblin use a second checkout without restarting. Keep the existing worktree commands, session fields and Claude trust handling until ADR 0022. Its proposal lives on =adr-path-grants-worktrees=.
+This is the implementation plan for [[file:../adr/0021-path-grants.md][ADR 0021]]. Phase 0 is complete. Phases 1 and 2 cover planning and recording. Phase 3a adds the private mount channel. New configuration layouts remain guarded until Docker can enforce their modes. The goal is to let a running goblin use a second checkout without restarting. Keep the existing worktree commands, session fields and Claude trust handling until ADR 0022. Its proposal lives on =adr-path-grants-worktrees=.
 
 * 0. Prove live mounts work before changing the public interface
 
@@ -23,7 +23,7 @@ To reproduce on a host with user namespaces enabled, run ~RUST_TEST_NOCAPTURE=1 
 - In =libs/runtime/src/binds.rs= and =libs/supervisor/src/binds.rs= separate serializable grant descriptions from live descriptors. Use one destination map with mode, resolved source, pinned identity and source contributions. Merge matching contributions, reject conflicts and mount parents before children. Retain working-directory and legacy worktree ownership so neither can accidentally be detached. Keep injected files, scope storage, package mounts and =allowedDevices= separate.
 - Apply protected-path and private-state checks to requested and resolved paths. Preserve store-backed configuration binds. Exercise aliases, object replacement, overlap with managed mounts, both nesting orders and a working directory inside another grant. Reject nested symlink destinations at launch and runtime. Test that a read-only child cannot be redirected outside the parent. Keep recursive store-link scanning specific to configuration binds.
 
-The launch planner now combines pins and contributions by destination, checks nested identities and orders parents first. Bubblewrap still takes a destination pathname. Preserve existing working-directory and worktree layouts and refuse new nested layouts until phase 3. A second check before argument generation cannot pin the destination through mounting. When a configured writable parent already covers the working directory, retain its independent pin for handoff and omit the redundant bind. Before any shell hook or agent runs, =goblins-init= checks the actual working directory against the pin’s device and inode.
+The launch planner now combines pins and contributions by destination, checks nested identities and orders parents first. Bubblewrap installs the outer mounts. The helper installs nested launch mounts before releasing the payload. The planner still refuses new nested configuration layouts pending phase 4. When a configured writable parent already covers the working directory, retain its independent pin for handoff and omit the redundant bind. Before any shell hook or agent runs, =goblins-init= checks the actual working directory against the pin’s device and inode.
 
 * 2. Record grants and version history
 
@@ -37,6 +37,14 @@ Version 4 records configuration and worktree extension contributions. Resume der
 - Promote the prototype to a bounded private helper protocol and bump =helper_api=. Validate message length, descriptor count, destination and operation. Keep package traffic working. Reject runtime sources with submounts. Apply the ADR's mount flags before exposure. Track mount identity and remove only unused placeholders created by the helper. Verify a large tree with store links receives no recursive scan or implicit store grants.
 - Implement =goblins grant= and =goblins revoke= with host RPCs. Serialize each session's mutations through the supervisor and daemon controller. Pin and validate, mount, then publish the session and history update. Until phase 4, refuse live grants on Docker-attached sessions and refuse Docker attachment while live grants are present. Exercise both orders, concurrent requests and resume. Reconcile an uncertain helper outcome before accepting further changes, stopping the session if its view cannot be verified.
 - Remove selected revocable sources only. Refuse changes that would hide existing descendants. Test duplicate requests, concurrent stop, helper disconnect, partial failure, restoring the outer mode and an open descriptor surviving detach. Restore approved grants before agent start under runtime rules, checking the recorded resolved path and submounts again.
+
+** Phase 3a handoff
+
+The supervisor and helper speak =helper_api= 7. The supervisor sends one bounded request at a time on a private =SOCK_SEQPACKET= pair. It registers each outer Bubblewrap mount, sends the pins for recursive nested mounts in parent-first order and finishes staging before scope registration and payload release. The existing working-directory check remains in place. The shared engine still gets the legacy launch arguments. Keep the configuration nesting guard until phase 4 protects the engine view.
+
+=Session::mount_path= takes a destination, an already validated source file descriptor and a read-only flag. =Session::detach_path= takes the original destination. The inner result reports a definite helper refusal or success. Treat a transport failure as uncertain and stop the session unless the actual view can be reconciled. The supervisor must supply the policy and private-state checks, serialize mutations with record updates, protect non-revocable contributions and enforce Docker exclusions in phase 3b. No running daemon request invokes these methods yet.
+
+The helper creates missing live destinations only on the private home and =/tmp= mounts. It refuses pre-existing standalone entries and missing paths on the read-only root. Cleanup is best effort. An ancestor rename can leave an empty placeholder at its new location, while detach follows the held mount descriptor. No runtime grant scans store links.
 
 * 4. Make Docker understand the same view
 

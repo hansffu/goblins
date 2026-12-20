@@ -169,7 +169,7 @@ mod tests {
     }
     fn manifest(goblins: Value) -> Value {
         json!({
-            "api": 5, "helper_api": 6, "goblins": goblins,
+            "api": 5, "helper_api": 7, "goblins": goblins,
             "scopes": {
                 "work": {"persistent": false, "pid": true},
                 "other": {"persistent": false, "pid": true},

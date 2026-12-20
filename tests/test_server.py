@@ -202,7 +202,7 @@ raise SystemExit(not result.wasSuccessful())
             self.assertEqual(listed["configuration"], str(target))
             self.assertEqual(listed["names"], [expected])
             self.assertEqual(self.cli("__complete-names", "--", "goblins", "run"), expected + "\n")
-        for invalid in ("", '{"api":4,"helper_api":6}', "x" * (1024 * 1024 + 1)):
+        for invalid in ("", '{"api":4,"helper_api":7}', "x" * (1024 * 1024 + 1)):
             user.write_text(invalid)
             self.cli("configurations", code=1)
             self.assertEqual(self.cli("__complete-names", "--", "goblins", "run"), "")

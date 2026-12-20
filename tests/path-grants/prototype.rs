@@ -268,6 +268,10 @@ impl<'a> Probe<'a> {
             if n == 0 {
                 return Ok(());
             }
+            if op[0] == b'!' {
+                BARRIER.set(socket).unwrap();
+                return Ok(());
+            }
             let mut line = String::new();
             BufReader::new(&socket).read_line(&mut line)?;
             let (hint, path) = line.trim_end_matches('\n').split_once('\t').unwrap();
@@ -324,4 +328,14 @@ impl<'a> Probe<'a> {
             }
         }
     }
+}
+
+// Return control to the production loop, keeping only a test barrier.
+static BARRIER: std::sync::OnceLock<UnixStream> = std::sync::OnceLock::new();
+pub fn barrier(point: &str) -> io::Result<()> {
+    if let Some(mut socket) = BARRIER.get() {
+        writeln!(socket, "{point}")?;
+        socket.read_exact(&mut [0])?;
+    }
+    Ok(())
 }
