@@ -19,6 +19,10 @@ use std::{
 use goblins_runtime::binds::{Declarations, PathGrant, PathGrantKind, PathGrantSource};
 use std::os::unix::fs::MetadataExt;
 
+fn configuration(s: &PathGrantSource) -> bool {
+    s.kind == PathGrantKind::Configuration || s.original_kind == Some(PathGrantKind::Configuration)
+}
+
 pub struct Mount {
     // Pin the object, not merely its current pathname. This descriptor remains
     // CLOEXEC in the daemon and is inherited only by this launch's helper/bwrap.
@@ -217,7 +221,7 @@ impl Plan {
                             || s.original_kind == Some(PathGrantKind::Configuration)
                             || source.is_some() && *source != s.original_kind;
                     }
-                    s.kind == PathGrantKind::Configuration
+                    configuration(s)
                         || source.as_ref().is_some_and(|k| *k != s.kind)
                 });
                 if mount.sources.len() == before {
@@ -663,7 +667,7 @@ impl Plan {
                     && !m.sources.is_empty()
                     && m.sources
                         .iter()
-                        .all(|s| s.kind != PathGrantKind::Configuration);
+                        .all(|s| !configuration(s));
                 (m.destination.as_path(), &m.source_fd, m.readonly, revocable)
             })
     }
