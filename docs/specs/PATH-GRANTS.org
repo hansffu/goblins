@@ -74,7 +74,7 @@ Record the inherited working directory separately. Exercise two independent resu
 
 * 6. Target a raid on explicit host request
 
-Use =--raid RAID= for every running session in the raid, including invited peers and members created before an ownership transfer. Otherwise change one named session. The host RPCs require exactly one of =session= and =raid=. Use the same named destination on every target. Remove any explicit grant there regardless of origin. Leave differently named grants and stopped sessions alone.
+Use =--raid RAID= for every running session in the raid, including invited peers and members created before an ownership transfer. Otherwise change one named session. The host RPCs require exactly one of =session= and =raid=. Use the same named destination on every target. Remove any explicit grant there regardless of origin. Count an absent destination as a raid success so a keyed retry cannot revoke a subsequent grant there. Leave differently named grants and stopped sessions alone.
 
 Capture immutable target IDs at admission, recheck membership at delivery and serialize each mutation with launch snapshots. Confirm the first successful grant pin against every subsequent grant. Preserve the per-session Docker transaction. Retain successes and report failures per target. Test conflicts, invited peers, independent grants, a reused name, keyed retries and launches racing both operations. See =packages/daemon/src/controller/paths.rs= and =tests/test_path_grants.py=.
 

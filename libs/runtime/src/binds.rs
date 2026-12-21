@@ -16,12 +16,13 @@ pub struct Delegation {
 pub enum Change {
     Grant { path: PathBuf, readonly: bool },
     Revoke { path: PathBuf },
+    RaidRevoke { path: PathBuf },
 }
 
 impl Change {
     pub fn path(&self) -> &Path {
         match self {
-            Self::Grant { path, .. } | Self::Revoke { path, .. } => path,
+            Self::Grant { path, .. } | Self::Revoke { path } | Self::RaidRevoke { path } => path,
         }
     }
 }

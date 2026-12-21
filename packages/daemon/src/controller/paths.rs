@@ -58,6 +58,10 @@ impl Controller {
             self.path_calls.insert(session, serial);
             return Ok(None);
         }
+        let change = match change {
+            Change::Revoke { path } => Change::RaidRevoke { path },
+            grant => grant,
+        };
         let raid = self
             .raids
             .iter()

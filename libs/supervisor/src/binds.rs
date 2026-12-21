@@ -171,7 +171,8 @@ impl Plan {
                     Action::Mount(pin, *readonly)
                 }
             }
-            Change::Revoke { path } => {
+            Change::RaidRevoke { path } if !next.mounts.contains_key(path) => Action::Keep,
+            Change::Revoke { path } | Change::RaidRevoke { path } => {
                 let mount = next.mounts.get_mut(path).ok_or("path is not granted")?;
                 if mount.kind != Some(PathGrantKind::Explicit) {
                     return Err("configuration and working directory pins cannot be revoked".into());
