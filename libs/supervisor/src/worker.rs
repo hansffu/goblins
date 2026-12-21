@@ -106,6 +106,7 @@ pub(super) struct Endpoints {
 }
 impl Worker {
     pub fn start(
+        support: Option<crate::LaunchSupport>,
         source: Source,
         directory: PathBuf,
         dimensions: (u16, u16),
@@ -161,7 +162,7 @@ impl Worker {
                         };
                         // As a host launch protects them.
                         let protected = protected_paths(history, &state)?;
-                        let session = Session::member(
+                        let mut session = Session::member(
                             Member {
                                 handoff,
                                 scope,
@@ -175,6 +176,7 @@ impl Worker {
                             token.clone(),
                             directory,
                         )?;
+                        session.discover = support.map(|s| s.discover);
                         results.send(Event::Mode {
                             server: session.launch.handlers.is_some(),
                         })?;
@@ -297,6 +299,7 @@ impl Worker {
                         session.configuration = name;
                         session.run_targets = run_targets;
                         session.arguments = arguments;
+                        session.discover = support.map(|s| s.discover);
                         session.worktrees.detail = directory_error;
                         if cwd_record.is_some() {
                             session.launch.cwd = cwd;
@@ -321,7 +324,10 @@ impl Worker {
                             session.launch.dev_shell = Some(crate::devshell::prepare(
                                 &reference,
                                 &cwd,
-                                folder.as_deref(),
+                                |tree| {
+                                    support
+                                        .and_then(|s| (s.evaluation_hint)(tree, folder.as_deref()))
+                                },
                                 &evaluator,
                                 &session.directory,
                                 &token,
@@ -856,7 +862,7 @@ mod output_tests {
         };
         let directory = root.join("session");
         goblins_unix::private_directory(&directory).unwrap();
-        let worker = Worker::start(source, directory, (24, 80), Default::default(), None);
+        let worker = Worker::start(None, source, directory, (24, 80), Default::default(), None);
         let mut used = false;
         loop {
             match worker
@@ -955,6 +961,7 @@ mod output_tests {
             let mut session = Session::new(launch, None, Cancel::default()).unwrap();
             session.launch.cwd = Some(cwd.to_path_buf());
             session.launch.worktrees_directory = Some(root.join("trees"));
+            session.discover = Some(crate::session::tests::fixture_paths);
             session.launch.resume_command = Some(vec!["--resume".into(), "{session_id}".into()]);
             session
         };

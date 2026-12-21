@@ -5,7 +5,9 @@ import ../../nix/builders/rust.nix {
   nativeBuildInputs = [ pkgs.pkg-config ];
   buildInputs = [ ghostty-vt ];
   source = ./.;
+  testPackages = [ "goblins-worktrees" ];
   libs = [
+    ../../features/worktrees
     ../../libs/supervisor
     ../../libs/runtime
     ../../libs/api

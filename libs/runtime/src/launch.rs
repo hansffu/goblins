@@ -1,0 +1,26 @@
+//! Optional directories requested by the supervisor executable at launch.
+//! The supervisor validates every request against its own mount plan.
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    path::{Path, PathBuf},
+};
+
+pub type Discover = fn(&Path, &File, bool) -> Result<Option<LaunchPaths>, String>;
+
+#[derive(Debug)]
+pub struct LaunchPaths {
+    /// Expected objects for the requested read-write grants.
+    pub writable: Vec<(PathBuf, File)>,
+    pub env: BTreeMap<String, String>,
+    /// For flakes under this root, also make this shared directory visible read-only.
+    pub evaluation: (PathBuf, PathBuf),
+    pub report: crate::worktrees::Report,
+}
+
+impl LaunchPaths {
+    pub fn evaluation_for(&self, tree: &Path) -> Option<(&Path, &Path)> {
+        let (root, extra) = &self.evaluation;
+        tree.starts_with(root).then_some((root, extra))
+    }
+}

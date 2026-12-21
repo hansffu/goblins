@@ -1,6 +1,6 @@
 #+title: Git worktrees for goblins
 
-Status: proposed, 2026-11-06. The decision is [[file:../adr/0019-worktrees.md][ADR 0019]].
+The current decision is [[file:../adr/0022-worktrees-as-a-feature.md][ADR 0022]].
 
 * Goal
 
@@ -21,15 +21,17 @@ The directory is expanded like file grants. A goblin with =worktrees.enable = fa
 
 Worktrees live at =DIRECTORY/REPO/NAME=, where =REPO= is the basename of the main checkout and =NAME= is both the directory and the branch. Two checkouts with the same basename share a folder; that is accepted.
 
-At launch the daemon looks at the working directory:
+On a fresh host launch the supervisor passes the pinned working directory to the detector in =features/worktrees/=.
 
-- *A checkout's root* (it contains a =.git= directory): the goblin also gets =DIRECTORY/REPO= read-write. The daemon creates the folder if it is missing.
-- *A worktree*, =DIRECTORY/REPO/NAME= or below: the worktree's =.git= file names =CHECKOUT/.git/worktrees/ID=. The daemon accepts it only if =CHECKOUT/.git/worktrees/ID/gitdir= points back to this worktree, so a goblin cannot redirect the mount to another repository by editing the =.git= file. The goblin then also gets =CHECKOUT= and =DIRECTORY/REPO= read-write, and its worktree is =NAME=.
+- *A checkout's root* (it contains a =.git= directory): the goblin also gets =DIRECTORY/REPO= read-write. The detector creates the folder if it is missing.
+- *A worktree*, =DIRECTORY/REPO/NAME= or below: the worktree's =.git= file names =CHECKOUT/.git/worktrees/ID=. The detector accepts it only if =CHECKOUT/.git/worktrees/ID/gitdir= points back to this worktree, so a goblin cannot redirect the mount to another repository by editing the =.git= file. The goblin then also gets =CHECKOUT= and =DIRECTORY/REPO= read-write, and its worktree is =NAME=.
 - *Anything else*, including below a checkout's root: nothing changes.
 
-Both mounts go through the same validation as the working directory, including protected paths, and come before declared binds. The folder and the checkout must not contain each other. A launch that fails a check starts without worktree support and says why in =detail=. =GOBLINS_WORKTREES= is set to the folder whenever it is mounted, and =GOBLINS_CHECKOUT= to the main checkout.
+The supervisor validates the requests as ordinary explicit =--rw= grants. A matching configuration bind keeps its configuration status. The folder and checkout must be disjoint. If any optional request fails validation the launch keeps its other grants and reports the reason in =detail=. Successful detection sets =GOBLINS_WORKTREES= to the folder and =GOBLINS_CHECKOUT= to the main checkout.
 
-Raid members follow the same rules from the working directory they inherit. The dev shell evaluator gets =CHECKOUT/.git= read-only when the flake is in a worktree, so dev shells work there.
+Members inherit explicit grants under the ordinary delegation rules. Resume restores the recorded grants. In both cases detection can supply environment variables only within the existing access. It never recreates a revoked grant, widens a subset or overrides a read-only restriction. Selecting a directory does not change the launch directory, grants or dev shell.
+
+Launch, refresh and flake runs expose explicit grants read-only to the evaluator. For a flake in the project folder the supervisor resolves =CHECKOUT/.git= through the current mount pins, including when the checkout is the launch directory. A missing grant or replaced pin cannot supply repository metadata.
 
 * The command
 

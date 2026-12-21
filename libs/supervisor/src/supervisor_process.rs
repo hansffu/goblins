@@ -10,7 +10,11 @@ use goblins_runtime::{
 };
 use std::{collections::VecDeque, io::Write, os::fd::OwnedFd};
 
-pub(crate) fn start(mut channel: Channel, first: Frame) -> Result<()> {
+pub(crate) fn start(
+    mut channel: Channel,
+    first: Frame,
+    support: Option<crate::LaunchSupport>,
+) -> Result<()> {
     let mut decoder = Decoder::default();
     let result = (|| {
         let mut received = decoder.receive(first)?;
@@ -31,6 +35,7 @@ pub(crate) fn start(mut channel: Channel, first: Frame) -> Result<()> {
         // metadata; reject physical limits before any engine or worker exists.
         goblins_unix::install_payload_descriptor_limit(start.payload_nofile)?;
         let mut engine = Engine::with_listener(
+            support,
             start.source,
             start.directory,
             start.dimensions,

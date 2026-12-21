@@ -1,0 +1,12 @@
+[package]
+name = "goblins-worktrees"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+libc = "0.2"
+goblins-runtime = { path = "../../libs/runtime" }
+
+[dev-dependencies]
+goblins-unix = { path = "../../libs/unix", features = ["test-support"] }

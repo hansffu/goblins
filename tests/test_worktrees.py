@@ -115,7 +115,8 @@ class WorktreeWorkflow(unittest.TestCase):
             check_member(self.resume(member["id"]))
             narrowed = self.member(owner["id"], cwd=str(linked),
                                    grants=[{"path": str(linked), "readonly": True}])
-            for record in (narrowed, self.resume(narrowed["id"])):
+            for replay in (False, True):
+                record = self.resume(narrowed["id"]) if replay else narrowed
                 check_member(record)
                 self.assertNotIn(str(folder), grants(record))
                 self.assertNotIn(str(checkout), grants(record))
@@ -124,7 +125,8 @@ class WorktreeWorkflow(unittest.TestCase):
         for cwd, path in [(checkout, folder), (linked, checkout)]:
             owner = self.launch(cwd)
             self.d.cli("revoke", owner["id"], path)
-            for record in (self.d.get(owner["id"]), self.resume(owner["id"])):
+            for replay in (False, True):
+                record = self.resume(owner["id"]) if replay else self.d.get(owner["id"])
                 self.assertNotIn(str(path), grants(record))
                 hidden = linked if path == folder else checkout / "file"
                 self.assertEqual(self.run_in(record["id"], f'test ! -e "{hidden}"')[0], 0)

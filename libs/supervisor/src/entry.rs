@@ -6,7 +6,7 @@ use goblins_unix as unix;
 use std::os::{fd::FromRawFd, unix::net::UnixStream};
 
 /// Called directly by the minimal executable; fd 3 is its only capability.
-pub fn main() -> Result<()> {
+pub fn main(support: Option<crate::LaunchSupport>) -> Result<()> {
     // Socketpair credentials name the creating daemon even if it died before
     // exec. Install the independent kernel backstop before checking that race.
     unix::cvt(unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) })?;
@@ -63,7 +63,7 @@ pub fn main() -> Result<()> {
         }
         Some(Entry::Maintenance) => crate::maintenance::start(channel, first),
         Some(Entry::Preflight) => crate::preflight::start(channel, first),
-        Some(Entry::SupervisorStart) => crate::supervisor_process::start(channel, first),
+        Some(Entry::SupervisorStart) => crate::supervisor_process::start(channel, first, support),
         _ => {
             drop(first);
             channel.close();

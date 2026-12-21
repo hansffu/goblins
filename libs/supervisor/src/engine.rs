@@ -113,6 +113,7 @@ pub(crate) struct Engine {
 
 impl Engine {
     pub(super) fn with_listener(
+        support: Option<crate::LaunchSupport>,
         source: Source,
         directory: PathBuf,
         dimensions: (u16, u16),
@@ -139,7 +140,7 @@ impl Engine {
             }
             Source::Host { .. } => (None, None),
         };
-        let worker = Worker::start(source, directory, dimensions, published.clone(), handoff);
+        let worker = Worker::start(support, source, directory, dimensions, published.clone(), handoff);
         let mut local = Self::new(worker, host_jobs);
         local.published = published;
         local.start = start;

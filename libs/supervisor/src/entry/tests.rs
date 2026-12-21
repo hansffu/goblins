@@ -18,7 +18,7 @@ use std::{
 #[test]
 #[ignore = "subprocess entry fixture"]
 fn peer() {
-    std::process::exit(if super::main().is_ok() { 0 } else { 1 });
+    std::process::exit(if super::main(None).is_ok() { 0 } else { 1 });
 }
 
 struct Peer {

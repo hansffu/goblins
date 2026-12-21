@@ -525,12 +525,22 @@ name = "goblins-supervisor-bwrap"
 version = "0.1.0"
 dependencies = [
  "goblins-supervisor",
+ "goblins-worktrees",
 ]
 
 [[package]]
 name = "goblins-unix"
 version = "0.1.0"
 dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "goblins-worktrees"
+version = "0.1.0"
+dependencies = [
+ "goblins-runtime",
+ "goblins-unix",
  "libc",
 ]
 

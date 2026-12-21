@@ -339,6 +339,45 @@ fn a_capability_held_elsewhere_keeps_every_directory_of_its_chain_for_the_engine
     assert!(!b_session.exists());
 }
 
+/// Fixed requests for the supervisor fixtures. The executable supplies the
+/// actual repository detector, tested separately in features/worktrees.
+pub(crate) fn fixture_paths(
+    directory: &Path,
+    cwd: &File,
+    _: bool,
+) -> std::result::Result<Option<goblins_runtime::launch::LaunchPaths>, String> {
+    let here = fs::read_link(format!("/proc/self/fd/{}", cwd.as_raw_fd())).unwrap();
+    let linked = here.starts_with(directory);
+    let checkout = if linked {
+        if !here.join(".git").is_file() {
+            return Ok(None);
+        }
+        directory
+            .parent()
+            .unwrap()
+            .join("code")
+            .join(here.parent().unwrap().file_name().unwrap())
+    } else {
+        here.clone()
+    };
+    let folder = directory.join(checkout.file_name().unwrap());
+    let mut writable = vec![(folder.clone(), File::open(&folder).unwrap())];
+    if linked {
+        writable.push((checkout.clone(), File::open(&checkout).unwrap()));
+    }
+    Ok(Some(goblins_runtime::launch::LaunchPaths {
+        writable,
+        env: Default::default(),
+        evaluation: (folder.clone(), checkout.join(".git")),
+        report: goblins_runtime::worktrees::Report {
+            folder: Some(folder),
+            checkout: Some(checkout),
+            worktree: linked.then(|| here.file_name().unwrap().to_str().unwrap().to_string()),
+            detail: None,
+        },
+    }))
+}
+
 fn linked_worktree(root: &Path) -> (PathBuf, PathBuf) {
     let checkout = root.join("code/api");
     let admin = checkout.join(".git/worktrees/fix");
@@ -369,6 +408,7 @@ fn resumed_member_cannot_regain_an_excluded_worktree_layout() {
         let mut session = Session::new(launch, None, Cancel::default()).unwrap();
         session.launch.cwd = Some(worktree.clone());
         session.launch.worktrees_directory = Some(root.join("trees"));
+        session.discover = Some(crate::session::tests::fixture_paths);
         session
     };
     let mut standalone = launch();
@@ -430,6 +470,7 @@ fn a_layout_whose_checkout_is_protected_is_refused_before_anything_uses_it() {
     let mut session = Session::new(launch, None, Cancel::default()).unwrap();
     session.launch.cwd = Some(worktree.clone());
     session.launch.worktrees_directory = Some(root.join("trees"));
+    session.discover = Some(crate::session::tests::fixture_paths);
     session.launch.protected_paths.push(state);
     session.settle_layout(true).unwrap();
     assert!(
@@ -443,9 +484,13 @@ fn a_layout_whose_checkout_is_protected_is_refused_before_anything_uses_it() {
     let mut session = Session::new(launch, None, Cancel::default()).unwrap();
     session.launch.cwd = Some(worktree);
     session.launch.worktrees_directory = Some(root.join("trees"));
+    session.discover = Some(crate::session::tests::fixture_paths);
     session.settle_layout(true).unwrap();
     assert_eq!(session.worktrees.worktree.as_deref(), Some("fix"));
-    assert_eq!(session.layout().map(|l| l.checkout.clone()), Some(checkout));
+    assert_eq!(
+        session.layout().and_then(|l| l.checkout.clone()),
+        Some(checkout)
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -477,6 +522,7 @@ fn a_member_asked_for_a_worktree_must_find_it_directly_in_the_owners_folder() {
         let mut session = Session::new(launch, None, Cancel::default()).unwrap();
         session.launch.cwd = Some(named.to_path_buf());
         session.launch.worktrees_directory = Some(root.join("trees"));
+        session.discover = Some(crate::session::tests::fixture_paths);
         session.worktree_start = Some(named.to_path_buf());
         session
     };
@@ -485,7 +531,7 @@ fn a_member_asked_for_a_worktree_must_find_it_directly_in_the_owners_folder() {
     session.settle_layout(true).unwrap();
     assert_eq!(session.worktrees.worktree.as_deref(), Some("fix"));
     assert_eq!(
-        session.layout().map(|l| l.folder.clone()),
+        session.layout().and_then(|l| l.folder.clone()),
         Some(root.join("trees/a"))
     );
     // A name that is missing, or a plain directory, is no worktree.

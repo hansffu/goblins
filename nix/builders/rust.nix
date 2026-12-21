@@ -38,7 +38,7 @@ pkgs.rustPlatform.buildRustPackage {
     if [ ! -d ${member}/src ]; then
       mkdir -p ${member}/src
       ${
-        if pkgs.lib.hasPrefix "libs/" member then
+        if pkgs.lib.hasPrefix "libs/" member || pkgs.lib.hasPrefix "features/" member then
           "touch ${member}/src/lib.rs"
         else
           "echo 'fn main() {}' > ${member}/src/main.rs"

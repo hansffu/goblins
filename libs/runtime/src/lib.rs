@@ -18,6 +18,7 @@ pub mod devshell;
 pub mod exec;
 pub mod guardian;
 pub mod history;
+pub mod launch;
 pub mod lease;
 pub mod path_mount;
 pub mod policy;
