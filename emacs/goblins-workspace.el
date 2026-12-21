@@ -1571,6 +1571,105 @@ On a raid heading, invite a goblin you choose into that raid."
                                 :id))))
      (t (user-error "Select a goblin or a raid")))))
 
+(defun goblins--read-revocable-path (sessions target)
+  "Choose an exact explicit destination from SESSIONS for TARGET."
+  (let (paths)
+    (dolist (session sessions)
+      (seq-doseq (raw (goblins-api-session-grants (goblins-api-session session)))
+        (let ((grant (goblins-api-path-grant raw)))
+          (when (equal (goblins-api-path-grant-kind grant) "explicit")
+            (cl-pushnew (goblins-api-path-grant-path grant) paths :test #'equal)))))
+    (unless paths (user-error "No explicit path grants for %s" target))
+    (let ((path (completing-read (format "Revoke from %s: " target) paths nil t)))
+      (or (car (member path paths)) (user-error "Select an explicit grant")))))
+
+(defun goblins--read-grant-path (daemon prompt)
+  "Read a file or directory on DAEMON's machine with PROMPT."
+  (let* ((default-directory (expand-file-name (goblins--host-file daemon "~/")))
+         (path (expand-file-name (read-file-name prompt nil nil t))))
+    (goblins--check-launch-directory daemon path)
+    (directory-file-name (file-local-name path))))
+
+(defun goblins--check-path-outcomes (outcomes snapshot target)
+  "Report failures in raid OUTCOMES for TARGET with names from SNAPSHOT."
+  (let ((failures
+         (cl-loop for entry in (append outcomes nil)
+                  for err = (plist-get entry :error)
+                  when (stringp err)
+                  collect (format "%s: %s"
+                                  (goblins--session-label snapshot (plist-get entry :session))
+                                  (goblins--safe err)))))
+    (when failures
+      (user-error "%s: %d of %d failed (%s)" target (length failures)
+                  (length outcomes) (string-join failures ", ")))))
+
+(defun goblins--sidebar-change-path (action)
+  "Apply ACTION to the goblin or raid on this line."
+  ;; Capture the group ID, not the reusable name in `goblins-raid'.
+  (let* ((pos (line-beginning-position))
+         (id (or (get-text-property pos 'goblins-id)
+                 (get-text-property pos 'goblins-detail)))
+         (group (get-text-property pos 'goblins-group))
+         (raid (and (eq (car-safe group) 'raid) (cadr group))))
+    (unless (or id raid) (user-error "Select a goblin or a raid"))
+    (with-current-buffer (goblins--sidebar-ensure-source)
+      (unless (member "path-grants" goblins--features)
+        (user-error "This daemon does not advertise path grants"))
+      (let* ((instance goblins--instance)
+             (snapshot goblins--snapshot)
+             (sessions
+              (seq-filter
+               (lambda (s)
+                 (and (equal (plist-get s :state) "running")
+                      (if id (equal id (plist-get s :id))
+                        (equal raid (plist-get (plist-get s :raid) :id)))))
+               (append (plist-get snapshot :sessions) nil)))
+             (target (cond
+                      ((null sessions) (user-error "No running goblin at this target"))
+                      (id (goblins--session-label snapshot id))
+                      (t (format "raid %s" (goblins--safe
+                                            (plist-get (plist-get (car sessions) :raid) :name))))))
+             (revoke (eq action 'revoke))
+             (path (if revoke (goblins--read-revocable-path sessions target)
+                     (goblins--read-grant-path
+                      goblins--directory (format "Grant %s to %s: " action target))))
+             (params (append (if id (list :session id) (list :raid raid))
+                             (list :path path)
+                             (unless revoke
+                               (list :readonly (if (eq action 'read-only) t :json-false))))))
+        (unless (equal instance goblins--instance)
+          (user-error "The Goblins daemon changed while choosing a path"))
+        ;; The state subscription refreshes all open views, including on
+        ;; partial success.  A raid result's session represents only one member.
+        (let* ((method (if revoke goblins-api-sessions-revoke goblins-api-sessions-grant))
+               (result (goblins--host-call (current-buffer) method params)))
+          (goblins--check-path-outcomes (plist-get result :propagation) snapshot target)
+          (message "%s %s %s" (if revoke "Revoked from" "Granted to") target
+                   (goblins--safe path)))))))
+
+(defun goblins-sidebar-grant-read-write ()
+  "Grant a host file or directory read-write to this goblin or raid."
+  (interactive)
+  (goblins--sidebar-change-path 'read-write))
+
+(defun goblins-sidebar-grant-read-only ()
+  "Grant a host file or directory read-only to this goblin or raid."
+  (interactive)
+  (goblins--sidebar-change-path 'read-only))
+
+(defun goblins-sidebar-revoke-path ()
+  "Revoke an explicit path grant from this goblin or raid."
+  (interactive)
+  (goblins--sidebar-change-path 'revoke))
+
+(defvar goblins-sidebar-path-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map "f" #'goblins-sidebar-grant-read-write)
+    (define-key map "F" #'goblins-sidebar-grant-read-only)
+    (define-key map "r" #'goblins-sidebar-revoke-path)
+    map)
+  "Host path commands for a goblin or raid.")
+
 (defun goblins-sidebar-info ()
   "Show what the daemon knows about the goblin at point in the main window."
   (interactive)
@@ -1798,6 +1897,10 @@ running; with a prefix argument STOP, they are stopped too."
                ("d" . "Dired inside it")
                ("f" . "visit a file inside it")
                ("X" . "kill its shells and commands"))
+     ("Host paths for a goblin or raid"
+      ("+ f" . "grant read-write access to a file or directory")
+      ("+ F" . "grant read-only access to a file or directory")
+      ("+ r" . "revoke an explicit path grant"))
      ("Raids" ("r" . "create a raid around the goblin, or join one")
               ("i" . "invite the goblin to a raid; on a raid, invite into it")
               ("RET" . "on a raid: open its page")
@@ -2106,6 +2209,7 @@ On a raid, show those sent within it."
                        ("<triple-mouse-1>" . ignore)))
       (define-key map (kbd (car binding)) (cdr binding)))
     (define-key map (kbd "m") goblins-sidebar-messages-map)
+    (define-key map (kbd "+") goblins-sidebar-path-map)
     map))
 
 ;; Keep Evil optional; its motion state would otherwise shadow j/k/p/RET.
@@ -2144,6 +2248,7 @@ On a raid, show those sent within it."
     (kbd "C") #'goblins-sidebar-run-in-project
     (kbd "q") #'goblins-workspace-quit
     (kbd "m") goblins-sidebar-messages-map
+    (kbd "+") goblins-sidebar-path-map
     ;; Evil's motion state drags a region with the mouse.
     (kbd "<mouse-1>") #'goblins-sidebar-click
     (kbd "<down-mouse-1>") #'ignore
