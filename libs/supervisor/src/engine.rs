@@ -450,6 +450,7 @@ impl Engine {
         }
         if let Some((policy, support)) = &self.capabilities {
             self.relay.tick(
+                &self.published,
                 &Capabilities { policy, support },
                 self.stopping,
                 &mut self.events,

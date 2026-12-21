@@ -148,6 +148,7 @@ pub(super) fn encode_started_recreated(
             auto_approve: v.auto_approve.clone(),
             skipped: encode_skipped(&v.skipped),
             fresh: v.fresh.clone(),
+            selected_directory: v.selected_directory.clone(),
         })
     })
 }
@@ -161,6 +162,7 @@ pub(super) fn decode_started_recreated(
             auto_approve: v.auto_approve,
             skipped: decode_skipped(v.skipped),
             fresh: v.fresh,
+            selected_directory: v.selected_directory,
         })
     })
 }

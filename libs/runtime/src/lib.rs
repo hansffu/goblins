@@ -1,6 +1,7 @@
 //! Internal runtime contract; no daemon or sandbox implementation dependency.
 pub use crate::lease::{Identity, ResourceLease};
 use crate::policy::{DevShellSummary, Operation, Policy, Support};
+pub use goblins_protocol::contract::SelectedDirectory;
 use goblins_protocol::{Reply, Request};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -46,14 +47,14 @@ pub struct Recreate {
     pub auto_approve: Vec<String>,
     pub docker: bool,
     pub variables: std::collections::BTreeMap<String, String>,
-    /// The worktree the record says it worked in, restored if the new launch's
-    /// folder still has it.
+    /// Client preference, revalidated against the restored mounts.
     #[serde(default)]
-    pub worktree: Option<crate::worktrees::Worktree>,
+    pub selected_directory: Option<SelectedDirectory>,
 }
 /// What recreating staged, for the controller's hand-over.
 #[derive(Serialize, Deserialize)]
 pub struct Recreated {
+    pub selected_directory: Option<SelectedDirectory>,
     pub packages: Vec<(String, PathBuf)>,
     /// Recorded auto-approved names, resolved and rooted.
     pub auto_approve: Vec<(String, PathBuf)>,

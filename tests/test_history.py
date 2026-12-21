@@ -33,7 +33,7 @@ def record(id, configuration="shell", agent_name="morb", **extra):
     value = {"version": 3, "id": id, "configuration": configuration, "agent_name": agent_name, "cwd": None,
              "scope": None, "dev_shell": None, "docker_enabled": False,
              "packages": {"approved": [], "denied": [], "auto_approve": []}, "variables": {},
-             "sessions": [id], "skipped": [], "worktree": None, "created": 1, "updated": 1, "stopped": 2}
+             "sessions": [id], "skipped": [], "selected_directory": None, "created": 1, "updated": 1, "stopped": 2}
     value.update(extra)
     return value
 

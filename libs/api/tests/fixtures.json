@@ -187,7 +187,7 @@
       "recreated_from": null,
       "skipped": [],
       "grants": [{"path": "/remote/alias", "source_path": "/remote/data", "readonly": true, "kind": "configuration"}],
-      "worktree": {"name": "branch", "path": "/host/worktrees/branch", "future": true},
+      "selected_directory": {"label": "branch", "path": "/host/worktrees/branch", "future": true},
       "checkout": "/host/repository",
       "options": {"model": "fast"},
       "future": {"ignored": true}
@@ -213,7 +213,7 @@
       "terminal_detached": false,
       "terminal_attached": false,
       "grants": [{"path": "/remote/alias", "source_path": "/remote/data", "readonly": true, "kind": "configuration"}],
-      "worktree": {"name": "branch", "path": "/host/worktrees/branch", "future": true},
+      "selected_directory": {"label": "branch", "path": "/host/worktrees/branch", "future": true},
       "options": {"model": "fast"},
       "future": {"ignored": true}
     },
@@ -261,7 +261,7 @@
     "allowed_run_targets": [],
     "raid": {"id": "raid-id", "name": "raid", "role": null, "owner": "session-id", "paused": false, "owner_name": "goblin"},
     "grants": [{"path": "/remote/alias", "source_path": "/remote/data", "readonly": true, "kind": "configuration"}],
-    "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
+    "selected_directory": {"label": "branch", "path": "/host/worktrees/branch"},
     "created_by": null,
     "options": {},
     "ports": []
@@ -294,12 +294,14 @@
       "valid": true
     },
     {"method": "sessions.set-variables", "params": {"variables": {}}, "valid": false},
-    {"method": "sessions.set-worktree", "params": {}, "valid": true},
-    {"method": "sessions.set-worktree", "params": [], "valid": false},
-    {"method": "sessions.set-worktree", "params": [null], "valid": true},
-    {"method": "sessions.set-worktree", "params": {"name": null}, "valid": true},
-    {"method": "sessions.set-worktree", "params": {"name": "branch-a"}, "valid": true},
-    {"method": "sessions.set-worktree", "params": ["branch-a"], "valid": true}
+    {"method": "sessions.set-directory", "params": {}, "valid": true},
+    {"method": "sessions.set-directory", "params": [], "valid": false},
+    {"method": "sessions.set-directory", "params": [null], "valid": true},
+    {"method": "sessions.set-directory", "params": {"path": null}, "valid": true},
+    {"method": "sessions.set-directory", "params": {"path": "/branch-a"}, "valid": true},
+    {"method": "sessions.set-directory", "params": ["/branch-a"], "valid": true},
+    {"method": "sessions.set-directory", "params": ["/branch-a", "branch-a"], "valid": true},
+    {"method": "sessions.set-directory", "params": {"name": "branch-a"}, "valid": false}
   ],
   "self_result_cases": [
     {
@@ -323,23 +325,23 @@
         "allowed_run_targets": [],
         "raid": [],
         "grants": [],
-        "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
+        "selected_directory": {"label": "branch", "path": "/host/worktrees/branch"},
         "created_by": null,
         "options": {}
       },
       "valid": false
     },
     {"schema": "SelfStatusReply", "result": {"raid": []}, "valid": false},
-    {"schema": "SetWorktreeReply", "result": {"worktree": ["branch", "/tmp/branch"]}, "valid": false},
-    {"schema": "SetWorktreeReply", "result": {"worktree": null}, "valid": true},
-    {"schema": "SetWorktreeReply", "result": {}, "valid": false},
+    {"schema": "SetDirectoryReply", "result": {"selected_directory": ["branch", "/tmp/branch"]}, "valid": false},
+    {"schema": "SetDirectoryReply", "result": {"selected_directory": null}, "valid": true},
+    {"schema": "SetDirectoryReply", "result": {}, "valid": false},
     {
-      "schema": "SetWorktreeReply",
+      "schema": "SetDirectoryReply",
       "grants": [],
-      "result": {"worktree": {"name": "branch", "path": "/tmp/branch", "future": true}},
+      "result": {"selected_directory": {"label": "branch", "path": "/tmp/branch", "future": true}},
       "valid": true
     },
-    {"schema": "SelfStatusReply", "result": {"raid": null, "created_by": null, "worktree": null}, "valid": false},
+    {"schema": "SelfStatusReply", "result": {"raid": null, "created_by": null, "selected_directory": null}, "valid": false},
     {"schema": "SelfStatusReply", "result": {"raid": {"future": true}}, "valid": false},
     {"schema": "SelfStatusReply", "result": {"state": "finished", "agent_state": "future-activity"}, "valid": false}
   ],
@@ -393,7 +395,7 @@
     "recreated_from": null,
     "skipped": [],
     "grants": [{"path": "/remote/alias", "source_path": "/remote/data", "readonly": true, "kind": "configuration"}],
-    "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
+    "selected_directory": {"label": "branch", "path": "/host/worktrees/branch"},
     "checkout": "/host/repository",
     "options": {"model": "fast"},
     "ports": [{"direction": "forward", "host_address": "127.0.0.1", "host_port": 41000, "goblin_port": 9229, "spec": "0:9229", "source": "host"}]
@@ -419,7 +421,7 @@
     "terminal_detached": false,
     "terminal_attached": false,
     "grants": [{"path": "/remote/alias", "source_path": "/remote/data", "readonly": true, "kind": "configuration"}],
-    "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
+    "selected_directory": {"label": "branch", "path": "/host/worktrees/branch"},
     "options": {"model": "fast"},
     "ports": [{"direction": "forward", "host_address": "127.0.0.1", "host_port": 41000, "goblin_port": 9229, "spec": "0:9229", "source": "host"}]
   },
@@ -484,7 +486,7 @@
         "recreated_from": null,
         "skipped": [],
         "grants": [],
-        "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
+        "selected_directory": {"label": "branch", "path": "/host/worktrees/branch"},
         "checkout": "/host/repository",
         "options": {"model": "fast"}
       },
@@ -541,7 +543,7 @@
         "recreated_from": null,
         "skipped": [],
         "grants": [],
-        "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
+        "selected_directory": {"label": "branch", "path": "/host/worktrees/branch"},
         "checkout": "/host/repository",
         "options": {"model": "fast"}
       },
@@ -598,7 +600,7 @@
         "recreated_from": null,
         "skipped": [],
         "grants": [],
-        "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
+        "selected_directory": {"label": "branch", "path": "/host/worktrees/branch"},
         "checkout": "/host/repository",
         "options": {"model": "fast"},
         "future": [1, 2]
@@ -627,7 +629,7 @@
         "terminal_detached": false,
         "terminal_attached": false,
         "grants": [],
-        "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
+        "selected_directory": {"label": "branch", "path": "/host/worktrees/branch"},
         "options": {"model": "fast"}
       },
       "valid": true
@@ -654,7 +656,7 @@
         "terminal_detached": false,
         "terminal_attached": false,
         "grants": [],
-        "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
+        "selected_directory": {"label": "branch", "path": "/host/worktrees/branch"},
         "options": {"model": "fast"}
       },
       "valid": false
@@ -681,7 +683,7 @@
         "terminal_detached": false,
         "terminal_attached": false,
         "grants": [],
-        "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
+        "selected_directory": {"label": "branch", "path": "/host/worktrees/branch"},
         "options": {"model": "fast"},
         "future": [1, 2]
       },
@@ -737,7 +739,7 @@
         "recreated_from": null,
         "skipped": [],
         "grants": [],
-        "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
+        "selected_directory": {"label": "branch", "path": "/host/worktrees/branch"},
         "checkout": "/host/repository",
         "options": {"model": "fast"}
       },
@@ -765,7 +767,7 @@
         "terminal_detached": false,
         "terminal_attached": false,
         "grants": [],
-        "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
+        "selected_directory": {"label": "branch", "path": "/host/worktrees/branch"},
         "options": {"model": "fast"}
       },
       "valid": true
@@ -820,7 +822,7 @@
         "recreated_from": null,
         "skipped": [],
         "grants": [],
-        "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
+        "selected_directory": {"label": "branch", "path": "/host/worktrees/branch"},
         "checkout": "/host/repository",
         "options": {"model": "fast"}
       },
@@ -4350,7 +4352,7 @@
             "sessions": ["s1", "s2"],
             "skipped": [{"name": "docker", "reason": "not restored"}],
             "grants": [{"path": "/remote/alias", "source_path": "/remote/data", "readonly": true, "kind": "configuration"}],
-            "worktree": {"name": "topic", "path": "/tmp/tree"},
+            "selected_directory": {"label": "topic", "path": "/tmp/tree"},
             "created": 1,
             "updated": 9,
             "stopped": null,
@@ -4381,7 +4383,7 @@
             "sessions": ["s1", "s2"],
             "skipped": [{"name": "docker", "reason": "not restored"}],
             "grants": [{"path": "/remote/alias", "source_path": "/remote/data", "readonly": true, "kind": "configuration"}],
-            "worktree": {"name": "topic", "path": "/tmp/tree"},
+            "selected_directory": {"label": "topic", "path": "/tmp/tree"},
             "created": 1,
             "updated": 9,
             "stopped": null,
@@ -4866,7 +4868,7 @@
       "valid": true
     },
     {
-      "value": {"packages": ["hello"], "auto_approve": ["jq"], "docker": true, "variables": {"session": "abc"}, "worktree": null},
+      "value": {"packages": ["hello"], "auto_approve": ["jq"], "docker": true, "variables": {"session": "abc"}, "selected_directory": null},
       "valid": true
     },
     {
@@ -4875,7 +4877,7 @@
         "auto_approve": ["jq"],
         "docker": true,
         "variables": {"session": "abc"},
-        "worktree": {"name": "branch", "path": "relative/雪"}
+        "selected_directory": {"label": "branch", "path": "relative/雪"}
       },
       "valid": true
     },
@@ -4895,14 +4897,14 @@
         "auto_approve": ["jq"],
         "docker": true,
         "variables": {"session": "abc"},
-        "worktree": {"name": "branch", "path": "relative/雪", "extra": true}
+        "selected_directory": {"label": "branch", "path": "relative/雪", "extra": true}
       },
       "valid": false
     }
   ],
-  "c16b1_worktree_cases": [
-    {"value": {"name": "branch", "path": "relative/雪"}, "valid": true},
-    {"value": {"name": "branch", "path": "relative/雪", "extra": true}, "valid": false}
+  "c16b1_selected_directory_cases": [
+    {"value": {"label": "branch", "path": "relative/雪"}, "valid": true},
+    {"value": {"label": "branch", "path": "relative/雪", "extra": true}, "valid": false}
   ],
   "c16b1_source_cases": [
     {
@@ -4955,7 +4957,7 @@
           "auto_approve": ["jq"],
           "docker": true,
           "variables": {"session": "abc"},
-          "worktree": {"name": "branch", "path": "relative/雪"},
+          "selected_directory": {"label": "branch", "path": "relative/雪"},
           "extra": true
         }
       },
@@ -4973,7 +4975,7 @@
           "auto_approve": ["jq"],
           "docker": true,
           "variables": {"session": "abc"},
-          "worktree": {"name": "branch", "path": "relative/雪", "extra": true}
+          "selected_directory": {"label": "branch", "path": "relative/雪", "extra": true}
         }
       },
       "valid": false

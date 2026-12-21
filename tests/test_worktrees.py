@@ -99,7 +99,7 @@ class WorktreeWorkflow(unittest.TestCase):
             self.assertIn(grant, record["grants"])
             self.assertNotEqual(self.d.cli("revoke", owner, folder, check=False).returncode, 0)
             self.assertEqual(self.sandbox(owner, "sessions.status", {})["grants"], record["grants"])
-            self.assertEqual((record["worktree"], record["checkout"]), (None, str(checkout)))
+            self.assertEqual((record["selected_directory"], record["checkout"]), (None, str(checkout)))
             self.assertFalse(record.get("detail"))
             code, out, err = self.run_in(owner, 'echo "$GOBLINS_WORKTREES"; echo "$GOBLINS_CHECKOUT"; '
                                                 'touch "$GOBLINS_WORKTREES/made"')
@@ -107,12 +107,28 @@ class WorktreeWorkflow(unittest.TestCase):
             self.assertTrue((folder / "made").exists(), "the folder is writable and shared with the host")
             self.assertEqual(self.d.rpc.call("server.status", {})["worktrees_directory"], str(self.worktrees))
 
+        with step("a selection follows a shared directory without moving the process or granting access"):
+            child = checkout / "src"
+            child.mkdir()
+            (checkout / "escape").symlink_to(self.home_path)
+            selection = {"path": str(child), "label": None}
+            self.assertEqual(self.sandbox(owner, "sessions.set-directory", [str(child)]),
+                             {"selected_directory": selection})
+            for path in (self.home_path, checkout / "escape", checkout / "file", child / "missing"):
+                with self.assertRaisesRegex(ValueError, "-32009"):
+                    self.sandbox(owner, "sessions.set-directory", {"path": str(path)})
+            current = self.d.get(owner)
+            self.assertEqual(current["selected_directory"], selection)
+            self.assertEqual(current["grants"], record["grants"])
+            self.assertEqual(self.run_in(owner, "pwd")[:2], (0, str(checkout)))
+            self.assertEqual(self.sandbox(owner, "sessions.set-directory", {}), {"selected_directory": None})
+
         with step("goblin worktree makes a branch the goblin works and commits in"):
             code, out, err = self.run_in(owner, "goblin worktree fix")
             self.assertEqual((code, out), (0, str(folder / "fix")), err)
             self.assertIn("fix", self.git(checkout, "branch", "--list", "fix"), "the branch is visible on the host")
-            self.assertEqual(self.d.get(owner)["worktree"], {"name": "fix", "path": str(folder / "fix")})
-            self.assertEqual(self.sandbox(owner, "sessions.status", {})["worktree"]["name"], "fix")
+            self.assertEqual(self.d.get(owner)["selected_directory"], {"label": "fix", "path": str(folder / "fix")})
+            self.assertEqual(self.sandbox(owner, "sessions.status", {})["selected_directory"]["label"], "fix")
             code, out, err = self.run_in(owner, f'cd "{folder / "fix"}" && echo x > f && git add f && '
                                                 'git -c user.name=t -c user.email=t@example.com commit -qm x')
             self.assertEqual(code, 0, err)
@@ -126,21 +142,22 @@ class WorktreeWorkflow(unittest.TestCase):
             self.assertEqual((code, out), (0, str(folder / "two")), err)
             self.assertEqual(self.git(folder / "two", "log", "--oneline").count("\n"), 0,
                              "two starts at main, without fix's commit")
-            self.assertEqual(self.d.get(owner)["worktree"]["name"], "two")
+            self.assertEqual(self.d.get(owner)["selected_directory"]["label"], "two")
             self.git(checkout, "worktree", "remove", str(folder / "two"))
 
         with step("--main goes back to the main checkout, and the record follows"):
             code, out, err = self.run_in(owner, "goblin worktree --main")
             self.assertEqual((code, out), (0, str(checkout)), err)
-            self.assertIsNone(self.d.get(owner)["worktree"])
+            main = {"path": str(checkout), "label": None}
+            self.assertEqual(self.d.get(owner)["selected_directory"], main)
             # History writes are asynchronous. The previous worktree record
             # has the same format version, so wait for the committed update.
             committed = next(r for r in self.d.rpc.call("history.list", {})["records"]
                              if owner in r["sessions"])
-            self.assertIsNone(committed["worktree"])
+            self.assertEqual(committed["selected_directory"], main)
             record = self.d.wait(lambda: (r if (r := self.d.record(owner)) and r.get("version") == 4
                                           and r["updated"] >= committed["updated"] else None))
-            self.assertIsNone(record["worktree"])
+            self.assertEqual(record["selected_directory"], main)
             self.assertIn(grant, record["grants"])
 
         with step("a helper inherits the folder, or starts in a worktree by name"):
@@ -151,8 +168,8 @@ class WorktreeWorkflow(unittest.TestCase):
             self.assertEqual(member["state"], "running", member)
             self.assertEqual(self.sandbox(owner, "sessions.get", {"session": member["id"]})["grants"],
                              member["grants"])
-            self.assertEqual((member["cwd"], member["worktree"]),
-                             (str(folder / "fix"), {"name": "fix", "path": str(folder / "fix")}))
+            self.assertEqual((member["cwd"], member["selected_directory"]),
+                             (str(folder / "fix"), {"label": "fix", "path": str(folder / "fix")}))
             code, out, err = self.run_in(
                 member["id"], f'pwd; echo "$GOBLINS_WORKTREES"; git -C "{folder / "fix"}" status --short --branch')
             self.assertEqual((code, out.split("\n")), (0, [str(folder / "fix"), str(folder), "## fix"]), err)
@@ -165,8 +182,8 @@ class WorktreeWorkflow(unittest.TestCase):
             (worktree / "src").mkdir()
             record = self.launch(worktree / "src")
             self.assertFalse(record.get("detail"), record)
-            self.assertEqual((record["worktree"], record["checkout"]),
-                             ({"name": "hostfix", "path": str(worktree)}, str(checkout)))
+            self.assertEqual((record["selected_directory"], record["checkout"]),
+                             ({"label": "hostfix", "path": str(worktree)}, str(checkout)))
             code, out, err = self.run_in(
                 record["id"], f'pwd; cat "{checkout}/file"; echo "$GOBLINS_WORKTREES"; echo "$GOBLINS_CHECKOUT"; '
                               f'git -C "{worktree}" status --short --branch')
@@ -174,15 +191,15 @@ class WorktreeWorkflow(unittest.TestCase):
                              (0, [str(worktree / "src"), "main", str(folder), str(checkout), "## hostfix"]), err)
             code, out, err = self.run_in(record["id"], "goblin worktree --main")
             self.assertEqual((code, out), (0, str(checkout)), err)
-            self.assertEqual((self.d.get(record["id"])["worktree"], self.d.get(record["id"])["checkout"]),
-                             (None, str(checkout)))
+            self.assertEqual((self.d.get(record["id"])["selected_directory"], self.d.get(record["id"])["checkout"]),
+                             (main, str(checkout)))
 
         with step("a resumed goblin works in its worktree again"):
             self.assertEqual(self.run_in(owner, "goblin worktree fix")[0], 0)
-            self.d.wait(lambda: (r := self.d.record(owner)) and r.get("worktree"))
+            self.d.wait(lambda: (r := self.d.record(owner)) and r.get("selected_directory") == {"label": "fix", "path": str(folder / "fix")})
             resumed = self.resume(owner)
-            self.assertEqual((resumed["worktree"], resumed["skipped"]),
-                             ({"name": "fix", "path": str(folder / "fix")}, []))
+            self.assertEqual((resumed["selected_directory"], resumed["skipped"]),
+                             ({"label": "fix", "path": str(folder / "fix")}, []))
 
         with step("resumed after its worktree was removed, it works in the main checkout and says why"):
             for session in (member["id"], inherited["id"]):
@@ -190,13 +207,13 @@ class WorktreeWorkflow(unittest.TestCase):
             self.d.wait(lambda: all(self.d.get(s)["state"] == "stopped" for s in (member["id"], inherited["id"])))
             self.git(checkout, "worktree", "remove", str(folder / "fix"))
             again = self.resume(resumed["id"])
-            self.assertIsNone(again["worktree"])
-            self.assertEqual([s["name"] for s in again["skipped"]], ["worktree"], again)
+            self.assertIsNone(again["selected_directory"])
+            self.assertEqual([s["name"] for s in again["skipped"]], ["selected_directory"], again)
             self.assertIn("no longer exists", again["skipped"][0]["reason"])
             # The record follows what the goblin works in now.
             record = self.d.wait(lambda: (r if (r := self.d.record(again["id"])) and again["id"] in r["sessions"]
                                           else None))
-            self.assertIsNone(record["worktree"])
+            self.assertIsNone(record["selected_directory"])
 
 
 class DevShellWorktreeWorkflow(WorktreeWorkflow):
@@ -243,7 +260,7 @@ class DevShellWorktreeWorkflow(WorktreeWorkflow):
         self.assert_shell(record, worktree, "fix", "linked")
         resumed = self.resume(record["id"])
         self.assertEqual(resumed["skipped"], [])
-        self.assertEqual(resumed["worktree"], {"name": "fix", "path": str(worktree)})
+        self.assertEqual(resumed["selected_directory"], {"label": "fix", "path": str(worktree)})
         self.assert_shell(resumed, worktree, "fix", "linked")
 
     def test_selecting_a_worktree_keeps_the_main_dev_shell_on_resume(self):
@@ -254,11 +271,11 @@ class DevShellWorktreeWorkflow(WorktreeWorkflow):
         record = self.launch_shell(checkout)
         code, out, err = self.run_in(record["id"], "goblin worktree fix")
         self.assertEqual((code, out), (0, str(worktree)), err)
-        self.d.wait(lambda: (r := self.d.record(record["id"])) and r.get("worktree"))
+        self.d.wait(lambda: (r := self.d.record(record["id"])) and r.get("selected_directory"))
         self.assert_shell(self.d.get(record["id"]), checkout, "main", "original")
         resumed = self.resume(record["id"])
         self.assertEqual(resumed["skipped"], [])
-        self.assertEqual(resumed["worktree"], {"name": "fix", "path": str(worktree)})
+        self.assertEqual(resumed["selected_directory"], {"label": "fix", "path": str(worktree)})
         self.assert_shell(resumed, checkout, "main", "original")
 
     def test_the_initial_launch_and_a_refresh_evaluate_a_worktree_flake(self):

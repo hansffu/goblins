@@ -43,10 +43,7 @@ fn recreate_to_wire(value: &crate::Recreate) -> contract::Recreate {
         auto_approve: value.auto_approve.clone(),
         docker: value.docker,
         variables: value.variables.clone(),
-        worktree: value.worktree.as_ref().map(|w| contract::Worktree {
-            name: w.name.clone(),
-            path: w.path.clone(),
-        }),
+        selected_directory: value.selected_directory.clone(),
     }
 }
 fn recreate_from_wire(value: contract::Recreate) -> crate::Recreate {
@@ -57,10 +54,7 @@ fn recreate_from_wire(value: contract::Recreate) -> crate::Recreate {
         auto_approve: value.auto_approve,
         docker: value.docker,
         variables: value.variables,
-        worktree: value.worktree.map(|w| crate::worktrees::Worktree {
-            name: w.name,
-            path: w.path,
-        }),
+        selected_directory: value.selected_directory,
     }
 }
 pub(super) fn encode_source_wire(source: &Source, b: &mut Builder) -> io::Result<WireSource> {

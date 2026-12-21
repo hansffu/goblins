@@ -23,7 +23,7 @@ fn host() -> Source {
             auto_approve: vec!["jq".into()],
             docker: true,
             variables: [("session".into(), "abc".into())].into(),
-            worktree: None,
+            selected_directory: None,
         }),
         sequence: 23,
         arguments: Some(vec!["--model".into(), "x={a}".into()]),
@@ -317,6 +317,7 @@ fn all_descriptor_free_events_preserve_private_and_public_data() {
                 mountns: 4,
             },
             recreated: Some(Box::new(crate::Recreated {
+                selected_directory: None,
                 packages: vec![("hello".into(), "/output".into())],
                 auto_approve: vec![("jq".into(), "/jq".into())],
                 skipped: vec![crate::history::Skipped::new("old", "missing")],
@@ -1595,7 +1596,7 @@ fn c16a_bootstrap_and_maintenance_pin_exact_frames_and_fd_indexes() {
         "source":{"kind":"Host","configuration":"/config.json","name":"shell","scope":"shared",
             "dev_shell":"/flake#dev","workspace":"/workspace","cwd":"/workspace/sub","state":"/state",
             "history":"/history","sequence":23,"recreate":{"packages":["hello"],"auto_approve":["jq"],
-            "docker":true,"variables":{"session":"abc"},"worktree":null,"grants":[]},
+            "docker":true,"variables":{"session":"abc"},"selected_directory":null,"grants":[]},
             "arguments":["--model","x={a}"],"manifest_digest":"ab".repeat(32),"grants":[]}
     }});
     assert_eq!(prepared.frames[0].value, expected);
@@ -5046,6 +5047,7 @@ fn c17d3b_started(rich: bool) -> Message {
         },
         recreated: rich.then(|| {
             Box::new(crate::Recreated {
+                selected_directory: None,
                 packages: vec![("bad pkg".into(), "relative\0".into())],
                 auto_approve: vec![("".into(), "relative-auto".into())],
                 skipped: vec![crate::history::Skipped {
@@ -5078,7 +5080,7 @@ fn c17d3b_started(rich: bool) -> Message {
     })
 }
 fn c17d3b_params(rich: bool) -> Value {
-    json!({"docker_enabled":rich,"policy":c17d3b_policy_value(rich),"support":if rich {json!(["live-packages","exec","docker"])}else{json!([])},"dev_shell":if rich {"{\"identity\":\"\",\"generation\":4294967295,\"lock\":{\"$fd\":999}}"}else{"null"},"identity":{"pid":if rich {u32::MAX}else{0},"helper_userns":if rich {u64::MAX}else{0},"mount_owner":0,"source_mountns":0,"mountns":0},"recreated":if rich {json!({"packages":[["bad pkg","relative\0"]],"auto_approve":[["","relative-auto"]],"skipped":[{"name":"a\nb","reason":"r\ns"}],"fresh":"new"})}else{json!(null)},"auto":if rich {json!({"rooted":[["odd","relative-auto"]],"skipped":[]})}else{json!({"rooted":[],"skipped":[]})},"grants":[],"inherited_cwd":null,"worktrees":if rich {json!({"folder":"relative/folder","checkout":"../checkout","worktree":"../bad-worktree","detail":"not validated"})}else{json!({"folder":null,"checkout":null,"worktree":null,"detail":null})}})
+    json!({"docker_enabled":rich,"policy":c17d3b_policy_value(rich),"support":if rich {json!(["live-packages","exec","docker"])}else{json!([])},"dev_shell":if rich {"{\"identity\":\"\",\"generation\":4294967295,\"lock\":{\"$fd\":999}}"}else{"null"},"identity":{"pid":if rich {u32::MAX}else{0},"helper_userns":if rich {u64::MAX}else{0},"mount_owner":0,"source_mountns":0,"mountns":0},"recreated":if rich {json!({"packages":[["bad pkg","relative\0"]],"auto_approve":[["","relative-auto"]],"skipped":[{"name":"a\nb","reason":"r\ns"}],"fresh":"new","selected_directory":null})}else{json!(null)},"auto":if rich {json!({"rooted":[["odd","relative-auto"]],"skipped":[]})}else{json!({"rooted":[],"skipped":[]})},"grants":[],"inherited_cwd":null,"worktrees":if rich {json!({"folder":"relative/folder","checkout":"../checkout","worktree":"../bad-worktree","detail":"not validated"})}else{json!({"folder":null,"checkout":null,"worktree":null,"detail":null})}})
 }
 #[test]
 fn c17d3b_started_exact_minimal_rich_channel_frames_and_required_nullable_roots() {

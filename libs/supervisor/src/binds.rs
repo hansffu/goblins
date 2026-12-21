@@ -546,6 +546,27 @@ impl Plan {
             verify_before_release: false,
         })
     }
+    /// Resolve only through the closest live mount. A host client will use
+    /// the destination by name, so reject replacements of a pinned object.
+    pub(crate) fn check_directory(&self, path: &Path) -> Result<()> {
+        goblins_runtime::path_mount::check(path)?;
+        let mount = path
+            .ancestors()
+            .find_map(|p| self.mounts.get(p))
+            .ok_or("directory is outside shared paths")?;
+        let relative = path.strip_prefix(&mount.destination)?;
+        let directory = if relative.as_os_str().is_empty() {
+            mount.source_fd.try_clone()?
+        } else {
+            // RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV
+            open_at(mount.source_fd.as_raw_fd(), relative, 0x08 | 0x04 | 0x01)?
+        };
+        if !directory.metadata()?.is_dir() || !same_object(&directory, &open_source(path)?)? {
+            return Err("path does not identify the shared directory".into());
+        }
+        Ok(())
+    }
+
     /// The host directory for a sandbox `path` inside a shared mount: the
     /// working directory or a declared directory grant, which the sandbox
     /// sees at the same path even beneath its private home or /tmp. The
@@ -735,6 +756,41 @@ mod tests {
         fs::rename(&work, root.join("old")).unwrap();
         fs::create_dir(&work).unwrap();
         assert!(binds.add_worktrees(&[&work], &[], None, None).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn directory_selection_checks_the_innermost_pin_without_granting_access() {
+        let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
+        let project = root.join("project");
+        let nested = project.join("readonly");
+        let outside = root.join("project-other");
+        fs::create_dir_all(nested.join("src")).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(project.join("file"), b"x").unwrap();
+        std::os::unix::fs::symlink(&outside, project.join("escape")).unwrap();
+        let mut mounts = plan(
+            &Declarations {
+                ro: vec![nested.display().to_string()],
+                ..Default::default()
+            },
+            &[],
+            &Cancellation::default(),
+        ).unwrap();
+        mounts.add_working_directory(&project, &[]).unwrap();
+        let before = mounts.grants();
+        for path in [&project, &nested, &nested.join("src")] {
+            mounts.check_directory(path).unwrap();
+        }
+        for path in [outside, project.join("file"), project.join("missing"),
+                     project.join("escape"), project.join("../project")] {
+            assert!(mounts.check_directory(&path).is_err(), "{path:?}");
+        }
+        fs::rename(&nested, project.join("old")).unwrap();
+        fs::create_dir_all(nested.join("src")).unwrap();
+        assert!(mounts.check_directory(&nested).is_err());
+        assert!(mounts.check_directory(&nested.join("src")).is_err());
+        assert_eq!(mounts.grants(), before);
         fs::remove_dir_all(root).unwrap();
     }
 

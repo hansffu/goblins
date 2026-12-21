@@ -817,7 +817,7 @@ end of the buffer.  Add your own to show more."
       (goblins--info-row "Directory" (let ((cwd (plist-get session :cwd)))
                                        (and (stringp cwd) (abbreviate-file-name cwd))))
       (goblins--info-row "Worktree" (when-let* ((worktree (goblins--session-worktree session)))
-                                      (format "%s (%s)" (plist-get worktree :name)
+                                      (format "%s (%s)" (plist-get worktree :label)
                                               (abbreviate-file-name (plist-get worktree :path)))))
       (goblins--info-row "Configuration" (plist-get session :name))
       (goblins--info-row "Manifest" (plist-get session :configuration))

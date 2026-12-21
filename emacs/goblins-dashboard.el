@@ -319,7 +319,7 @@ status buffer truncates long lines.  No character of TEXT is dropped."
         (worktree (goblins--session-worktree session)))
     (concat (goblins--face (if directory (goblins--status-path directory) "—") 'goblins-status-dim)
             (if worktree
-                (concat " " (goblins--face (concat "⎇ " (plist-get worktree :name))
+                (concat " " (goblins--face (concat "⎇ " (plist-get worktree :label))
                                            'goblins-status-branch))
               ""))))
 
@@ -720,14 +720,14 @@ history store."
                     (lambda (record)
                       (let* ((view (goblins-api-history-record record))
                              (cwd (goblins-api-history-record-cwd view))
-                             (worktree (plist-get record :worktree)))
+                             (worktree (goblins-api-history-record-selected-directory view)))
                         (list (goblins--safe (goblins-api-history-record-agent-name view))
                               (goblins--safe (goblins-api-history-record-configuration view))
                               (concat (goblins--face (if (stringp cwd) (goblins--status-path cwd) "—")
                                                      'goblins-status-dim)
-                                      (if (and (listp worktree) (stringp (plist-get worktree :name)))
+                                      (if (and (listp worktree) (stringp (plist-get worktree :label)))
                                           (concat " " (goblins--face
-                                                       (concat "⎇ " (plist-get worktree :name))
+                                                       (concat "⎇ " (plist-get worktree :label))
                                                        'goblins-status-branch))
                                         ""))
                               (concat (goblins--face (or (goblins--sidebar-duration

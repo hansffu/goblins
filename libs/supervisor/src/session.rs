@@ -233,6 +233,9 @@ impl Inheritance {
             lock: d.lock.clone(),
         })
     }
+    pub(crate) fn check_directory(&self, path: &Path) -> Result<()> {
+        self.binds.check_directory(path)
+    }
     /// The host directory for a host command started at sandbox `path`.
     pub(crate) fn host_directory(&self, path: &Path) -> Result<(File, PathBuf)> {
         self.binds.resolve_shared(path)
@@ -584,8 +587,11 @@ impl Session {
     pub(crate) fn policy(&self) -> Policy {
         policy(&self.launch, &self.configuration, &self.run_targets)
     }
+    pub(crate) fn binds(&self) -> &crate::binds::Plan {
+        self.binds.as_ref().expect("prepared session")
+    }
     pub(crate) fn grants(&self) -> Vec<goblins_runtime::binds::PathGrant> {
-        self.binds.as_ref().expect("started session").grants()
+        self.binds().grants()
     }
 
     pub(crate) fn inheritance(&self) -> Inheritance {
@@ -651,7 +657,7 @@ impl Session {
         }
         Ok(())
     }
-    /// The launch's repository layout, once settled.
+    #[cfg(test)]
     pub(crate) fn layout(&self) -> Option<&goblins_runtime::worktrees::Layout> {
         self.layout.as_ref()
     }

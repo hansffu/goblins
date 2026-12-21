@@ -4374,16 +4374,19 @@ sees the new baseline: neither the same nor a newer snapshot repeats one."
 
 ;; A goblin that works in a worktree: its terminal, the sidebar and the launch command.
 (ert-deftest goblins-agent-terminals-follow-their-worktree ()
-  (let ((worktree '(:name "fix" :path "/w/api/fix")))
-    (goblins-test--sidebar (list (goblins-test--session "session-a" :cwd "/p/api" :worktree worktree)
+  (let ((worktree '(:label "fix" :path "/w/api/fix")))
+    (goblins-test--sidebar (list (goblins-test--session "session-a" :cwd "/p/api" :selected_directory worktree)
                                  (goblins-test--session "session-b" :cwd "/p/api")
                                  (goblins-test--session "session-c" :cwd "/p/api"
-                                                        :worktree '(:name "x" :path "/w/api/x")
+                                                        :selected_directory '(:label "x" :path "/w/api/x")
                                                         :state "stopped"))
-      (should (equal (goblins--session-directory (goblins-test--session "s" :cwd "/p/api" :worktree worktree))
+      (should (equal (goblins--session-directory (goblins-test--session "s" :cwd "/p/api" :selected_directory worktree))
                      "/w/api/fix"))
       (should (equal (goblins--session-directory (goblins-test--session "s" :cwd "/p/api"))
                      "/p/api"))
+      (let ((main '(:cwd "/w/api/fix" :selected_directory (:path "/p/api" :label nil))))
+        (should (equal (goblins--session-directory main) "/p/api"))
+        (should-not (goblins--session-worktree main)))
       ;; Launched in a worktree and cleared, it works in the main checkout.
       (should (equal (goblins--session-directory
                       (goblins-test--session "s" :cwd "/w/api/fix" :checkout "/p/api"))
@@ -4431,10 +4434,10 @@ sees the new baseline: neither the same nor a newer snapshot repeats one."
 ;; A raid of goblins in a worktree named after it: its merged heading is too
 ;; wide for the sidebar.
 (defconst goblins-test--worktree-raid
-  (let ((worktree '(:name "sidebar-mouse" :path "/w/goblins/sidebar-mouse")))
-    (list (goblins-test--session "nugget" :cwd "/p/goblins" :worktree worktree
+  (let ((worktree '(:label "sidebar-mouse" :path "/w/goblins/sidebar-mouse")))
+    (list (goblins-test--session "nugget" :cwd "/p/goblins" :selected_directory worktree
                                  :agent_state "idle" :raid '(:id "r1" :name "sidebar-mouse"))
-          (goblins-test--session "sidebar-review" :cwd "/p/goblins" :worktree worktree
+          (goblins-test--session "sidebar-review" :cwd "/p/goblins" :selected_directory worktree
                                  :agent_state "idle"
                                  :raid '(:id "r1" :name "sidebar-mouse" :role "reviewer")))))
 
@@ -4518,18 +4521,18 @@ sees the new baseline: neither the same nor a newer snapshot repeats one."
           (should (eql (window-total-width (goblins--sidebar-show source)) 60)))))))
 
 (ert-deftest goblins-sidebar-groups-by-worktree ()
-  (let ((fix '(:name "fix-login" :path "/w/api/fix-login"))
+  (let ((fix '(:label "fix-login" :path "/w/api/fix-login"))
         (goblins-sidebar-width 80))
     (goblins-test--sidebar
         (list (goblins-test--session "session-a" :cwd "/p/api")
-              (goblins-test--session "session-b" :cwd "/p/api" :worktree fix)
-              (goblins-test--session "session-c" :cwd "/p/api" :worktree fix))
+              (goblins-test--session "session-b" :cwd "/p/api" :selected_directory fix)
+              (goblins-test--session "session-c" :cwd "/p/api" :selected_directory fix))
       (let ((text (goblins-test--sidebar-plain)))
         ;; The worktree is its own group, named by its repository's folder and itself.
         (should (string-match-p "^▾ api ⎇ fix-login (/w/api/fix-login)$" text))
         (should (string-match-p "^▾ /p/api/ !1$" text))
         (should (string-match-p "^▾ api ⎇ fix-login.*\n  › session-b\n  › session-c" text))
-        (should (equal (goblins--sidebar-group-keys (goblins-test--session "s" :cwd "/p/api" :worktree fix))
+        (should (equal (goblins--sidebar-group-keys (goblins-test--session "s" :cwd "/p/api" :selected_directory fix))
                        '((dir nil "/w/api/fix-login")))))
       (goto-char (point-min))
       (search-forward "▾ api ⎇ fix-login")
@@ -8301,7 +8304,7 @@ status buffer that could not connect; second and big have none.  `remote' and
 
 (ert-deftest goblins-terminals-of-a-remote-daemon-attach-through-the-cli ()
   (goblins-test--sidebar (list (goblins-test--session "session-a" :agent_name "gribble"
-                                                      :cwd "/src/app"))
+                                                      :cwd "/src/app" :selected_directory nil))
     (let ((goblins--pins (make-hash-table :test #'equal))
           (key "/ssh:buildbox:/run/goblins")
           execs buffers)
@@ -8330,7 +8333,12 @@ status buffer that could not connect; second and big have none.  `remote' and
                                                (instance . "daemon-a")))
                 (with-current-buffer source (goblins--follow-worktrees))
                 (should (equal default-directory "/ssh:buildbox:/src/app/"))
-                (should (equal (goblins--agent-directory) "/ssh:buildbox:/src/app/")))
+                (should (equal (goblins--agent-directory) "/ssh:buildbox:/src/app/"))
+                ;; The server sends an absolute path on its own machine.
+                (setf (plist-get session :selected_directory) '(:path "/trees/app/fix" :label "fix"))
+                (with-current-buffer source (goblins--follow-worktrees))
+                (should (equal default-directory "/ssh:buildbox:/trees/app/fix/"))
+                (should (equal (goblins--agent-directory) default-directory)))
               ;; A shell and a terminal inside the goblin.
               (push (goblins-tramp--exec-shell source session #'ignore) buffers)
               (should (equal (seq-take (car execs) 6)
@@ -10370,7 +10378,7 @@ FOCUS, if given, is the index of the member with :focus t."
                 [(:id "a" :agent_name "rukk" :name "goblins-claude" :state "running" :agent_state "working"
                   :options (:model "opus" :effort "high") :scope "work" :inbox 2
                   :cwd "/p/api" :checkout "/p/api"
-                  :worktree (:name "fix-auth" :path "/wt/api/fix-auth")
+                  :selected_directory (:label "fix-auth" :path "/wt/api/fix-auth")
                   :ports [(:direction "forward" :host_address "127.0.0.1" :host_port 3000
                            :goblin_port 3000 :spec "3000")])
                  ;; It left its worktree: its checkout, never the stale cwd.
@@ -10568,7 +10576,7 @@ FOCUS, if given, is the index of the member with :focus t."
     (let ((column (current-column)))
       ;; Into a worktree, then into a raid: its parents change, not its row.
       (plist-put (aref (plist-get goblins--snapshot :sessions) 1)
-                 :worktree '(:name "fix" :path "/wt/fix"))
+                 :selected_directory '(:label "fix" :path "/wt/fix"))
       (goblins--render)
       (should (equal (oref (magit-current-section) value) "b"))
       (should (= (current-column) column))
@@ -10623,7 +10631,7 @@ FOCUS, if given, is the index of the member with :focus t."
 
 (defconst goblins-test--history-record
   '(:id "k1" :agent_name "rukk" :configuration "claude" :cwd "/p/goblins"
-    :updated 1795650000000 :running nil :worktree (:name "fix" :path "/wt/fix")))
+    :updated 1795650000000 :running nil :selected_directory (:label "fix" :path "/wt/fix")))
 
 (defmacro goblins-test--empty-view (history &rest body)
   "Run BODY in a status buffer whose goblins have all stopped.  HISTORY is

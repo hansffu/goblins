@@ -195,6 +195,10 @@
   "Read grants from the compatible history-record view RECORD."
   (plist-get (goblins-api-history-record-raw record) :grants))
 
+(defun goblins-api-history-record-selected-directory (record)
+  "Read selected_directory from the compatible history-record view RECORD."
+  (plist-get (goblins-api-history-record-raw record) :selected_directory))
+
 (cl-defstruct (goblins-api-history-variables (:constructor goblins-api-history-variables (raw))) raw)
 
 (defun goblins-api-history-variables-session-name (record)
@@ -302,6 +306,10 @@
 (defun goblins-api-session-grants (record)
   "Read grants from the compatible session view RECORD."
   (plist-get (goblins-api-session-raw record) :grants))
+
+(defun goblins-api-session-selected-directory (record)
+  "Read selected_directory from the compatible session view RECORD."
+  (plist-get (goblins-api-session-raw record) :selected_directory))
 
 (cl-defstruct (goblins-api-path-grant (:constructor goblins-api-path-grant (raw))) raw)
 

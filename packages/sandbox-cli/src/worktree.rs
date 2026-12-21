@@ -12,8 +12,9 @@ pub fn run(name: Option<String>, base: Option<String>, main: bool) -> Result<i32
     let Some(name) = name.filter(|_| !main) else {
         // The folder and the checkout are set together.
         let checkout = std::env::var_os("GOBLINS_CHECKOUT").ok_or(NO_FOLDER)?;
-        call_typed::<contract::sandbox::SessionsSetWorktree>(contract::SetWorktreeParams {
-            name: None,
+        call_typed::<contract::sandbox::SessionsSetDirectory>(contract::SetDirectoryParams {
+            path: Some(checkout.clone().into()),
+            label: None,
         })?;
         println!("{}", Path::new(&checkout).display());
         return Ok(0);
@@ -27,16 +28,18 @@ pub fn run(name: Option<String>, base: Option<String>, main: bool) -> Result<i32
     if std::fs::symlink_metadata(&target).is_err() {
         create(&name, &target, base.as_deref())?;
     }
-    // The daemon checks that it is a worktree in this goblin's folder.
-    call_typed::<contract::sandbox::SessionsSetWorktree>(contract::SetWorktreeParams {
-        name: Some(name),
+    if !std::fs::symlink_metadata(target.join(".git")).is_ok_and(|m| m.is_file()) {
+        return Err(format!("{} is not a worktree", target.display()));
+    }
+    call_typed::<contract::sandbox::SessionsSetDirectory>(contract::SetDirectoryParams {
+        path: Some(target.clone()),
+        label: Some(name),
     })?;
     println!("{}", target.display());
     Ok(0)
 }
 
-/// A worktree's name is its branch and its directory: the daemon refuses the
-/// rest, and so does this, before running Git.
+/// A worktree's name is its branch and directory name.
 fn valid_name(name: &str) -> bool {
     (1..=100).contains(&name.len())
         && name.as_bytes()[0].is_ascii_alphanumeric()

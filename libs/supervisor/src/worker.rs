@@ -415,6 +415,7 @@ impl Worker {
                 let inheritance = session.inheritance();
                 if let Some(r) = &mut recreated {
                     r.skipped.append(&mut session.skipped_paths);
+                    restore_directory(r, session.binds());
                 }
                 let started = Event::Started {
                     docker_enabled: session.docker_enabled(),
@@ -707,6 +708,22 @@ fn protected_paths(
     protected.push(std::fs::canonicalize(state)?);
     Ok(protected)
 }
+/// Check after startup, when replay has settled and failed grants are gone.
+fn restore_directory(record: &mut Recreated, binds: &crate::binds::Plan) {
+    if let Some(directory) = &record.selected_directory
+        && let Err(reason) = binds.check_directory(&directory.path)
+    {
+        record.skipped.push(goblins_runtime::history::Skipped::new(
+            "selected_directory",
+            &format!(
+                "{} no longer exists or is unavailable: {reason}",
+                directory.path.display()
+            ),
+        ));
+        record.selected_directory = None;
+    }
+}
+
 /// Stage a recreated goblin's record before it starts: Docker, the recorded
 /// grants resolved against the current catalog, and its resume arguments.
 fn prepare_recreate(session: &mut Session, recreate: Recreate) -> Result<Recreated> {
@@ -735,39 +752,6 @@ fn prepare_recreate(session: &mut Session, recreate: Recreate) -> Result<Recreat
         }
     }
     session.recreated = packages.clone();
-    // The recorded worktree, if this launch's folder still has it. A record
-    // without one worked in the main checkout, even if it was launched in a
-    // worktree: the launch directory does not make it one again.
-    if recreate.worktree.is_none() {
-        session.settle_layout()?;
-        session.worktrees.worktree = None;
-    }
-    if let Some(recorded) = &recreate.worktree {
-        session.settle_layout()?;
-        match session.layout() {
-            Some(layout)
-                if goblins_runtime::worktrees::is_worktree(&layout.folder, &recorded.name) =>
-            {
-                session.worktrees.worktree = Some(recorded.name.clone());
-            }
-            Some(layout) => skipped.push(goblins_runtime::history::Skipped::new(
-                "worktree",
-                &format!(
-                    "{} no longer exists in {}",
-                    recorded.name,
-                    layout.folder.display()
-                ),
-            )),
-            None => skipped.push(goblins_runtime::history::Skipped::new(
-                "worktree",
-                session
-                    .worktrees
-                    .detail
-                    .as_deref()
-                    .unwrap_or("this launch has no worktree folder"),
-            )),
-        }
-    }
     let fresh = match &session.launch.resume_command {
         None => None,
         Some(template) => {
@@ -785,6 +769,7 @@ fn prepare_recreate(session: &mut Session, recreate: Recreate) -> Result<Recreat
         serde_json::json!({"packages":packages,"skipped":skipped,"fresh":fresh}),
     );
     Ok(Recreated {
+        selected_directory: recreate.selected_directory,
         packages,
         auto_approve,
         skipped,
@@ -953,7 +938,7 @@ mod output_tests {
     }
     #[test]
     fn a_resume_restores_what_still_exists_and_skips_the_rest() {
-        use goblins_runtime::worktrees::Worktree;
+        use goblins_runtime::SelectedDirectory;
         let root = std::fs::canonicalize(goblins_unix::temp_directory().unwrap()).unwrap();
         let checkout = root.join("code/api");
         let folder = root.join("trees/api");
@@ -989,18 +974,23 @@ mod output_tests {
                 .map(|id| ("session_id".to_string(), id.to_string()))
                 .into_iter()
                 .collect(),
-            worktree: worktree.map(|name| Worktree {
-                name: name.into(),
+            selected_directory: worktree.map(|name| SelectedDirectory {
+                label: Some(name.into()),
                 path: folder.join(name),
             }),
+        };
+        let resume = |session: &mut Session, record| {
+            session.prepare_binds(&[], &[]).unwrap();
+            let mut staged = prepare_recreate(session, record).unwrap();
+            restore_directory(&mut staged, session.binds());
+            staged
         };
         // The worktree it worked in still exists: it works there again, and
         // the agent resumes its conversation.
         let mut restored = session(&checkout);
-        let staged =
-            prepare_recreate(&mut restored, recreate(Some("fix"), false, Some("c819"))).unwrap();
+        let staged = resume(&mut restored, recreate(Some("fix"), false, Some("c819")));
         assert!(staged.skipped.is_empty() && staged.fresh.is_none());
-        assert_eq!(restored.worktrees.worktree.as_deref(), Some("fix"));
+        assert_eq!(staged.selected_directory.unwrap().path, worktree);
         assert_eq!(
             restored.arguments,
             Some(vec!["--resume".into(), "c819".into()])
@@ -1008,13 +998,13 @@ mod output_tests {
         // It worked in the main checkout: relaunched in the worktree it was
         // first launched in, it does not work in that worktree again.
         let mut main = session(&worktree);
-        prepare_recreate(&mut main, recreate(None, false, Some("c819"))).unwrap();
-        assert_eq!(main.worktrees.worktree, None);
+        let staged = resume(&mut main, recreate(None, false, Some("c819")));
+        assert_eq!(staged.selected_directory, None);
         assert_eq!(main.worktrees.checkout.as_deref(), Some(checkout.as_path()));
         // What is gone is skipped with why: a removed worktree, Docker the
         // configuration no longer offers, a conversation it cannot resume.
         let mut gone = session(&checkout);
-        let staged = prepare_recreate(&mut gone, recreate(Some("removed"), true, None)).unwrap();
+        let staged = resume(&mut gone, recreate(Some("removed"), true, None));
         let skipped: Vec<_> = staged
             .skipped
             .iter()
@@ -1028,12 +1018,17 @@ mod output_tests {
                     "the configuration runs without a scope, so without Docker"
                 ),
                 (
-                    "worktree",
-                    format!("removed no longer exists in {}", folder.display()).as_str()
+                    "selected_directory",
+                    format!(
+                        "{} no longer exists or is unavailable: {}",
+                        folder.join("removed").display(),
+                        std::io::Error::from_raw_os_error(libc::ENOENT)
+                    )
+                    .as_str()
                 ),
             ]
         );
-        assert_eq!(gone.worktrees.worktree, None);
+        assert_eq!(staged.selected_directory, None);
         assert_eq!(
             staged.fresh.as_deref(),
             Some("variable 'session_id' is not recorded")

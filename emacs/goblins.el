@@ -2151,20 +2151,21 @@ Pinned before any TRAMP use, from the terminal's identity."
                         (alist-get 'instance ghostel-identity)
                         (alist-get 'session ghostel-identity))))
 
+(defun goblins--session-selection (session)
+  "Return SESSION's selected directory record if it has a path."
+  (let ((selection (goblins-api-session-selected-directory (goblins-api-session session))))
+    (and (listp selection) (stringp (plist-get selection :path))
+         (not (string-empty-p (plist-get selection :path)))
+         selection)))
+
 (defun goblins--session-worktree (session)
-  "SESSION's worktree as a plist (:name NAME :path PATH), or nil."
-  (let ((worktree (plist-get session :worktree)))
-    (and (listp worktree) (stringp (plist-get worktree :path))
-         (not (string-empty-p (plist-get worktree :path)))
-         worktree)))
+  "Return the labeled selection used for worktree headings."
+  (let ((selection (goblins--session-selection session)))
+    (and (stringp (plist-get selection :label)) selection)))
 
 (defun goblins--session-directory (session)
-  "The local directory SESSION's goblin works in, or nil.
-That is its worktree when it works in one, else its repository's main
-checkout when it has a worktree folder (even when launched in a worktree),
-else its working directory: the project, bound at the same path inside the
-sandbox."
-  (let ((directory (or (plist-get (goblins--session-worktree session) :path)
+  "Return SESSION's selected directory, main checkout or launch directory."
+  (let ((directory (or (plist-get (goblins--session-selection session) :path)
                        (let ((checkout (plist-get session :checkout)))
                          (and (stringp checkout) (not (string-empty-p checkout))
                               checkout))

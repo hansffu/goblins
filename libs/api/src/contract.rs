@@ -739,7 +739,7 @@ impl Response for SelfStatus {
                 "attached_since",
                 "permission_bypass",
                 "raid",
-                "worktree",
+                "selected_directory",
                 "created_by",
             ],
         )?;
@@ -1388,14 +1388,13 @@ mod tests {
                 "sessions.set-state" => decode_params::<sandbox::SessionsSetState>(value).is_ok(),
                 "sessions.set-variables" => serde_json::from_value::<SetVariablesParams>(value)
                     .is_ok_and(|p| p.validate().is_ok()),
-                "sessions.set-worktree" => decode_params::<sandbox::SessionsSetWorktree>(value)
+                "sessions.set-directory" => decode_params::<sandbox::SessionsSetDirectory>(value)
                     .is_ok_and(|p| {
-                        p.name.as_ref().is_none_or(|n| {
-                            (1..=100).contains(&n.len())
-                                && n.as_bytes()[0].is_ascii_alphanumeric()
-                                && n.bytes()
-                                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-                        })
+                        p.path.as_ref().is_none_or(|path| path.is_absolute())
+                            && p.label.as_ref().is_none_or(|label| {
+                                p.path.is_some() && (1..=100).contains(&label.len())
+                                    && !label.chars().any(char::is_control)
+                            })
                     }),
                 _ => panic!("unknown fixture"),
             };
@@ -1412,7 +1411,7 @@ mod tests {
         let mut extended = value.clone();
         extended["future"] = json!({"ignored":true});
         extended["raid"]["future"] = json!(true);
-        extended["worktree"]["future"] = json!(true);
+        extended["selected_directory"]["future"] = json!(true);
         assert_eq!(json!(SelfStatus::decode(extended).unwrap()), value);
         assert!(
             SelfStatusReply::decode(json!({"agent_name":"goblin","attached":true})).is_err()
@@ -1421,7 +1420,12 @@ mod tests {
         assert_eq!(reply.agent_name.as_deref(), value["agent_name"].as_str());
         assert!(SelfStatusReply::decode(json!({"attached":"true"})).is_err());
         assert!(SelfStatusReply::decode(json!([])).is_err());
-        for field in ["scope", "worktree", "created_by", "permission_bypass"] {
+        for field in [
+            "scope",
+            "selected_directory",
+            "created_by",
+            "permission_bypass",
+        ] {
             let mut bad = value.clone();
             bad.as_object_mut().unwrap().remove(field);
             assert!(SelfStatus::decode(bad).is_err(), "{field}");
@@ -1437,7 +1441,7 @@ mod tests {
             let valid = match case["schema"].as_str().unwrap() {
                 "SelfStatus" => SelfStatus::decode(value).is_ok(),
                 "SelfStatusReply" => SelfStatusReply::decode(value).is_ok(),
-                "SetWorktreeReply" => SetWorktreeReply::decode(value).is_ok(),
+                "SetDirectoryReply" => SetDirectoryReply::decode(value).is_ok(),
                 _ => panic!("unknown fixture"),
             };
             assert_eq!(valid, case["valid"].as_bool().unwrap(), "{case}");

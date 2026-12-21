@@ -27,15 +27,6 @@ pub fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// The worktree a goblin works in: `Session.worktree`, and what a history
-/// record remembers.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Worktree {
-    pub name: String,
-    pub path: PathBuf,
-}
-
 /// What a launch's worktree support came to, reported in `Started`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
@@ -45,8 +36,7 @@ pub struct Report {
     /// goblin works when it works in no worktree.
     #[serde(default)]
     pub checkout: Option<PathBuf>,
-    /// The worktree the goblin starts in: its launch directory is in one, or
-    /// a resume restored the recorded one.
+    /// The worktree the goblin starts in: its launch directory is in one.
     pub worktree: Option<String>,
     /// Why the launch has no worktree support although it was expected to.
     pub detail: Option<String>,

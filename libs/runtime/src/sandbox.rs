@@ -108,7 +108,7 @@ pub fn check(
             | contract::sandbox::EditorOpen::NAME
             | "sessions.set-state"
             | "sessions.set-variables"
-            | "sessions.set-worktree"
+            | "sessions.set-directory"
             | "sessions.status"
             | "sessions.list"
             | "sessions.get"
@@ -248,16 +248,21 @@ pub fn check(
             p.validate().map_err(invalid)?;
             None
         }
-        "sessions.set-worktree" => {
+        "sessions.set-directory" => {
             let p = goblins_protocol::contract::decode_params::<
-                goblins_protocol::contract::sandbox::SessionsSetWorktree,
+                goblins_protocol::contract::sandbox::SessionsSetDirectory,
             >(call.params.clone())
             .map_err(|e| invalid(e.to_string()))?;
-            if p.name
-                .as_deref()
-                .is_some_and(|n| !crate::worktrees::valid_name(n))
-            {
-                return Err(invalid("invalid worktree name"));
+            if let Some(path) = p.path.as_deref() {
+                crate::path_mount::check(path).map_err(|_| invalid("invalid directory path"))?;
+            }
+            if p.label.as_ref().is_some_and(|label| {
+                p.path.is_none()
+                    || label.is_empty()
+                    || label.len() > 100
+                    || label.chars().any(char::is_control)
+            }) {
+                return Err(invalid("invalid directory label"));
             }
             None
         }

@@ -36,10 +36,10 @@ Raid members follow the same rules from the working directory they inherit. The 
 =goblin worktree NAME [--base REF]=
 
 1. If =$GOBLINS_WORKTREES/NAME= does not exist, it runs =git worktree add= inside the sandbox: on branch =NAME= if it exists, otherwise with =-b NAME= from =REF= (default =HEAD=).
-2. It sets the goblin's worktree to =NAME=. The daemon publishes the change in the session state, which Emacs and other host clients follow.
+2. It selects the directory with =NAME= as its display label. The daemon publishes the change in the session state, which Emacs and other host clients follow.
 3. It prints the worktree's absolute path.
 
-=goblin worktree --main= clears the goblin's worktree and prints the main checkout's path. The goblin then works in the main checkout, even if it was launched in a worktree. The branch the main checkout has (such as =main= or =master=) cannot be a worktree, so this is also how a goblin goes back to it.
+=goblin worktree --main= selects and prints the main checkout's path. The goblin then works in the main checkout, even if it was launched in a worktree. The branch the main checkout has (such as =main= or =master=) cannot be a worktree, so this is also how a goblin goes back to it.
 
 =NAME= matches =[A-Za-z0-9][A-Za-z0-9._-]{0,99}=. Listing and removing are plain Git (=git worktree list=, =git worktree remove=).
 
@@ -51,15 +51,15 @@ The daemon never runs Git on the host: goblins can write the repository's =.git=
 
 Updated in =docs/API.org= with the implementation.
 
-- =Session= and =SandboxSession= get =worktree=: ={"name", "path"}= or null.
+- =Session= and =SandboxSession= get =selected_directory= with a path and nullable display label, or null.
 - =Session= gets =checkout=: the main checkout of a goblin with a worktree folder, or null.
-- Sandbox =sessions.set-worktree= ={"name"}= or ={"name": null}=: the name must be a worktree directory in the caller's folder.
+- Sandbox =sessions.set-directory= accepts a shared path and optional display label. The supervisor checks the selection against the caller’s pinned paths.
 - Sandbox =sessions.start= gets an optional =worktree= name.
 - =server.status= gets =worktrees_directory=.
 
 * History and resume
 
-History records (version 3) keep =worktree=. =goblins resume= launches in the recorded working directory as today, and restores the worktree if =NAME= still exists in the new launch's folder. Otherwise it reports the worktree as skipped. A record without a worktree resumes in the main checkout, even when its working directory is a worktree.
+History records keep =selected_directory=. Resume launches in the recorded working directory and checks the selection against the restored mounts. It reports an unavailable selection in =skipped=.
 
 * Agents
 

@@ -307,7 +307,7 @@ basename."
                                  sessions)))
     (cons (file-name-nondirectory
            (directory-file-name (file-name-directory (directory-file-name dir))))
-          (plist-get worktree :name))))
+          (plist-get worktree :label))))
 
 (defun goblins--sidebar-raid-prompts (raid-id permissions)
   "Count pending PERMISSIONS prompts for the paused raid RAID-ID whose
