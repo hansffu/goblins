@@ -2475,7 +2475,7 @@ impl Controller {
         // for Nix work. A launch that fails after this leaves an answer
         // nobody wants, which releases what it holds.
         if let Some(owner) = &owner {
-            if self.path_calls.contains_key(&owner.id) {
+            if self.path_change_pending(&owner.id) {
                 return Err((-32009, "owner path change pending".into()));
             }
             self.sessions
@@ -10253,6 +10253,39 @@ mod tests {
         assert!(d.path_batches.contains_key(&5001));
         drop(d);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn queued_owner_cannot_export_before_first_raid_grant_pin() {
+        let mut d = daemon();
+        let path = d.state.clone();
+        let (owner, _events, _commands) = raid_owner(&mut d);
+        let _first = live(&mut d, "a");
+        let (mut host, _peer) = host_connection();
+        d.host(
+            &mut host,
+            "raids.invite",
+            json!({"raid":"crew","sessions":["a"]}),
+        )
+        .unwrap();
+        let change = goblins_runtime::binds::Change::Grant {
+            path: path.clone(),
+            readonly: false,
+        };
+        d.begin_paths(42, "crew".into(), change, true, None)
+            .unwrap();
+        assert_eq!(d.path_calls.get("a"), Some(&42));
+        assert!(!d.path_calls.contains_key(&owner));
+        let error = d
+            .sandbox_control_for_test(
+                &owner,
+                "sessions.start",
+                json!({"key":"later","name":"shell"}),
+            )
+            .unwrap_err();
+        assert_eq!(error.0, -32009);
+        drop(d);
+        fs::remove_dir_all(path).unwrap();
     }
 
     #[test]

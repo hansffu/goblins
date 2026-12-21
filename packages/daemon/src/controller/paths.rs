@@ -18,6 +18,11 @@ pub(super) struct Batch {
 }
 
 impl Controller {
+    pub(super) fn path_change_pending(&self, id: &str) -> bool {
+        self.path_calls.contains_key(id)
+            || self.path_batches.values().any(|b| b.queued.contains(id))
+    }
+
     pub(super) fn begin_paths(
         &mut self,
         serial: u64,
