@@ -66,19 +66,21 @@ pub struct Layout {
 /// - anything else is None.
 ///
 /// An Err says why a launch that looked like one gets no support.
-pub fn detect(directory: &Path, cwd: &File) -> Result<Option<Layout>, String> {
+pub fn detect(directory: &Path, cwd: &File, fresh: bool) -> Result<Option<Layout>, String> {
     let here = path_of(cwd.as_raw_fd()).map_err(|e| format!("the working directory: {e}"))?;
     if open_beneath(cwd.as_raw_fd(), ".git", libc::O_PATH | libc::O_DIRECTORY).is_ok() {
         let repo = here
             .file_name()
             .ok_or("the repository root has no name to use for its worktree folder")?;
         let folder = directory.join(repo);
-        fs::create_dir_all(&folder).map_err(|e| {
-            format!(
-                "cannot create the worktree folder {}: {e}",
-                folder.display()
-            )
-        })?;
+        if fresh {
+            fs::create_dir_all(&folder).map_err(|e| {
+                format!(
+                    "cannot create the worktree folder {}: {e}",
+                    folder.display()
+                )
+            })?;
+        }
         return layout(&folder, &here, None).map(Some);
     }
     let Ok(directory) = fs::canonicalize(directory) else {
@@ -284,7 +286,7 @@ mod tests {
     }
 
     fn look(directory: &Path, cwd: &Path) -> Result<Option<Layout>, String> {
-        detect(directory, &File::open(cwd).unwrap())
+        detect(directory, &File::open(cwd).unwrap(), true)
     }
 
     /// A checkout `base/code/api` with a linked worktree `fix` in `base/trees/api`.
@@ -425,13 +427,13 @@ mod tests {
         fs::rename(trees.join("api/fix"), trees.join("api/saved")).unwrap();
         symlink(trees.join("b/fix"), trees.join("api/fix")).unwrap();
         // The pinned object is still the first worktree, and b's back-pointer proves nothing for it.
-        let error = detect(&trees, &pinned).unwrap_err();
+        let error = detect(&trees, &pinned, true).unwrap_err();
         assert!(error.contains("does not point back"), "{error}");
         // A pinned directory below the worktree is followed up by the objects, not the names.
         fs::create_dir_all(trees.join("api/saved/src")).unwrap();
         let below = File::open(trees.join("api/saved/src")).unwrap();
         fs::rename(trees.join("api/saved"), trees.join("api/moved")).unwrap();
-        assert!(detect(&trees, &below).is_err());
+        assert!(detect(&trees, &below, true).is_err());
     }
 
     #[test]

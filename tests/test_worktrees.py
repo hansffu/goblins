@@ -86,6 +86,60 @@ class WorktreeWorkflow(unittest.TestCase):
         self.assertEqual(resumed["state"], "running", resumed)
         return resumed
 
+    def test_worktree_grants_follow_delegation_and_replay(self):
+        checkout = self.repository()
+        linked = self.link(checkout, "fix")
+        folder = linked.parent
+        private = linked / "private"
+        private.mkdir()
+
+        def grants(record):
+            return {g["path"]: g for g in record["grants"]}
+
+        def check_member(record):
+            self.assertEqual(record["state"], "running", record)
+            self.assertEqual(record["cwd"], str(linked))
+            self.assertTrue(grants(record)[str(private)]["readonly"])
+            code, out, err = self.run_in(record["id"], 'pwd; ! touch private/no && test ! -e private/no')
+            self.assertEqual((code, out), (0, str(linked)), err)
+
+        for cwd in (checkout, linked):
+            owner = self.launch(cwd)
+            for path in ([folder] if cwd == checkout else [folder, checkout]):
+                self.assertEqual(grants(owner)[str(path)], dict(
+                    path=str(path), source_path=str(path), readonly=False, kind="explicit"))
+            self.d.cli("grant", owner["id"], "--ro", private)
+            member = self.member(owner["id"], cwd=str(linked))
+            check_member(member)
+            self.assertEqual(self.run_in(member["id"], "git branch --show-current")[:2], (0, "fix"))
+            check_member(self.resume(member["id"]))
+            narrowed = self.member(owner["id"], cwd=str(linked),
+                                   grants=[{"path": str(linked), "readonly": True}])
+            for record in (narrowed, self.resume(narrowed["id"])):
+                check_member(record)
+                self.assertNotIn(str(folder), grants(record))
+                self.assertNotIn(str(checkout), grants(record))
+                self.assertEqual(self.run_in(record["id"], f'! touch no && test ! -e no && test ! -e "{checkout}/file"')[0], 0)
+
+        for cwd, path in [(checkout, folder), (linked, checkout)]:
+            owner = self.launch(cwd)
+            self.d.cli("revoke", owner["id"], path)
+            for record in (self.d.get(owner["id"]), self.resume(owner["id"])):
+                self.assertNotIn(str(path), grants(record))
+                hidden = linked if path == folder else checkout / "file"
+                self.assertEqual(self.run_in(record["id"], f'test ! -e "{hidden}"')[0], 0)
+
+    def test_disabled_or_forged_layout_grants_nothing(self):
+        checkout = self.repository()
+        linked = self.link(checkout, "fix")
+        disabled = self.launch(linked, "plain")
+        (checkout / ".git/worktrees/fix/gitdir").write_text("/unrelated/.git\n")
+        invalid = self.launch(linked)
+        self.assertIn("does not point back", invalid["detail"])
+        for record in (disabled, invalid):
+            self.assertFalse({str(linked.parent), str(checkout)} & {g["path"] for g in record["grants"]})
+            self.assertEqual(self.run_in(record["id"], f'test ! -e "{checkout}/file" && test -z "$GOBLINS_WORKTREES"')[0], 0)
+
     def test_work_on_a_branch_in_a_worktree(self):
         checkout = self.repository()
         folder = self.worktrees / "api"
@@ -95,9 +149,9 @@ class WorktreeWorkflow(unittest.TestCase):
             owner = record["id"]
             self.assertTrue(folder.is_dir())
             grant = dict(path=str(folder), source_path=str(folder), readonly=False,
-                         kind="configuration")
+                         kind="explicit")
             self.assertIn(grant, record["grants"])
-            self.assertNotEqual(self.d.cli("revoke", owner, folder, check=False).returncode, 0)
+            self.assertNotEqual(self.d.cli("revoke", owner, checkout, check=False).returncode, 0)
             self.assertEqual(self.sandbox(owner, "sessions.status", {})["grants"], record["grants"])
             self.assertEqual((record["selected_directory"], record["checkout"]), (None, str(checkout)))
             self.assertFalse(record.get("detail"))
@@ -221,6 +275,8 @@ class DevShellWorktreeWorkflow(WorktreeWorkflow):
 
     # The inherited workflow ran in the class above.
     test_work_on_a_branch_in_a_worktree = None
+    test_worktree_grants_follow_delegation_and_replay = None
+    test_disabled_or_forged_layout_grants_nothing = None
 
     def flake(self, directory, marker):
         (directory / "flake.nix").write_text(

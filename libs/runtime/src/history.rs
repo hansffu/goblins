@@ -29,7 +29,7 @@ impl Skipped {
     }
 }
 
-/// Configuration and worktree mounts are derived afresh. Never open a
+/// Configuration mounts are derived afresh. Never open a
 /// recorded path here, even to check whether it still exists.
 pub fn skipped_grants(
     previous: &[crate::binds::PathGrant],
@@ -39,7 +39,7 @@ pub fn skipped_grants(
     for grant in previous {
         let now = current.iter().find(|g| g.path == grant.path);
         let reason = match now {
-            None => "no longer granted by the current configuration or worktree layout",
+            None => "no longer granted",
             Some(g) if g.source_path != grant.source_path => "resolved source changed",
             Some(g) if g.readonly != grant.readonly => "access mode changed",
             Some(g) if grant.kind != g.kind => "grant kind changed",

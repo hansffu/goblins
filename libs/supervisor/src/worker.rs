@@ -302,13 +302,8 @@ impl Worker {
                             session.launch.cwd = cwd;
                             session.cwd_record = cwd_record;
                         }
-                        let recorded = recreate.as_ref().map_or(&[][..], |r| r.grants.as_slice());
-                        if session.cwd_record.is_some()
-                            || !grants.is_empty()
-                            || !recorded.is_empty()
-                        {
-                            session.prepare_binds(&grants, recorded)?;
-                        }
+                        let replay = recreate.as_ref().map(|r| r.grants.as_slice());
+                        session.prepare_binds(&grants, replay)?;
                         if let Some(reference) = dev_shell {
                             let cwd = dev_shell_cwd(session.launch.cwd.clone())?;
                             let mut evaluator = crate::evaluator::Evaluator::new(
@@ -319,7 +314,6 @@ impl Worker {
                                 // The host chose this flake; launch may use IFD.
                                 true,
                             )?;
-                            session.settle_layout()?;
                             let tree = goblins_runtime::devshell::parse_reference(&reference)
                                 .map(|(path, _)| crate::evaluator::source_tree(&path))?;
                             session.bind_evaluation_paths(&mut evaluator, &tree)?;
@@ -980,7 +974,7 @@ mod output_tests {
             }),
         };
         let resume = |session: &mut Session, record| {
-            session.prepare_binds(&[], &[]).unwrap();
+            session.prepare_binds(&[], None).unwrap();
             let mut staged = prepare_recreate(session, record).unwrap();
             restore_directory(&mut staged, session.binds());
             staged

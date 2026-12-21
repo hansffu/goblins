@@ -764,7 +764,7 @@ fn inherited_runtime_refusal_skips_the_missing_pin_before_release() {
         kind: Kind::Explicit,
     };
     let mut shell = Shell::start(|s| {
-        s.prepare_binds(&[], &[recorded]).unwrap();
+        s.prepare_binds(&[], Some(&[recorded])).unwrap();
         // Force the real helper to refuse reopening the held, deleted pin.
         fs::remove_file(&path).unwrap();
         fs::write(&path, "replacement").unwrap();

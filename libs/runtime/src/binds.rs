@@ -5,8 +5,6 @@ use serde::Deserialize;
 pub struct Delegation {
     pub grants: Vec<PathGrant>,
     pub cwd_readonly: bool,
-    pub worktree_folder: Option<PathBuf>,
-    pub checkout: Option<PathBuf>,
     pub cwd: Option<PathBuf>,
     pub subset: Vec<goblins_protocol::contract::LaunchGrant>,
 }

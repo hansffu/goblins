@@ -372,15 +372,25 @@ fn resumed_member_cannot_regain_an_excluded_worktree_layout() {
         session
     };
     let mut standalone = launch();
-    standalone.prepare_binds(&[], &[]).unwrap();
+    standalone.prepare_binds(&[], None).unwrap();
     let recorded = standalone.grants();
+    assert_eq!(recorded.len(), 2);
+    assert!(
+        recorded
+            .iter()
+            .all(|g| g.kind == PathGrantKind::Explicit && !g.readonly)
+    );
+    let mut revoked = launch();
+    revoked.prepare_binds(&[], Some(&[])).unwrap();
+    assert!(revoked.grants().is_empty());
+    assert!(revoked.layout().is_none());
     let resume = |grants: &[_]| {
         let mut member = launch();
         member.cwd_record = Some(goblins_protocol::contract::InheritedCwd {
             source_path: worktree.clone(),
             readonly: false,
         });
-        member.prepare_binds(&[], grants).unwrap();
+        member.prepare_binds(&[], Some(grants)).unwrap();
         member
     };
     assert!(resume(&recorded).layout().is_some());
@@ -394,15 +404,14 @@ fn resumed_member_cannot_regain_an_excluded_worktree_layout() {
             .readonly = true;
         let member = resume(&narrowed);
         assert!(member.layout().is_none());
-        assert!(member.grants().is_empty());
+        assert_eq!(member.grants(), narrowed);
     }
-    let mut explicit = recorded;
-    explicit
-        .iter_mut()
-        .find(|g| g.path == checkout)
-        .unwrap()
-        .kind = PathGrantKind::Explicit;
-    let member = resume(&explicit);
+    let member = resume(
+        &recorded
+            .into_iter()
+            .filter(|g| g.path == checkout)
+            .collect::<Vec<_>>(),
+    );
     assert!(member.layout().is_none());
     let grants = member.grants();
     assert_eq!(grants.len(), 1);
@@ -422,7 +431,7 @@ fn a_layout_whose_checkout_is_protected_is_refused_before_anything_uses_it() {
     session.launch.cwd = Some(worktree.clone());
     session.launch.worktrees_directory = Some(root.join("trees"));
     session.launch.protected_paths.push(state);
-    session.settle_layout().unwrap();
+    session.settle_layout(true).unwrap();
     assert!(
         session.layout().is_none(),
         "no layout, so no evaluator gets the checkout's .git"
@@ -434,7 +443,7 @@ fn a_layout_whose_checkout_is_protected_is_refused_before_anything_uses_it() {
     let mut session = Session::new(launch, None, Cancel::default()).unwrap();
     session.launch.cwd = Some(worktree);
     session.launch.worktrees_directory = Some(root.join("trees"));
-    session.settle_layout().unwrap();
+    session.settle_layout(true).unwrap();
     assert_eq!(session.worktrees.worktree.as_deref(), Some("fix"));
     assert_eq!(session.layout().map(|l| l.checkout.clone()), Some(checkout));
     std::fs::remove_dir_all(root).unwrap();
@@ -473,7 +482,7 @@ fn a_member_asked_for_a_worktree_must_find_it_directly_in_the_owners_folder() {
     };
     // The genuine one.
     let mut session = member(&trees[0]);
-    session.settle_layout().unwrap();
+    session.settle_layout(true).unwrap();
     assert_eq!(session.worktrees.worktree.as_deref(), Some("fix"));
     assert_eq!(
         session.layout().map(|l| l.folder.clone()),
@@ -483,7 +492,7 @@ fn a_member_asked_for_a_worktree_must_find_it_directly_in_the_owners_folder() {
     std::fs::create_dir(root.join("trees/a/plain")).unwrap();
     for name in ["missing", "plain"] {
         let error = member(&root.join("trees/a").join(name))
-            .settle_layout()
+            .settle_layout(true)
             .unwrap_err()
             .to_string();
         assert!(
@@ -496,7 +505,7 @@ fn a_member_asked_for_a_worktree_must_find_it_directly_in_the_owners_folder() {
     std::os::unix::fs::symlink(&trees[1], &trees[0]).unwrap();
     std::os::unix::fs::symlink(&trees[1], root.join("trees/a/other")).unwrap();
     for named in [trees[0].clone(), root.join("trees/a/other")] {
-        let error = member(&named).settle_layout().unwrap_err().to_string();
+        let error = member(&named).settle_layout(true).unwrap_err().to_string();
         assert!(
             error.contains("not a directory of the owner's worktree folder"),
             "{error}"

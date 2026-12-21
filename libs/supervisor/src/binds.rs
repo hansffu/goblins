@@ -43,9 +43,6 @@ pub struct Plan {
     pub home: PathBuf,
     mounts: BTreeMap<PathBuf, Mount>,
     pub store_targets: BTreeMap<PathBuf, PathBuf>,
-    // Only the delegated view uses these pins to check an independently
-    // detected layout. They authorize no generic selection or mount.
-    layout_pins: BTreeMap<PathBuf, File>,
 }
 pub(crate) enum Action {
     Mount(File, bool),
@@ -278,7 +275,6 @@ pub fn plan(
         home,
         mounts: BTreeMap::new(),
         store_targets: BTreeMap::new(),
-        layout_pins: BTreeMap::new(),
     };
     for (paths, readonly) in [(&declarations.rw, false), (&declarations.ro, true)] {
         for raw in paths {
@@ -440,7 +436,6 @@ impl Plan {
             home: self.home.clone(),
             mounts: BTreeMap::new(),
             store_targets: self.store_targets.clone(),
-            layout_pins: BTreeMap::new(),
         };
         for m in self.mounts.values() {
             candidate.mounts.insert(
@@ -458,49 +453,33 @@ impl Plan {
         }
         Ok(candidate)
     }
-    /// Mount a repository's worktree folder and, for a goblin in a worktree,
-    /// its main checkout, each read-write at its own path and validated as the
-    /// working directory is.
-    pub(crate) fn add_worktrees(
+    /// Optional launch requests are atomic. Only a fresh host launch can
+    /// grant access. On inheritance and replay, inspect the resulting pins.
+    pub(crate) fn optional_directories(
         &mut self,
         paths: &[&Path],
         private: &[PathBuf],
-        view: Option<&Self>,
-        resumed_member: Option<&[PathGrant]>,
+        fresh: bool,
     ) -> Result<()> {
-        // Worktrees are optional. Commit the whole layout or leave the
-        // configuration and working directory exactly as they were.
         let mut candidate = self.snapshot()?;
-        for path in paths {
-            let (source_fd, source) = pin_directory(path, private)?;
-            if let Some(view) = view {
-                view.extension_allowed(path, &source_fd)?;
+        for &path in paths {
+            if fresh {
+                candidate.add_launch(path, false, private)?;
             }
-            // Detection may rediscover a layout omitted from a member's
-            // selection. Explicit paths replay independently and stay revocable.
-            if let Some(recorded) = resumed_member
-                && !recorded.iter().any(|g| {
-                    g.path == *path
-                        && g.source_path == source
-                        && !g.readonly
-                        && g.kind == PathGrantKind::Configuration
-                })
-            {
-                return Err(
-                    format!("no recorded writable worktree mount at {}", path.display()).into(),
-                );
+            let mount = candidate
+                .mounts
+                .get(path)
+                .ok_or_else(|| format!("{} is not granted", path.display()))?;
+            if mount.readonly || mount.source != path {
+                return Err(format!(
+                    "{} is not shared read-write at its own path",
+                    path.display()
+                )
+                .into());
             }
-            candidate.insert(Mount {
-                source_fd,
-                source,
-                destination: path.to_path_buf(),
-                readonly: false,
-                cwd: false,
-                kind: Some(PathGrantKind::Configuration),
-                verify_before_release: false,
-            })?;
+            candidate.check_directory(path)?;
         }
-        self.mounts = candidate.mounts;
+        *self = candidate;
         Ok(())
     }
     /// The pinned working directory, for a goblin this one runs: a copy of
@@ -745,7 +724,7 @@ mod tests {
         };
         let mut binds = plan(&declarations, &[], &cancel).unwrap();
         binds.add_working_directory(&work, &[]).unwrap();
-        binds.add_worktrees(&[&work], &[], None, None).unwrap();
+        binds.optional_directories(&[&work], &[], true).unwrap();
         assert_eq!(binds.mounts().count(), 1);
         assert_eq!(binds.grants()[0].kind, PathGrantKind::Configuration);
         assert!(binds.export_working_directory().unwrap().is_some());
@@ -755,7 +734,7 @@ mod tests {
         assert!(plan(&declarations, &[], &cancel).is_err());
         fs::rename(&work, root.join("old")).unwrap();
         fs::create_dir(&work).unwrap();
-        assert!(binds.add_worktrees(&[&work], &[], None, None).is_err());
+        assert!(binds.optional_directories(&[&work], &[], true).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -776,14 +755,20 @@ mod tests {
             },
             &[],
             &Cancellation::default(),
-        ).unwrap();
+        )
+        .unwrap();
         mounts.add_working_directory(&project, &[]).unwrap();
         let before = mounts.grants();
         for path in [&project, &nested, &nested.join("src")] {
             mounts.check_directory(path).unwrap();
         }
-        for path in [outside, project.join("file"), project.join("missing"),
-                     project.join("escape"), project.join("../project")] {
+        for path in [
+            outside,
+            project.join("file"),
+            project.join("missing"),
+            project.join("escape"),
+            project.join("../project"),
+        ] {
             assert!(mounts.check_directory(&path).is_err(), "{path:?}");
         }
         fs::rename(&nested, project.join("old")).unwrap();

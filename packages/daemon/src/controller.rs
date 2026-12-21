@@ -2718,11 +2718,6 @@ impl Controller {
         member: String,
         result: std::result::Result<Box<goblins_runtime::Handoff>, String>,
     ) {
-        let layout = self
-            .sessions
-            .get(owner)
-            .map(|a| (a.worktree_folder.clone(), a.record.checkout.clone()))
-            .unwrap_or_default();
         let Some(a) = self
             .sessions
             .get_mut(&member)
@@ -2735,10 +2730,6 @@ impl Controller {
         a.exporting = None;
         match result {
             Ok(mut handoff) => {
-                (
-                    handoff.delegation.worktree_folder,
-                    handoff.delegation.checkout,
-                ) = layout;
                 handoff.delegation.cwd = a.member_cwd.take();
                 if handoff.delegation.cwd.is_none() {
                     a.record.cwd = handoff
