@@ -607,7 +607,6 @@ fn encode_command(command: &Command, b: &mut Builder) -> io::Result<()> {
         Command::Paths {
             serial,
             change,
-            owner,
             pin,
         } => {
             let pin = pin.as_ref().map(|fd| b.fd(fd)).transpose()?;
@@ -615,7 +614,6 @@ fn encode_command(command: &Command, b: &mut Builder) -> io::Result<()> {
                 contract::SupervisorCommandPathsParams {
                     serial: *serial,
                     change: serde_json::to_string(change)?,
-                    owner: owner.clone(),
                     pin,
                 },
             )?
@@ -871,13 +869,11 @@ fn decode_command(method: &str, mut p: Params, d: &mut Descriptors) -> io::Resul
             let wire = contract::SupervisorCommandPathsParams {
                 serial: p.take("serial")?,
                 change: p.take("change")?,
-                owner: p.take("owner")?,
                 pin: p.take("pin")?,
             };
             Command::Paths {
                 serial: wire.serial,
                 change: serde_json::from_str(&wire.change).map_err(other)?,
-                owner: wire.owner,
                 pin: wire.pin.map(|fd| d.take(fd).map(Fd::from)).transpose()?,
             }
         }

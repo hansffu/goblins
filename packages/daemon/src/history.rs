@@ -64,7 +64,7 @@ pub struct Record {
     /// Skipped packages stay in `approved`, so the next recreate tries again.
     pub skipped: Vec<Skipped>,
     /// Descriptor-free snapshot of the last successful launch.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_grants")]
     pub grants: Vec<contract::PathGrant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inherited_cwd: Option<contract::InheritedCwd>,
@@ -79,6 +79,44 @@ pub struct Record {
     pub stopped: Option<u64>,
 }
 use goblins_runtime::history::Skipped;
+// Early v4 files used a list. Normalize only at the persistence boundary;
+// never turn a configuration or worktree pin into explicit authority.
+fn read_grants<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<contract::PathGrant>, D::Error> {
+    use serde::de::Error;
+    Vec::<serde_json::Value>::deserialize(d)?
+        .into_iter()
+        .map(|mut grant| {
+            if let Some(old) = grant.as_object_mut().and_then(|g| g.remove("sources")) {
+                let entries = old
+                    .as_array()
+                    .filter(|a| !a.is_empty())
+                    .ok_or_else(|| D::Error::custom("invalid v4 grant"))?;
+                let mut protected = false;
+                for entry in entries {
+                    let kind = match entry["kind"].as_str() {
+                        Some("inherited") => entry["original_kind"].as_str(),
+                        other => other,
+                    };
+                    match kind {
+                        Some("configuration" | "extension") => protected = true,
+                        Some("launch" | "approved") => (),
+                        _ => return Err(D::Error::custom("unknown v4 grant kind")),
+                    }
+                }
+                grant["kind"] = if protected {
+                    "configuration"
+                } else {
+                    "explicit"
+                }
+                .into();
+            }
+            serde_json::from_value(grant).map_err(D::Error::custom)
+        })
+        .collect()
+}
+
 /// Public projection only; persisted fields/version ownership stays here.
 impl From<&Record> for contract::HistoryRecord {
     fn from(record: &Record) -> Self {
@@ -938,6 +976,21 @@ mod tests {
         assert!(loaded["old"].packages.auto_approve.is_empty());
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn early_v4_grants_normalize_once_at_the_file_boundary() {
+        let mut value = serde_json::to_value(record("prior", 1)).unwrap();
+        value["grants"] = serde_json::json!([
+            {"path":"/a","source_path":"/a","readonly":true,"sources":[{"kind":"approved"},{"kind":"configuration"}]},
+            {"path":"/b","source_path":"/b","readonly":true,"sources":[{"kind":"inherited","original_kind":"launch"}]}
+        ]);
+        let prior: Record = serde_json::from_value(value).unwrap();
+        let normalized = serde_json::to_value(&prior).unwrap();
+        assert_eq!(normalized["grants"][0]["kind"], "configuration");
+        assert_eq!(normalized["grants"][1]["kind"], "explicit");
+        assert!(normalized["grants"][1].get("sources").is_none());
+        assert_eq!(serde_json::from_value::<Record>(normalized).unwrap(), prior);
+    }
+
     #[test]
     fn version_three_adds_the_worktree_and_version_two_reads_without_one() {
         let (_store, root) = store();

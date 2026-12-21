@@ -219,7 +219,8 @@ pub(super) fn encode_handoff_wire(h: &Handoff, b: &mut Builder) -> io::Result<Wi
         .collect::<io::Result<Vec<_>>>()?;
     let header = WireHandoff {
         pins: (!pins.is_empty()).then_some(pins),
-        delegation: (!h.delegation.owner.is_empty()
+        delegation: (h.delegation.cwd.is_some()
+            || !h.delegation.subset.is_empty()
             || !h.pins.is_empty()
             || h.delegation.cwd_readonly)
             .then(|| serde_json::to_string(&h.delegation))

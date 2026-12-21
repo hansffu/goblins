@@ -16,12 +16,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use goblins_runtime::binds::{Declarations, PathGrant, PathGrantKind, PathGrantSource};
+use goblins_runtime::binds::{Declarations, PathGrant, PathGrantKind};
 use std::os::unix::fs::MetadataExt;
-
-fn configuration(s: &PathGrantSource) -> bool {
-    s.kind == PathGrantKind::Configuration || s.original_kind == Some(PathGrantKind::Configuration)
-}
 
 pub struct Mount {
     // Pin the object, not merely its current pathname. This descriptor remains
@@ -31,7 +27,8 @@ pub struct Mount {
     destination: PathBuf,
     readonly: bool,
     cwd: bool,
-    sources: Vec<PathGrantSource>,
+    kind: Option<PathGrantKind>,
+    verify_before_release: bool,
 }
 impl Mount {
     pub(crate) fn docker_grant(&self) -> std::io::Result<(File, PathBuf, bool)> {
@@ -46,11 +43,14 @@ pub struct Plan {
     pub home: PathBuf,
     mounts: BTreeMap<PathBuf, Mount>,
     pub store_targets: BTreeMap<PathBuf, PathBuf>,
+    // Only the delegated view uses these pins to check an independently
+    // detected layout. They authorize no generic selection or mount.
+    layout_pins: BTreeMap<PathBuf, File>,
 }
 pub(crate) enum Action {
     Mount(File, bool),
     Verify(File),
-    Detach(Vec<PathBuf>),
+    Detach,
     Keep,
 }
 
@@ -75,7 +75,7 @@ fn pin_grant(
         validate(&source, private)?;
     }
     if expected.is_some_and(|p| p != source) {
-        return Err("resolved source changed since approval".into());
+        return Err("resolved source changed since recording".into());
     }
     let meta = pin.metadata()?;
     if !meta.is_file() && !meta.is_dir() {
@@ -98,24 +98,14 @@ impl Plan {
             destination: path.into(),
             readonly,
             cwd: false,
-            sources: vec![PathGrantSource {
-                owner: None,
-                owner_path: None,
-                owner_kind: None,
-                original_kind: None,
-                kind: PathGrantKind::Launch,
-                extension: None,
-            }],
+            kind: Some(PathGrantKind::Explicit),
+            verify_before_release: false,
         })
     }
 
     pub(crate) fn bind_launch(&self, evaluator: &mut crate::evaluator::Evaluator) -> Result<()> {
         for mount in self.mounts() {
-            if mount
-                .sources
-                .iter()
-                .any(|s| s.kind == PathGrantKind::Launch)
-            {
+            if mount.kind == Some(PathGrantKind::Explicit) {
                 evaluator.bind_pinned(mount.source_fd.try_clone()?, mount.destination.clone());
             }
         }
@@ -125,9 +115,7 @@ impl Plan {
     pub(crate) fn directories(&self) -> Result<Vec<&Path>> {
         let mut dirs = vec![];
         for mount in self.mounts() {
-            if mount.sources.iter().any(|s| !configuration(s))
-                && mount.source_fd.metadata()?.is_dir()
-            {
+            if mount.kind == Some(PathGrantKind::Explicit) && mount.source_fd.metadata()?.is_dir() {
                 dirs.push(mount.destination.as_path());
             }
         }
@@ -151,7 +139,6 @@ impl Plan {
         change: &goblins_runtime::binds::Change,
         private: &[PathBuf],
         expected: Option<&Path>,
-        owner: Option<&str>,
         forwarded: Option<File>,
     ) -> Result<(Self, Action)> {
         use goblins_runtime::binds::Change;
@@ -159,10 +146,10 @@ impl Plan {
         let action = match change {
             Change::Grant { path, readonly } => {
                 let (checked, source) = pin_grant(path, *readonly, private, expected)?;
-                let pin = match (owner, forwarded) {
-                    (None, None) => checked,
-                    (Some(_), Some(pin)) if same_object(&pin, &checked)? => pin,
-                    _ => return Err("propagated source identity changed".into()),
+                let pin = match forwarded {
+                    None => checked,
+                    Some(pin) if same_object(&pin, &checked)? => pin,
+                    _ => return Err("raid grant source identity changed".into()),
                 };
                 let exists = self.mounts.contains_key(path);
                 if !exists && self.destinations().any(|d| d.starts_with(path)) {
@@ -174,18 +161,8 @@ impl Plan {
                     destination: path.clone(),
                     readonly: *readonly,
                     cwd: false,
-                    sources: vec![PathGrantSource {
-                        owner: owner.map(str::to_owned),
-                        owner_path: owner.map(|_| path.clone()),
-                        owner_kind: owner.map(|_| PathGrantKind::Approved),
-                        original_kind: owner.map(|_| PathGrantKind::Approved),
-                        kind: if owner.is_some() {
-                            PathGrantKind::Inherited
-                        } else {
-                            PathGrantKind::Approved
-                        },
-                        extension: None,
-                    }],
+                    kind: Some(PathGrantKind::Explicit),
+                    verify_before_release: false,
                 })
                 .map_err(|e| format!("{e} (resolved path {})", source.display()))?;
                 if exists {
@@ -194,57 +171,22 @@ impl Plan {
                     Action::Mount(pin, *readonly)
                 }
             }
-            Change::Revoke { path, source } => {
-                if *source == Some(PathGrantKind::Configuration) {
-                    return Err("configuration grants cannot be revoked".into());
+            Change::Revoke { path } => {
+                let mount = next.mounts.get_mut(path).ok_or("path is not granted")?;
+                if mount.kind != Some(PathGrantKind::Explicit) {
+                    return Err("configuration and working directory pins cannot be revoked".into());
                 }
-                // A single owner mount can supply several narrowed destinations.
-                // Check the whole resulting tree before detaching any of them.
-                let mut detach = vec![];
-                let mut matched = false;
-                for (destination, mount) in &mut next.mounts {
-                    mount.sources.retain(|s| {
-                        if configuration(s) {
-                            return true;
-                        }
-                        let remove = match owner {
-                            Some(owner) => {
-                                s.kind == PathGrantKind::Inherited
-                                    && s.owner.as_deref() == Some(owner)
-                                    && s.owner_path.as_ref().unwrap_or(destination) == path
-                                    && (source.is_none()
-                                        || *source == s.owner_kind.or(s.original_kind))
-                            }
-                            None => destination == path && source.is_none_or(|kind| kind == s.kind),
-                        };
-                        matched |= remove;
-                        !remove
-                    });
-                    if !mount.cwd && mount.sources.is_empty() {
-                        detach.push(destination.clone());
-                    }
-                }
-                if !matched && owner.is_none() {
-                    return Err(if self.mounts.contains_key(path) {
-                        "no matching revocable source"
-                    } else {
-                        "path is not granted"
-                    }
-                    .into());
-                }
-                detach.reverse();
-                for path in &detach {
+                if mount.cwd {
+                    mount.kind = None;
+                    Action::Keep
+                } else {
                     next.mounts.remove(path);
                     if next.destinations().any(|d| d.starts_with(path)) {
                         return Err(
                             format!("revoke nested grants first under {}", path.display()).into(),
                         );
                     }
-                }
-                if detach.is_empty() {
-                    Action::Keep
-                } else {
-                    Action::Detach(detach)
+                    Action::Detach
                 }
             }
         };
@@ -264,12 +206,13 @@ impl Plan {
     }
     pub(crate) fn grants(&self) -> Vec<PathGrant> {
         self.mounts()
-            .filter(|m| !m.sources.is_empty())
-            .map(|m| PathGrant {
-                path: m.destination.clone(),
-                source_path: m.source.clone(),
-                readonly: m.readonly,
-                sources: m.sources.clone(),
+            .filter_map(|m| {
+                Some(PathGrant {
+                    path: m.destination.clone(),
+                    source_path: m.source.clone(),
+                    readonly: m.readonly,
+                    kind: m.kind?,
+                })
             })
             .collect()
     }
@@ -285,11 +228,11 @@ impl Plan {
                 return Err(format!("conflicting host bind at {}", path.display()).into());
             }
             existing.cwd |= mount.cwd;
-            for source in mount.sources {
-                if !existing.sources.contains(&source) {
-                    existing.sources.push(source);
-                }
+            if existing.kind.is_none() || mount.kind == Some(PathGrantKind::Configuration) {
+                existing.kind = mount.kind;
             }
+            existing.verify_before_release = existing.kind == Some(PathGrantKind::Explicit)
+                && (existing.verify_before_release || mount.verify_before_release);
         } else {
             for other in self.mounts.values() {
                 if path.starts_with(&other.destination) {
@@ -334,6 +277,7 @@ pub fn plan(
         home,
         mounts: BTreeMap::new(),
         store_targets: BTreeMap::new(),
+        layout_pins: BTreeMap::new(),
     };
     for (paths, readonly) in [(&declarations.rw, false), (&declarations.ro, true)] {
         for raw in paths {
@@ -354,14 +298,8 @@ pub fn plan(
             }
             plan.insert(Mount {
                 cwd: false,
-                sources: vec![PathGrantSource {
-                    owner: None,
-                    owner_path: None,
-                    owner_kind: None,
-                    original_kind: None,
-                    kind: PathGrantKind::Configuration,
-                    extension: None,
-                }],
+                kind: Some(PathGrantKind::Configuration),
+                verify_before_release: false,
                 source_fd,
                 source,
                 destination,
@@ -421,6 +359,7 @@ fn open_at(dir: RawFd, path: &Path, resolve: u64) -> Result<File> {
         libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3)
     })?))
 }
+
 fn store_root(path: &Path) -> Result<PathBuf> {
     let name = path
         .strip_prefix("/nix/store")?
@@ -500,6 +439,7 @@ impl Plan {
             home: self.home.clone(),
             mounts: BTreeMap::new(),
             store_targets: self.store_targets.clone(),
+            layout_pins: BTreeMap::new(),
         };
         for m in self.mounts.values() {
             candidate.mounts.insert(
@@ -510,7 +450,8 @@ impl Plan {
                     destination: m.destination.clone(),
                     readonly: m.readonly,
                     cwd: m.cwd,
-                    sources: m.sources.clone(),
+                    kind: m.kind,
+                    verify_before_release: m.verify_before_release,
                 },
             );
         }
@@ -539,14 +480,8 @@ impl Plan {
                 destination: path.to_path_buf(),
                 readonly: false,
                 cwd: false,
-                sources: vec![PathGrantSource {
-                    owner: None,
-                    owner_path: None,
-                    owner_kind: None,
-                    original_kind: None,
-                    kind: PathGrantKind::Extension,
-                    extension: Some("worktrees".into()),
-                }],
+                kind: Some(PathGrantKind::Configuration),
+                verify_before_release: false,
             })?;
         }
         self.mounts = candidate.mounts;
@@ -591,7 +526,8 @@ impl Plan {
             destination,
             readonly,
             cwd: true,
-            sources: vec![],
+            kind: None,
+            verify_before_release: false,
         })
     }
     /// The host directory for a sandbox `path` inside a shared mount: the
@@ -648,7 +584,7 @@ impl Plan {
     // redundant bind (or unused descriptor) to Bubblewrap.
     fn covered_cwd(&self, mount: &Mount) -> bool {
         mount.cwd
-            && mount.sources.is_empty()
+            && mount.kind.is_none()
             && mount
                 .destination
                 .ancestors()
@@ -656,10 +592,7 @@ impl Plan {
                 .find_map(|path| self.mounts.get(path))
                 .is_some_and(|parent| {
                     parent.readonly == mount.readonly
-                        && parent
-                            .sources
-                            .iter()
-                            .any(|s| s.kind == PathGrantKind::Configuration)
+                        && parent.kind == Some(PathGrantKind::Configuration)
                 })
     }
     pub(crate) fn covered_cwd_identity(&self) -> Result<Option<(u64, u64)>> {
@@ -674,8 +607,7 @@ impl Plan {
         self.mounts()
             .filter(|m| !self.covered_cwd(m) && !self.stage_runtime(m))
             .map(|m| {
-                let revocable =
-                    !m.cwd && !m.sources.is_empty() && m.sources.iter().all(|s| !configuration(s));
+                let revocable = !m.cwd && m.kind == Some(PathGrantKind::Explicit);
                 (m.destination.as_path(), &m.source_fd, m.readonly, revocable)
             })
     }
@@ -778,7 +710,7 @@ mod tests {
         binds.add_working_directory(&work, &[]).unwrap();
         binds.add_worktrees(&[&work], &[], None).unwrap();
         assert_eq!(binds.mounts().count(), 1);
-        assert_eq!(binds.grants()[0].sources.len(), 2);
+        assert_eq!(binds.grants()[0].kind, PathGrantKind::Configuration);
         assert!(binds.export_working_directory().unwrap().is_some());
         assert!(binds.check_managed(&work.join("injected")).is_err());
         assert!(binds.check_managed(&root).is_err());
@@ -811,7 +743,7 @@ mod tests {
     }
 
     #[test]
-    fn launch_grants_use_pinned_types_and_preserve_independent_contributions() {
+    fn launch_grants_use_pinned_types_and_configuration_wins() {
         let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
         let file = root.join("file");
         fs::write(&file, "original").unwrap();
@@ -826,28 +758,21 @@ mod tests {
         .unwrap();
         binds.add_launch(&file, true, &[]).unwrap();
         binds.add_launch(&file, true, &[]).unwrap();
-        assert_eq!(binds.grants()[0].sources.len(), 2);
+        assert_eq!(binds.grants()[0].kind, PathGrantKind::Configuration);
         assert!(binds.directories().unwrap().is_empty());
         fs::rename(&file, root.join("old")).unwrap();
         fs::create_dir(&file).unwrap();
         assert!(binds.add_launch(&file, true, &[]).is_err());
         assert!(binds.directories().unwrap().is_empty());
-        let change = goblins_runtime::binds::Change::Revoke {
-            path: file,
-            source: Some(PathGrantKind::Launch),
-        };
-        let (next, action) = binds.changed(&change, &[], None, None, None).unwrap();
-        assert!(matches!(action, Action::Keep));
-        assert_eq!(next.grants()[0].sources.len(), 1);
-        assert_eq!(
-            next.grants()[0].sources[0].kind,
-            PathGrantKind::Configuration
-        );
+        let change = goblins_runtime::binds::Change::Revoke { path: file };
+        assert!(binds.changed(&change, &[], None, None).is_err());
+        assert_eq!(binds.grants().len(), 1);
+        assert_eq!(binds.grants()[0].kind, PathGrantKind::Configuration);
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn claude_directories_require_a_non_configuration_source() {
+    fn claude_directories_require_an_explicit_grant() {
         let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
         let mut binds = plan(
             &Declarations {
@@ -860,7 +785,11 @@ mod tests {
         .unwrap();
         assert!(binds.directories().unwrap().is_empty());
         binds.add_launch(&root, false, &[]).unwrap();
-        assert_eq!(binds.directories().unwrap(), [root.as_path()]);
+        assert!(binds.directories().unwrap().is_empty());
+        let child = root.join("child");
+        fs::create_dir(&child).unwrap();
+        binds.add_launch(&child, false, &[]).unwrap();
+        assert_eq!(binds.directories().unwrap(), [child.as_path()]);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1269,7 +1198,8 @@ impl Plan {
             destination: path.into(),
             readonly,
             cwd: false,
-            sources: vec![],
+            kind: None,
+            verify_before_release: false,
         })
     }
 }

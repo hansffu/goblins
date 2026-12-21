@@ -74,10 +74,10 @@ impl Session {
             tmp: uncovered(Path::new("/tmp")),
         }
         .send(self.path_socket()?, None)?;
-        // Install standalone approvals under runtime rules. For paths
+        // Install standalone explicit grants under runtime rules. For paths
         // already needed at launch, verify the same pin before release.
         let mut failed = std::collections::BTreeSet::new();
-        for (path, pin, install) in binds.inherited_runtime() {
+        for (path, pin, install) in binds.pending_verification() {
             let hint = hint(pin)?;
             let request = match install {
                 Some(readonly) => Request::Mount {
@@ -91,7 +91,7 @@ impl Session {
                 },
             };
             if let Err(reason) = self.path_request(request, Some(pin), deadline)? {
-                if !self.replay_inherited {
+                if !self.replaying_paths {
                     return Err(reason.into());
                 }
                 failed.insert(path.to_owned());
@@ -109,26 +109,12 @@ impl Session {
             }
             self.binds = Some(Arc::new(next));
         }
-        let mut replay = std::mem::take(&mut self.replay_paths);
-        replay.sort_by(|a, b| a.path.cmp(&b.path));
-        for grant in replay {
-            let change = Change::Grant {
-                path: grant.path.clone(),
-                readonly: grant.readonly,
-            };
-            if let Err(reason) = self.change_path(change, Some(&grant.source_path))? {
-                self.skipped_paths
-                    .push(goblins_runtime::history::Skipped::new(
-                        &grant.path.to_string_lossy(),
-                        &reason,
-                    ));
-            }
-        }
         Request::Finish.send(self.path_socket()?, None)?;
         Ok(())
     }
+    #[cfg(test)]
     pub(crate) fn change_path(&mut self, change: Change, expected: Option<&Path>) -> Result<Reply> {
-        self.apply_path(change, expected, None, None)
+        self.apply_path(change, expected, None)
     }
     pub(crate) fn grant_pin(&self, path: &Path) -> Result<goblins_runtime::Fd> {
         self.binds
@@ -140,7 +126,6 @@ impl Session {
         &mut self,
         change: Change,
         expected: Option<&Path>,
-        owner: Option<&str>,
         pin: Option<goblins_runtime::Fd>,
     ) -> Result<Reply> {
         let path = change.path();
@@ -157,7 +142,6 @@ impl Session {
                 &change,
                 &private,
                 expected,
-                owner,
                 pin.map(|fd| File::from(OwnedFd::from(fd))),
             )
         };
@@ -195,20 +179,7 @@ impl Session {
                 Some(&pin),
                 Instant::now() + Duration::from_secs(15),
             )?,
-            Action::Detach(paths) => {
-                for (index, target) in paths.iter().enumerate() {
-                    if let Err(reason) = self.detach_path(target)? {
-                        let error = format!("cannot detach {}: {reason}", target.display());
-                        if index != 0 {
-                            // A partially detached tree cannot publish the old
-                            // snapshot or safely reconstruct its original pins.
-                            return Err(format!("partial propagated revoke: {error}").into());
-                        }
-                        return Ok(Err(error));
-                    }
-                }
-                Ok(())
-            }
+            Action::Detach => self.detach_path(path)?,
             Action::Keep => Ok(()),
         };
         match reply {

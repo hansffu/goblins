@@ -484,31 +484,27 @@ impl Worker {
                             Command::Paths {
                                 serial,
                                 change,
-                                owner,
                                 pin,
                             },
                             _,
                         )) => {
                             let export = match &change {
                                 goblins_runtime::binds::Change::Grant { path, .. }
-                                    if owner.is_none() =>
+                                    if pin.is_none() =>
                                 {
                                     Some(path.clone())
                                 }
                                 _ => None,
                             };
                             // A lost acknowledgement ends the worker and drops the session.
-                            let result =
-                                match session.apply_path(change, None, owner.as_deref(), pin)? {
-                                    Ok(()) => {
-                                        *published
-                                            .lock()
-                                            .map_err(|_| "inheritance unavailable")? =
-                                            Some(session.inheritance());
-                                        Ok(serde_json::to_value(session.grants())?)
-                                    }
-                                    Err(reason) => Err(reason),
-                                };
+                            let result = match session.apply_path(change, None, pin)? {
+                                Ok(()) => {
+                                    *published.lock().map_err(|_| "inheritance unavailable")? =
+                                        Some(session.inheritance());
+                                    Ok(serde_json::to_value(session.grants())?)
+                                }
+                                Err(reason) => Err(reason),
+                            };
                             let pin = if result.is_ok() {
                                 export.map(|path| session.grant_pin(&path)).transpose()?
                             } else {
@@ -716,15 +712,6 @@ fn protected_paths(
 fn prepare_recreate(session: &mut Session, recreate: Recreate) -> Result<Recreated> {
     // Best effort: what cannot be restored is skipped with a reason.
     let mut skipped = vec![];
-    session.replay_paths = recreate
-        .grants
-        .into_iter()
-        .filter(|g| {
-            g.sources
-                .iter()
-                .any(|s| s.kind == goblins_runtime::binds::PathGrantKind::Approved)
-        })
-        .collect();
     if recreate.docker
         && let Err(reason) = session.attach_docker_at_start()
     {

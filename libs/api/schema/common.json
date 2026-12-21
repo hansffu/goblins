@@ -16928,42 +16928,8 @@
       "type": "string",
       "enum": [
         "configuration",
-        "launch",
-        "extension",
-        "approved",
-        "inherited"
+        "explicit"
       ]
-    },
-    "PathGrantSource": {
-      "type": "object",
-      "properties": {
-        "kind": {
-          "$ref": "#/definitions/PathGrantKind"
-        },
-        "extension": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "owner": {
-          "type": "string"
-        },
-        "owner_path": {
-          "$ref": "#/definitions/HostPath"
-        },
-        "owner_kind": {
-          "$ref": "#/definitions/PathGrantKind"
-        },
-        "original_kind": {
-          "$ref": "#/definitions/PathGrantKind"
-        }
-      },
-      "required": [
-        "kind",
-        "extension"
-      ],
-      "additionalProperties": true
     },
     "PathGrant": {
       "type": "object",
@@ -16977,18 +16943,15 @@
         "readonly": {
           "type": "boolean"
         },
-        "sources": {
-          "type": "array",
-          "items": {
-            "$ref": "#/definitions/PathGrantSource"
-          }
+        "kind": {
+          "$ref": "#/definitions/PathGrantKind"
         }
       },
       "required": [
         "path",
         "source_path",
         "readonly",
-        "sources"
+        "kind"
       ],
       "additionalProperties": true
     },
@@ -17000,16 +16963,6 @@
         },
         "change": {
           "type": "string"
-        },
-        "owner": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
         },
         "pin": {
           "anyOf": [
@@ -17025,7 +16978,6 @@
       "required": [
         "serial",
         "change",
-        "owner",
         "pin"
       ],
       "additionalProperties": false
@@ -17042,16 +16994,14 @@
         "readonly": {
           "type": "boolean"
         },
-        "propagate": {
-          "type": "boolean",
-          "default": false
-        },
         "key": {
           "$ref": "#/definitions/OperationKey"
+        },
+        "raid": {
+          "type": "string"
         }
       },
       "required": [
-        "session",
         "path",
         "readonly"
       ],
@@ -17066,26 +17016,14 @@
         "path": {
           "$ref": "#/definitions/HostPath"
         },
-        "source": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/PathGrantKind"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "propagate": {
-          "type": "boolean",
-          "default": false
-        },
         "key": {
           "$ref": "#/definitions/OperationKey"
+        },
+        "raid": {
+          "type": "string"
         }
       },
       "required": [
-        "session",
         "path"
       ],
       "additionalProperties": false
@@ -20327,21 +20265,7 @@
         "path",
         "source_path",
         "readonly",
-        "sources"
-      ]
-    },
-    {
-      "name": "path-grant-source",
-      "schemas": [
-        "PathGrantSource"
-      ],
-      "fields": [
-        "kind",
-        "extension",
-        "owner",
-        "owner_path",
-        "owner_kind",
-        "original_kind"
+        "kind"
       ]
     }
   ],

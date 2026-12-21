@@ -41,7 +41,7 @@ with `-o NAME=CHOICE`, once per option, for example
 you leave out adds nothing, so the configuration's own setting applies. `goblin raid members` shows the
 options each member was run with.
 
-A member inherits your launch and live grants. Use `--cwd DIR` to select a
+A member inherits your explicit grants and records them in its own history. Use `--cwd DIR` to select a
 transferable directory. Repeated `--ro PATH` and `--rw PATH` select a subset
 while keeping the working directory. Configuration alone cannot authorize a
 selection. Only the host can grant new paths at runtime. A shared Docker engine can still expose wider access.

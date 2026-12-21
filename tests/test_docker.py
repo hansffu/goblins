@@ -386,8 +386,8 @@ class DockerSharedScopeWorkflow(DockerWorkflow):
         (reference / "marker").write_text("manual\n")
         check_reference = f'read value < {reference}/marker && test "$value" = manual && ! echo bad > {reference}/bad'
 
-        def propagate(targets, *args):
-            result = json.loads(d.cli(*args, "--propagate").stdout)
+        def propagate(targets, command, *args):
+            result = json.loads(d.cli(command, "--raid", d.get(owner)["raid"]["name"], *args).stdout)
             self.assertCountEqual(result["propagation"], [
                 {"session": session, "error": None} for session in targets])
 
@@ -419,18 +419,19 @@ class DockerSharedScopeWorkflow(DockerWorkflow):
             self.assertEqual((checkout / "probe").read_text(), "live\n")
             for shell in (first, second):
                 self.ok(shell, f"test ! -e {checkout}")
-            propagate([owner, independent, early], "grant", owner, "--rw", checkout)
+            propagate([owner, independent, early], "grant", "--rw", checkout)
             d.cli("grant", independent, "--rw", checkout)
             late, third = self.member(owner, "scoped", "third")
             for shell in (agent, first, second, third):
                 self.ok(shell, f"{check_reference} && echo shared > {checkout}/proof")
 
-        with step("revocation reaches both generations and preserves independent access"):
-            propagate([owner, independent, early, late], "revoke", owner, checkout)
+        with step("revocation removes matching grants from both generations"):
+            propagate([owner, independent, early, late], "revoke", checkout)
             terminal_step("detached")
             self.ok(agent, 'test "$original" = "$$"')
-            for shell in (agent, second, third):
-                self.ok(shell, f"test ! -e {checkout}")
+            for shell in (agent, first, second, third):
+                self.ok(shell, f"test ! -e {checkout}/proof")
+            d.cli("grant", independent, "--rw", checkout)
             self.ok(first, f"echo retained > {checkout}/proof")
             self.assertEqual((checkout / "proof").read_text(), "retained\n")
 

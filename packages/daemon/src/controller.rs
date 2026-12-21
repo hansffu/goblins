@@ -2718,6 +2718,11 @@ impl Controller {
         member: String,
         result: std::result::Result<Box<goblins_runtime::Handoff>, String>,
     ) {
+        let layout = self
+            .sessions
+            .get(owner)
+            .map(|a| (a.worktree_folder.clone(), a.record.checkout.clone()))
+            .unwrap_or_default();
         let Some(a) = self
             .sessions
             .get_mut(&member)
@@ -2730,10 +2735,16 @@ impl Controller {
         a.exporting = None;
         match result {
             Ok(mut handoff) => {
-                handoff.delegation.owner = owner.to_owned();
+                (
+                    handoff.delegation.worktree_folder,
+                    handoff.delegation.checkout,
+                ) = layout;
                 handoff.delegation.cwd = a.member_cwd.take();
                 if handoff.delegation.cwd.is_none() {
-                    a.record.cwd = handoff.working_directory.as_ref().map(|w| w.destination.clone());
+                    a.record.cwd = handoff
+                        .working_directory
+                        .as_ref()
+                        .map(|w| w.destination.clone());
                 }
                 handoff.delegation.subset = std::mem::take(&mut a.subset);
                 // A runtime that refuses it cannot start the member: it would
@@ -3605,32 +3616,29 @@ impl Controller {
                     ) =>
                 {
                     use goblins_runtime::binds::Change;
-                    let (selector, propagate, key, change) = if call.method == contract::host::SessionsGrant::NAME {
-                        let p = contract_params::<contract::host::SessionsGrant>(call.params)?;
-                        (
-                            p.session,
-                            p.propagate,
-                            p.key,
-                            Change::Grant {
-                                path: p.path,
-                                readonly: p.readonly,
-                            },
-                        )
-                    } else {
-                        let p = contract_params::<contract::host::SessionsRevoke>(call.params)?;
-                        (
-                            p.session,
-                            p.propagate,
-                            p.key,
-                            Change::Revoke {
-                                path: p.path,
-                                source: p.source,
-                            },
-                        )
-                    };
-                    let session = self.resolve_session(&selector)?;
+                    let (selector, raid, key, change) =
+                        if call.method == contract::host::SessionsGrant::NAME {
+                            let p = contract_params::<contract::host::SessionsGrant>(call.params)?;
+                            (
+                                p.session,
+                                p.raid,
+                                p.key,
+                                Change::Grant {
+                                    path: p.path,
+                                    readonly: p.readonly,
+                                },
+                            )
+                        } else {
+                            let p = contract_params::<contract::host::SessionsRevoke>(call.params)?;
+                            (p.session, p.raid, p.key, Change::Revoke { path: p.path })
+                        };
                     let serial = self.number();
-                    if let Some(answer) = self.begin_paths(serial, session, change, propagate, key)? {
+                    let (selector, raid) = match (selector, raid) {
+                        (Some(session), None) => (session, false),
+                        (None, Some(raid)) => (raid, true),
+                        _ => return Err((-32602, "specify exactly one of session or raid".into())),
+                    };
+                    if let Some(answer) = self.begin_paths(serial, selector, change, raid, key)? {
                         return Ok(Some(answer));
                     }
                     c.waiting = Some((call_key(serial), id.clone()));
@@ -10196,59 +10204,111 @@ mod tests {
         results
     }
     #[test]
-    fn propagation_rotates_completed_receipts_and_releases_the_owners_history() {
+    fn raid_retries_rotate_bounded_receipts() {
         let mut d = daemon();
         let root = d.state.clone();
         let (owner, _events, commands) = raid_owner(&mut d);
         let change = goblins_runtime::binds::Change::Revoke {
             path: "/tmp/project".into(),
-            source: None,
         };
         for i in 0..=4096 {
             let serial = d.number();
-            assert!(d.begin_paths(serial, owner.clone(), change.clone(), true, Some(format!("key{i}"))).unwrap().is_none());
+            assert!(
+                d.begin_paths(
+                    serial,
+                    "crew".into(),
+                    change.clone(),
+                    true,
+                    Some(format!("key{i}"))
+                )
+                .unwrap()
+                .is_none()
+            );
             assert!(matches!(commands.lock().unwrap().pop_front(),
                 Some(Command::Paths { serial: sent, .. }) if sent == serial));
             d.path_calls.remove(&owner);
-            d.path_result(serial, &owner, Ok(json!({})), None).unwrap().unwrap();
+            d.path_result(serial, &owner, Ok(json!({})), None)
+                .unwrap()
+                .unwrap();
         }
         assert_eq!(d.path_receipts.len(), 4096);
-        assert!(d.begin_paths(5000, owner.clone(), change.clone(), true, Some("key4096".into())).unwrap().is_some());
-        assert!(d.begin_paths(5001, owner.clone(), change, true, Some("key0".into())).unwrap().is_none());
+        assert!(
+            d.begin_paths(
+                5000,
+                "crew".into(),
+                change.clone(),
+                true,
+                Some("key4096".into())
+            )
+            .unwrap()
+            .is_some()
+        );
+        assert!(
+            d.begin_paths(5001, "crew".into(), change, true, Some("key0".into()))
+                .unwrap()
+                .is_none()
+        );
         d.release_path_pins(&owner);
-        assert!(d.path_receipts.is_empty());
+        assert_eq!(d.path_receipts.len(), 4096);
         assert!(d.path_batches.contains_key(&5001));
         drop(d);
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn propagation_serializes_launch_and_reports_unready_members() {
+    fn raid_changes_serialize_launch_and_exclude_starting_members() {
         use goblins_runtime::binds::Change;
         for change in [
-            Change::Grant { path: "/tmp/project".into(), readonly: false },
-            Change::Revoke { path: "/tmp/project".into(), source: None },
+            Change::Grant {
+                path: "/tmp/project".into(),
+                readonly: false,
+            },
+            Change::Revoke {
+                path: "/tmp/project".into(),
+            },
         ] {
             let mut d = daemon();
             let path = d.state.clone();
             let (owner, _events, _commands) = raid_owner(&mut d);
             let earlier = run_member(&mut d, &owner, "early");
             let serial = d.number();
-            d.begin_paths(serial, owner.clone(), change.clone(), true, None).unwrap();
-            let start = |d: &mut Controller| d.sandbox_control_for_test(
-                &owner, "sessions.start", json!({"key":"later", "name":"shell"})
-            );
+            d.begin_paths(serial, "crew".into(), change.clone(), true, None)
+                .unwrap();
+            let start = |d: &mut Controller| {
+                d.sandbox_control_for_test(
+                    &owner,
+                    "sessions.start",
+                    json!({"key":"later", "name":"shell"}),
+                )
+            };
             assert_eq!(start(&mut d).unwrap_err().0, -32009);
             d.path_calls.remove(&owner);
-            let result = d.path_result(serial, &owner, Ok(json!({})), None).unwrap().unwrap();
-            assert_eq!(result["propagation"][1]["session"], earlier);
-            assert!(result["propagation"][1]["error"].as_str().unwrap().contains("starting"));
+            let result = d
+                .path_result(
+                    serial,
+                    &owner,
+                    Ok(json!({})),
+                    Some(OwnedFd::from(File::open(&path).unwrap()).into()),
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                result["propagation"],
+                json!([{"session":owner,"error":null}])
+            );
+            assert!(!d.path_calls.contains_key(&earlier));
             start(&mut d).unwrap();
             assert!(d.path_calls.is_empty());
             let serial = d.number();
-            d.begin_paths(serial, owner.clone(), change, true, Some("attempt".into())).unwrap();
+            d.begin_paths(serial, "crew".into(), change, true, Some("attempt".into()))
+                .unwrap();
             d.path_calls.remove(&owner);
-            assert!(d.path_result(serial, &owner, Err("owner failed".into()), None).unwrap().is_err());
+            assert_eq!(
+                d.path_result(serial, &owner, Err("owner failed".into()), None)
+                    .unwrap()
+                    .unwrap()["propagation"][0]["error"],
+                "owner failed"
+            );
             assert!(d.path_calls.is_empty());
             assert!(d.path_batches.is_empty());
             drop(d);
@@ -10285,10 +10345,16 @@ mod tests {
         };
         assert!(commands.lock().unwrap().is_empty());
         assert!(d.sessions["a"].record.grants.is_empty());
-        events.send(Event::Call { pin: None, serial, result: Ok(json!([{
-            "path":"/tmp/a","source_path":"/tmp/a","readonly":true,
-            "sources":[{"kind":"approved","extension":null}]
-        }])) }).unwrap();
+        events
+            .send(Event::Call {
+                pin: None,
+                serial,
+                result: Ok(json!([{
+                    "path":"/tmp/a","source_path":"/tmp/a","readonly":true,
+                    "kind":"explicit"
+                }])),
+            })
+            .unwrap();
         d.tick().unwrap();
         assert_eq!(d.sessions["a"].record.grants.len(), 1);
         let pending = request(&mut d);

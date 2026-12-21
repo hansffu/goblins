@@ -42,9 +42,7 @@ pub fn skipped_grants(
             None => "no longer granted by the current configuration or worktree layout",
             Some(g) if g.source_path != grant.source_path => "resolved source changed",
             Some(g) if g.readonly != grant.readonly => "access mode changed",
-            Some(g) if grant.sources.iter().any(|s| !g.sources.contains(s)) => {
-                "a previous source no longer contributes to this grant"
-            }
+            Some(g) if grant.kind != g.kind => "grant kind changed",
             _ => continue,
         };
         let item = Skipped::new(&grant.path.to_string_lossy(), reason);
@@ -65,14 +63,7 @@ mod tests {
             path: "/remote/alias".into(),
             source_path: "/remote/missing".into(),
             readonly: true,
-            sources: vec![PathGrantSource {
-                owner: None,
-                owner_path: None,
-                owner_kind: None,
-                original_kind: None,
-                kind: PathGrantKind::Configuration,
-                extension: None,
-            }],
+            kind: PathGrantKind::Configuration,
         };
         let previous = [grant.clone(), grant.clone()];
         assert!(skipped_grants(&previous, &previous).is_empty());

@@ -317,35 +317,9 @@
   "Read readonly from the compatible path-grant view RECORD."
   (plist-get (goblins-api-path-grant-raw record) :readonly))
 
-(defun goblins-api-path-grant-sources (record)
-  "Read sources from the compatible path-grant view RECORD."
-  (plist-get (goblins-api-path-grant-raw record) :sources))
-
-(cl-defstruct (goblins-api-path-grant-source (:constructor goblins-api-path-grant-source (raw))) raw)
-
-(defun goblins-api-path-grant-source-kind (record)
-  "Read kind from the compatible path-grant-source view RECORD."
-  (plist-get (goblins-api-path-grant-source-raw record) :kind))
-
-(defun goblins-api-path-grant-source-extension (record)
-  "Read extension from the compatible path-grant-source view RECORD."
-  (plist-get (goblins-api-path-grant-source-raw record) :extension))
-
-(defun goblins-api-path-grant-source-owner (record)
-  "Read owner from the compatible path-grant-source view RECORD."
-  (plist-get (goblins-api-path-grant-source-raw record) :owner))
-
-(defun goblins-api-path-grant-source-owner-path (record)
-  "Read owner_path from the compatible path-grant-source view RECORD."
-  (plist-get (goblins-api-path-grant-source-raw record) :owner_path))
-
-(defun goblins-api-path-grant-source-owner-kind (record)
-  "Read owner_kind from the compatible path-grant-source view RECORD."
-  (plist-get (goblins-api-path-grant-source-raw record) :owner_kind))
-
-(defun goblins-api-path-grant-source-original-kind (record)
-  "Read original_kind from the compatible path-grant-source view RECORD."
-  (plist-get (goblins-api-path-grant-source-raw record) :original_kind))
+(defun goblins-api-path-grant-kind (record)
+  "Read kind from the compatible path-grant view RECORD."
+  (plist-get (goblins-api-path-grant-raw record) :kind))
 
 (defconst goblins-api-state-subscribe 'state.subscribe)
 

@@ -353,16 +353,13 @@ pub struct Session {
     // where the sandbox sees it.
     inherited_cwd: Option<(File, PathBuf, PathBuf)>,
     delegated: Option<crate::binds::Plan>,
-    replay_inherited: bool,
+    replaying_paths: bool,
     pub(crate) cwd_record: Option<goblins_protocol::contract::InheritedCwd>,
     workspace: Option<Arc<SharedWorkspace>>,
     candidate: Option<crate::devshell::Candidate>,
     pub(crate) configuration: String,
     /// What this session may run as raid members, from its configuration.
     pub(crate) run_targets: Arc<[String]>,
-    /// A recreated goblin's recorded grants, staged before the agent starts.
-    /// They are this session's own grants, not initial packages.
-    pub(crate) replay_paths: Vec<goblins_runtime::binds::PathGrant>,
     pub(crate) skipped_paths: Vec<goblins_runtime::history::Skipped>,
     pub(crate) recreated: Vec<(String, PathBuf)>,
     /// The agent's arguments for this sandbox only, instead of
@@ -443,13 +440,12 @@ impl Session {
             binds: None,
             inherited_cwd: None,
             delegated: None,
-            replay_inherited: false,
+            replaying_paths: false,
             cwd_record: None,
             workspace: None,
             candidate: None,
             configuration: String::new(),
             run_targets: Arc::new([]),
-            replay_paths: vec![],
             skipped_paths: vec![],
             recreated: Vec::new(),
             arguments: None,
@@ -516,10 +512,17 @@ impl Session {
         session.worktrees.detail = directory_error;
         // new_in canonicalizes cwd for host launches only. Keep the owner's
         // pinned namespace path even when its host pathname was renamed.
+        // Only the daemon can select a named worktree under the verified
+        // layout. A general --cwd or subset still needs explicit authority.
+        let delegation = handoff.delegation;
+        if worktree.is_some() && !session.launch.worktrees.enable {
+            return Err("worktrees are not enabled for this goblin".into());
+        }
         let delegated = crate::binds::Plan::delegate(
-            handoff.delegation,
+            delegation,
             handoff.pins,
             handoff.working_directory,
+            worktree.as_deref(),
         )?;
         session.inherited_cwd = delegated.export_working_directory()?;
         if let Some((_, source, path)) = &session.inherited_cwd {
@@ -554,9 +557,6 @@ impl Session {
             session.launch.initial_packages.push(client);
         }
         if let Some(path) = worktree {
-            if !session.launch.worktrees.enable {
-                return Err("worktrees are not enabled for this goblin".into());
-            }
             if session.launch.cwd.as_ref() != Some(&path) {
                 return Err("worktree outside transferable view".into());
             }
@@ -827,13 +827,8 @@ impl Session {
             if self.launch.allow_nix && (!grants.is_empty() || !recorded.is_empty()) {
                 private.push(crate::evaluator::daemon_socket()?);
             }
-            self.replay_inherited = delegated.is_none() && !recorded.is_empty();
+            self.replaying_paths = delegated.is_none() && !recorded.is_empty();
             binds.restore(recorded, &private, &mut self.skipped_paths)?;
-            let replay_view = if self.cwd_record.is_some() && delegated.is_none() {
-                Some(binds.inherited_view()?)
-            } else {
-                None
-            };
             // The worktree folder, and for a goblin in a worktree its checkout.
             // A launch that fails a check starts without worktree support.
             if let Some(layout) = self.layout.clone() {
@@ -841,11 +836,7 @@ impl Session {
                 if layout.worktree.is_some() {
                     paths.push(layout.checkout.as_path());
                 }
-                match binds.add_worktrees(
-                    &paths,
-                    &private,
-                    delegated.as_ref().or(replay_view.as_ref()),
-                ) {
+                match binds.add_worktrees(&paths, &private, delegated.as_ref()) {
                     Ok(()) => {
                         self.launch.env.insert(
                             goblins_runtime::worktrees::ENV.into(),
@@ -870,21 +861,6 @@ impl Session {
                 binds
                     .add_launch(&grant.path, grant.readonly, &private)
                     .map_err(|e| format!("launch grant {}: {e}", grant.path.display()))?;
-            }
-            for grant in recorded {
-                self.cancel.check()?;
-                if grant
-                    .sources
-                    .iter()
-                    .any(|s| s.kind == goblins_runtime::binds::PathGrantKind::Launch)
-                    && let Err(error) = binds.add_launch(&grant.path, grant.readonly, &private)
-                {
-                    self.skipped_paths
-                        .push(goblins_runtime::history::Skipped::new(
-                            &grant.path.to_string_lossy(),
-                            &error.to_string(),
-                        ));
-                }
             }
             self.binds = Some(Arc::new(binds));
         }
@@ -1179,7 +1155,13 @@ impl Session {
             args.extend(["--setenv".into(), name.clone(), value.clone()]);
         }
         // One variable per directory keeps spaces, colons and newlines literal.
-        let directories = binds.directories()?;
+        let mut directories = binds.directories()?;
+        if let Some(layout) = &self.layout {
+            directories.push(&layout.folder);
+            if layout.worktree.is_some() {
+                directories.push(&layout.checkout);
+            }
+        }
         args.extend([
             "--setenv".into(),
             "GOBLINS_GRANT_COUNT".into(),

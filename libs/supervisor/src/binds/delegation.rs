@@ -7,25 +7,7 @@ use std::os::fd::OwnedFd;
 
 impl Mount {
     fn authority(&self) -> bool {
-        self.cwd
-            || self.sources.iter().any(|s| {
-                s.kind != Kind::Configuration && s.original_kind != Some(Kind::Configuration)
-            })
-    }
-
-    fn inherited(&self, owner: &str) -> Vec<PathGrantSource> {
-        self.sources
-            .iter()
-            .filter(|s| s.kind != Kind::Configuration || self.readonly)
-            .map(|s| PathGrantSource {
-                kind: Kind::Inherited,
-                owner: Some(owner.into()),
-                owner_path: Some(self.destination.clone()),
-                owner_kind: Some(s.kind),
-                original_kind: Some(s.original_kind.unwrap_or(s.kind)),
-                extension: s.extension.clone(),
-            })
-            .collect()
+        self.cwd || self.kind == Some(Kind::Explicit)
     }
 }
 impl Plan {
@@ -55,12 +37,13 @@ impl Plan {
             mounts: BTreeMap::new(),
             home: PathBuf::new(),
             store_targets: BTreeMap::new(),
+            layout_pins: BTreeMap::new(),
         }
     }
 
     // Configuration can constrain the closest transferable ancestor. A
     // configuration-only writable island cannot widen that ancestor.
-    fn select(&self, path: &Path, owner: &str) -> Result<Mount> {
+    fn select(&self, path: &Path) -> Result<Mount> {
         goblins_runtime::path_mount::check(path)?;
         let mut covering = path.ancestors().filter_map(|p| self.mounts.get(p));
         let absent = || {
@@ -88,26 +71,14 @@ impl Plan {
         if !meta.is_dir() && !meta.is_file() {
             return Err("invalid delegated file type".into());
         }
-        let mut sources = authority.inherited(owner);
-        sources.retain(|s| s.original_kind != Some(Kind::Configuration));
-        if sources.is_empty() {
-            // An explicitly selected slice of the working-directory pin.
-            sources.push(PathGrantSource {
-                kind: Kind::Inherited,
-                owner: Some(owner.into()),
-                owner_path: Some(authority.destination.clone()),
-                owner_kind: Some(Kind::Launch),
-                original_kind: Some(Kind::Launch),
-                extension: None,
-            });
-        }
         Ok(Mount {
             source_fd,
             source,
             destination: path.into(),
             readonly,
             cwd: false,
-            sources,
+            kind: Some(Kind::Explicit),
+            verify_before_release: true,
         })
     }
 
@@ -115,6 +86,7 @@ impl Plan {
         d: Delegation,
         pins: Vec<Fd>,
         working: Option<WorkingDirectory>,
+        worktree: Option<&Path>,
     ) -> Result<Self> {
         let mut view = Self::empty();
         if pins.len() != d.grants.len() {
@@ -127,7 +99,8 @@ impl Plan {
                 destination: g.path,
                 readonly: g.readonly,
                 cwd: false,
-                sources: g.sources,
+                kind: Some(g.kind),
+                verify_before_release: false,
             })?;
         }
         let mut cwd = d.cwd;
@@ -139,24 +112,38 @@ impl Plan {
                 destination: w.destination,
                 readonly: d.cwd_readonly,
                 cwd: true,
-                sources: vec![],
+                kind: None,
+                verify_before_release: false,
             })?;
         }
         let mut selected = Self::empty();
+        if d.subset.is_empty() || worktree.is_some() {
+            for path in [d.worktree_folder.as_ref(), d.checkout.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(m) = view.mounts.get(path)
+                    && !m.readonly
+                    && !view
+                        .mounts
+                        .values()
+                        .any(|child| child.readonly && child.destination.starts_with(path))
+                {
+                    selected
+                        .layout_pins
+                        .insert(path.clone(), m.source_fd.try_clone()?);
+                }
+            }
+        }
         if d.subset.is_empty() {
             for m in view.mounts.values().filter(|m| {
-                m.authority()
-                    && ((m.cwd && cwd.as_ref() != Some(&m.destination))
-                        || m.sources.iter().any(|s| {
-                            s.kind != Kind::Configuration
-                                && s.original_kind != Some(Kind::Configuration)
-                        }))
+                (m.cwd && cwd.as_ref() != Some(&m.destination)) || m.kind == Some(Kind::Explicit)
             }) {
-                selected.insert(view.select(&m.destination, &d.owner)?)?;
+                selected.insert(view.select(&m.destination)?)?;
             }
         } else {
             for g in d.subset {
-                let mut m = view.select(&g.path, &d.owner)?;
+                let mut m = view.select(&g.path)?;
                 if m.readonly && !g.readonly {
                     return Err(format!("{} is read-only", g.path.display()).into());
                 }
@@ -165,13 +152,26 @@ impl Plan {
             }
         }
         if let Some(path) = cwd {
-            let mut m = view.select(&path, &d.owner)?;
+            if worktree == Some(path.as_path())
+                && let Some(folder) = d.worktree_folder
+                && path.parent() == Some(folder.as_path())
+            {
+                // The named worktree uses the existing folder pin only for
+                // cwd selection, after ordinary subset selection is finished.
+                let root = view
+                    .mounts
+                    .get_mut(&folder)
+                    .ok_or("missing worktree folder pin")?;
+                root.cwd = true;
+            }
+            let mut m = view.select(&path)?;
             if !m.source_fd.metadata()?.is_dir() {
                 return Err("working directory must be a directory".into());
             }
             m.readonly |= selected.covering(&path).is_some_and(|p| p.readonly);
             m.cwd = true;
-            m.sources.clear();
+            m.kind = None;
+            m.verify_before_release = false;
             selected.insert(m)?;
         }
         // Include every restrictive overlay below a selected root, even
@@ -183,25 +183,17 @@ impl Plan {
                 .and_then(|p| selected.covering(p))
                 .is_some()
             {
-                let mut restriction = view.select(&m.destination, &d.owner)?;
-                restriction.sources = m.inherited(&d.owner);
-                // A separately selected slice already has its own authority.
-                // Keep any configuration overlay underneath that contribution.
-                if selected.mounts.contains_key(&m.destination) {
-                    restriction.sources.retain(configuration);
+                let mut restriction = view.select(&m.destination)?;
+                if m.kind == Some(Kind::Configuration) {
+                    restriction.kind = Some(Kind::Configuration);
+                    restriction.verify_before_release = false;
+                } else if selected.mounts.contains_key(&m.destination) {
+                    continue;
                 }
-                if !restriction.sources.is_empty() {
-                    selected.insert(restriction)?;
-                }
+                selected.insert(restriction)?;
             }
         }
         Ok(selected)
-    }
-    pub(crate) fn inherited_view(&self) -> Result<Self> {
-        let mut view = self.snapshot()?;
-        view.mounts
-            .retain(|_, m| m.cwd || m.sources.iter().any(|s| s.kind == Kind::Inherited));
-        Ok(view)
     }
     fn covering(&self, path: &Path) -> Option<&Mount> {
         path.ancestors().find_map(|p| self.mounts.get(p))
@@ -224,7 +216,15 @@ impl Plan {
         Ok(())
     }
     pub(crate) fn extension_allowed(&self, path: &Path, pin: &File) -> Result<()> {
-        let selected = self.select(path, "")?;
+        if let Some(layout) = self.layout_pins.get(path)
+            && self.covering(path).is_none()
+        {
+            if same_object(layout, pin)? {
+                return Ok(());
+            }
+            return Err("worktree source changed".into());
+        }
+        let selected = self.select(path)?;
         if selected.readonly {
             return Err(format!("{} is read-only", path.display()).into());
         }
@@ -240,8 +240,24 @@ impl Plan {
         private: &[PathBuf],
         skipped: &mut Vec<Skipped>,
     ) -> Result<()> {
-        let inherited = |g: &&PathGrant| g.sources.iter().any(|s| s.kind == Kind::Inherited);
-        let mut grants: Vec<_> = recorded.iter().filter(inherited).collect();
+        // Never recreate configuration as authority. A recorded read-only
+        // overlay can only narrow a cwd or explicit ancestor.
+        let mut grants: Vec<_> = recorded
+            .iter()
+            .filter(|g| {
+                g.kind == Kind::Explicit
+                    || (g.readonly
+                        && (recorded.iter().any(|p| {
+                            p.kind == Kind::Explicit && !p.readonly && g.path.starts_with(&p.path)
+                        }) || self.mounts.values().any(|m| {
+                            m.cwd
+                                && !m.readonly
+                                && g.path != m.destination
+                                && g.path.starts_with(&m.destination)
+                        }))
+                        && !self.mounts.contains_key(&g.path))
+            })
+            .collect();
         grants.sort_by_key(|g| &g.path);
         let mut failed = BTreeSet::new();
         // Retry planning from the independent mounts when a child fails.
@@ -254,22 +270,19 @@ impl Plan {
                     continue;
                 }
                 let restore = || -> Result<Mount> {
-                    let sources: Vec<_> = g
-                        .sources
-                        .iter()
-                        .filter(|s| s.kind == Kind::Inherited)
-                        .cloned()
-                        .collect();
-                    if sources
-                        .iter()
-                        .all(|s| s.original_kind == Some(Kind::Configuration))
-                        && (!g.readonly || plan.covering(&g.path).is_none())
+                    if g.kind == Kind::Configuration
+                        && !g
+                            .path
+                            .ancestors()
+                            .skip(1)
+                            .filter_map(|p| plan.mounts.get(p))
+                            .any(Mount::authority)
                     {
                         return Err("configuration restriction has no covering grant".into());
                     }
                     let (source_fd, source) =
                         pin_grant(&g.path, g.readonly, private, Some(&g.source_path))?;
-                    if sources.iter().any(runtime_source) {
+                    if g.kind == Kind::Explicit {
                         goblins_runtime::path_mount::reject_submounts(
                             File::open("/proc/self/mountinfo")?,
                             &source,
@@ -281,7 +294,8 @@ impl Plan {
                         destination: g.path.clone(),
                         readonly: g.readonly,
                         cwd: false,
-                        sources,
+                        kind: Some(g.kind),
+                        verify_before_release: g.kind == Kind::Explicit,
                     })
                 };
                 if let Err(e) = restore().and_then(|m| plan.insert(m)) {
@@ -315,7 +329,7 @@ impl Plan {
                         changed = true;
                         skipped.push(Skipped::new(
                             &parent.path.to_string_lossy(),
-                            "would bypass skipped inherited restriction",
+                            "would bypass skipped restriction",
                         ));
                     }
                 }
@@ -343,8 +357,9 @@ impl Plan {
         let mut removed = BTreeSet::new();
         for path in failed {
             let mount = next.mounts.get_mut(path).ok_or("missing replay grant")?;
-            mount.sources.retain(|s| !runtime_source(s));
-            if mount.cwd || !mount.sources.is_empty() {
+            mount.kind = None;
+            mount.verify_before_release = false;
+            if mount.cwd {
                 continue;
             }
             removed.insert(path.clone());
@@ -363,15 +378,11 @@ impl Plan {
                         )
                         .into());
                     }
-                    let before = m.sources.len();
-                    m.sources.retain(|s| s.kind != Kind::Inherited);
-                    if m.sources.len() != before {
+                    if m.kind == Some(Kind::Explicit) {
                         skipped.push(Skipped::new(
                             &parent.to_string_lossy(),
-                            "would bypass skipped inherited restriction",
+                            "would bypass skipped restriction",
                         ));
-                    }
-                    if m.sources.is_empty() {
                         removed.insert(parent.to_owned());
                     } else {
                         skipped.push(Skipped::new(
@@ -406,8 +417,7 @@ impl Plan {
     // must already exist when the nested launch tree is assembled.
     pub(super) fn stage_runtime(&self, m: &Mount) -> bool {
         !m.cwd
-            && !m.sources.is_empty()
-            && m.sources.iter().all(runtime_source)
+            && m.verify_before_release
             && !self.nested(m)
             && (m.destination.starts_with(&self.home) || m.destination.starts_with("/tmp"))
             && !self
@@ -416,10 +426,12 @@ impl Plan {
                 .any(|p| p != &m.destination && p.starts_with(&m.destination))
     }
 
-    pub(crate) fn inherited_runtime(&self) -> impl Iterator<Item = (&Path, &File, Option<bool>)> {
+    pub(crate) fn pending_verification(
+        &self,
+    ) -> impl Iterator<Item = (&Path, &File, Option<bool>)> {
         self.mounts
             .values()
-            .filter(|m| m.sources.iter().any(runtime_source))
+            .filter(|m| m.verify_before_release)
             .map(|m| {
                 (
                     m.destination.as_path(),
@@ -429,49 +441,43 @@ impl Plan {
             })
     }
 }
-fn runtime_source(s: &PathGrantSource) -> bool {
-    s.original_kind == Some(Kind::Approved)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use goblins_protocol::contract::LaunchGrant;
     #[test]
-    fn standalone_inherited_approval_uses_helper_staging_until_needed_at_launch() {
+    fn standalone_replay_uses_helper_staging_until_needed_at_launch() {
         let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
         let checkout = root.join("checkout");
         fs::create_dir(&checkout).unwrap();
         let mut plan = Plan::empty();
         plan.home = root.clone();
-        let change = goblins_runtime::binds::Change::Grant {
-            path: checkout.clone(),
-            readonly: false,
-        };
-        let (mut plan, _) = plan
-            .changed(
-                &change,
-                &[],
-                None,
-                Some("alice"),
-                Some(open_source(&checkout).unwrap()),
-            )
-            .unwrap();
+        plan.restore(
+            &[PathGrant {
+                path: checkout.clone(),
+                source_path: checkout.clone(),
+                readonly: false,
+                kind: Kind::Explicit,
+            }],
+            &[],
+            &mut vec![],
+        )
+        .unwrap();
         assert_eq!(plan.source_fds().count(), 0);
         assert_eq!(plan.launch_mounts().count(), 0);
         let mut args = vec![];
         plan.append_args(&mut args).unwrap();
         assert!(args.is_empty());
-        assert_eq!(plan.inherited_runtime().next().unwrap().2, Some(false));
+        assert_eq!(plan.pending_verification().next().unwrap().2, Some(false));
         plan.add_working_directory(&checkout, &[]).unwrap();
         assert_eq!(plan.source_fds().count(), 1);
         assert_eq!(plan.launch_mounts().count(), 1);
-        assert_eq!(plan.inherited_runtime().next().unwrap().2, None);
+        assert_eq!(plan.pending_verification().next().unwrap().2, None);
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn refused_runtime_restriction_unwinds_writable_parent_but_preserves_independent_sources() {
+    fn refused_restriction_unwinds_duplicate_explicit_parent_and_protects_configuration() {
         let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
         let child = root.join("private");
         fs::create_dir(&child).unwrap();
@@ -486,12 +492,10 @@ mod tests {
                 &[],
                 None,
                 None,
-                None,
             )
             .unwrap();
-        let (mut d, pins) = owner.export_paths().unwrap();
-        d.owner = "alice".into();
-        let mut member = Plan::delegate(d, pins, None).unwrap();
+        let (d, pins) = owner.export_paths().unwrap();
+        let mut member = Plan::delegate(d, pins, None, None).unwrap();
         let failed = BTreeSet::from([child.clone()]);
         let (next, detach) = member.refused_runtime(&failed, &mut vec![]).unwrap();
         assert!(next.grants().is_empty());
@@ -499,15 +503,27 @@ mod tests {
         member.add_launch(&root, false, &[]).unwrap();
         let mut skipped = vec![];
         let (next, detach) = member.refused_runtime(&failed, &mut skipped).unwrap();
-        assert_eq!(detach, [child.clone()]);
-        assert_eq!(next.grants()[0].sources.len(), 1);
-        assert!(skipped.iter().any(|s| s.reason.contains("independent")));
+        assert_eq!(detach, [child.clone(), root.clone()]);
+        assert!(next.grants().is_empty());
+        assert!(skipped.iter().any(|s| s.reason.contains("restriction")));
         member.add_working_directory(&root, &[]).unwrap();
         assert!(member.refused_runtime(&failed, &mut vec![]).is_err());
-        member.add_launch(&child, true, &[]).unwrap();
-        let (next, detach) = member.refused_runtime(&failed, &mut vec![]).unwrap();
-        assert!(detach.is_empty());
-        assert_eq!(next.mounts[&child].sources.len(), 1);
+        let mut configured = plan(
+            &Declarations {
+                ro: vec![child.display().to_string()],
+                ..Default::default()
+            },
+            &[],
+            &Cancellation::default(),
+        )
+        .unwrap();
+        configured.merge_delegated(member, &[]).unwrap();
+        assert!(
+            configured
+                .pending_verification()
+                .all(|(p, _, _)| p != child)
+        );
+        assert_eq!(configured.mounts[&child].kind, Some(Kind::Configuration));
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -531,10 +547,9 @@ mod tests {
         owner.add_launch(&project, false, &[]).unwrap();
         let select = |cwd, subset| {
             let (mut d, pins) = owner.export_paths().unwrap();
-            d.owner = "alice".into();
             d.cwd = cwd;
             d.subset = subset;
-            Plan::delegate(d, pins, None)
+            Plan::delegate(d, pins, None, None)
         };
         assert!(select(Some(private.clone()), vec![]).is_err());
         for readonly in [true, false] {
@@ -573,21 +588,19 @@ mod tests {
             ],
         )
         .unwrap();
-        let (restricted, action) = explicit
-            .changed(
-                &goblins_runtime::binds::Change::Revoke {
-                    path: child.clone(),
-                    source: None,
-                },
-                &[],
-                None,
-                None,
-                None,
-            )
-            .unwrap();
-        assert!(matches!(action, Action::Keep));
-        assert!(restricted.mounts[&child].sources.iter().all(configuration));
-        assert_eq!(restricted.mounts[&child].sources.len(), 1);
+        assert!(
+            explicit
+                .changed(
+                    &goblins_runtime::binds::Change::Revoke {
+                        path: child.clone()
+                    },
+                    &[],
+                    None,
+                    None
+                )
+                .is_err()
+        );
+        assert_eq!(explicit.mounts[&child].kind, Some(Kind::Configuration));
         let moved = root.join("moved");
         fs::rename(&project, &moved).unwrap();
         fs::create_dir(&project).unwrap();
@@ -624,17 +637,13 @@ mod tests {
         )
         .unwrap();
         owner.add_launch(&project, false, &[]).unwrap();
-        let (mut d, pins) = owner.export_paths().unwrap();
-        d.owner = "alice".into();
-        let member = Plan::delegate(d, pins, None).unwrap();
+        let (d, pins) = owner.export_paths().unwrap();
+        let member = Plan::delegate(d, pins, None, None).unwrap();
         let check = |plan: &Plan| {
-            for source in [None, Some(Kind::Inherited), Some(Kind::Configuration)] {
-                let change = goblins_runtime::binds::Change::Revoke {
-                    path: child.clone(),
-                    source,
-                };
-                assert!(plan.changed(&change, &[], None, None, None).is_err());
-            }
+            let change = goblins_runtime::binds::Change::Revoke {
+                path: child.clone(),
+            };
+            assert!(plan.changed(&change, &[], None, None).is_err());
             assert!(
                 plan.launch_mounts()
                     .any(|(p, _, ro, revocable)| p == child && ro && !revocable)
@@ -642,11 +651,21 @@ mod tests {
         };
         check(&member);
         assert_eq!(member.directories().unwrap(), [project.as_path()]);
-        let recorded = member.grants();
-        assert_eq!(
-            recorded[1].sources[0].original_kind,
-            Some(Kind::Configuration)
-        );
+        let mut recorded = member.grants();
+        let unrelated = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
+        recorded.push(PathGrant {
+            path: unrelated.clone(),
+            source_path: unrelated.clone(),
+            readonly: true,
+            kind: Kind::Configuration,
+        });
+        let mut fresh = Plan::empty();
+        fresh.restore(&recorded, &[], &mut vec![]).unwrap();
+        assert!(!fresh.mounts.contains_key(&unrelated));
+        fs::remove_dir(&unrelated).unwrap();
+        assert!(fresh.mounts[&child].readonly);
+        check(&fresh);
+        assert_eq!(recorded[1].kind, Kind::Configuration);
         let mut plan = Plan::empty();
         let mut skipped = vec![];
         plan.restore(&recorded, &[project.join("state")], &mut skipped)
@@ -663,7 +682,7 @@ mod tests {
         assert!(resumed.mounts.is_empty());
         resumed.add_launch(&project, false, &[]).unwrap();
         resumed.restore(&recorded, &[], &mut vec![]).unwrap();
-        assert_eq!(resumed.grants()[0].sources.len(), 1);
+        assert_eq!(resumed.grants()[0].kind, Kind::Explicit);
         resumed.add_working_directory(&project, &[]).unwrap();
         assert!(resumed.restore(&recorded, &[], &mut vec![]).is_err());
         fs::remove_dir_all(project).unwrap();

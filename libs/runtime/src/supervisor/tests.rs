@@ -180,11 +180,9 @@ fn all_commands_roundtrip_their_parameters_and_stdio_shapes() {
         },
         Command::Paths {
             pin: None,
-            owner: None,
             serial: 6,
             change: crate::binds::Change::Revoke {
                 path: "/tmp/dir".into(),
-                source: Some(crate::binds::PathGrantKind::Approved),
             },
         },
         Command::Cancel(3),

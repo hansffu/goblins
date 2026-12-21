@@ -2586,11 +2586,15 @@
     },
     {
       "name": "sessions.grant",
-      "description": "Grant host path access on a running session and return its updated session record.",
+      "description": "Grant host path access on one session or every running member of a raid.",
       "paramStructure": "by-name",
       "params": [
         {
-          "$ref": "common.json#/components/contentDescriptors/SessionSelectorParamsPropertiesSessionParameter"
+          "name": "session",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/SessionsGrantParams/properties/session"
+          }
         },
         {
           "name": "path",
@@ -2607,10 +2611,10 @@
           }
         },
         {
-          "name": "propagate",
+          "name": "raid",
           "required": false,
           "schema": {
-            "$ref": "common.json#/definitions/SessionsGrantParams/properties/propagate"
+            "$ref": "common.json#/definitions/SessionsGrantParams/properties/raid"
           }
         },
         {
@@ -2648,11 +2652,15 @@
     },
     {
       "name": "sessions.revoke",
-      "description": "Revoke host path access on a running session and return its updated session record.",
+      "description": "Revoke host path access on one session or every running member of a raid.",
       "paramStructure": "by-name",
       "params": [
         {
-          "$ref": "common.json#/components/contentDescriptors/SessionSelectorParamsPropertiesSessionParameter"
+          "name": "session",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/SessionsRevokeParams/properties/session"
+          }
         },
         {
           "name": "path",
@@ -2662,17 +2670,10 @@
           }
         },
         {
-          "name": "source",
+          "name": "raid",
           "required": false,
           "schema": {
-            "$ref": "common.json#/definitions/SessionsRevokeParams/properties/source"
-          }
-        },
-        {
-          "name": "propagate",
-          "required": false,
-          "schema": {
-            "$ref": "common.json#/definitions/SessionsRevokeParams/properties/propagate"
+            "$ref": "common.json#/definitions/SessionsRevokeParams/properties/raid"
           }
         },
         {

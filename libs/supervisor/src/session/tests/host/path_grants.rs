@@ -628,10 +628,7 @@ fn approved_sources_share_pins_and_uncertain_detach_never_commits() {
         path: path.into(),
         readonly: true,
     };
-    let revoke = |path: &Path| Change::Revoke {
-        path: path.into(),
-        source: Some(PathGrantKind::Approved),
-    };
+    let revoke = |path: &Path| Change::Revoke { path: path.into() };
     let initial = shell.session.grants();
     shell
         .session
@@ -640,19 +637,16 @@ fn approved_sources_share_pins_and_uncertain_detach_never_commits() {
         .unwrap();
     let grants = shell.session.grants();
     assert_eq!(
-        grants
-            .iter()
-            .find(|g| g.path == config)
-            .unwrap()
-            .sources
-            .len(),
-        2
+        grants.iter().find(|g| g.path == config).unwrap().kind,
+        PathGrantKind::Configuration
     );
-    shell
-        .session
-        .change_path(revoke(&config), None)
-        .unwrap()
-        .unwrap();
+    assert!(
+        shell
+            .session
+            .change_path(revoke(&config), None)
+            .unwrap()
+            .is_err()
+    );
     assert_eq!(shell.session.grants(), initial);
     shell
         .session
@@ -759,7 +753,7 @@ fn docker_disconnect_at_commit_rolls_back_the_sandbox_grant() {
 #[test]
 #[ignore = "real namespaces; just test-rust-host"]
 fn inherited_runtime_refusal_skips_the_missing_pin_before_release() {
-    use goblins_runtime::binds::{PathGrant, PathGrantKind as Kind, PathGrantSource};
+    use goblins_runtime::binds::{PathGrant, PathGrantKind as Kind};
     let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
     let path = root.join("reference");
     fs::write(&path, "original").unwrap();
@@ -767,14 +761,7 @@ fn inherited_runtime_refusal_skips_the_missing_pin_before_release() {
         path: path.clone(),
         source_path: path.clone(),
         readonly: true,
-        sources: vec![PathGrantSource {
-            owner: Some("gone".into()),
-            owner_path: None,
-            owner_kind: None,
-            original_kind: Some(Kind::Approved),
-            kind: Kind::Inherited,
-            extension: None,
-        }],
+        kind: Kind::Explicit,
     };
     let mut shell = Shell::start(|s| {
         s.prepare_binds(&[], &[recorded]).unwrap();

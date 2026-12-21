@@ -342,7 +342,7 @@ class DevShellConfinementWorkflow(DevShellWorkflow):
                              "--ro", str(flake.parent), "--rw", str(outside))
         shell.expect(r"(?:^|\n)hook-ran in ")
         self.assertEqual(self.entered_marker(shell), "host-secret")
-        self.d.cli("revoke", "granted", flake.parent, "--source", "launch")
+        self.d.cli("revoke", "granted", flake.parent)
         output, code = self.run_in(shell, "goblin devshell diff")
         self.assertNotEqual(code, 0, output)
         self.assertIn("outside the sandbox", output)

@@ -91,7 +91,7 @@ Goblins a raid owner runs start in its current dev shell generation; they cannot
 choose another. Later edits to the workspace flake do not change a running
 sandbox until it refreshes. The sandbox has no =nix= command.
 
-Goblins evaluates flakes on the host in Bubblewrap with the store, the Nix daemon socket, the flake's source tree and a private state directory. Evaluation sees explicit launch grants read-only, even those shared with =--rw=. It has no other access to your home, SSH agent, netrc, access tokens, system =nix.conf= or flake registry. The flake's =flake.lock= must lock every input =flake.nix= uses.
+Goblins evaluates flakes on the host in Bubblewrap with the store, the Nix daemon socket, the flake's source tree and a private state directory. Evaluation sees explicit grants read-only, even those shared with =--rw=. It has no other access to your home, SSH agent, netrc, access tokens, system =nix.conf= or flake registry. The flake's =flake.lock= must lock every input =flake.nix= uses.
 
 ** Refreshing from inside the sandbox
 
@@ -140,7 +140,7 @@ offline goblin's evaluation is offline too. Evaluation before approval fails
 after 10 minutes; set =GOBLINS_EVALUATION_TIMEOUT= (seconds) in the daemon's
 environment to change it. Building after approval has no limit.
 
-The flake's source tree (its Git work tree, or the flake directory) must be covered by the working directory, worktree folder or an explicit launch grant at launch and refresh. For example, run =goblins run shell --ro ../tools --dev-shell ../tools/sub= to use a sibling repository. Revoking that grant prevents later evaluations that need it. Dev shells are unavailable with a daemon =--workspace= snapshot.
+The flake's source tree (its Git work tree, or the flake directory) must be covered by the working directory, worktree folder or an explicit grant at launch and refresh. For example, run =goblins run shell --ro ../tools --dev-shell ../tools/sub= to use a sibling repository. Revoking that grant prevents later evaluations that need it. Dev shells are unavailable with a daemon =--workspace= snapshot.
 
 ** Running flake apps
 
@@ -756,21 +756,21 @@ Use =goblins run claude --ro ../reference --rw ../reference/notes --ro ../settin
 
 Goblins mounts parents first in either flag order. A nested path must already exist and cannot cross a symlink or mount. The working directory remains writable even under a read-only grant. Asking for conflicting modes at the same path fails startup. Matching grants share a mount. Claude receives launch directories and worktrees through =--add-dir=. Goblins excludes directories granted only by configuration, including inherited configuration restrictions. Granting a file never adds its parent, so Claude may still prompt before editing that file.
 
-Resume reopens the launch paths still recorded when the goblin stopped. A symlink can therefore point to a new target. Missing, invalid and conflicting paths appear in =skipped=. Launch grants follow the same Docker sharing rules as other path grants.
+Every grant has one kind. Goblins derives =configuration= grants from current settings and the detected worktree layout. Paths given at launch, added at runtime or inherited by members are =explicit=. At the same path, matching modes and pinned objects share one mount and configuration wins. Resume validates each explicit path against its recorded resolved source and checks for submounts. Missing, retargeted, invalid and conflicting paths appear in =skipped=. A recorded read-only restriction can still constrain a restored writable parent. It cannot grant a path on its own.
 
 * Sharing paths with a running goblin
 
 On the host, run =goblins grant NAME --ro PATH= to share a directory or regular file read-only or =goblins grant NAME --rw PATH= to let the goblin change real host files. Either command prints the updated session as JSON. The same agent and its terminals keep running. A remote daemon opens paths on its machine. Inspect =goblins list= for the resolved source and mode.
 
-Only the host can add a runtime path. The session records the source as =approved=.
+Only the host can add a runtime path. The command targets just the named session by default.
 
 Grant the parent first if you need a different mode for a child. The child must already exist beneath that parent without crossing a symlink or another mount. Outside a grant, the helper can create missing destinations only on the sandbox's private home and =/tmp=. It refuses to replace existing content or share sources with submounts. Links to unavailable store paths may dangle. Claude may prompt before writing outside its launch directories.
 
-Use =goblins revoke NAME PATH= to remove all revocable sources or select one kind with =--source KIND= (=launch=, =approved=, =inherited= or =extension=). Configuration and working-directory pins remain. Remove nested grants first. The outer directory's access mode applies again after removing a nested mount. Revocation cannot cut off open descriptors. Resume rechecks approved paths and reports changed targets or other refusals in =skipped=. Worktree extensions can grant their paths again at launch.
+Use =goblins revoke NAME PATH= to remove an explicit grant. Configuration and working-directory pins remain. Remove nested grants first. The outer directory’s access mode applies again after removing a nested mount. Open descriptors retain access.
 
-To share an approved checkout with running members, use =goblins grant OWNER --rw /path/to/checkout --propagate=. To remove that access, use =goblins revoke OWNER /path/to/checkout --source approved --propagate=. Both commands change the owner first and then target members it created in the current raid, including narrowed members. Invited peers and members created by a former owner are excluded. Revoking an owner path removes matching contributions even at narrower destinations. The source filter selects the kind on the immediate owner. Revocation preserves independent grants. Without =--propagate= only the named session changes.
+Use =goblins grant --raid RAID --rw /path/to/checkout= to share a checkout with all running members, including the owner and invited peers. Use =goblins revoke --raid RAID /path/to/checkout= to remove that exact explicit grant from each running member, even if it was obtained independently. A narrower grant at a different destination stays in place. RAID accepts the raid name or ID.
 
-Check each entry in =propagation= for an error. Successful changes stand. Include =--key ID= on the original propagated command and repeat the same command with that key to retry failed targets in the same daemon. Retry records expire on owner exit or eviction from the last 4096 completed records across owners. A stopped member keeps its recorded access. After resume, use =goblins revoke MEMBER PATH --source inherited= to remove the inherited contribution.
+Check each entry in =propagation= for an error. Successful changes stand. Include =--key ID= on the original raid command and repeat the same command with that key to retry failed targets in the same daemon. Retry records expire on eviction from the last 4096 completed keyed operations. A stopped member keeps its recorded access. After resume, use =goblins revoke MEMBER PATH= to remove it.
 
 Docker attachment includes current grants. You can also grant paths after attachment. If the engine fails to commit a new mount, Goblins detaches it from the sandbox and leaves the record unchanged. Processes may already have opened it. Revoking a successful grant removes sandbox access but leaves the engine’s access in place until it stops.
 
@@ -1139,7 +1139,7 @@ mkGoblins {
 
 Inside the coordinator, =goblin raid create crew= and =goblin run reviewer --name review= run a Claude goblin into its raid. Only an owner of an unpaused raid runs goblins, and the check uses the owner's own list, as loaded when it started. =goblin status= shows the list, and sandbox completion of =run= offers it.
 
-The new goblin is a /created member/ of the raid. By default it inherits the owner’s launch, extension and runtime grants and shares its workspace, working directory (the directory the owner opened, even if the host path was renamed since), scope (and so the scope's Docker engine) and current dev shell generation. Everything else comes from its own configuration: executable, arguments, environment, packages, =/etc= files, agent integration, network policy and declared binds, so it may have access its owner lacks; the owner gains none of it. Its declared binds are opened when it starts, and a bind that cannot be opened fails only that goblin. It starts attached to the scope's Docker engine when its owner was attached, or when its own definition sets =docker.enable=; as for any members of one engine, they cannot mount different files at the same path. The configuration must support the owner's scope, or its absence; a different default scope is ignored. Otherwise the launch fails, for example with "configuration 'X' cannot be launched here: 'X' does not allow scope 'work'".
+The new goblin is a /created member/ of the raid. By default it inherits the owner’s explicit grants and shares its workspace, working directory (the directory the owner opened, even if the host path was renamed since), scope (and so the scope's Docker engine) and current dev shell generation. Everything else comes from its own configuration: executable, arguments, environment, packages, =/etc= files, agent integration, network policy and declared binds, so it may have access its owner lacks; the owner gains none of it. Its declared binds are opened when it starts, and a bind that cannot be opened fails only that goblin. It starts attached to the scope's Docker engine when its owner was attached, or when its own definition sets =docker.enable=; as for any members of one engine, they cannot mount different files at the same path. The configuration must support the owner's scope, or its absence; a different default scope is ignored. Otherwise the launch fails, for example with "configuration 'X' cannot be launched here: 'X' does not allow scope 'work'".
 
 Use =goblin run reviewer --cwd /project --ro /project= to select a working directory and narrow the member’s sandbox access. The directory must be transferable and keeps its effective mode. The owner’s configuration alone cannot supply a path. A shared Docker engine can still expose wider access through containers. Resume rechecks inherited paths and their recorded targets independently of the owner and does not rejoin the raid.
 

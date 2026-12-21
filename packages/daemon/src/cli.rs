@@ -31,11 +31,11 @@ pub enum Command {
     /// Mount one host file or directory in a running goblin
     Grant {
         id_or_name: String,
-        /// Also update live members created by this owner in the current raid
+        /// Treat ID_OR_NAME as a raid and target every running member, including invited peers
         #[arg(long)]
-        propagate: bool,
-        /// Retry a propagation on the original session IDs
-        #[arg(long, requires = "propagate")]
+        raid: bool,
+        /// Retry a raid operation on the original session IDs
+        #[arg(long, requires = "raid")]
         key: Option<String>,
         #[arg(
             long,
@@ -50,16 +50,13 @@ pub enum Command {
     /// Remove revocable access for fresh lookups (open descriptors survive)
     Revoke {
         id_or_name: String,
-        /// Also update live members created by this owner in the current raid
+        /// Treat ID_OR_NAME as a raid and target every running member, including invited peers
         #[arg(long)]
-        propagate: bool,
-        /// Retry a propagation on the original session IDs
-        #[arg(long, requires = "propagate")]
+        raid: bool,
+        /// Retry a raid operation on the original session IDs
+        #[arg(long, requires = "raid")]
         key: Option<String>,
         path: PathBuf,
-        /// Limit removal to launch, approved, inherited or extension sources
-        #[arg(long)]
-        source: Option<goblins_protocol::contract::PathGrantKind>,
     },
     /// Clear persistent scope storage and Docker data
     Scope {

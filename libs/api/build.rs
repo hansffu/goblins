@@ -206,7 +206,6 @@ fn main() {
         "InheritedCwd",
         "LaunchGrant",
         "PathGrant",
-        "PathGrantSource",
         "MessageQuestion",
         "MessageReadParams",
         "ThreadStatusParams",

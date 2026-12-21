@@ -1341,7 +1341,7 @@ def check_private_contracts():
         'Event.Granted':('supervisor-to-daemon','SupervisorEventGrantedParams',['reply', 'detail', 'output']),
         'Command.Refresh':('daemon-to-supervisor','SupervisorCommandRefreshParams',['approval', 'changes']),
         'Command.Run':('daemon-to-supervisor','SupervisorCommandRunParams',['serial', 'app']),
-        'Command.Paths':('daemon-to-supervisor','SupervisorCommandPathsParams',['serial','change','owner','pin']),
+        'Command.Paths':('daemon-to-supervisor','SupervisorCommandPathsParams',['serial','change','pin']),
         'Command.Diff':('daemon-to-supervisor','SupervisorCommandDiffParams',['serial', 'changes']),
         'Event.Refresh':('supervisor-to-daemon','SupervisorEventRefreshParams',['approval', 'result']),
         'Event.Call':('supervisor-to-daemon','SupervisorEventCallParams',['serial', 'result','pin']),

@@ -74,7 +74,7 @@ class LivePathGrants(unittest.TestCase):
         record = self.running(first)
         self.assertEqual(record["cwd"], str(cwd))
         by_path = {g["path"]: g for g in record["grants"]}
-        self.assertEqual(by_path[str(tree)]["sources"], [{"kind": "launch", "extension": None}])
+        self.assertEqual(by_path[str(tree)]["kind"], "explicit")
         self.assertTrue(by_path[str(tree)]["readonly"])
         self.assertFalse(by_path[str(writable)]["readonly"])
         self.assertLess(list(by_path).index(str(tree)), list(by_path).index(str(writable)))
@@ -100,11 +100,14 @@ class LivePathGrants(unittest.TestCase):
         self.assertNotIn(f"={self.root}\n", dirs)
         self.assertNotIn(f"={private}\n", dirs)
         self.assertNotIn(f"={writable}\n", dirs)
-        d.cli("revoke", first, cwd, "--source", "launch")
+        d.cli("revoke", first, cwd)
         d.cli("grant", first, "--ro", private)
-        shared = json.loads(d.cli("revoke", first, private, "--source", "launch").stdout)
-        self.assertEqual(next(g for g in shared["grants"] if g["path"] == str(private))["sources"],
-                         [{"kind": "approved", "extension": None}])
+        shared = [g for g in d.get(first)["grants"] if g["path"] == str(private)]
+        self.assertEqual(shared, [by_path[str(private)]])
+        self.assertNotEqual(d.cli("revoke", first, private, "--source", "explicit", check=False).returncode, 0)
+        for selector in [{}, {"session": first, "raid": "crew"}, {"session": first, "source": "launch"}]:
+            with self.assertRaisesRegex(ValueError, "-32602"):
+                d.rpc.call("sessions.revoke", dict(selector, path=str(private)))
         d.cli("exec", first, "--", "sh", "-ec", f"test -f {private}; echo still > {cwd}/ok")
         d.cli("revoke", first, private)
         line = d.wait(lambda: (r["id"] if (r := d.record(first)) and
@@ -124,7 +127,7 @@ class LivePathGrants(unittest.TestCase):
         self.assertEqual([g for g in resumed["grants"] if g["path"].startswith(str(self.root))],
                          [by_path[str(tree)], by_path[str(writable)]])
         exercise(second)
-        d.cli("revoke", second, writable, "--source", "launch")
+        d.cli("revoke", second, writable)
         d.cli("exec", second, "--", "sh", "-ec", f"test ! -e {private}; ! echo no > {writable}")
         self.assertEqual(writable.read_text(), "yes\n")
 
@@ -180,7 +183,7 @@ class LivePathGrants(unittest.TestCase):
         client.send(f"echo changed > {path}; printf 'WRITE=%s\\n' $status\n")
         client.expect(r"\nWRITE=0\n")
         self.assertEqual(path.read_text(), "changed\n")
-        d.cli("revoke", session, path, "--source", "approved")
+        d.cli("revoke", session, path)
         client.send(f"echo forbidden > {path}; printf 'READONLY=%s\\n' $status\n")
         client.expect(r"\nREADONLY=1\n")
         self.assertEqual(path.read_text(), "changed\n")
@@ -247,7 +250,7 @@ class LivePathGrants(unittest.TestCase):
     def resume(self, line):
         return json.loads(self.d.cli("resume", line, "--detached").stdout)["session"]
 
-    def test_members_keep_narrowing_and_provenance_after_owner_exit(self):
+    def test_members_keep_explicit_grants_and_narrowing_after_owner_exit(self):
         project = self.root / "project"
         secrets = project / "secrets"
         secrets.mkdir(parents=True)
@@ -261,9 +264,8 @@ class LivePathGrants(unittest.TestCase):
             for session, readonly in [(bob, False), (narrow, True)]:
                 grants = {g["path"]: g for g in self.running(session)["grants"]}
                 self.assertEqual(grants[str(project)]["readonly"], readonly)
-                self.assertEqual(grants[str(project)]["sources"], [
-                    dict(kind="inherited", owner=owner, owner_path=str(project), owner_kind="launch",
-                         original_kind="launch", extension=None)])
+                self.assertEqual(grants[str(project)], dict(path=str(project), source_path=str(project),
+                                                           readonly=readonly, kind="explicit"))
                 self.assertTrue(grants[str(secrets)]["readonly"])
                 script = f"! touch {secrets}/bad; test ! -e {secrets}/bad; "
                 if readonly:
@@ -298,7 +300,7 @@ class LivePathGrants(unittest.TestCase):
             self.assertEqual(failed["state"], "failed", failed)
             self.assertIn(reason, failed["detail"])
 
-    def test_propagation_uses_original_targets_and_independent_sources(self):
+    def test_raid_retry_uses_original_targets_and_revoke_includes_independent_access(self):
         d = self.d
         ref = self.root / "reference"
         checkout = self.root / "checkout"
@@ -314,43 +316,44 @@ class LivePathGrants(unittest.TestCase):
         d.cli("grant", other, "--ro", checkout)
 
         def propagate(*args):
-            result = json.loads(d.cli(*args, "--propagate").stdout)
+            result = json.loads(d.cli(args[0], "--raid", "crew", *args[1:]).stdout)
             return {r["session"]: r["error"] for r in result["propagation"]}
 
-        grant = ("grant", owner, "--rw", checkout, "--key", "share")
+        grant = ("grant", "--rw", checkout, "--key", "share")
         first = propagate(*grant)
-        self.assertEqual(set(first), {owner, bob, other})
+        self.assertEqual(set(first), {owner, bob, other, peer})
         self.assertIsNone(first[owner])
         self.assertIsNone(first[bob])
         self.assertIn("conflict", first[other])
         d.cli("exec", bob, "--", "sh", "-ec", f"echo yes > {checkout}/ok")
-        d.cli("exec", peer, "--", "sh", "-ec", f"test ! -e {checkout}")
-        self.assertNotEqual(d.cli("grant", owner, "--ro", checkout, "--propagate",
+        d.cli("exec", peer, "--", "sh", "-ec", f"touch {checkout}/invited")
+        self.assertNotEqual(d.cli("grant", "--raid", "crew", "--ro", checkout,
                                   "--key", "share", check=False).returncode, 0)
         late = self.member(owner, "--name", "late")
         self.running(late)
         d.cli("revoke", other, checkout)
-        self.assertEqual(propagate(*grant), {owner: None, bob: None, other: None})
+        self.assertEqual(propagate(*grant), {owner: None, bob: None, other: None, peer: None})
         d.cli("grant", bob, "--rw", checkout)
         stopped = self.stop_record(other)
         replacement = self.member(owner, "--name", "other", "--ro", ref)
         self.running(replacement)
-        self.assertEqual(set(propagate(*grant)), {owner, bob, other})
+        self.assertEqual(set(propagate(*grant)), {owner, bob, other, peer})
         d.cli("exec", replacement, "--", "sh", "-ec", f"test ! -e {checkout}")
-        revoked = propagate("revoke", owner, checkout, "--source", "approved")
-        self.assertEqual(revoked, {owner: None, bob: None, late: None, replacement: None})
-        d.cli("exec", late, "--", "sh", "-ec", f"test ! -e {checkout}")
-        d.cli("exec", bob, "--", "sh", "-ec", f"echo yes > {checkout}/independent")
-        sources = next(g for g in d.get(bob)["grants"] if g["path"] == str(checkout))["sources"]
-        self.assertEqual(sources, [dict(kind="approved", extension=None)])
+        revoked = propagate("revoke", checkout)
+        self.assertEqual(set(revoked), {owner, bob, late, replacement, peer})
+        self.assertIn("not granted", revoked.pop(replacement))
+        self.assertTrue(all(error is None for error in revoked.values()))
+        for target in (late, bob, peer):
+            d.cli("exec", target, "--", "sh", "-ec", f"test ! -e {checkout}/invited")
+            self.assertNotIn(str(checkout), {g["path"] for g in d.get(target)["grants"]})
         d.cli("raid", "set-owner", "crew", peer)
-        self.assertEqual(propagate("grant", peer, "--rw", checkout), {peer: None})
-        d.cli("exec", late, "--", "sh", "-ec", f"test ! -e {checkout}")
+        self.assertEqual(propagate("grant", "--ro", ref), dict.fromkeys([peer, owner, bob, late, replacement]))
+        d.cli("exec", late, "--", "sh", "-ec", f"test -d {ref}")
         self.stop_record(owner)
         resumed = self.resume(stopped)
         self.running(resumed)
         d.cli("exec", resumed, "--", "sh", "-ec", f"echo yes > {checkout}/retained")
-        d.cli("revoke", resumed, checkout, "--source", "inherited")
+        d.cli("revoke", resumed, checkout)
         d.cli("exec", resumed, "--", "sh", "-ec", f"test ! -e {checkout}")
 
     def assert_launch_mounts_revoked(self, session, *paths):
@@ -366,7 +369,7 @@ class LivePathGrants(unittest.TestCase):
         mounted = {line.split()[4] for line in info.splitlines()}
         self.assertTrue(mounted.isdisjoint(map(str, paths)), mounted)
 
-    def test_propagated_revoke_tracks_multiple_slices_and_retries_the_whole_tree(self):
+    def test_raid_revoke_uses_exact_destination_and_preserves_narrowed_slices(self):
         d = self.d
         tree = self.root / "tree"
         a, b, c = (tree / name for name in "abc")
@@ -380,24 +383,27 @@ class LivePathGrants(unittest.TestCase):
         grants = self.running(member)["grants"]
         for grant in grants:
             if grant["path"] in map(str, [a, nested, b, c]):
-                self.assertEqual(grant["sources"][0]["owner_path"], str(tree))
+                self.assertEqual(grant["kind"], "explicit")
         d.cli("grant", member, "--rw", c)
         blocker = b / "independent"
         blocker.mkdir()
         d.cli("grant", member, "--ro", blocker)
-        revoke = ("revoke", owner, tree, "--propagate", "--source", "launch", "--key", "drop")
-        self.assertIn("nested", json.loads(d.cli(*revoke).stdout)["propagation"][1]["error"])
+        revoke = ("revoke", "--raid", "crew", tree, "--key", "drop")
+        outcomes = {r["session"]: r["error"] for r in json.loads(d.cli(*revoke).stdout)["propagation"]}
+        self.assertIsNone(outcomes[owner])
+        self.assertIn("not granted", outcomes[member])
         d.cli("exec", member, "--", "sh", "-ec", f"test -d {a}; test -d {b}; test -f {a}/before-revoke; test -f {b}/before-revoke; "
               f"test -f {nested}/before-revoke; ! touch {nested}/bad")
+        self.assertNotEqual(d.cli("revoke", member, b, check=False).returncode, 0)
         d.cli("revoke", member, blocker)
-        self.assertIsNone(json.loads(d.cli(*revoke).stdout)["propagation"][1]["error"])
+        for path in [nested, a, b]:
+            d.cli("revoke", member, path)
         self.assert_launch_mounts_revoked(member, a, nested, b)
         d.cli("exec", member, "--", "sh", "-ec", f"touch {c}/ok")
         self.assertTrue((c / "ok").exists())
-        self.assertEqual(next(g for g in d.get(member)["grants"] if g["path"] == str(c))["sources"],
-                         [dict(kind="approved", extension=None)])
+        self.assertEqual(next(g for g in d.get(member)["grants"] if g["path"] == str(c))["kind"], "explicit")
 
-    def test_resumed_owner_revokes_only_immediate_inherited_contribution(self):
+    def test_resumed_owner_and_child_have_separate_explicit_grants(self):
         d = self.d
         tree = self.root / "tree"
         tree.mkdir()
@@ -411,15 +417,12 @@ class LivePathGrants(unittest.TestCase):
         d.cli("grant", bob, "--rw", tree)
         child = self.member(bob)
         grants = self.running(child)["grants"]
-        sources = next(g for g in grants if g["path"] == str(tree))["sources"]
-        self.assertEqual({(s["owner_kind"], s["original_kind"]) for s in sources},
-                         {("inherited", "launch"), ("approved", "approved")})
-        d.cli("revoke", bob, tree, "--source", "inherited", "--propagate")
-        remaining = next(g for g in d.get(child)["grants"] if g["path"] == str(tree))["sources"]
-        self.assertEqual([s["owner_kind"] for s in remaining], ["approved"])
+        self.assertEqual([g["kind"] for g in grants if g["path"] == str(tree)], ["explicit"])
+        d.cli("revoke", bob, tree)
+        self.assertEqual([g["kind"] for g in d.get(child)["grants"] if g["path"] == str(tree)], ["explicit"])
         d.cli("exec", child, "--", "sh", "-ec", f"test -f {tree}/before-revoke")
-        result = json.loads(d.cli("revoke", bob, tree, "--source", "approved", "--propagate").stdout)
-        self.assertEqual(result["propagation"][1], {"session": child, "error": None})
+        result = json.loads(d.cli("revoke", "--raid", "second", tree).stdout)
+        self.assertIn({"session": child, "error": None}, result["propagation"])
         self.assert_launch_mounts_revoked(child, tree)
 
     def test_retry_member_revoke_and_resume_after_local_revoke(self):
@@ -430,14 +433,14 @@ class LivePathGrants(unittest.TestCase):
         owner = self.owner()
         bob = self.member(owner)
         self.running(bob)
-        d.cli("grant", owner, "--rw", tree, "--propagate")
+        d.cli("grant", "--raid", "crew", "--rw", tree)
         d.cli("grant", bob, "--ro", child)
-        revoke = ("revoke", owner, tree, "--propagate", "--key", "remove")
-        self.assertIn("nested", json.loads(d.cli(*revoke).stdout)["propagation"][1]["error"])
+        revoke = ("revoke", "--raid", "crew", tree, "--key", "remove")
+        self.assertIn("nested", next(r["error"] for r in json.loads(d.cli(*revoke).stdout)["propagation"] if r["session"] == bob))
         d.cli("revoke", bob, child)
-        self.assertIsNone(json.loads(d.cli(*revoke).stdout)["propagation"][1]["error"])
+        self.assertIsNone(next(r["error"] for r in json.loads(d.cli(*revoke).stdout)["propagation"] if r["session"] == bob))
         d.cli("exec", bob, "--", "sh", "-ec", f"test ! -e {tree}")
-        d.cli("grant", owner, "--rw", tree, "--propagate")
+        d.cli("grant", "--raid", "crew", "--rw", tree)
         d.cli("revoke", owner, tree)
         self.stop_record(owner)
         bob = self.resume(self.stop_record(bob))

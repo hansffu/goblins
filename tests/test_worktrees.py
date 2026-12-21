@@ -95,8 +95,9 @@ class WorktreeWorkflow(unittest.TestCase):
             owner = record["id"]
             self.assertTrue(folder.is_dir())
             grant = dict(path=str(folder), source_path=str(folder), readonly=False,
-                         sources=[dict(kind="extension", extension="worktrees")])
+                         kind="configuration")
             self.assertIn(grant, record["grants"])
+            self.assertNotEqual(self.d.cli("revoke", owner, folder, check=False).returncode, 0)
             self.assertEqual(self.sandbox(owner, "sessions.status", {})["grants"], record["grants"])
             self.assertEqual((record["worktree"], record["checkout"]), (None, str(checkout)))
             self.assertFalse(record.get("detail"))

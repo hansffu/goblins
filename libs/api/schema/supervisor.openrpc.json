@@ -2118,13 +2118,6 @@
           }
         },
         {
-          "name": "owner",
-          "required": true,
-          "schema": {
-            "$ref": "common.json#/definitions/SupervisorCommandPathsParams/properties/owner"
-          }
-        },
-        {
           "name": "pin",
           "required": true,
           "schema": {

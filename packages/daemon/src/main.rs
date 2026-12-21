@@ -295,7 +295,7 @@ fn execute(cli: Cli) -> Result<i32> {
         }
         Command::Grant {
             id_or_name: session,
-            propagate,
+            raid,
             key,
             rw,
             ro,
@@ -305,8 +305,8 @@ fn execute(cli: Cli) -> Result<i32> {
             let (_, value) = Client::connect(&state)?
                 .call_typed_with_wire::<goblins_protocol::contract::host::SessionsGrant>(
                 goblins_protocol::contract::SessionsGrantParams {
-                    session,
-                    propagate,
+                    session: (!raid).then(|| session.clone()),
+                    raid: raid.then_some(session),
                     key,
                     path,
                     readonly,
@@ -316,20 +316,18 @@ fn execute(cli: Cli) -> Result<i32> {
         }
         Command::Revoke {
             id_or_name: session,
-            propagate,
+            raid,
             key,
             path,
-            source,
         } => {
             let path = grant_path(path)?;
             let (_, value) = Client::connect(&state)?
                 .call_typed_with_wire::<goblins_protocol::contract::host::SessionsRevoke>(
                 goblins_protocol::contract::SessionsRevokeParams {
-                    session,
-                    propagate,
+                    session: (!raid).then(|| session.clone()),
+                    raid: raid.then_some(session),
                     key,
                     path,
-                    source,
                 },
             )?;
             println!("{value}");

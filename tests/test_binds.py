@@ -47,7 +47,7 @@ class ConfiguredBindsWorkflow(unittest.TestCase):
             for name in ("readonly", "writable", "ro-file", "rw-file"):
                 path = str(granted / name)
                 self.assertEqual(grants[path], dict(path=path, source_path=path, readonly=name in ("readonly", "ro-file"),
-                                                    sources=[dict(kind="configuration", extension=None)]))
+                                                    kind="configuration"))
             self.assertEqual(d.wait(lambda: d.record(session["id"]))["grants"], session["grants"])
 
         with step("the fish configuration is loaded and stays read-only"):

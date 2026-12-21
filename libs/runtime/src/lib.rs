@@ -221,7 +221,6 @@ pub enum Command {
     Paths {
         serial: u64,
         change: binds::Change,
-        owner: Option<String>,
         pin: Option<Fd>,
     },
     /// Best-effort diagnostic logging, independent of request admission.
