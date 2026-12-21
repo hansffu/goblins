@@ -1125,7 +1125,7 @@ Host =goblins list= records and sandbox =goblin status= show each goblin's raid 
 
 * Running raid members
 
-A raid's owner runs new goblins into it with =goblin run CONFIG [--name NAME] [--worktree NAME] [-o NAME=CHOICE]...=; =-o= picks a launch option (see Launch options) and =--worktree= starts the member in that worktree of the owner's worktree folder (see Git worktrees). It returns at once with JSON containing the session ID, agent name and state; goblins never attach to each other's terminals, so use =goblins attach NAME= on the host. A configuration may run only the configurations in its =allowedRunTargets= list. The default is an empty list: none, not even its own configuration (list its own name for that). =mkGoblins= rejects names it does not declare, and lists over 64 names.
+A raid's owner runs new goblins into it with =goblin run CONFIG [--name NAME] [--cwd PATH] [-o NAME=CHOICE]...=; =-o= picks a launch option (see Launch options) and =--cwd= starts the member in a directory within the owner's transferable paths (see Git worktrees). Without it the member starts in the owner's pinned launch directory, even after a selection change. It returns at once with JSON containing the session ID, agent name and state; goblins never attach to each other's terminals, so use =goblins attach NAME= on the host. A configuration may run only the configurations in its =allowedRunTargets= list. The default is an empty list: none, not even its own configuration (list its own name for that). =mkGoblins= rejects names it does not declare, and lists over 64 names.
 
 #+begin_src nix
 mkGoblins {
@@ -1229,7 +1229,7 @@ The folder and any additional checkout mount use ordinary explicit read-write gr
 #+begin_src sh
 goblin-worktree NAME [--base REF]   # create or enter a worktree, record it, print its path
 goblin-worktree --main              # select the main checkout and print its path
-goblin run CONFIG --worktree NAME   # as owner: start a member in a worktree
+goblin run CONFIG --cwd "$GOBLINS_WORKTREES/NAME"   # start a member in a worktree
 #+end_src
 
 Run =goblin-worktree NAME= inside the repository. If =$GOBLINS_WORKTREES/NAME= is missing, the command runs =git worktree add= in the sandbox on branch =NAME= if it exists, or creates it from =--base REF= (default =HEAD=). Names match =[A-Za-z0-9][A-Za-z0-9._-]{0,99}=. The command checks that the worktree and the main checkout's Git metadata point to each other before selecting the directory. Use =goblin-worktree --main= to select the main checkout on its current branch.

@@ -27,7 +27,6 @@ pub mod sandbox;
 pub mod scope;
 pub mod supervisor;
 pub mod terminal;
-pub mod worktrees;
 /// Why an allowNix goblin gets no package grants.
 pub const NIX_PACKAGES: &str =
     "this goblin has Nix; use nix shell nixpkgs#NAME instead of a package request";
@@ -109,9 +108,6 @@ pub enum Source {
         state: PathBuf,
         /// The history store, protected like the daemon's state.
         history: Option<PathBuf>,
-        /// Start in this worktree, a directory in the owner's worktree folder
-        /// (`goblin run --worktree`), instead of in the owner's directory.
-        worktree: Option<PathBuf>,
         /// The member's complete arguments when launch options were chosen,
         /// instead of its configuration's `args`; None runs those.
         arguments: Option<Vec<String>>,
@@ -437,8 +433,10 @@ pub enum Event {
         identity: Identity,
         recreated: Option<Box<Recreated>>,
         auto: Box<Auto>,
-        /// The launch's worktree folder and worktree, or why it has none.
-        worktrees: Box<crate::worktrees::Report>,
+        /// Initial client selection checked against the launch pins.
+        selected_directory: Option<SelectedDirectory>,
+        /// Nonfatal launch diagnostic.
+        detail: Option<String>,
         grants: Vec<crate::binds::PathGrant>,
     },
     Progress {

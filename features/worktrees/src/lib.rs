@@ -14,12 +14,9 @@ pub const ENV: &str = "GOBLINS_WORKTREES";
 pub const CHECKOUT_ENV: &str = "GOBLINS_CHECKOUT";
 #[path = "../metadata.rs"]
 mod metadata;
-use metadata::{checkout_of, open_beneath, pin, read_small};
+use metadata::{checkout_of, open_beneath, pin, read_small, valid_name};
 
-use goblins_runtime::{
-    launch::LaunchPaths,
-    worktrees::{Report, valid_name},
-};
+use goblins_runtime::{SelectedDirectory, launch::LaunchPaths};
 
 /// Called on the supervisor host with the pinned launch directory.
 /// Only new host launches create a missing project folder.
@@ -46,12 +43,10 @@ pub fn launch(directory: &Path, cwd: &File, fresh: bool) -> Result<Option<Launch
         ]
         .into(),
         evaluation: (folder.clone(), checkout.join(".git")),
-        report: Report {
-            folder: Some(folder),
-            checkout: Some(checkout),
-            worktree,
-            detail: None,
-        },
+        selected_directory: worktree.map(|name| SelectedDirectory {
+            path: folder.join(&name),
+            label: Some(name),
+        }),
     }))
 }
 

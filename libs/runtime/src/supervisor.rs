@@ -1190,7 +1190,8 @@ fn encode_event(event: &Event, b: &mut Builder) -> io::Result<()> {
             identity,
             recreated,
             auto,
-            worktrees,
+            selected_directory,
+            detail,
             inherited_cwd,
             grants,
         } => {
@@ -1209,7 +1210,8 @@ fn encode_event(event: &Event, b: &mut Builder) -> io::Result<()> {
                     identity: encode_started_identity(identity),
                     recreated: encode_started_recreated(recreated),
                     auto: Box::new(encode_started_auto(auto)),
-                    worktrees: Box::new(encode_started_report(worktrees)),
+                    selected_directory: selected_directory.clone(),
+                    detail: detail.clone(),
                     inherited_cwd: inherited_cwd.clone(),
                     grants: grants.clone(),
                 },
@@ -1478,7 +1480,8 @@ fn decode_event(method: &str, mut p: Params, d: &mut Descriptors) -> io::Result<
                 identity: p.take("identity")?,
                 recreated: p.take("recreated")?,
                 auto: p.take("auto")?,
-                worktrees: p.take("worktrees")?,
+                selected_directory: p.take("selected_directory")?,
+                detail: p.take("detail")?,
                 inherited_cwd: p.take("inherited_cwd")?,
                 grants: p.take("grants")?,
             };
@@ -1490,7 +1493,8 @@ fn decode_event(method: &str, mut p: Params, d: &mut Descriptors) -> io::Result<
                 identity: decode_started_identity(wire.identity),
                 recreated: decode_started_recreated(wire.recreated),
                 auto: decode_started_auto(*wire.auto),
-                worktrees: decode_started_report(*wire.worktrees),
+                selected_directory: wire.selected_directory,
+                detail: wire.detail,
                 inherited_cwd: wire.inherited_cwd,
                 grants: wire.grants,
             }
@@ -1504,8 +1508,8 @@ fn decode_event(method: &str, mut p: Params, d: &mut Descriptors) -> io::Result<
 mod started;
 use started::{
     decode_started_auto, decode_started_identity, decode_started_policy, decode_started_recreated,
-    decode_started_report, decode_started_support, encode_started_auto, encode_started_identity,
-    encode_started_policy, encode_started_recreated, encode_started_report, encode_started_support,
+    decode_started_support, encode_started_auto, encode_started_identity, encode_started_policy,
+    encode_started_recreated, encode_started_support,
 };
 mod handoff;
 pub mod outbound;

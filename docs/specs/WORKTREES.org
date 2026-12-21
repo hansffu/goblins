@@ -45,7 +45,7 @@ Launch, refresh and flake runs expose explicit grants read-only to the evaluator
 
 =NAME= matches =[A-Za-z0-9][A-Za-z0-9._-]{0,99}=. Listing and removing are plain Git (=git worktree list=, =git worktree remove=).
 
-=goblin run CONFIG --worktree NAME= starts a raid member with =$GOBLINS_WORKTREES/NAME= as its working directory.
+=goblin run CONFIG --cwd "$GOBLINS_WORKTREES/NAME"= starts a raid member in an existing worktree. The owner can specify any directory within its transferable paths. Omitting =--cwd= uses the owner's pinned launch directory even when it has selected another directory. Members inherit nested read-only restrictions.
 
 The daemon never runs Git on the host: goblins can write the repository's =.git=, so host-side Git there could run code a goblin planted.
 
@@ -54,9 +54,9 @@ The daemon never runs Git on the host: goblins can write the repository's =.git=
 Updated in =docs/API.org= with the implementation.
 
 - =Session= and =SandboxSession= get =selected_directory= with a path and nullable display label, or null.
-- =Session= gets =checkout=: the main checkout of a goblin with a worktree folder, or null.
+- =Event.Started= carries the initial =selected_directory= after the supervisor verifies the pinned paths. A failed check leaves the selection empty and supplies =detail=.
 - Sandbox =sessions.set-directory= accepts a shared path and optional display label. The supervisor checks the selection against the caller’s pinned paths.
-- Sandbox =sessions.start= gets an optional =worktree= name.
+- Sandbox =sessions.start= accepts an optional absolute =cwd=.
 - =server.status= gets =worktrees_directory=.
 
 * History and resume
@@ -71,7 +71,7 @@ Claude Code looks a folder's trust up only as far as its Git root, and a worktre
 
 * Emacs
 
-- A goblin's agent terminal's =default-directory= follows its worktree, or else its main checkout, so Magit and =C-x p f= open where it works.
+- A goblin's agent terminal's =default-directory= follows its selected directory, falling back to its launch directory, so Magit and =C-x p f= open where it works.
 - The sidebar groups by the worktree when set, with headings like =goblins ⎇ fix-login=.
 - =goblins-run-with-worktree= creates the worktree on the host under =worktrees_directory= and runs a goblin there; =:prompt= is sent with =messages.send=.
 
@@ -87,7 +87,7 @@ A registry of repository keys, worktrees outside =DIRECTORY=, launches below a c
 - a forged =.git= file is refused;
 - overlapping layouts and protected paths are refused;
 - =goblin-worktree= creates and enters a worktree that can commit;
-- =goblin run --worktree=;
+- =goblin run CONFIG --cwd PATH=;
 - a dev shell in a worktree;
 - resume with the worktree present and removed;
 - Emacs =default-directory= and sidebar grouping.

@@ -407,7 +407,6 @@ fn waiting_closed_member(mode: &str) -> (PathBuf, Supervised) {
         auto: Default::default(),
         state: root.clone(),
         history: None,
-        worktree: None,
         arguments: None,
     };
     let mut runtime = Supervised::start(
@@ -815,7 +814,6 @@ fn failed_spawn_and_abandoned_member_unlink_the_prebound_listener() {
         auto: Default::default(),
         state: root.clone(),
         history: None,
-        worktree: None,
         arguments: None,
     };
     let mut runtime = Supervised::start(
@@ -926,7 +924,6 @@ fn member_placeholder_holds_scope_and_stop_never_spawns() {
             auto: Default::default(),
             state: root.clone(),
             history: None,
-            worktree: None,
             arguments: None,
         };
         let mut runtime = Supervised::start(
@@ -985,7 +982,6 @@ pub(crate) fn unacked_member(root: &Path, scope: Option<goblins_runtime::Fd>) ->
         auto: Default::default(),
         state: root.into(),
         history: None,
-        worktree: None,
         arguments: None,
     };
     goblins_unix::private_directory(&root.join("runtime")).unwrap();

@@ -21,7 +21,6 @@ fn main() {
         "std::collections::BTreeMap<String, String>",
         [].into_iter(),
     );
-    settings.with_replacement("WorktreeName", "std::string::String", [].into_iter());
     settings.with_replacement(
         "EmptyParams",
         "crate::contract::EmptyParams",

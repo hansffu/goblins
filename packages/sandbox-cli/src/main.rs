@@ -337,15 +337,13 @@ fn run() -> Result<i32, String> {
             cli::Command::Run {
                 config,
                 name,
-                worktree,
                 cwd,
                 ro,
                 rw,
                 options,
                 ..
             } => {
-                let mut params = launch_params(random_key()?, config, name, worktree, &options)?;
-                params.cwd = cwd.map(absolute).transpose()?;
+                let mut params = launch_params(random_key()?, config, name, cwd, &options)?;
                 for (paths, readonly) in [(ro, true), (rw, false)] {
                     for path in paths {
                         params.grants.push(contract::LaunchGrant {
@@ -716,17 +714,16 @@ fn launch_params(
     key: String,
     config: String,
     name: Option<String>,
-    worktree: Option<String>,
+    cwd: Option<std::path::PathBuf>,
     options: &[String],
 ) -> Result<contract::MemberLaunchParams, String> {
     Ok(contract::MemberLaunchParams {
-        cwd: None,
+        cwd: cwd.map(absolute).transpose()?,
         grants: vec![],
         key,
         name: config,
         agent_name: name,
         detached: true,
-        worktree,
         options: launch_options(options)?,
     })
 }
@@ -1356,8 +1353,8 @@ mod tests {
                 args.extend([
                     "--name",
                     "named",
-                    "--worktree",
-                    "branch",
+                    "--cwd",
+                    "/trees/branch",
                     "-o",
                     "model=fast",
                 ]);
@@ -1365,7 +1362,7 @@ mod tests {
             let cli::Command::Run {
                 config,
                 name,
-                worktree,
+                cwd,
                 options,
                 ..
             } = parse(&args)
@@ -1373,14 +1370,14 @@ mod tests {
                 unreachable!()
             };
             let params = contract::params_value::<contract::sandbox::SessionsStart>(
-                launch_params("k".into(), config, name, worktree, &options).unwrap(),
+                launch_params("k".into(), config, name, cwd, &options).unwrap(),
             )
             .unwrap();
             let mut expected = json!({"key":"k","name":"shell","agent_name":null,"detached":true,
                                       "options":{}});
             if named {
                 expected = json!({"key":"k","name":"shell","agent_name":"named","detached":true,
-                                  "options":{"model":"fast"},"worktree":"branch"});
+                                  "options":{"model":"fast"},"cwd":"/trees/branch"});
             }
             assert_eq!(params, expected, "{args:?}");
         }

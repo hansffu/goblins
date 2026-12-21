@@ -2164,17 +2164,13 @@ Pinned before any TRAMP use, from the terminal's identity."
     (and (stringp (plist-get selection :label)) selection)))
 
 (defun goblins--session-directory (session)
-  "Return SESSION's selected directory, main checkout or launch directory."
+  "Return SESSION's selected directory or launch directory."
   (let ((directory (or (plist-get (goblins--session-selection session) :path)
-                       (let ((checkout (plist-get session :checkout)))
-                         (and (stringp checkout) (not (string-empty-p checkout))
-                              checkout))
                        (plist-get session :cwd))))
     (and (stringp directory) (not (string-empty-p directory)) directory)))
 
 (defun goblins--agent-directory ()
-  "The directory of this agent terminal: its goblin's worktree, or else its
-working directory.
+  "The directory of this agent terminal: its goblin's selected directory or launch directory.
 That is the project, bound at the same path inside the sandbox, so
 `project-find-file' and friends work on the host.  A goblin without one
 works in its own /workspace, which only exists inside it."
@@ -2186,8 +2182,7 @@ works in its own /workspace, which only exists inside it."
 
 (defun goblins--follow-worktrees ()
   "Move each running agent terminal's `default-directory' to its goblin's
-worktree, or back to its main checkout or working directory, as the snapshot
-says.
+selected directory or launch directory as the snapshot changes.
 Magit, `project-find-file' and `find-file' from the terminal then open where
 the goblin works."
   (when (and goblins--snapshot goblins--instance)

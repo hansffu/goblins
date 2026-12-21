@@ -15,7 +15,8 @@ pub struct LaunchPaths {
     pub env: BTreeMap<String, String>,
     /// For flakes under this root, also make this shared directory visible read-only.
     pub evaluation: (PathBuf, PathBuf),
-    pub report: crate::worktrees::Report,
+    /// Suggested client directory, subject to the final mount plan.
+    pub selected_directory: Option<crate::SelectedDirectory>,
 }
 
 impl LaunchPaths {

@@ -180,21 +180,3 @@ pub(super) fn decode_started_auto(value: wire::Auto) -> Box<crate::Auto> {
         skipped: decode_skipped(value.skipped),
     })
 }
-
-pub(super) fn encode_started_report(value: &crate::worktrees::Report) -> wire::Report {
-    wire::Report {
-        folder: value.folder.clone(),
-        checkout: value.checkout.clone(),
-        worktree: value.worktree.clone(),
-        detail: value.detail.clone(),
-    }
-}
-
-pub(super) fn decode_started_report(value: wire::Report) -> Box<crate::worktrees::Report> {
-    Box::new(crate::worktrees::Report {
-        folder: value.folder,
-        checkout: value.checkout,
-        worktree: value.worktree,
-        detail: value.detail,
-    })
-}

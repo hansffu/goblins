@@ -327,7 +327,8 @@ fn all_descriptor_free_events_preserve_private_and_public_data() {
                 rooted: vec![("hello".into(), "/output".into())],
                 skipped: vec![],
             }),
-            worktrees: Default::default(),
+            selected_directory: None,
+            detail: None,
             inherited_cwd: None,
             grants: vec![],
         },
@@ -530,7 +531,6 @@ fn handoffs_batch_over_240_descriptors_and_preserve_scope_and_directory_authorit
         auto: [("hello".into(), "/output".into())].into(),
         state: "/state".into(),
         history: Some("/history".into()),
-        worktree: None,
         arguments: Some(vec!["--model".into(), "x={a}".into()]),
     };
     let Message::SupervisorStart(mut start) =
@@ -618,7 +618,6 @@ fn startup_listener_is_closed_with_partial_handoff_on_eof_or_invalid_continuatio
             auto: Default::default(),
             state: root.clone(),
             history: None,
-            worktree: None,
             arguments: None,
         };
         let Message::SupervisorStart(mut start) =
@@ -849,7 +848,6 @@ fn startup_version_and_handoff_shape_fail_before_any_launch_side_effect() {
         auto: Default::default(),
         state: "/s".into(),
         history: None,
-        worktree: None,
         arguments: None,
     };
     assert!(Encoder::default().prepare(startup(source, None)).is_err());
@@ -1317,7 +1315,6 @@ fn member_startup_version_rejection_keeps_sender_ownership_until_receiver_eof() 
         auto: Default::default(),
         state: "/state".into(),
         history: None,
-        worktree: None,
         arguments: None,
     };
     let mut prepared = Encoder::default()
@@ -2193,7 +2190,6 @@ fn c16b1_member() -> Source {
         auto: [("hello".into(), "/output".into())].into(),
         state: "/state".into(),
         history: None,
-        worktree: None,
 
         arguments: None,
     }
@@ -5067,20 +5063,15 @@ fn c17d3b_started(rich: bool) -> Message {
         }),
         inherited_cwd: None,
         grants: vec![],
-        worktrees: Box::new(if rich {
-            crate::worktrees::Report {
-                folder: Some("relative/folder".into()),
-                checkout: Some("../checkout".into()),
-                worktree: Some("../bad-worktree".into()),
-                detail: Some("not validated".into()),
-            }
-        } else {
-            Default::default()
+        selected_directory: rich.then(|| crate::SelectedDirectory {
+            path: "relative/folder".into(),
+            label: Some("branch".into()),
         }),
+        detail: rich.then(|| "not validated".into()),
     })
 }
 fn c17d3b_params(rich: bool) -> Value {
-    json!({"docker_enabled":rich,"policy":c17d3b_policy_value(rich),"support":if rich {json!(["live-packages","exec","docker"])}else{json!([])},"dev_shell":if rich {"{\"identity\":\"\",\"generation\":4294967295,\"lock\":{\"$fd\":999}}"}else{"null"},"identity":{"pid":if rich {u32::MAX}else{0},"helper_userns":if rich {u64::MAX}else{0},"mount_owner":0,"source_mountns":0,"mountns":0},"recreated":if rich {json!({"packages":[["bad pkg","relative\0"]],"auto_approve":[["","relative-auto"]],"skipped":[{"name":"a\nb","reason":"r\ns"}],"fresh":"new","selected_directory":null})}else{json!(null)},"auto":if rich {json!({"rooted":[["odd","relative-auto"]],"skipped":[]})}else{json!({"rooted":[],"skipped":[]})},"grants":[],"inherited_cwd":null,"worktrees":if rich {json!({"folder":"relative/folder","checkout":"../checkout","worktree":"../bad-worktree","detail":"not validated"})}else{json!({"folder":null,"checkout":null,"worktree":null,"detail":null})}})
+    json!({"docker_enabled":rich,"policy":c17d3b_policy_value(rich),"support":if rich {json!(["live-packages","exec","docker"])}else{json!([])},"dev_shell":if rich {"{\"identity\":\"\",\"generation\":4294967295,\"lock\":{\"$fd\":999}}"}else{"null"},"identity":{"pid":if rich {u32::MAX}else{0},"helper_userns":if rich {u64::MAX}else{0},"mount_owner":0,"source_mountns":0,"mountns":0},"recreated":if rich {json!({"packages":[["bad pkg","relative\0"]],"auto_approve":[["","relative-auto"]],"skipped":[{"name":"a\nb","reason":"r\ns"}],"fresh":"new","selected_directory":null})}else{json!(null)},"auto":if rich {json!({"rooted":[["odd","relative-auto"]],"skipped":[]})}else{json!({"rooted":[],"skipped":[]})},"grants":[],"inherited_cwd":null,"selected_directory":if rich {json!({"path":"relative/folder","label":"branch"})}else{json!(null)},"detail":rich.then_some("not validated")})
 }
 #[test]
 fn c17d3b_started_exact_minimal_rich_channel_frames_and_required_nullable_roots() {
@@ -5093,7 +5084,8 @@ fn c17d3b_started_exact_minimal_rich_channel_frames_and_required_nullable_roots(
         "identity",
         "recreated",
         "auto",
-        "worktrees",
+        "selected_directory",
+        "detail",
         "grants",
         "inherited_cwd",
     ];
@@ -5144,12 +5136,13 @@ fn c17d3b_started_exact_minimal_rich_channel_frames_and_required_nullable_roots(
         json!(["live-packages", "exec", "docker"])
     );
     let mut frame = c16a_frame(c17d3b_started(false));
-    frame.value["params"]["worktrees"] = json!({});
+    frame.value["params"]["selected_directory"] = json!({"path":"relative"});
     let received = Decoder::default().receive(frame).unwrap().unwrap();
-    assert_eq!(
-        c16a_frame(received.message).value["params"],
-        c17d3b_params(false)
-    );
+    assert_eq!(c16a_frame(received.message).value["params"], {
+        let mut expected = c17d3b_params(false);
+        expected["selected_directory"] = json!({"path":"relative","label":null});
+        expected
+    });
     // Opaque lock markers above cross Channel as data. An unknown plain-JSON
     // policy field is accepted by typed Value decoding but still scanned by framing.
     let mut frame = c16a_frame(c17d3b_started(false));
@@ -5191,7 +5184,8 @@ fn c17d3b_started_nested_and_opaque_errors_keep_original_extraction_order() {
         "identity",
         "recreated",
         "auto",
-        "worktrees",
+        "selected_directory",
+        "detail",
         "grants",
         "inherited_cwd",
     ];
@@ -5208,26 +5202,19 @@ fn c17d3b_started_nested_and_opaque_errors_keep_original_extraction_order() {
             err::<crate::policy::Support>(json!(["future"])),
         ),
         ("dev_shell", json!({}), err::<String>(json!({}))),
-        (
-            "identity",
-            json!({}),
-            err::<crate::Identity>(json!({})),
-        ),
+        ("identity", json!({}), err::<crate::Identity>(json!({}))),
         (
             "recreated",
             json!({}),
             err::<Option<Box<crate::Recreated>>>(json!({})),
         ),
+        ("auto", json!({}), err::<Box<crate::Auto>>(json!({}))),
         (
-            "auto",
+            "selected_directory",
             json!({}),
-            err::<Box<crate::Auto>>(json!({})),
+            err::<Option<crate::SelectedDirectory>>(json!({})),
         ),
-        (
-            "worktrees",
-            json!(null),
-            err::<Box<crate::worktrees::Report>>(json!(null)),
-        ),
+        ("detail", json!(false), err::<Option<String>>(json!(false))),
     ] {
         let mut params = c17d3b_params(false);
         let index = fields.iter().position(|name| *name == field).unwrap();
@@ -5308,7 +5295,7 @@ fn c17d3b_started_non_utf8_paths_remain_fallible_at_original_fields() {
             policy,
             recreated,
             auto,
-            worktrees,
+            selected_directory,
             ..
         }) = &mut message
         else {
@@ -5320,8 +5307,13 @@ fn c17d3b_started_non_utf8_paths_remain_fallible_at_original_fields() {
             2 => recreated.as_mut().unwrap().packages[0].1 = bad.clone(),
             3 => recreated.as_mut().unwrap().auto_approve[0].1 = bad.clone(),
             4 => auto.rooted[0].1 = bad.clone(),
-            5 => worktrees.folder = Some(bad.clone()),
-            6 => worktrees.checkout = Some(bad.clone()),
+            5 => selected_directory.as_mut().unwrap().path = bad.clone(),
+            6 => {
+                recreated.as_mut().unwrap().selected_directory = Some(crate::SelectedDirectory {
+                    path: bad.clone(),
+                    label: None,
+                })
+            }
             _ => unreachable!(),
         }
         let error = match Encoder::default().prepare(message) {

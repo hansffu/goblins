@@ -727,7 +727,7 @@ mod tests {
         let layout = goblins_runtime::launch::LaunchPaths {
             writable: vec![],
             env: Default::default(),
-            report: Default::default(),
+            selected_directory: None,
             evaluation: (folder.clone(), checkout.join(".git")),
         };
         let evaluator_git = |tree: &Path| -> Result<Option<(File, PathBuf)>> {

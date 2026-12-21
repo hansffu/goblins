@@ -1872,7 +1872,8 @@ mod tests {
             },
             recreated: None,
             auto: Box::default(),
-            worktrees: Box::default(),
+            selected_directory: None,
+            detail: None,
             inherited_cwd: None,
             grants: vec![],
         }

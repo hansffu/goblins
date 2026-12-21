@@ -11,6 +11,7 @@ use std::{
 
 #[path = "../../metadata.rs"]
 mod metadata;
+use metadata::valid_name;
 
 /// Create or select a Git worktree and print its absolute path.
 ///
@@ -101,15 +102,6 @@ fn verify(target: &Path, checkout: &Path) -> Result<(), String> {
         return Err(format!("belongs to {}", actual.display()));
     }
     Ok(())
-}
-
-/// A worktree's name is its branch and directory name.
-fn valid_name(name: &str) -> bool {
-    (1..=100).contains(&name.len())
-        && name.as_bytes()[0].is_ascii_alphanumeric()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 /// `git worktree add` from the current directory, which is in the repository:

@@ -4387,10 +4387,10 @@ sees the new baseline: neither the same nor a newer snapshot repeats one."
       (let ((main '(:cwd "/w/api/fix" :selected_directory (:path "/p/api" :label nil))))
         (should (equal (goblins--session-directory main) "/p/api"))
         (should-not (goblins--session-worktree main)))
-      ;; Launched in a worktree and cleared, it works in the main checkout.
+      ;; Clearing a selection restores the pinned launch directory.
       (should (equal (goblins--session-directory
-                      (goblins-test--session "s" :cwd "/w/api/fix" :checkout "/p/api"))
-                     "/p/api"))
+                      (goblins-test--session "s" :cwd "/w/api/fix" :selected_directory nil))
+                     "/w/api/fix"))
       (should-not (goblins--session-directory (goblins-test--session "s")))
       (let* ((terminal (lambda (session)
                          (with-current-buffer (generate-new-buffer " *goblins test terminal*")
@@ -4422,7 +4422,7 @@ sees the new baseline: neither the same nor a newer snapshot repeats one."
                 (setq goblins--snapshot
                       (list :instance "daemon-a"
                             :sessions (vector (goblins-test--session "session-a" :cwd "/w/api/fix"
-                                                                     :checkout "/p/api")))))
+                                                                     :selected_directory '(:path "/p/api" :label nil))))))
               (with-current-buffer source (goblins--follow-worktrees))
               (should (equal (buffer-local-value 'default-directory a) "/p/api/"))
               ;; Directory reports from the agent still do not move it.
@@ -8338,6 +8338,13 @@ status buffer that could not connect; second and big have none.  `remote' and
                 (setf (plist-get session :selected_directory) '(:path "/trees/app/fix" :label "fix"))
                 (with-current-buffer source (goblins--follow-worktrees))
                 (should (equal default-directory "/ssh:buildbox:/trees/app/fix/"))
+                (should (equal (goblins--agent-directory) default-directory))
+                ;; A linked launch can select the main checkout without a branch label.
+                (setf (plist-get session :cwd) "/trees/app/fix"
+                      (plist-get session :selected_directory) '(:path "/src/app" :label nil))
+                (with-current-buffer source (goblins--follow-worktrees))
+                (should-not (goblins--session-worktree session))
+                (should (equal default-directory "/ssh:buildbox:/src/app/"))
                 (should (equal (goblins--agent-directory) default-directory)))
               ;; A shell and a terminal inside the goblin.
               (push (goblins-tramp--exec-shell source session #'ignore) buffers)
@@ -10377,13 +10384,13 @@ FOCUS, if given, is the index of the member with :focus t."
           (list :sessions
                 [(:id "a" :agent_name "rukk" :name "goblins-claude" :state "running" :agent_state "working"
                   :options (:model "opus" :effort "high") :scope "work" :inbox 2
-                  :cwd "/p/api" :checkout "/p/api"
+                  :cwd "/p/api"
                   :selected_directory (:label "fix-auth" :path "/wt/api/fix-auth")
                   :ports [(:direction "forward" :host_address "127.0.0.1" :host_port 3000
                            :goblin_port 3000 :spec "3000")])
                  ;; It left its worktree: its checkout, never the stale cwd.
                  (:id "b" :agent_name "gnask" :name "shell" :state "running" :agent_state "idle"
-                  :cwd "/wt/api/old" :checkout "/p/api" :options nil :scope nil)]
+                  :cwd "/wt/api/old" :selected_directory (:path "/p/api" :label nil) :options nil :scope nil)]
                 :permissions (vector (list :id "r1" :session "b" :agent_name "gnask" :kind "port"
                                            :package "5173" :state "pending" :approval "t"))))
     (goblins--render)
@@ -10458,7 +10465,7 @@ FOCUS, if given, is the index of the member with :focus t."
                   :raid (:id "r2" :name "api-fix" :role nil :owner nil :paused t))
                  (:id "z" :agent_name "tusse" :name "shell" :state "running" :cwd "/p/billing")
                  (:id "w" :agent_name "vrask" :name "shell" :state "running"
-                  :cwd "/p/billing/sub" :checkout "/p/billing")]
+                  :cwd "/p/billing/sub" :selected_directory (:path "/p/billing" :label nil))]
                 :raids [(:id "r1" :name "polish" :owner "o" :paused :false
                          :members [(:id "o") (:id "m")])
                         (:id "r2" :name "api-fix" :owner nil :paused t

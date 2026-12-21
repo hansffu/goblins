@@ -10,6 +10,15 @@ use std::{
 /// Bytes read from a `.git` file or a `gitdir` record.
 const MAX_GIT_FILE: u64 = 4096;
 
+/// A worktree's name is its branch and directory name.
+pub(crate) fn valid_name(name: &str) -> bool {
+    (1..=100).contains(&name.len())
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 pub(crate) fn pin(path: &Path) -> Result<File, String> {
     use std::os::unix::fs::OpenOptionsExt;
     File::options()

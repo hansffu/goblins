@@ -143,7 +143,6 @@ impl Worker {
                         auto,
                         state,
                         history,
-                        worktree,
                         arguments,
                     } => {
                         copied = auto;
@@ -170,7 +169,6 @@ impl Worker {
                                 protected_paths: protected,
                                 manifest: &manifest,
                                 configuration: &configuration,
-                                worktree,
                                 arguments,
                             },
                             token.clone(),
@@ -300,7 +298,7 @@ impl Worker {
                         session.run_targets = run_targets;
                         session.arguments = arguments;
                         session.discover = support.map(|s| s.discover);
-                        session.worktrees.detail = directory_error;
+                        session.layout_detail = directory_error;
                         if cwd_record.is_some() {
                             session.launch.cwd = cwd;
                             session.cwd_record = cwd_record;
@@ -320,7 +318,7 @@ impl Worker {
                             let tree = goblins_runtime::devshell::parse_reference(&reference)
                                 .map(|(path, _)| crate::evaluator::source_tree(&path))?;
                             session.bind_evaluation_paths(&mut evaluator, &tree)?;
-                            let folder = session.worktrees.folder.clone();
+                            let folder = session.layout().map(|layout| layout.evaluation.0.clone());
                             session.launch.dev_shell = Some(crate::devshell::prepare(
                                 &reference,
                                 &cwd,
@@ -413,10 +411,16 @@ impl Worker {
                     ports_network: session.ports_network()?,
                 }))?;
                 let inheritance = session.inheritance();
-                if let Some(r) = &mut recreated {
+                let selected_directory = if let Some(r) = &mut recreated {
                     r.skipped.append(&mut session.skipped_paths);
                     restore_directory(r, session.binds());
-                }
+                    None
+                } else {
+                    session.initial_directory().unwrap_or_else(|error| {
+                        session.layout_detail = Some(error.to_string());
+                        None
+                    })
+                };
                 let started = Event::Started {
                     docker_enabled: session.docker_enabled(),
                     policy: Box::new(inheritance.policy()),
@@ -425,7 +429,8 @@ impl Worker {
                     identity: session.identity.clone().unwrap(),
                     recreated: recreated.map(Box::new),
                     auto: Box::new(auto),
-                    worktrees: Box::new(session.worktrees.clone()),
+                    selected_directory,
+                    detail: session.layout_detail.take(),
                     inherited_cwd: session.cwd_record.clone(),
                     grants: session.grants(),
                 };
@@ -996,12 +1001,11 @@ mod output_tests {
             restored.arguments,
             Some(vec!["--resume".into(), "c819".into()])
         );
-        // It worked in the main checkout: relaunched in the worktree it was
-        // first launched in, it does not work in that worktree again.
+        // A cleared selection stays cleared even with a launch suggestion.
         let mut main = session(&worktree);
         let staged = resume(&mut main, recreate(None, false, Some("c819")));
         assert_eq!(staged.selected_directory, None);
-        assert_eq!(main.worktrees.checkout.as_deref(), Some(checkout.as_path()));
+        assert_eq!(main.layout().unwrap().evaluation.1, checkout.join(".git"));
         // What is gone is skipped with why: a removed worktree, Docker the
         // configuration no longer offers, a conversation it cannot resume.
         let mut gone = session(&checkout);

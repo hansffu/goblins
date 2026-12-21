@@ -205,9 +205,6 @@ pub fn check(
             .map_err(|e| invalid(e.to_string()))?;
             if !goblins_protocol::identifier(&p.key)
                 || !goblins_protocol::identifier(&p.name)
-                || p.worktree
-                    .as_deref()
-                    .is_some_and(|n| !crate::worktrees::valid_name(n))
                 || p.options.len() > goblins_protocol::MAX_LAUNCH_OPTIONS
                 || !p.options.iter().all(|(option, choice)| {
                     goblins_protocol::launch_option_name(option)
@@ -910,7 +907,7 @@ mod tests {
             let c = call(
                 "sessions.start",
                 json!({"key":"k".repeat(64),"name":"shell","agent_name":"a".repeat(32),
-                    "detached":true,"worktree":"w".repeat(64),"options":options}),
+                    "detached":true,"cwd":format!("/{}", "w".repeat(64)),"options":options}),
             );
             let bytes = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":4096,
                 "method":c.method,"params":c.params}))

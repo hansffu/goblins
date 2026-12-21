@@ -257,13 +257,6 @@
           }
         },
         {
-          "name": "worktree",
-          "required": false,
-          "schema": {
-            "$ref": "common.json#/definitions/MemberLaunchParams/properties/worktree"
-          }
-        },
-        {
           "name": "options",
           "required": false,
           "schema": {

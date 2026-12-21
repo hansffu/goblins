@@ -290,7 +290,6 @@ pub(crate) fn wrong_direction_handoff(
                 auto: Default::default(),
                 state: root.into(),
                 history: None,
-                worktree: None,
                 arguments: None,
             },
             directory: root.into(),

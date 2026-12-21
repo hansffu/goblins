@@ -302,11 +302,8 @@ pub enum Command {
         /// A launch option of the configuration, NAME=CHOICE (see goblin targets)
         #[arg(short = 'o', long = "option", value_name = "NAME=CHOICE")]
         options: Vec<String>,
-        /// Start the member in this worktree of this goblin's worktree folder
-        #[arg(long)]
-        worktree: Option<String>,
         /// Start inside a transferable directory, keeping its effective mode
-        #[arg(long, conflicts_with = "worktree")]
+        #[arg(long)]
         cwd: Option<std::path::PathBuf>,
         /// Narrow sandbox grants to selected paths. Shared Docker containers retain the wider engine view.
         #[arg(long, value_name = "PATH")]

@@ -133,10 +133,6 @@ pub struct SessionRecord {
     /// Directory selected for clients, independent of launch cwd.
     #[serde(default)]
     pub selected_directory: Option<goblins_runtime::SelectedDirectory>,
-    /// The main checkout of a goblin with a worktree folder: where it works
-    /// when it works in no worktree, even when launched in one.
-    #[serde(default)]
-    pub checkout: Option<PathBuf>,
     #[serde(default)]
     pub grants: Vec<contract::PathGrant>,
     /// The launch options a raid owner chose (`goblin run -o NAME=CHOICE`).
@@ -216,7 +212,6 @@ impl From<&SessionRecord> for contract::HostSession {
                     path: w.path.clone(),
                 }
             }),
-            checkout: r.checkout.clone(),
             grants: r.grants.clone(),
             options: r.options.clone(),
             ports: r.ports.clone(),
@@ -317,7 +312,6 @@ impl TryFrom<contract::HostSessionReply> for SessionRecord {
                     label: w.label,
                     path: w.path,
                 }),
-            checkout: r.checkout,
             grants: r.grants,
             options: r.options,
             ports: r
@@ -553,8 +547,6 @@ fn prune_key(serial: u64) -> String {
     format!("prune-{serial}")
 }
 struct Active {
-    /// The mounted folder for member launches by worktree name.
-    worktree_folder: Option<PathBuf>,
     activity: Activity,
     created: u64,
     record: SessionRecord,
@@ -992,9 +984,6 @@ struct Start {
     /// The record a recreate launch uses, resolved by the daemon.
     #[serde(skip)]
     recorded: Option<Box<crate::history::Record>>,
-    /// The worktree a goblin a raid owner runs starts in; never from a host.
-    #[serde(skip)]
-    worktree: Option<String>,
     /// Launch options, checked against the current manifest for a member
     /// and against the named configuration for a host launch.
     #[serde(default)]
@@ -1020,7 +1009,6 @@ impl From<contract::HostLaunchParams> for Start {
             recreate: p.recreate,
             options: p.options,
             recorded: None,
-            worktree: None,
         }
     }
 }
@@ -2379,10 +2367,7 @@ impl Controller {
             || !goblins_protocol::identifier(&p.name)
             || !(member || Path::new(&p.configuration).is_absolute())
             || p.cwd.as_ref().is_some_and(|cwd| {
-                !cwd.is_absolute()
-                    || member
-                        && (p.worktree.is_some()
-                            || goblins_runtime::path_mount::check(cwd).is_err())
+                !cwd.is_absolute() || member && goblins_runtime::path_mount::check(cwd).is_err()
             })
             || p.grants
                 .iter()
@@ -2507,22 +2492,6 @@ impl Controller {
                 .map_err(|e| (-32010, e.to_string()))?
             }
         };
-        // A member asked for a worktree starts in that directory of its owner's
-        // folder, which its supervisor checks to be a worktree.
-        let worktree_path = match (&p.worktree, &owner) {
-            (Some(name), Some(owner)) => Some(
-                self.sessions[&owner.id]
-                    .worktree_folder
-                    .as_ref()
-                    .ok_or((
-                        -32009,
-                        "this goblin has no worktree folder: it was not launched at a repository's root or in one of its worktrees, or worktrees are off"
-                            .to_string(),
-                    ))?
-                    .join(name),
-            ),
-            _ => None,
-        };
         let sequence = self.manifest_sequence + 1;
         let launch_manifest = manifest.clone();
         let source = match (owner.clone(), manifest) {
@@ -2539,7 +2508,6 @@ impl Controller {
                 auto: approvals.packages.clone(),
                 state: self.state.clone(),
                 history: self.history_directory.clone(),
-                worktree: worktree_path.clone(),
                 arguments,
             },
             _ => Source::Host {
@@ -2570,9 +2538,9 @@ impl Controller {
             self.manifest_sequence = sequence;
         }
         let cwd = match &owner {
-            Some(owner) => worktree_path
+            Some(owner) => p
+                .cwd
                 .clone()
-                .or_else(|| p.cwd.clone())
                 .or_else(|| self.sessions[&owner.id].record.cwd.clone()),
             None => p.cwd.clone().filter(|_| self.workspace.is_none()),
         };
@@ -2651,7 +2619,6 @@ impl Controller {
             recreated_from: recorded.as_ref().map(|r| r.id.clone()),
             skipped: vec![],
             selected_directory: None,
-            checkout: None,
             grants: vec![],
             options: p.options.clone(),
             ports: vec![],
@@ -2666,12 +2633,15 @@ impl Controller {
         self.sessions.insert(
             id.clone(),
             Active {
-                worktree_folder: None,
                 activity: Activity::default(),
                 member_scope: owner.as_ref().and_then(|o| o.scope_name.clone()),
                 launch_manifest,
-                member_cwd: worktree_path.or_else(|| p.cwd.clone()),
-                subset: if owner.is_some() { p.grants.clone() } else { vec![] },
+                member_cwd: p.cwd.clone(),
+                subset: if owner.is_some() {
+                    p.grants.clone()
+                } else {
+                    vec![]
+                },
                 inherited_cwd: None,
                 exporting: owner.as_ref().map(|o| o.id.clone()),
                 policy: None,
@@ -3053,7 +3023,6 @@ impl Controller {
                         raid: None,
                         recreate: None,
                         recorded: None,
-                        worktree: p.worktree,
                         options: p.options,
                     },
                     Some(scope),
@@ -4233,27 +4202,15 @@ impl Controller {
                         identity,
                         recreated,
                         auto,
-                        worktrees,
+                        selected_directory,
+                        detail,
                         inherited_cwd,
                         grants,
                     } => {
                         a.inherited_cwd = inherited_cwd;
                         a.record.grants = grants;
-                        // The worktree folder, and the worktree the goblin starts in.
-                        a.record.selected_directory =
-                            worktrees.folder.as_ref().and_then(|folder| {
-                                worktrees.worktree.as_ref().map(|name| {
-                                    goblins_runtime::SelectedDirectory {
-                                        label: Some(name.clone()),
-                                        path: folder.join(name),
-                                    }
-                                })
-                            });
-                        a.record.checkout = worktrees.checkout;
-                        a.worktree_folder = worktrees.folder;
-                        // Why a launch that should have worktrees has none.
-                        if let Some(reason) = worktrees.detail {
-                            let note = format!("worktrees: {reason}");
+                        a.record.selected_directory = selected_directory;
+                        if let Some(note) = detail {
                             a.record.detail = Some(bounded(&match a.record.detail.take() {
                                 Some(detail) => format!("{detail}; {note}"),
                                 None => note,
@@ -4955,7 +4912,6 @@ mod tests {
         d.sessions.insert(
             id.clone(),
             Active {
-                worktree_folder: None,
                 activity: Activity::default(),
                 member_scope: None,
                 launch_manifest: None,
@@ -5019,7 +4975,6 @@ mod tests {
                     recreated_from: None,
                     skipped: vec![],
                     selected_directory: None,
-                    checkout: None,
                     grants: vec![],
                     options: BTreeMap::new(),
                     ports: vec![],
@@ -6842,7 +6797,8 @@ mod tests {
                 auto: Box::default(),
                 inherited_cwd: None,
                 grants: vec![],
-                worktrees: Box::default(),
+                selected_directory: None,
+                detail: None,
             })
             .unwrap();
         events.send(Event::InitLost).unwrap();
@@ -6878,7 +6834,8 @@ mod tests {
                 auto: Box::default(),
                 inherited_cwd: None,
                 grants: vec![],
-                worktrees: Box::default(),
+                selected_directory: None,
+                detail: None,
             })
             .unwrap();
         d.tick().unwrap();
@@ -6888,12 +6845,12 @@ mod tests {
         fs::remove_dir_all(path).unwrap();
     }
     #[test]
-    fn a_goblin_selects_a_directory_without_changing_its_checkout() {
-        use goblins_runtime::worktrees::Report;
+    fn a_goblin_selects_a_directory_without_changing_its_cwd() {
         let mut d = daemon();
         let path = d.state.clone();
         let events = live(&mut d, "a");
         d.sessions.get_mut("a").unwrap().record.state = "starting".into();
+        d.sessions.get_mut("a").unwrap().record.cwd = Some("/p/api".into());
         let folder = path.join("folder");
         for name in ["fix", "other"] {
             fs::create_dir_all(folder.join(name)).unwrap();
@@ -6917,12 +6874,11 @@ mod tests {
                 auto: Box::default(),
                 inherited_cwd: None,
                 grants: vec![],
-                worktrees: Box::new(Report {
-                    folder: Some(folder.clone()),
-                    checkout: Some("/p/api".into()),
-                    worktree: Some("fix".into()),
-                    detail: None,
+                selected_directory: Some(goblins_runtime::SelectedDirectory {
+                    path: folder.join("fix"),
+                    label: Some("fix".into()),
                 }),
+                detail: None,
             })
             .unwrap();
         d.tick().unwrap();
@@ -6934,7 +6890,7 @@ mod tests {
             d.sessions["a"].record.selected_directory,
             Some(selection("fix"))
         );
-        assert_eq!(d.sessions["a"].record.checkout, Some("/p/api".into()));
+        assert_eq!(d.sessions["a"].record.cwd, Some("/p/api".into()));
         let set = |d: &mut Controller, params| {
             d.sandbox_control_for_test("a", "sessions.set-directory", params)
         };
@@ -6954,7 +6910,7 @@ mod tests {
             json!({"selected_directory":null})
         );
         assert_eq!(d.sessions["a"].record.selected_directory, None);
-        assert_eq!(d.sessions["a"].record.checkout, Some("/p/api".into()));
+        assert_eq!(d.sessions["a"].record.cwd, Some("/p/api".into()));
         drop(d);
         fs::remove_dir_all(path).unwrap();
     }
@@ -11875,7 +11831,8 @@ mod tests {
                 auto: Box::default(),
                 inherited_cwd: None,
                 grants: vec![],
-                worktrees: Box::default(),
+                selected_directory: None,
+                detail: None,
             })
             .unwrap();
         d.tick().unwrap();
@@ -11904,26 +11861,28 @@ mod tests {
         let member = accepted["session"].as_str().unwrap();
         assert_eq!(d.sessions[member].record.auto_approve, ["hello"]);
         assert!(d.sessions[member].record.packages.is_empty());
-        // A member starts in a worktree only by a worktree's name, and only
-        // when its owner has a worktree folder.
-        let in_worktree = |name: &str| json!({"key":format!("w-{name}"),"name":"shell","agent_name":null,"worktree":name});
-        for bad in ["../api", "a/b", ".git"] {
+        for bad in ["../api", "a/b", ".git", "/a/../b"] {
             assert_eq!(
-                d.sandbox_control_for_test("root", "sessions.start", in_worktree(bad))
-                    .unwrap_err()
-                    .0,
+                d.sandbox_control_for_test(
+                    "root",
+                    "sessions.start",
+                    json!({"key":"bad","name":"shell","cwd":bad})
+                )
+                .unwrap_err()
+                .0,
                 -32602,
                 "{bad}"
             );
         }
-        let refused = d
-            .sandbox_control_for_test("root", "sessions.start", in_worktree("fix"))
-            .unwrap_err();
-        assert_eq!(refused.0, -32009);
-        assert!(
-            refused.1.contains("has no worktree folder"),
-            "{}",
-            refused.1
+        assert_eq!(
+            d.sandbox_control_for_test(
+                "root",
+                "sessions.start",
+                json!({"key":"old","name":"shell","worktree":"fix"})
+            )
+            .unwrap_err()
+            .0,
+            -32602
         );
         assert_eq!(
             d.sandbox_control_for_test("root", "sessions.set-directory", json!({"name":"fix"}))

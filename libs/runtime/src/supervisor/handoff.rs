@@ -96,7 +96,6 @@ pub(super) fn encode_source_wire(source: &Source, b: &mut Builder) -> io::Result
             auto,
             state,
             history,
-            worktree,
             arguments,
         } => {
             let scope = scope.as_ref().map(|fd| b.fd(fd)).transpose()?;
@@ -108,7 +107,6 @@ pub(super) fn encode_source_wire(source: &Source, b: &mut Builder) -> io::Result
                 auto: auto.clone(),
                 state: state.clone(),
                 history: history.clone(),
-                worktree: worktree.clone(),
                 arguments: arguments.clone(),
             }
         }
@@ -160,7 +158,6 @@ fn decode_source(value: Value, d: &mut Descriptors) -> io::Result<Source> {
             auto,
             state,
             history,
-            worktree,
             arguments,
         } => Source::Member {
             scope: scope.map(|fd| d.take(fd).map(Fd::from)).transpose()?,
@@ -170,7 +167,6 @@ fn decode_source(value: Value, d: &mut Descriptors) -> io::Result<Source> {
             auto,
             state,
             history,
-            worktree,
             arguments,
         },
     })

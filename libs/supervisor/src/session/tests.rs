@@ -369,12 +369,10 @@ pub(crate) fn fixture_paths(
         writable,
         env: Default::default(),
         evaluation: (folder.clone(), checkout.join(".git")),
-        report: goblins_runtime::worktrees::Report {
-            folder: Some(folder),
-            checkout: Some(checkout),
-            worktree: linked.then(|| here.file_name().unwrap().to_str().unwrap().to_string()),
-            detail: None,
-        },
+        selected_directory: linked.then(|| goblins_runtime::SelectedDirectory {
+            label: Some(here.file_name().unwrap().to_str().unwrap().to_string()),
+            path: here,
+        }),
     }))
 }
 
@@ -414,6 +412,21 @@ fn resumed_member_cannot_regain_an_excluded_worktree_layout() {
     let mut standalone = launch();
     standalone.prepare_binds(&[], None).unwrap();
     let recorded = standalone.grants();
+    assert_eq!(
+        standalone.initial_directory().unwrap().unwrap().path,
+        worktree
+    );
+    // A suggestion cannot grant access, even to an existing directory.
+    for invalid in [root.clone(), folder.join("missing")] {
+        standalone.layout.as_mut().unwrap().selected_directory =
+            Some(goblins_runtime::SelectedDirectory {
+                path: invalid.clone(),
+                label: None,
+            });
+        let error = standalone.initial_directory().unwrap_err();
+        assert!(error.to_string().contains(&invalid.display().to_string()));
+        assert_eq!(standalone.grants(), recorded);
+    }
     assert_eq!(recorded.len(), 2);
     assert!(
         recorded
@@ -477,8 +490,8 @@ fn a_layout_whose_checkout_is_protected_is_refused_before_anything_uses_it() {
         session.layout().is_none(),
         "no layout, so no evaluator gets the checkout's .git"
     );
-    assert_eq!(session.worktrees.folder, None);
-    assert!(session.worktrees.detail.is_some());
+    assert!(session.initial_directory().unwrap().is_none());
+    assert!(session.layout_detail.is_some());
     // The same launch without the protected state has its layout.
     let launch: Launch = serde_json::from_value(json!({"shell":"/unused", "posix_shell":"/unused", "helper":"/unused", "bwrap":"/unused", "flake":"unused", "client_package":"/unused"})).unwrap();
     let mut session = Session::new(launch, None, Cancel::default()).unwrap();
@@ -486,16 +499,26 @@ fn a_layout_whose_checkout_is_protected_is_refused_before_anything_uses_it() {
     session.launch.worktrees_directory = Some(root.join("trees"));
     session.discover = Some(crate::session::tests::fixture_paths);
     session.settle_layout(true).unwrap();
-    assert_eq!(session.worktrees.worktree.as_deref(), Some("fix"));
     assert_eq!(
-        session.layout().and_then(|l| l.checkout.clone()),
-        Some(checkout)
+        session
+            .layout()
+            .unwrap()
+            .selected_directory
+            .as_ref()
+            .unwrap()
+            .label
+            .as_deref(),
+        Some("fix")
+    );
+    assert_eq!(
+        session.layout().unwrap().evaluation.1,
+        checkout.join(".git")
     );
     std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
-fn a_member_asked_for_a_worktree_must_find_it_directly_in_the_owners_folder() {
+fn a_member_cwd_must_be_reachable_through_the_owners_pins() {
     let root = std::fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
     // Two repositories with genuine worktrees named fix, each in its own folder.
     let mut trees = vec![];
@@ -517,44 +540,49 @@ fn a_member_asked_for_a_worktree_must_find_it_directly_in_the_owners_folder() {
         .unwrap();
         trees.push(worktree);
     }
+    let launch: Launch = serde_json::from_value(json!({"shell":"/unused", "posix_shell":"/unused", "helper":"/unused", "bwrap":"/unused", "flake":"unused", "client_package":"/unused"})).unwrap();
+    let mut owner = Session::new(launch, None, Cancel::default()).unwrap();
+    owner.launch.cwd = Some(root.join("code/a"));
+    owner.launch.worktrees_directory = Some(root.join("trees"));
+    owner.discover = Some(fixture_paths);
+    owner.prepare_binds(&[], None).unwrap();
     let member = |named: &Path| {
-        let launch: Launch = serde_json::from_value(json!({"shell":"/unused", "posix_shell":"/unused", "helper":"/unused", "bwrap":"/unused", "flake":"unused", "client_package":"/unused"})).unwrap();
-        let mut session = Session::new(launch, None, Cancel::default()).unwrap();
-        session.launch.cwd = Some(named.to_path_buf());
-        session.launch.worktrees_directory = Some(root.join("trees"));
-        session.discover = Some(crate::session::tests::fixture_paths);
-        session.worktree_start = Some(named.to_path_buf());
-        session
+        let (mut delegation, pins) = owner.binds().export_paths().unwrap();
+        delegation.cwd = Some(named.to_path_buf());
+        crate::binds::Plan::delegate(delegation, pins, None)
     };
-    // The genuine one.
-    let mut session = member(&trees[0]);
-    session.settle_layout(true).unwrap();
-    assert_eq!(session.worktrees.worktree.as_deref(), Some("fix"));
-    assert_eq!(
-        session.layout().and_then(|l| l.folder.clone()),
-        Some(root.join("trees/a"))
-    );
-    // A name that is missing, or a plain directory, is no worktree.
-    std::fs::create_dir(root.join("trees/a/plain")).unwrap();
-    for name in ["missing", "plain"] {
-        let error = member(&root.join("trees/a").join(name))
-            .settle_layout(true)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("is not a worktree of the owner's repository"),
-            "{name}: {error}"
-        );
+    let plain = root.join("trees/a/plain");
+    std::fs::create_dir(&plain).unwrap();
+    for path in [&trees[0], &plain] {
+        let (_, source, destination) = member(path)
+            .unwrap()
+            .export_working_directory()
+            .unwrap()
+            .unwrap();
+        assert_eq!(&source, path);
+        assert_eq!(&destination, path);
     }
+    let missing = member(&root.join("trees/a/missing")).err().unwrap();
+    assert!(
+        missing.to_string().contains("beneath pinned grant"),
+        "{missing}"
+    );
+    let outside = member(&trees[1]).err().unwrap();
+    assert!(
+        outside
+            .to_string()
+            .contains("outside the owner's transferable paths"),
+        "{outside}"
+    );
     // a's folder holds a symlink to b's worktree, under the same name and another.
     std::fs::remove_dir_all(&trees[0]).unwrap();
     std::os::unix::fs::symlink(&trees[1], &trees[0]).unwrap();
     std::os::unix::fs::symlink(&trees[1], root.join("trees/a/other")).unwrap();
     for named in [trees[0].clone(), root.join("trees/a/other")] {
-        let error = member(&named).settle_layout(true).unwrap_err().to_string();
+        let error = member(&named).err().unwrap();
         assert!(
-            error.contains("not a directory of the owner's worktree folder"),
-            "{error}"
+            error.to_string().contains("beneath pinned grant"),
+            "{named:?}: {error}"
         );
     }
     std::fs::remove_dir_all(root).unwrap();
