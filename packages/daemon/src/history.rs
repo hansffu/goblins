@@ -18,7 +18,7 @@ use std::{
 };
 
 pub const VERSION: u32 = 4;
-/// Older versions read as the current one, which they are a subset of.
+/// Older versions are normalized at load time.
 const READABLE: &[u32] = &[1, 2, 3, VERSION];
 /// Records kept by default; `goblins server start --keep-sessions N`.
 pub const DEFAULT_KEEP: usize = 100;
@@ -68,6 +68,14 @@ pub struct Record {
     pub grants: Vec<contract::PathGrant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inherited_cwd: Option<contract::InheritedCwd>,
+    // Older v3/v4 files included Git state, even for unrelated sessions.
+    #[serde(
+        default,
+        rename = "worktree",
+        skip_serializing,
+        deserialize_with = "discard_worktree"
+    )]
+    obsolete_worktree: (),
     /// Client selection, checked against the new launch on resume.
     #[serde(default)]
     pub selected_directory: Option<goblins_runtime::SelectedDirectory>,
@@ -78,6 +86,10 @@ pub struct Record {
     pub stopped: Option<u64>,
 }
 use goblins_runtime::history::Skipped;
+fn discard_worktree<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<(), D::Error> {
+    serde::de::IgnoredAny::deserialize(d).map(|_| ())
+}
+
 // Early v4 files used a list. Normalize only at the persistence boundary;
 // never turn a configuration or worktree pin into explicit authority.
 fn read_grants<'de, D: serde::Deserializer<'de>>(
@@ -248,6 +260,7 @@ impl Record {
             variables: BTreeMap::new(),
             sessions: vec![],
             skipped: vec![],
+            obsolete_worktree: (),
             selected_directory: None,
             inherited_cwd: None,
             grants: vec![],
@@ -1474,6 +1487,43 @@ mod tests {
         for bad in ["2026-02-30", "2026-13-01", "26-01-01", "2026-1-01", "today"] {
             assert!(parse_date(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn old_worktree_fields_are_discarded_without_relaxing_record_validation() {
+        use serde_json::json;
+        let root = unix::temp_directory().unwrap();
+        for version in [3, 4] {
+            for worktree in [json!(null), json!({"name":"fix","path":"/trees/api/fix"})] {
+                let mut expected = record("old", 42);
+                expected.cwd = Some("/code/api".into());
+                expected.packages.approved.push("git".into());
+                let mut old = serde_json::to_value(&expected).unwrap();
+                old["version"] = json!(version);
+                old["worktree"] = worktree;
+                old.as_object_mut().unwrap().remove("selected_directory");
+                if version == 3 {
+                    old.as_object_mut().unwrap().remove("grants");
+                }
+                let path = root.join("old.json");
+                let bytes = old.to_string();
+                fs::write(&path, &bytes).unwrap();
+                let loaded = load(&root).unwrap();
+                assert_eq!(loaded["old"], expected);
+                assert!(
+                    serde_json::to_value(&loaded["old"])
+                        .unwrap()
+                        .get("worktree")
+                        .is_none()
+                );
+                assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
+                for extra in [r#""future":true"#, r#""worktree":null"#, r#""id":"old""#] {
+                    fs::write(&path, format!("{{{extra},{}", &bytes[1..])).unwrap();
+                    assert!(load(&root).unwrap().is_empty());
+                }
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
