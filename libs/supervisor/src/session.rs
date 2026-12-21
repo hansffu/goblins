@@ -836,7 +836,9 @@ impl Session {
                 if layout.worktree.is_some() {
                     paths.push(layout.checkout.as_path());
                 }
-                match binds.add_worktrees(&paths, &private, delegated.as_ref()) {
+                let resumed_member =
+                    (delegated.is_none() && self.cwd_record.is_some()).then_some(recorded);
+                match binds.add_worktrees(&paths, &private, delegated.as_ref(), resumed_member) {
                     Ok(()) => {
                         self.launch.env.insert(
                             goblins_runtime::worktrees::ENV.into(),

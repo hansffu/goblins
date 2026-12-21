@@ -70,7 +70,7 @@ Host launches accept repeated =--ro= and =--rw= and the trailing optional =grant
 
 Use the supervisor handoff to select a working directory and explicit grants beneath transferable pins. Keep the effective mode or narrow it. Preserve read-only overlays, refuse configuration-only selections and verify named worktrees against the owner’s layout. A shared Docker engine can still expose wider access.
 
-Record the inherited working directory separately. Exercise two independent resumes after owner exit, changed symlinks, a missing restriction beneath a writable parent, a protected working directory and an orphaned restriction. Check actual writes and skip reasons in =binds/delegation.rs= and =tests/test_path_grants.py=.
+Record the inherited working directory separately. On member resume, automatic worktree mounts require a recorded writable configuration grant at each detected destination with the same resolved source. Otherwise omit the entire optional layout and replay explicit grants independently. Exercise two independent resumes after owner exit, changed symlinks, a missing restriction beneath a writable parent, a protected working directory and an orphaned restriction. Check actual writes and skip reasons in =binds/delegation.rs= and =tests/test_path_grants.py=.
 
 * 6. Target a raid on explicit host request
 

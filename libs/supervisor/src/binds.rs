@@ -466,6 +466,7 @@ impl Plan {
         paths: &[&Path],
         private: &[PathBuf],
         view: Option<&Self>,
+        resumed_member: Option<&[PathGrant]>,
     ) -> Result<()> {
         // Worktrees are optional. Commit the whole layout or leave the
         // configuration and working directory exactly as they were.
@@ -474,6 +475,20 @@ impl Plan {
             let (source_fd, source) = pin_directory(path, private)?;
             if let Some(view) = view {
                 view.extension_allowed(path, &source_fd)?;
+            }
+            // Detection may rediscover a layout omitted from a member's
+            // selection. Explicit paths replay independently and stay revocable.
+            if let Some(recorded) = resumed_member
+                && !recorded.iter().any(|g| {
+                    g.path == *path
+                        && g.source_path == source
+                        && !g.readonly
+                        && g.kind == PathGrantKind::Configuration
+                })
+            {
+                return Err(
+                    format!("no recorded writable worktree mount at {}", path.display()).into(),
+                );
             }
             candidate.insert(Mount {
                 source_fd,
@@ -709,7 +724,7 @@ mod tests {
         };
         let mut binds = plan(&declarations, &[], &cancel).unwrap();
         binds.add_working_directory(&work, &[]).unwrap();
-        binds.add_worktrees(&[&work], &[], None).unwrap();
+        binds.add_worktrees(&[&work], &[], None, None).unwrap();
         assert_eq!(binds.mounts().count(), 1);
         assert_eq!(binds.grants()[0].kind, PathGrantKind::Configuration);
         assert!(binds.export_working_directory().unwrap().is_some());
@@ -719,7 +734,7 @@ mod tests {
         assert!(plan(&declarations, &[], &cancel).is_err());
         fs::rename(&work, root.join("old")).unwrap();
         fs::create_dir(&work).unwrap();
-        assert!(binds.add_worktrees(&[&work], &[], None).is_err());
+        assert!(binds.add_worktrees(&[&work], &[], None, None).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 
