@@ -127,6 +127,7 @@ class WorktreeWorkflow(unittest.TestCase):
                 check_member(record)
                 self.assertNotIn(str(folder), grants(record))
                 self.assertNotIn(str(checkout), grants(record))
+                self.assertEqual(self.run_in(record["id"], 'test -z "$GOBLINS_CHECKOUT" && ! git rev-parse HEAD')[0], 0)
                 self.assertEqual(self.run_in(record["id"], f'! touch no && test ! -e no && test ! -e "{checkout}/file"')[0], 0)
 
         for cwd, path in [(checkout, folder), (linked, checkout)]:
@@ -255,6 +256,8 @@ class WorktreeWorkflow(unittest.TestCase):
             plain = self.member(owner, name="plain", cwd=str(folder / "fix"))
             self.assertEqual(plain["state"], "running", plain)
             self.assertIsNone(plain["selected_directory"])
+            # Disabling the command leaves ordinary inherited grants intact.
+            self.assertEqual(self.run_in(plain["id"], "git branch --show-current")[:2], (0, "fix"))
             self.assertEqual(self.run_in(plain["id"], 'test -z "$GOBLINS_WORKTREES" && pwd')[:2],
                              (0, str(folder / "fix")))
             refused = self.member(owner, name="plain", cwd=str(self.home_path))
@@ -397,6 +400,13 @@ class DevShellWorktreeWorkflow(WorktreeWorkflow):
         self.assertEqual(refresh.returncode, 0, stdout + stderr)
         self.assertIn("generation 2 is active", stdout)
 
+        # The launch layout still names the checkout. Neither Git nor the
+        # refresh evaluator can use that metadata once its grant is gone.
+        self.d.cli("revoke", record["id"], checkout)
+        self.assertEqual(self.run_in(record["id"], f'test ! -e "{checkout}/.git" && ! git rev-parse HEAD')[0], 0)
+        code, out, err = self.run_in(record["id"], "goblin devshell diff")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("outside shared paths", out + err)
 
     def test_a_worktree_flake_outside_the_folder_names_its_unseen_repository(self):
         checkout = self.flake_checkout()
