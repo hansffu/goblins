@@ -2643,6 +2643,14 @@ project's root, a directory inside it and a directory in no project."
       (should-error (goblins-sidebar-grant-read-only) :type 'user-error)
       (should-not calls))))
 
+(ert-deftest goblins-grant-path-returns-the-remote-daemons-local-path ()
+  (cl-letf (((symbol-function 'goblins--host-file)
+             (lambda (_daemon _path) "/ssh:box:/home/u/"))
+            ((symbol-function 'read-file-name)
+             (lambda (&rest _) "/ssh:box:/home/u/x")))
+    (should (equal (goblins--read-grant-path "/ssh:box:/run/goblins" "Grant: ")
+                   "/home/u/x"))))
+
 (ert-deftest goblins-grant-path-refuses-a-file-on-another-machine ()
   (cl-letf (((symbol-function 'read-file-name)
              (lambda (&rest _) "/ssh:other:/tmp/file")))
