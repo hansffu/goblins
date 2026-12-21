@@ -220,15 +220,6 @@ fn path_of(fd: RawFd) -> std::io::Result<PathBuf> {
     fs::read_link(format!("/proc/self/fd/{fd}"))
 }
 
-#[cfg(test)]
-/// Whether `name` is a directory in `folder` that looks like a worktree: a
-/// real directory with a `.git` file, not a symlink.
-fn is_worktree(folder: &Path, name: &str) -> bool {
-    valid_name(name)
-        && fs::symlink_metadata(folder.join(name)).is_ok_and(|m| m.is_dir())
-        && fs::symlink_metadata(folder.join(name).join(".git")).is_ok_and(|m| m.is_file())
-}
-
 /// The Git administrative directory of a linked worktree at `tree`, when
 /// evaluation does not see it: the tree's `.git` file names
 /// `CHECKOUT/.git/worktrees/ID` outside the tree on its first line, and the
@@ -383,16 +374,6 @@ mod tests {
     }
 
     #[test]
-    fn names_are_branch_and_directory_names() {
-        for good in ["a", "fix-login", "v1.2_x", &"a".repeat(100)] {
-            assert!(valid_name(good), "{good}");
-        }
-        for bad in ["", ".hidden", "-x", "a/b", "a b", "..", &"a".repeat(101)] {
-            assert!(!valid_name(bad), "{bad}");
-        }
-    }
-
-    #[test]
     fn a_checkouts_root_gets_its_folder_and_creates_it() {
         let (_base, checkout, trees) = repository();
         fs::remove_dir_all(trees.join("api")).unwrap();
@@ -481,7 +462,7 @@ mod tests {
     }
 
     #[test]
-    fn a_worktree_that_is_a_symlink_or_has_a_bad_name_is_refused_or_ignored() {
+    fn a_symlinked_cwd_detects_the_canonical_worktree() {
         let (_base, _checkout, trees) = repository();
         symlink(trees.join("api/fix"), trees.join("api/alias")).unwrap();
         // The canonical cwd of a symlinked directory is the real one.
@@ -490,9 +471,6 @@ mod tests {
             look(&trees, &real).unwrap().unwrap().worktree.as_deref(),
             Some("fix")
         );
-        assert!(!is_worktree(&trees.join("api"), "alias"));
-        assert!(is_worktree(&trees.join("api"), "fix"));
-        assert!(!is_worktree(&trees.join("api"), "../api/fix"));
     }
 
     #[test]

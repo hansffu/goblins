@@ -398,6 +398,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "goblins-protocol",
+ "goblins-unix",
  "libc",
  "serde_json",
 ]

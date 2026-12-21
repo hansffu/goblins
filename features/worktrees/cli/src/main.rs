@@ -177,13 +177,24 @@ mod tests {
 
     #[test]
     fn names_are_branch_and_directory_names() {
-        for good in ["fix", "fix-2", "v1.2_x", "9lives"] {
+        for good in [
+            "a",
+            "fix",
+            "fix-2",
+            "fix-login",
+            "v1.2_x",
+            "9lives",
+            &"a".repeat(100),
+        ] {
             assert!(valid_name(good), "{good}");
         }
         for bad in [
             "",
             "a/b",
             "../x",
+            "../api/fix",
+            "..",
+            ".hidden",
             ".git",
             "-x",
             "_x",
@@ -192,6 +203,37 @@ mod tests {
         ] {
             assert!(!valid_name(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn verify_requires_the_real_worktree_of_the_expected_checkout() {
+        let root = fs::canonicalize(goblins_unix::temp_directory().unwrap()).unwrap();
+        let checkout = root.join("code/api");
+        let target = root.join("trees/api/fix");
+        let admin = checkout.join(".git/worktrees/fix");
+        fs::create_dir_all(&admin).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        fs::write(
+            target.join(".git"),
+            format!("gitdir: {}\n", admin.display()),
+        )
+        .unwrap();
+        fs::write(
+            admin.join("gitdir"),
+            format!("{}\n", target.join(".git").display()),
+        )
+        .unwrap();
+        verify(&target, &checkout).unwrap();
+        let alias = root.join("trees/api/alias");
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+        assert!(verify(&alias, &checkout).is_err());
+        let other = root.join("code/other");
+        fs::create_dir_all(other.join(".git")).unwrap();
+        assert_eq!(
+            verify(&target, &other).unwrap_err(),
+            format!("belongs to {}", checkout.display())
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

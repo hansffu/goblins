@@ -10,3 +10,6 @@ clap_complete = "4.6.9"
 goblins-protocol = { path = "../../../libs/api" }
 libc = "0.2"
 serde_json = "1"
+
+[dev-dependencies]
+goblins-unix = { path = "../../../libs/unix", features = ["test-support"] }
