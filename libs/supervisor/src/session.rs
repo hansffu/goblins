@@ -795,9 +795,8 @@ impl Session {
             }
             if let Some(layout) = &self.layout {
                 match binds.optional_directories(&layout.writable, &private, fresh) {
-                    Ok(()) => {
-                        self.launch.env.extend(layout.env.clone());
-                    }
+                    Ok(true) => self.launch.env.extend(layout.env.clone()),
+                    Ok(false) => self.layout = None,
                     Err(error) => {
                         self.layout = None;
                         self.layout_detail = Some(error.to_string());

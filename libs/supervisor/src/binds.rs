@@ -455,21 +455,26 @@ impl Plan {
     }
     /// Optional launch requests are atomic. Only a fresh host launch can
     /// grant access. On inheritance and replay, inspect the resulting pins.
+    /// Return false if a grant was omitted. Still check every present pin.
     pub(crate) fn optional_directories(
         &mut self,
         paths: &[(PathBuf, File)],
         private: &[PathBuf],
         fresh: bool,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mut candidate = self.snapshot()?;
+        let mut complete = true;
         for (path, expected) in paths {
             if fresh {
                 candidate.add_launch(path, false, private)?;
             }
-            let mount = candidate
-                .mounts
-                .get(path)
-                .ok_or_else(|| format!("{} is not granted", path.display()))?;
+            let Some(mount) = candidate.mounts.get(path) else {
+                if fresh {
+                    return Err(format!("{} is not granted", path.display()).into());
+                }
+                complete = false;
+                continue;
+            };
             if mount.readonly || mount.source != *path || !same_object(expected, &mount.source_fd)?
             {
                 return Err(format!(
@@ -480,8 +485,10 @@ impl Plan {
             }
             candidate.check_directory(path)?;
         }
-        *self = candidate;
-        Ok(())
+        if complete {
+            *self = candidate;
+        }
+        Ok(complete)
     }
     /// The pinned working directory, for a goblin this one runs: a copy of
     /// its descriptor, the host path it was opened at and where the sandbox
@@ -765,7 +772,7 @@ mod tests {
         let mut binds = plan(&declarations, &[], &cancel).unwrap();
         binds.add_working_directory(&work, &[]).unwrap();
         let expected = [(work.clone(), File::open(&work).unwrap())];
-        binds.optional_directories(&expected, &[], true).unwrap();
+        assert!(binds.optional_directories(&expected, &[], true).unwrap());
         assert_eq!(binds.mounts().count(), 1);
         assert_eq!(binds.grants()[0].kind, PathGrantKind::Configuration);
         assert!(binds.export_working_directory().unwrap().is_some());

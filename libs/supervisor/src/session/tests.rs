@@ -434,6 +434,7 @@ fn resumed_member_cannot_regain_an_excluded_worktree_layout() {
     revoked.prepare_binds(&[], Some(&[])).unwrap();
     assert!(revoked.grants().is_empty());
     assert!(revoked.layout().is_none());
+    assert!(revoked.layout_detail.is_none());
     let resume = |grants: &[_]| {
         let mut member = launch();
         member.cwd_record = Some(goblins_protocol::contract::InheritedCwd {
@@ -445,6 +446,12 @@ fn resumed_member_cannot_regain_an_excluded_worktree_layout() {
     };
     assert!(resume(&recorded).layout().is_some());
     assert!(resume(&[]).layout().is_none());
+    let mut changed = recorded.clone();
+    changed[0].source_path = root.join("different");
+    let skipped = resume(&changed);
+    assert!(skipped.layout().is_none());
+    assert_eq!(skipped.skipped_paths.len(), 1);
+    assert!(!skipped.skipped_paths[0].reason.is_empty());
     for path in [folder, checkout.as_path()] {
         let mut narrowed = recorded.clone();
         narrowed
@@ -454,6 +461,7 @@ fn resumed_member_cannot_regain_an_excluded_worktree_layout() {
             .readonly = true;
         let member = resume(&narrowed);
         assert!(member.layout().is_none());
+        assert!(member.layout_detail.is_some());
         assert_eq!(member.grants(), narrowed);
     }
     let member = resume(
@@ -463,6 +471,7 @@ fn resumed_member_cannot_regain_an_excluded_worktree_layout() {
             .collect::<Vec<_>>(),
     );
     assert!(member.layout().is_none());
+    assert!(member.layout_detail.is_none());
     let grants = member.grants();
     assert_eq!(grants.len(), 1);
     assert_eq!(grants[0].path, checkout);

@@ -28,13 +28,17 @@ pub fn configure(manifest: &Manifest, config: &Configuration) -> Result<Option<D
         return Ok(None);
     }
     let Some(directory) = config::worktrees_directory(manifest, |name| std::env::var(name).ok())
-        .map_err(|error| format!("worktrees.directory: {error}"))?
+        .map_err(|error| format!("worktrees: worktrees.directory: {error}"))?
     else {
         return Ok(None);
     };
-    Ok(Some(Box::new(move |cwd, fresh| {
-        launch(&directory, cwd, fresh)
-    })))
+    Ok(Some(discovery(directory)))
+}
+
+fn discovery(directory: PathBuf) -> Discover {
+    Box::new(move |cwd, fresh| {
+        launch(&directory, cwd, fresh).map_err(|error| format!("worktrees: {error}"))
+    })
 }
 
 /// Called on the supervisor host with the pinned launch directory.
@@ -108,6 +112,10 @@ fn detect(directory: &Path, cwd: &File, fresh: bool) -> Result<Option<Layout>, S
                     folder.display()
                 )
             })?;
+        } else if fs::symlink_metadata(&folder)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Ok(None);
         }
         return layout(&folder, &here, None, None).map(Some);
     }
@@ -388,6 +396,15 @@ mod tests {
     fn a_checkouts_root_gets_its_folder_and_creates_it() {
         let (_base, checkout, trees) = repository();
         fs::remove_dir_all(trees.join("api")).unwrap();
+        let cwd = File::open(&checkout).unwrap();
+        assert!(discovery(trees.clone())(&cwd, false).unwrap().is_none());
+        assert!(!trees.join("api").exists());
+        fs::write(trees.join("api"), "not a directory").unwrap();
+        for fresh in [true, false] {
+            let error = discovery(trees.clone())(&cwd, fresh).unwrap_err();
+            assert!(error.starts_with("worktrees: "), "{error}");
+        }
+        fs::remove_file(trees.join("api")).unwrap();
         let found = look(&trees, &checkout).unwrap().unwrap();
         assert_eq!(found.folder, trees.join("api"));
         assert_eq!((found.checkout, found.worktree), (checkout, None));
