@@ -1,0 +1,83 @@
+#+title: Adding features to Goblins
+
+Start with the smallest part of Goblins that can do the job. If a sandbox command can implement the workflow with existing tools and RPCs, ship that command and its instructions. If a client can do it with existing session data, implement it in the client. Add core behavior only when the workflow needs a capability the core must own, such as checking access to a host directory.
+
+* Decide what belongs where
+
+=features/NAME/= is a convention for removable first-party code. Goblins has no plugin framework, automatic registration or universal feature trait. Choose the pieces the workflow needs. [[file:adr/0022-worktrees-as-a-feature.md][ADR 0022]] explains why [[file:specs/WORKTREES.org][worktrees]] uses both a sandbox command and host launch support.
+
+1. Describe one user action, who can request it, which process can safely perform it and what happens when the feature is disabled or unavailable. Identify the source of truth for each fact. For example, Git knows which checkout owns a worktree.
+2. Keep domain rules in the feature. Keep lifecycle, access checks, delegation, replay and session publication in the core. Give the core requests it can validate independently. Ask whether those operations still make sense after deleting the feature.
+3. Keep dependencies pointing from feature code to shared libraries. Wire concrete implementations into the executable that assembles them. Keep feature crates out of the dependencies of =libs/= and the daemon. Sandbox binaries must have no transitive dependency on =libs/runtime= or =libs/supervisor=.
+4. Give each new piece a consumer. Add configuration when someone needs to choose behavior, persist what resume needs, and expose only the data clients use. Keep editor behavior with the editor, even when the feature supplies the command it follows.
+
+* Walk through a worktree launch
+
+** Register the host code in the executable
+
+The root [[file:../Cargo.toml][Cargo workspace]] includes =features/worktrees= and =features/worktrees/cli= separately. The host crate depends on =goblins-runtime=. The command uses =goblins-protocol=. Both compile [[file:../features/worktrees/metadata.rs][metadata.rs]] for name and Git metadata checks without linking host authority into the sandbox.
+
+[[file:../packages/supervisor-bwrap/src/main.rs][The supervisor executable]] passes =Some(LaunchSupport { … })= to =control_main=, supplying =configure= and =evaluation_hint=. The latter explains a possible cause of failed flake evaluation. The supervisor also runs with =None=. This is a specific place to supply launch behavior. A standalone command needs no launch registration.
+
+** Discover once on the server
+
+[[file:../features/worktrees/src/lib.rs][configure]] checks the selected configuration's =worktrees.enable= and resolves =mkGoblins.worktrees.directory= on the server. With support disabled or no directory configured, it returns no discovery function. In [[file:../libs/supervisor/src/session.rs][settle_layout]], the supervisor calls the function once with an open descriptor for the pinned launch directory and a flag indicating a fresh host launch. Mount planning and dev shell evaluation share the result.
+
+The detector reads files relative to pinned directories. Running Git in the daemon on a goblin-writable repository could execute code planted there. For a linked tree, the detector checks both the tree's =.git= file and the checkout's =gitdir= back-pointer. A path supplied by a client or a one-way pointer in a writable file cannot establish ownership.
+
+- At a main checkout root, request the whole =DIRECTORY/REPO= folder. Only a fresh host launch may create it.
+- In a managed linked tree or below it, request that folder and the main checkout. Suggest the tree root and its name for clients.
+- Outside those layouts, leave the session alone. Report a rejected optional layout in launch =detail= and preserve unrelated grants.
+
+The result is [[file:../libs/runtime/src/launch.rs][LaunchPaths]]. It pairs requested writable paths with open files, supplies environment values, identifies extra read-only evaluation data and can suggest a directory. The supervisor checks the objects against its own mount plan. =GOBLINS_WORKTREES= and =GOBLINS_CHECKOUT= tell the command where to look. Neither variable grants access.
+
+** Follow access through the session lifecycle
+
+Treat each automatic writable request as an ordinary explicit =--rw= grant. A matching configuration bind retains its configuration protection. The folder grant exposes sibling worktrees, including those of other raids. Selecting one tree does nothing to isolate it.
+
+- On member launch, omitted or empty grants inherit all transferable grants. A nonempty list selects a subset. Preserve nested read-only restrictions even when the parent is writable. =goblin run CONFIG --cwd "$GOBLINS_WORKTREES/fix"= chooses a directory within delegated access. The default is the owner's pinned launch directory, regardless of selection.
+- Revoke an explicit grant at its exact destination. Remove descendants first. Configuration and launch pins remain, and already open descriptors retain access.
+- On resume, derive configuration anew and replay the session's recorded explicit grants parent first, checking source paths and restrictions. Report skipped grants. If a nested restriction cannot be restored, skip affected writable explicit ancestors and fail startup if the working directory would bypass it. Discovery on member launch or resume must never widen a subset or restore revoked access, even for an empty recorded set.
+
+For launch, refresh and flake runs, inspect =bind_evaluation_paths= in [[file:../libs/supervisor/src/session.rs][session.rs]]. Evaluation sees explicit grants read-only. For flakes under the project folder, resolve =CHECKOUT/.git= through current mount pins, including when the checkout is the launch directory. A missing grant or replaced object must not provide metadata. Test launching and resuming directly in a linked tree separately from selecting one after launch.
+
+** Let the command own its interface
+
+[[file:../features/worktrees/cli/src/main.rs][goblin-worktree]] owns argument parsing, help, completions, errors and output. It is a standalone executable. There is no subcommand registration step in =goblin=. Inside a configured sandbox, try this from a repository with a free branch name.
+
+#+begin_src sh
+path=$(goblin-worktree fix --base HEAD) && git -C "$path" status
+goblin-worktree fix
+goblin-worktree --main
+#+end_src
+
+The first call runs Git in the sandbox to create the tree. The second reuses it. Both verify ownership and call sandbox =sessions.set-directory= with an absolute path and display label before printing the path. The last selects the main checkout without a label. Clearing the selection with a null path would fall back to the launch directory, which could itself be a linked tree.
+
+** Trace the result to history and clients
+
+[[file:../libs/supervisor/src/relay.rs][The supervisor relay]] checks the selection against the closest pinned mount, opens descendants without following symlinks or crossing mounts and checks that the host path still names the same object. Read-only directories qualify. [[file:../packages/daemon/src/controller.rs][The daemon]] updates the running session and history. Selection grants no access, moves no process and leaves the dev shell in place. Use the printed path explicitly as in the example.
+
+Resume starts in the recorded launch directory and revalidates =selected_directory= after grant replay. A saved null stays null, even if discovery suggests a tree. An unavailable selection becomes null with a reason in =skipped=. Keep this distinction in any client that displays both launch and selected directories.
+
+[[file:../emacs/goblins.el][Emacs]] follows session snapshots, preferring the selection over =cwd= for the terminal buffer's =default-directory=. It uses =goblins--host-file= to interpret server paths on the right host. For a user-initiated launch, =goblins-run-with-worktree= reads =worktrees_directory= from =server.status=, checks the server against the project directory, runs Git there through Emacs and launches in the resulting directory. Test local and remote sessions. A remote server path is data until the client maps it to that server.
+
+For a wire change, update [[file:../libs/api/schema/][the schemas]], producers, consumers, contract tests and [[file:API.org][API.org]] together. Document ownership, ordering, errors and null behavior. Reuse shared descriptors and errors, run =just api-generate= for tracked Emacs readers and let Cargo generate Rust types. Worktrees uses generic directory selection and member =cwd= in place of dedicated worktree RPCs and member flags.
+
+* Package and verify a feature
+
+- [ ] Add any new crates to the workspace and refresh =Cargo.lock=. In [[file:../tests/test_dependencies.py][test_dependencies.py]], classify sandbox commands and allow only the specific assembly dependency needed. For worktrees that edge runs from =packages/supervisor-bwrap= to =features/worktrees=.
+- [ ] Include every source needed by each Nix build. [[file:../packages/supervisor-bwrap/default.nix][The supervisor derivation]] includes the feature source and shared metadata in =libs= and the host crate in =testPackages=. [[file:../features/worktrees/default.nix][The feature derivation]] packages the command and shell completions and exports [[file:../features/worktrees/SKILL.md][the skill]].
+- [ ] Wire the package into [[file:../nix/builders/mk-goblin.nix][mk-goblin.nix]] and the skill into [[file:../nix/goblins/skills.nix][skills.nix]]. Reserve managed skill names and check both adapters. For worktrees, the per-configuration switch controls command and skill availability. A command can still find no managed folder at launch. Explain that case in its instructions.
+- [ ] Exercise enabled and disabled packages, skills and completions in [[file:../tests/checks.nix][checks.nix]]. Cover success, refusal, changed paths, revocation, member subsets, nested read-only paths, resume and client behavior where applicable. See [[file:../tests/test_worktrees.py][test_worktrees.py]] and [[file:../emacs/goblins-tests.el][the Emacs tests]].
+- [ ] Map paths, tests and overlapping workflows in [[file:../tests/features.toml][features.toml]]. Stage new files so the Git-backed flake sees them. Inside =nix develop= run =just test-feature-check= and =just test-plan --changed BASE= with the merge target. Run all affected tasks together with =just test-feature FEATURE...=. Coordinate one runner per checkout and cache.
+- [ ] Follow [[file:../AGENTS.md][AGENTS.md]] for review and reporting. Run =just test-merge= on the final code candidate before merge. Documentation-only changes are exempt from feature tasks and the merge gate.
+
+* Check that the feature can be removed
+
+Use a disposable checkout to test the dependency boundary. Disabling configuration alone leaves the code linked. For worktrees the following exercise at =ed709f7= checked compilation and Nix evaluation.
+
+1. Remove =features/worktrees/= and both workspace entries. Drop the feature dependency from =packages/supervisor-bwrap/Cargo.toml=, pass =None= to =control_main= in its =src/main.rs= and remove =testPackages= and both feature source entries from its =default.nix=.
+2. Stage changes for the Git-backed flake. Inside =nix develop= refresh the lock with =cargo tree --workspace --offline=, inspect the graph and stage =Cargo.lock=. At that revision =cargo build --workspace --locked --offline= built all 12 remaining packages without a feature dependency or edits to shared libraries or the daemon.
+3. Remove the package import in =nix/builders/mk-goblin.nix= and the conditional skill import in =nix/goblins/skills.nix=. Stage those changes. =nix develop -c nix eval --raw .#dev-goblins.drvPath= succeeded. This evaluated the derivation only. It did not build or test the packaged system.
+
+For permanent retirement, also remove obsolete fixtures and package expectations in =tests/checks.nix=, dependency exceptions and sandbox entries in =tests/test_dependencies.py=, obsolete integration tests and their selectors in =tests/features.toml=. Update managed skills, client commands, displays, tests and documentation. Decide explicitly whether to retire public configuration and status fields such as =worktrees_directory=, then update their contracts and consumers together. Keep generic operations that still serve other workflows. Run the normal checks on the resulting change. The disposable exercise needs no permanent CI patch.
