@@ -209,7 +209,7 @@ class DevShellWorktreeWorkflow(WorktreeWorkflow):
         (directory / "flake.nix").write_text(
             TEMPLATE.replace("NIXPKGS", pinned_nixpkgs()[0]).replace("@MARKER@", marker))
 
-    def test_the_initial_launch_and_a_refresh_evaluate_a_worktree_flake(self):
+    def flake_checkout(self):
         checkout = self.home_path / "code/api"
         checkout.mkdir(parents=True)
         self.git(checkout, "init", "-q", "-b", "main")
@@ -217,14 +217,55 @@ class DevShellWorktreeWorkflow(WorktreeWorkflow):
         lock_flake(checkout)
         self.git(checkout, "add", "flake.nix", "flake.lock")
         self.git(checkout, "commit", "-qm", "flake")
-        worktree = self.link(checkout, "fix")
-        self.assertTrue((worktree / ".git").is_file())
+        return checkout
+
+    def launch_shell(self, directory):
         result = self.d.rpc.call("sessions.start", {
             "key": uuid.uuid4().hex, "name": "shell", "configuration": str(self.d.manifest),
-            "dev_shell": str(worktree), "cwd": str(worktree), "rows": 24, "cols": 80})
+            "dev_shell": str(directory), "cwd": str(directory), "rows": 24, "cols": 80})
         record = self.d.wait(lambda: (r if (r := self.d.get(result["session"]))["state"] != "starting" else None),
                              timeout=180)
         self.assertEqual(record["state"], "running", record)
+        return record
+
+    def assert_shell(self, record, cwd, branch, marker):
+        self.assertEqual((record["cwd"], record["dev_shell"]), (str(cwd), str(cwd)))
+        code, out, err = self.run_in(record["id"], 'pwd && git branch --show-current && '
+                                     """bash -c '. /run/goblins/devshell/env.sh >/dev/null && echo "$DEV_MARKER"'""")
+        self.assertEqual((code, out.splitlines()), (0, [str(cwd), branch, marker]), err)
+
+    def test_resume_a_dev_shell_launched_in_a_linked_worktree(self):
+        checkout = self.flake_checkout()
+        worktree = self.link(checkout, "fix")
+        self.flake(worktree, "linked")
+        self.git(worktree, "add", "flake.nix")
+        record = self.launch_shell(worktree)
+        self.assert_shell(record, worktree, "fix", "linked")
+        resumed = self.resume(record["id"])
+        self.assertEqual(resumed["skipped"], [])
+        self.assertEqual(resumed["worktree"], {"name": "fix", "path": str(worktree)})
+        self.assert_shell(resumed, worktree, "fix", "linked")
+
+    def test_selecting_a_worktree_keeps_the_main_dev_shell_on_resume(self):
+        checkout = self.flake_checkout()
+        worktree = self.link(checkout, "fix")
+        self.flake(worktree, "linked")
+        self.git(worktree, "add", "flake.nix")
+        record = self.launch_shell(checkout)
+        code, out, err = self.run_in(record["id"], "goblin worktree fix")
+        self.assertEqual((code, out), (0, str(worktree)), err)
+        self.d.wait(lambda: (r := self.d.record(record["id"])) and r.get("worktree"))
+        self.assert_shell(self.d.get(record["id"]), checkout, "main", "original")
+        resumed = self.resume(record["id"])
+        self.assertEqual(resumed["skipped"], [])
+        self.assertEqual(resumed["worktree"], {"name": "fix", "path": str(worktree)})
+        self.assert_shell(resumed, checkout, "main", "original")
+
+    def test_the_initial_launch_and_a_refresh_evaluate_a_worktree_flake(self):
+        checkout = self.flake_checkout()
+        worktree = self.link(checkout, "fix")
+        self.assertTrue((worktree / ".git").is_file())
+        record = self.launch_shell(worktree)
         self.assertEqual(record["dev_shell"], str(worktree))
         # The goblin's Git also works in the worktree: its common directory is mounted.
         code, out, err = self.run_in(record["id"], f'git -C "{worktree}" rev-parse --absolute-git-dir')
@@ -253,13 +294,7 @@ class DevShellWorktreeWorkflow(WorktreeWorkflow):
 
 
     def test_a_worktree_flake_outside_the_folder_names_its_unseen_repository(self):
-        checkout = self.home_path / "code/api"
-        checkout.mkdir(parents=True)
-        self.git(checkout, "init", "-q", "-b", "main")
-        self.flake(checkout, "original")
-        lock_flake(checkout)
-        self.git(checkout, "add", "flake.nix", "flake.lock")
-        self.git(checkout, "commit", "-qm", "flake")
+        checkout = self.flake_checkout()
         # A linked worktree outside the configured folder.
         worktree = self.home_path / "elsewhere/fix"
         self.git(checkout, "worktree", "add", "-q", "-b", "fix", str(worktree))
