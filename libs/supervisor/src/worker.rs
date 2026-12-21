@@ -161,7 +161,7 @@ impl Worker {
                         };
                         // As a host launch protects them.
                         let protected = protected_paths(history, &state)?;
-                        let mut session = Session::member(
+                        let session = Session::member(
                             Member {
                                 handoff,
                                 scope,
@@ -171,10 +171,10 @@ impl Worker {
                                 configuration: &configuration,
                                 arguments,
                             },
+                            support,
                             token.clone(),
                             directory,
                         )?;
-                        session.discover = support.map(|s| s.discover);
                         results.send(Event::Mode {
                             server: session.launch.handlers.is_some(),
                         })?;
@@ -220,8 +220,7 @@ impl Worker {
                         // Before the slow work, rooting the manifest included:
                         // whether older frontends may attach the terminal. A
                         // configuration that cannot be selected fails below.
-                        if let Ok(config) =
-                            crate::config::select(checked.clone(), &name, scope.as_deref())
+                        if let Ok(config) = crate::config::select(&checked, &name, scope.as_deref())
                         {
                             results.send(Event::Mode {
                                 server: config.on_attach.is_some(),
@@ -259,21 +258,13 @@ impl Worker {
                         let editor = crate::config::editor(&manifest)?;
                         let run_targets: std::sync::Arc<[String]> =
                             crate::config::run_targets(&manifest, &name).into();
-                        let worktrees_directory = crate::config::worktrees_directory(&manifest);
-                        let config = crate::config::select(manifest, &name, scope.as_deref())?;
+                        let config = crate::config::select(&manifest, &name, scope.as_deref())?;
                         token.check()?;
                         let mut launch = crate::config::launch(&config)?;
                         launch.editor = editor;
                         let cwd_record = recreate.as_ref().and_then(|r| r.inherited_cwd.clone());
                         if cwd_record.is_none() {
                             launch.cwd = cwd.clone();
-                        }
-                        let mut directory_error = None;
-                        match worktrees_directory {
-                            Ok(path) => launch.worktrees_directory = path,
-                            Err(error) => {
-                                directory_error = Some(format!("worktrees.directory: {error}"))
-                            }
                         }
                         if launch.initial_packages.len() > 128 {
                             return Err("initial package limit is 128".into());
@@ -297,8 +288,7 @@ impl Worker {
                         session.configuration = name;
                         session.run_targets = run_targets;
                         session.arguments = arguments;
-                        session.discover = support.map(|s| s.discover);
-                        session.layout_detail = directory_error;
+                        session.configure_layout(support, &manifest, &config);
                         if cwd_record.is_some() {
                             session.launch.cwd = cwd;
                             session.cwd_record = cwd_record;
@@ -965,8 +955,7 @@ mod output_tests {
             let launch: crate::config::Launch = serde_json::from_value(serde_json::json!({"shell":"/unused", "posix_shell":"/unused", "helper":"/unused", "bwrap":"/unused", "flake":"unused", "client_package":"/unused"})).unwrap();
             let mut session = Session::new(launch, None, Cancel::default()).unwrap();
             session.launch.cwd = Some(cwd.to_path_buf());
-            session.launch.worktrees_directory = Some(root.join("trees"));
-            session.discover = Some(crate::session::tests::fixture_paths);
+            session.discover = Some(crate::session::tests::fixture_paths(root.join("trees")));
             session.launch.resume_command = Some(vec!["--resume".into(), "{session_id}".into()]);
             session
         };

@@ -408,7 +408,7 @@ fn execute(cli: Cli) -> Result<i32> {
                 .into());
             }
             // Report an unknown or disallowed scope before starting.
-            goblins_runtime::config::select(manifest, &config, scope.as_deref(), |name| {
+            goblins_runtime::config::select(&manifest, &config, scope.as_deref(), |name| {
                 std::env::var(name).ok()
             })?;
             // Resolve a relative flake path against the caller's directory.

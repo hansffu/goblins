@@ -369,7 +369,6 @@ pub struct Session {
     pub(crate) layout_detail: Option<String>,
     pub(crate) discover: Option<goblins_runtime::launch::Discover>,
     layout: Option<goblins_runtime::launch::LaunchPaths>,
-    layout_settled: bool,
     /// The launch's working directory, opened once and validated: the object
     /// the layout is read from and the one mounted.
     pinned_cwd: Option<(File, PathBuf)>,
@@ -449,7 +448,6 @@ impl Session {
             layout_detail: None,
             discover: None,
             layout: None,
-            layout_settled: false,
             pinned_cwd: None,
         };
         for name in ["store", "packages", "roots", "workspace"] {
@@ -477,7 +475,12 @@ impl Session {
     /// and Docker attachment, and a lease on every resources directory the
     /// owner holds, kept for the member's life. Everything else comes from
     /// its own definition.
-    pub(crate) fn member(member: Member, cancel: Cancel, directory: PathBuf) -> Result<Self> {
+    pub(crate) fn member(
+        member: Member,
+        support: Option<crate::LaunchSupport>,
+        cancel: Cancel,
+        directory: PathBuf,
+    ) -> Result<Self> {
         let Member {
             handoff,
             scope,
@@ -498,14 +501,9 @@ impl Session {
             return Err("initial package limit is 128".into());
         }
         launch.protected_paths = protected_paths;
-        let mut directory_error = None;
-        match crate::config::worktrees_directory(&manifest) {
-            Ok(path) => launch.worktrees_directory = path,
-            Err(error) => directory_error = Some(format!("worktrees.directory: {error}")),
-        }
         let mut session = Self::new_in(launch, None, cancel, directory)?;
         session.arguments = arguments;
-        session.layout_detail = directory_error;
+        session.configure_layout(support, &manifest, &config);
         // new_in canonicalizes cwd for host launches only. Keep the owner's
         // pinned namespace path even when its host pathname was renamed.
         let delegation = handoff.delegation;
@@ -649,19 +647,23 @@ impl Session {
         Ok(Some(directory.clone()))
     }
 
-    /// Look at the launch's working directory for a repository layout, once
-    /// (docs/specs/WORKTREES.org): a member looks at the directory it
-    /// inherits. A dev shell evaluates its flake before start builds the
-    /// mounts, so both ask for the same answer.
-    pub(crate) fn settle_layout(&mut self, fresh: bool) -> Result<()> {
-        if std::mem::replace(&mut self.layout_settled, true) {
-            return Ok(());
+    pub(crate) fn configure_layout(
+        &mut self,
+        support: Option<crate::LaunchSupport>,
+        manifest: &goblins_runtime::config::Manifest,
+        config: &goblins_runtime::config::Configuration,
+    ) {
+        if let Some(support) = support {
+            match (support.configure)(manifest, config) {
+                Ok(discover) => self.discover = discover,
+                Err(detail) => self.layout_detail = Some(detail),
+            }
         }
-        if self.launch.worktrees.enable
-            && self.layout_detail.is_none()
-            && let Some(discover) = self.discover
-            && let Some(directory) = self.launch.worktrees_directory.clone()
-        {
+    }
+
+    /// Dev shell evaluation and mount planning share a single discovery result.
+    pub(crate) fn settle_layout(&mut self, fresh: bool) -> Result<()> {
+        if let Some(discover) = self.discover.take() {
             // Everything is read from the pinned working directory, never from
             // a pathname a goblin can swap while the launch starts.
             let pinned = match &self.inherited_cwd {
@@ -675,7 +677,7 @@ impl Session {
                 }
             };
             if let Some(cwd) = pinned {
-                match discover(&directory, &cwd, fresh) {
+                match discover(&cwd, fresh) {
                     Ok(Some(layout)) => {
                         // Nothing is exposed, not even to a dev shell's
                         // evaluation, that a mount would refuse.

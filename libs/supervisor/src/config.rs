@@ -52,11 +52,7 @@ fn construct_root(
     Ok(lease)
 }
 pub use goblins_runtime::config::{editor, read, run_targets, validate, validate_matching};
-/// mkGoblins' `worktrees.directory`, expanded from the daemon's environment.
-pub fn worktrees_directory(manifest: &Manifest) -> Result<Option<PathBuf>> {
-    goblins_runtime::config::worktrees_directory(manifest, |name| std::env::var(name).ok())
-}
-pub fn select(manifest: Manifest, name: &str, scope: Option<&str>) -> Result<Configuration> {
+pub fn select(manifest: &Manifest, name: &str, scope: Option<&str>) -> Result<Configuration> {
     goblins_runtime::config::select(manifest, name, scope, |name| std::env::var(name).ok())
 }
 pub fn select_inherited(
@@ -85,9 +81,6 @@ pub struct Launch {
     pub dev_shell: Option<goblins_runtime::devshell::DevShell>,
     #[serde(skip)]
     pub editor: Option<Editor>,
-    /// Where worktrees live, expanded; None turns them off.
-    #[serde(skip)]
-    pub worktrees_directory: Option<PathBuf>,
 }
 impl std::ops::Deref for Launch {
     type Target = Definition;
@@ -125,7 +118,6 @@ pub fn launch(config: &Configuration) -> Result<Launch> {
             dev_shell_sandbox_etc: config.dev_shell_sandbox_etc.clone(),
             integration: config.integration.clone(),
             docker: config.docker.clone(),
-            worktrees: config.worktrees.clone(),
             binds: config.binds.clone(),
             allowed_devices: config.allowed_devices.clone(),
             ports: config.ports.clone(),
@@ -139,7 +131,6 @@ pub fn launch(config: &Configuration) -> Result<Launch> {
         scope: config.selected_scope.clone(),
         dev_shell: None,
         editor: None,
-        worktrees_directory: None,
     })
 }
 /// The network helper an online goblin starts. An offline goblin (mkGoblin

@@ -341,39 +341,37 @@ fn a_capability_held_elsewhere_keeps_every_directory_of_its_chain_for_the_engine
 
 /// Fixed requests for the supervisor fixtures. The executable supplies the
 /// actual repository detector, tested separately in features/worktrees.
-pub(crate) fn fixture_paths(
-    directory: &Path,
-    cwd: &File,
-    _: bool,
-) -> std::result::Result<Option<goblins_runtime::launch::LaunchPaths>, String> {
-    let here = fs::read_link(format!("/proc/self/fd/{}", cwd.as_raw_fd())).unwrap();
-    let linked = here.starts_with(directory);
-    let checkout = if linked {
-        if !here.join(".git").is_file() {
-            return Ok(None);
+pub(crate) fn fixture_paths(directory: PathBuf) -> goblins_runtime::launch::Discover {
+    Box::new(move |cwd, _| {
+        let here = fs::read_link(format!("/proc/self/fd/{}", cwd.as_raw_fd())).unwrap();
+        let linked = here.starts_with(&directory);
+        let checkout = if linked {
+            if !here.join(".git").is_file() {
+                return Ok(None);
+            }
+            directory
+                .parent()
+                .unwrap()
+                .join("code")
+                .join(here.parent().unwrap().file_name().unwrap())
+        } else {
+            here.clone()
+        };
+        let folder = directory.join(checkout.file_name().unwrap());
+        let mut writable = vec![(folder.clone(), File::open(&folder).unwrap())];
+        if linked {
+            writable.push((checkout.clone(), File::open(&checkout).unwrap()));
         }
-        directory
-            .parent()
-            .unwrap()
-            .join("code")
-            .join(here.parent().unwrap().file_name().unwrap())
-    } else {
-        here.clone()
-    };
-    let folder = directory.join(checkout.file_name().unwrap());
-    let mut writable = vec![(folder.clone(), File::open(&folder).unwrap())];
-    if linked {
-        writable.push((checkout.clone(), File::open(&checkout).unwrap()));
-    }
-    Ok(Some(goblins_runtime::launch::LaunchPaths {
-        writable,
-        env: Default::default(),
-        evaluation: (folder.clone(), checkout.join(".git")),
-        selected_directory: linked.then(|| goblins_runtime::SelectedDirectory {
-            label: Some(here.file_name().unwrap().to_str().unwrap().to_string()),
-            path: here,
-        }),
-    }))
+        Ok(Some(goblins_runtime::launch::LaunchPaths {
+            writable,
+            env: Default::default(),
+            evaluation: (folder.clone(), checkout.join(".git")),
+            selected_directory: linked.then(|| goblins_runtime::SelectedDirectory {
+                label: Some(here.file_name().unwrap().to_str().unwrap().to_string()),
+                path: here,
+            }),
+        }))
+    })
 }
 
 fn linked_worktree(root: &Path) -> (PathBuf, PathBuf) {
@@ -405,8 +403,7 @@ fn resumed_member_cannot_regain_an_excluded_worktree_layout() {
         let launch: Launch = serde_json::from_value(json!({"shell":"/unused", "posix_shell":"/unused", "helper":"/unused", "bwrap":"/unused", "flake":"unused", "client_package":"/unused"})).unwrap();
         let mut session = Session::new(launch, None, Cancel::default()).unwrap();
         session.launch.cwd = Some(worktree.clone());
-        session.launch.worktrees_directory = Some(root.join("trees"));
-        session.discover = Some(crate::session::tests::fixture_paths);
+        session.discover = Some(crate::session::tests::fixture_paths(root.join("trees")));
         session
     };
     let mut standalone = launch();
@@ -482,8 +479,7 @@ fn a_layout_whose_checkout_is_protected_is_refused_before_anything_uses_it() {
     let launch: Launch = serde_json::from_value(json!({"shell":"/unused", "posix_shell":"/unused", "helper":"/unused", "bwrap":"/unused", "flake":"unused", "client_package":"/unused"})).unwrap();
     let mut session = Session::new(launch, None, Cancel::default()).unwrap();
     session.launch.cwd = Some(worktree.clone());
-    session.launch.worktrees_directory = Some(root.join("trees"));
-    session.discover = Some(crate::session::tests::fixture_paths);
+    session.discover = Some(crate::session::tests::fixture_paths(root.join("trees")));
     session.launch.protected_paths.push(state);
     session.settle_layout(true).unwrap();
     assert!(
@@ -496,8 +492,7 @@ fn a_layout_whose_checkout_is_protected_is_refused_before_anything_uses_it() {
     let launch: Launch = serde_json::from_value(json!({"shell":"/unused", "posix_shell":"/unused", "helper":"/unused", "bwrap":"/unused", "flake":"unused", "client_package":"/unused"})).unwrap();
     let mut session = Session::new(launch, None, Cancel::default()).unwrap();
     session.launch.cwd = Some(worktree);
-    session.launch.worktrees_directory = Some(root.join("trees"));
-    session.discover = Some(crate::session::tests::fixture_paths);
+    session.discover = Some(crate::session::tests::fixture_paths(root.join("trees")));
     session.settle_layout(true).unwrap();
     assert_eq!(
         session
@@ -543,8 +538,7 @@ fn a_member_cwd_must_be_reachable_through_the_owners_pins() {
     let launch: Launch = serde_json::from_value(json!({"shell":"/unused", "posix_shell":"/unused", "helper":"/unused", "bwrap":"/unused", "flake":"unused", "client_package":"/unused"})).unwrap();
     let mut owner = Session::new(launch, None, Cancel::default()).unwrap();
     owner.launch.cwd = Some(root.join("code/a"));
-    owner.launch.worktrees_directory = Some(root.join("trees"));
-    owner.discover = Some(fixture_paths);
+    owner.discover = Some(fixture_paths(root.join("trees")));
     owner.prepare_binds(&[], None).unwrap();
     let member = |named: &Path| {
         let (mut delegation, pins) = owner.binds().export_paths().unwrap();

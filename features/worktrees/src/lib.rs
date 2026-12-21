@@ -16,11 +16,30 @@ pub const CHECKOUT_ENV: &str = "GOBLINS_CHECKOUT";
 mod metadata;
 use metadata::{checkout_of, open_beneath, pin, read_small, valid_name};
 
-use goblins_runtime::{SelectedDirectory, launch::LaunchPaths};
+use goblins_runtime::{
+    SelectedDirectory,
+    config::{self, Configuration, Manifest},
+    launch::{Discover, LaunchPaths},
+};
+
+/// Only the selected configuration can opt a launch into discovery.
+pub fn configure(manifest: &Manifest, config: &Configuration) -> Result<Option<Discover>, String> {
+    if !config.worktrees.enable {
+        return Ok(None);
+    }
+    let Some(directory) = config::worktrees_directory(manifest, |name| std::env::var(name).ok())
+        .map_err(|error| format!("worktrees.directory: {error}"))?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Box::new(move |cwd, fresh| {
+        launch(&directory, cwd, fresh)
+    })))
+}
 
 /// Called on the supervisor host with the pinned launch directory.
 /// Only new host launches create a missing project folder.
-pub fn launch(directory: &Path, cwd: &File, fresh: bool) -> Result<Option<LaunchPaths>, String> {
+fn launch(directory: &Path, cwd: &File, fresh: bool) -> Result<Option<LaunchPaths>, String> {
     let Some(layout) = detect(directory, cwd, fresh)? else {
         return Ok(None);
     };

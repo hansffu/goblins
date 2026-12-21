@@ -28,7 +28,11 @@ pub use entry::main as control_main;
 /// Host-side launch behavior chosen by the supervisor executable.
 #[derive(Clone, Copy)]
 pub struct LaunchSupport {
-    pub discover: goblins_runtime::launch::Discover,
+    pub configure: fn(
+        &goblins_runtime::config::Manifest,
+        &goblins_runtime::config::Configuration,
+    )
+        -> std::result::Result<Option<goblins_runtime::launch::Discover>, String>,
     pub evaluation_hint: fn(&std::path::Path, Option<&std::path::Path>) -> Option<String>,
 }
 

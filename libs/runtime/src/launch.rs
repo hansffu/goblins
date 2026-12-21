@@ -6,7 +6,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub type Discover = fn(&Path, &File, bool) -> Result<Option<LaunchPaths>, String>;
+/// A configured, one-shot lookup against the pinned working directory.
+pub type Discover =
+    Box<dyn FnOnce(&File, bool) -> Result<Option<LaunchPaths>, String> + Send + Sync>;
 
 #[derive(Debug)]
 pub struct LaunchPaths {

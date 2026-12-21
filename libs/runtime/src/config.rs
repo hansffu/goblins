@@ -588,9 +588,6 @@ pub struct Launch {
     pub integration: Option<String>,
     #[serde(default)]
     pub docker: Option<Docker>,
-    /// mkGoblin's `worktrees`.
-    #[serde(default)]
-    pub worktrees: WorktreeOptions,
     /// mkGoblin's `ports`.
     #[serde(default)]
     pub ports: Ports,
