@@ -777,13 +777,13 @@ in
       grep -Fq -- 'permissions=(--dangerously-skip-permissions)' ${bypass.claude}/bin/claude
       # The session's own launch and a nested one both pass it.
       grep -q -- '--plugin-dir [^ ]* "''${permissions\[@\]}" "$@"' ${bypass.claude}/bin/claude
-      # A worktree folder and its checkout become working directories, ahead
-      # of the prompt. A nested launch passes neither: nothing would end
+      # Explicit grants become working directories ahead of the prompt.
+      # A nested launch passes none because nothing would end
       # --add-dir's values before its prompt.
       for launcher in ${own.claude} ${bypass.claude}; do
-        grep -Fq -- 'worktrees=(--add-dir "$GOBLINS_WORKTREES")' $launcher/bin/claude
-        grep -Fq -- 'worktrees+=(--add-dir "$GOBLINS_CHECKOUT")' $launcher/bin/claude
-        grep -Fq -- 'exec "$claude_executable" "''${worktrees[@]}" --plugin-dir' $launcher/bin/claude
+        grep -Fq -- 'key=GOBLINS_GRANT_$i' $launcher/bin/claude
+        grep -Fq -- 'directories+=(--add-dir "''${!key}")' $launcher/bin/claude
+        grep -Fq -- 'exec "$claude_executable" "''${directories[@]}" --plugin-dir' $launcher/bin/claude
         grep -Fq -- 'exec "$claude_executable" "''${permissions[@]}" "$@"' $launcher/bin/claude
       done
       for launcher in ${own.codex} ${bypass.codex}; do
