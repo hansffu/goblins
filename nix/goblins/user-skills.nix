@@ -3,7 +3,7 @@
 { pkgs }:
 let
   inherit (pkgs) lib;
-  managed = (import ./skills.nix { inherit lib; } { }).managed;
+  managed = (import ./skills.nix { inherit pkgs; } { }).managed;
 
   # A string that is just a store path, or a path beneath one: a source, or
   # a derivation's output when it depends on one. Any other string is text,

@@ -1,6 +1,7 @@
 //! Internal runtime contract; no daemon or sandbox implementation dependency.
 pub use crate::lease::{Identity, ResourceLease};
 use crate::policy::{DevShellSummary, Operation, Policy, Support};
+pub use goblins_protocol::contract::SelectedDirectory;
 use goblins_protocol::{Reply, Request};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -17,6 +18,7 @@ pub mod devshell;
 pub mod exec;
 pub mod guardian;
 pub mod history;
+pub mod launch;
 pub mod lease;
 pub mod path_mount;
 pub mod policy;
@@ -25,7 +27,6 @@ pub mod sandbox;
 pub mod scope;
 pub mod supervisor;
 pub mod terminal;
-pub mod worktrees;
 /// Why an allowNix goblin gets no package grants.
 pub const NIX_PACKAGES: &str =
     "this goblin has Nix; use nix shell nixpkgs#NAME instead of a package request";
@@ -46,14 +47,14 @@ pub struct Recreate {
     pub auto_approve: Vec<String>,
     pub docker: bool,
     pub variables: std::collections::BTreeMap<String, String>,
-    /// The worktree the record says it worked in, restored if the new launch's
-    /// folder still has it.
+    /// Client preference, revalidated against the restored mounts.
     #[serde(default)]
-    pub worktree: Option<crate::worktrees::Worktree>,
+    pub selected_directory: Option<SelectedDirectory>,
 }
 /// What recreating staged, for the controller's hand-over.
 #[derive(Serialize, Deserialize)]
 pub struct Recreated {
+    pub selected_directory: Option<SelectedDirectory>,
     pub packages: Vec<(String, PathBuf)>,
     /// Recorded auto-approved names, resolved and rooted.
     pub auto_approve: Vec<(String, PathBuf)>,
@@ -107,9 +108,6 @@ pub enum Source {
         state: PathBuf,
         /// The history store, protected like the daemon's state.
         history: Option<PathBuf>,
-        /// Start in this worktree, a directory in the owner's worktree folder
-        /// (`goblin run --worktree`), instead of in the owner's directory.
-        worktree: Option<PathBuf>,
         /// The member's complete arguments when launch options were chosen,
         /// instead of its configuration's `args`; None runs those.
         arguments: Option<Vec<String>>,
@@ -435,8 +433,10 @@ pub enum Event {
         identity: Identity,
         recreated: Option<Box<Recreated>>,
         auto: Box<Auto>,
-        /// The launch's worktree folder and worktree, or why it has none.
-        worktrees: Box<crate::worktrees::Report>,
+        /// Initial client selection checked against the launch pins.
+        selected_directory: Option<SelectedDirectory>,
+        /// Nonfatal launch diagnostic.
+        detail: Option<String>,
         grants: Vec<crate::binds::PathGrant>,
     },
     Progress {

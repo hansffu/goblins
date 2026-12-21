@@ -60,13 +60,13 @@ pub fn editor(manifest: &Manifest) -> Result<Option<Editor>> {
     }
 }
 pub fn select(
-    mut manifest: Manifest,
+    manifest: &Manifest,
     name: &str,
     scope: Option<&str>,
     env: impl Fn(&str) -> Option<String>,
 ) -> Result<Configuration> {
-    check(&manifest)?;
-    let config = manifest.goblins.remove(name).ok_or_else(|| {
+    check(manifest)?;
+    let config = manifest.goblins.get(name).cloned().ok_or_else(|| {
         format!(
             "unknown goblin; available: {}",
             manifest
@@ -77,7 +77,7 @@ pub fn select(
                 .join(", ")
         )
     })?;
-    resolve(&manifest, name, config, scope, env)
+    resolve(manifest, name, config, scope, env)
 }
 /// Read a manifest and check everything about it that does not depend
 /// on the goblin selected: versions, scope catalog, run-target bounds and
@@ -229,7 +229,7 @@ pub fn select_inherited(
         {
             Err(format!("'{name}' does not allow scope '{scope}'").into())
         }
-        _ => resolve(&manifest, name, config, scope, env),
+        _ => resolve(manifest, name, config, scope, env),
     }
 }
 fn resolve(
@@ -388,7 +388,7 @@ mod tests {
             "incompatible manifest/helper API"
         );
         assert_eq!(
-            select(data, "absent", None, |_| None)
+            select(&data, "absent", None, |_| None)
                 .err()
                 .unwrap()
                 .to_string(),
@@ -398,14 +398,14 @@ mod tests {
         std::fs::write(&path, old.to_string()).unwrap();
         let data = read(&path).unwrap();
         assert_eq!(
-            select(data.clone(), "absent", None, |_| None)
+            select(&data, "absent", None, |_| None)
                 .err()
                 .unwrap()
                 .to_string(),
             "unknown goblin; available: shell"
         );
         // Selected launch validation has never checked the global editor.
-        assert!(select(data, "shell", None, |_| None).is_ok());
+        assert!(select(&data, "shell", None, |_| None).is_ok());
         assert_eq!(
             validate(&path).err().unwrap().to_string(),
             "invalid editor configuration"
@@ -460,7 +460,7 @@ mod tests {
             "scopes":{"work":goblin(json!({"scope_storage":{"cache":"${CACHE}/data"}}))}
         }))}));
         value["scopes"]["work"]["storage"] = json!(["cache"]);
-        let selected = select(parse(value.clone()), "shell", None, |name| {
+        let selected = select(&parse(value.clone()), "shell", None, |name| {
             assert_eq!(name, "CACHE");
             Some("/home/injected".into())
         })
@@ -470,7 +470,7 @@ mod tests {
             Path::new("/home/injected/data")
         );
         assert_eq!(
-            select(parse(value.clone()), "shell", None, |_| None)
+            select(&parse(value.clone()), "shell", None, |_| None)
                 .err()
                 .unwrap()
                 .to_string(),
@@ -479,14 +479,14 @@ mod tests {
         value["scopes"]["work"]["storage"] = json!([]);
         // Expansion precedes storage membership, which precedes protected paths.
         assert_eq!(
-            select(parse(value.clone()), "shell", None, |_| None)
+            select(&parse(value.clone()), "shell", None, |_| None)
                 .err()
                 .unwrap()
                 .to_string(),
             "unset host bind variable: CACHE"
         );
         assert_eq!(
-            select(parse(value), "shell", None, |_| Some("/nix".into()))
+            select(&parse(value), "shell", None, |_| Some("/nix".into()))
                 .err()
                 .unwrap()
                 .to_string(),
@@ -607,7 +607,7 @@ mod tests {
                 "allowed_scopes": ["work"], "scopes": {"work": goblin(json!({}))},
             })),
         });
-        let select = |scope| select(parse(manifest(goblins.clone())), "loner", scope, |_| None);
+        let select = |scope| select(&parse(manifest(goblins.clone())), "loner", scope, |_| None);
         // No default scope: an unscoped launch has none.
         assert!(select(None).unwrap().selected_scope.is_none());
         assert_eq!(

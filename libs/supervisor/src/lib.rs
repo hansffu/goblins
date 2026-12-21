@@ -24,6 +24,18 @@ mod scope_keeper;
 mod scope_process;
 mod supervisor_process;
 pub use entry::main as control_main;
+
+/// Host-side launch behavior chosen by the supervisor executable.
+#[derive(Clone, Copy)]
+pub struct LaunchSupport {
+    pub configure: fn(
+        &goblins_runtime::config::Manifest,
+        &goblins_runtime::config::Configuration,
+    )
+        -> std::result::Result<Option<goblins_runtime::launch::Discover>, String>,
+    pub evaluation_hint: fn(&std::path::Path, Option<&std::path::Path>) -> Option<String>,
+}
+
 mod scope_storage;
 mod screen;
 mod seccomp;
@@ -33,7 +45,6 @@ mod snapshot;
 mod terminal;
 mod terminals;
 mod worker;
-mod worktrees;
 // Legacy descriptor fixtures travel with the ignored Session driver.
 #[cfg(test)]
 #[allow(dead_code)]

@@ -43,10 +43,7 @@ fn recreate_to_wire(value: &crate::Recreate) -> contract::Recreate {
         auto_approve: value.auto_approve.clone(),
         docker: value.docker,
         variables: value.variables.clone(),
-        worktree: value.worktree.as_ref().map(|w| contract::Worktree {
-            name: w.name.clone(),
-            path: w.path.clone(),
-        }),
+        selected_directory: value.selected_directory.clone(),
     }
 }
 fn recreate_from_wire(value: contract::Recreate) -> crate::Recreate {
@@ -57,10 +54,7 @@ fn recreate_from_wire(value: contract::Recreate) -> crate::Recreate {
         auto_approve: value.auto_approve,
         docker: value.docker,
         variables: value.variables,
-        worktree: value.worktree.map(|w| crate::worktrees::Worktree {
-            name: w.name,
-            path: w.path,
-        }),
+        selected_directory: value.selected_directory,
     }
 }
 pub(super) fn encode_source_wire(source: &Source, b: &mut Builder) -> io::Result<WireSource> {
@@ -102,7 +96,6 @@ pub(super) fn encode_source_wire(source: &Source, b: &mut Builder) -> io::Result
             auto,
             state,
             history,
-            worktree,
             arguments,
         } => {
             let scope = scope.as_ref().map(|fd| b.fd(fd)).transpose()?;
@@ -114,7 +107,6 @@ pub(super) fn encode_source_wire(source: &Source, b: &mut Builder) -> io::Result
                 auto: auto.clone(),
                 state: state.clone(),
                 history: history.clone(),
-                worktree: worktree.clone(),
                 arguments: arguments.clone(),
             }
         }
@@ -166,7 +158,6 @@ fn decode_source(value: Value, d: &mut Descriptors) -> io::Result<Source> {
             auto,
             state,
             history,
-            worktree,
             arguments,
         } => Source::Member {
             scope: scope.map(|fd| d.take(fd).map(Fd::from)).transpose()?,
@@ -176,7 +167,6 @@ fn decode_source(value: Value, d: &mut Descriptors) -> io::Result<Source> {
             auto,
             state,
             history,
-            worktree,
             arguments,
         },
     })

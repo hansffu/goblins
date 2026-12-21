@@ -114,14 +114,16 @@ impl Relay {
 
     pub fn tick(
         &mut self,
+        published: &crate::engine::Published,
         capabilities: &Capabilities<'_>,
         stopping: bool,
         events: &mut VecDeque<Event>,
     ) {
-        self.tick_at(capabilities, stopping, events, Instant::now());
+        self.tick_at(published, capabilities, stopping, events, Instant::now());
     }
     fn tick_at(
         &mut self,
+        published: &crate::engine::Published,
         capabilities: &Capabilities<'_>,
         stopping: bool,
         events: &mut VecDeque<Event>,
@@ -135,7 +137,7 @@ impl Relay {
                 return true;
             }
             peer.flush();
-            if let Some(call) = peer.read(capabilities, stopping, now) {
+            if let Some(call) = peer.read(published, capabilities, stopping, now) {
                 events.push_back(Event::SandboxCall {
                     connection: *connection,
                     call,
@@ -154,6 +156,36 @@ impl Relay {
         });
     }
 }
+// Only the supervisor holds the live mount pins. Gate the exact typed
+// parameters that the controller will record, including positional calls.
+fn check_selection(
+    published: &crate::engine::Published,
+    call: &rpc::Call,
+) -> Result<(), goblins_runtime::policy::Refusal> {
+    use goblins_protocol::contract::{self, Method, sandbox::SessionsSetDirectory};
+    use goblins_runtime::policy::Refusal;
+    if call.method != SessionsSetDirectory::NAME {
+        return Ok(());
+    }
+    let params =
+        contract::decode_params::<SessionsSetDirectory>(call.params.clone()).map_err(|e| {
+            Refusal::Policy {
+                code: -32602,
+                message: e.to_string(),
+            }
+        })?;
+    if let Some(path) = params.path {
+        let mounts = published.lock().ok().and_then(|p| p.clone());
+        if !mounts.is_some_and(|m| m.check_directory(&path).is_ok()) {
+            return Err(Refusal::Policy {
+                code: -32009,
+                message: "directory is unavailable or outside shared paths".into(),
+            });
+        }
+    }
+    Ok(())
+}
+
 impl Peer {
     fn queue(&mut self, value: Value) {
         match rpc::encode(&value) {
@@ -196,6 +228,7 @@ impl Peer {
     }
     fn read(
         &mut self,
+        published: &crate::engine::Published,
         capabilities: &Capabilities<'_>,
         stopping: bool,
         now: Instant,
@@ -263,7 +296,9 @@ impl Peer {
                     self.initialized,
                     stopping,
                     !self.input.is_empty(),
-                ) {
+                )
+                .and_then(|()| check_selection(published, &call))
+                {
                     Ok(()) => {
                         self.waiting = Some(Waiting {
                             id: id.clone(),
@@ -330,6 +365,7 @@ mod tests {
         }
         fn tick(&mut self, stopping: bool) {
             self.relay.tick(
+                &Default::default(),
                 &Capabilities {
                     policy: &self.policy,
                     support: &self.support,
@@ -651,6 +687,7 @@ mod tests {
         );
         let mut f = Fixture::new();
         f.relay.tick_at(
+            &Default::default(),
             &Capabilities {
                 policy: &f.policy,
                 support: &f.support,

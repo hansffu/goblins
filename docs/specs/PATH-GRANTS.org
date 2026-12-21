@@ -1,6 +1,6 @@
 #+title: Path grants at launch and at runtime
 
-This is the implementation plan for [[file:../adr/0021-path-grants.md][ADR 0021]]. Phases 0 through 6 and 8 are implemented. Phase 7 is superseded. The delivery checks below cover the combined workflow before merge. The goal is to let a running goblin use a second checkout without restarting. Keep the existing worktree commands, session fields and Claude trust handling. Further worktree design is deferred.
+This is the implementation plan for [[file:../adr/0021-path-grants.md][ADR 0021]]. Phases 0 through 6 and 8 are implemented. Phase 7 is superseded. The delivery checks below cover the combined workflow before merge. The goal is to let a running goblin use a second checkout without restarting. [[file:../adr/0022-worktrees-as-a-feature.md][ADR 0022]] supersedes the worktree-specific rules in ADR 0021.
 
 * 0. Prove live mounts work before changing the public interface
 
@@ -20,14 +20,14 @@ To reproduce on a host with user namespaces enabled, run ~RUST_TEST_NOCAPTURE=1 
 
 * 1. Unify launch planning
 
-- In =libs/runtime/src/binds.rs= and =libs/supervisor/src/binds.rs= separate serializable grant descriptions from live descriptors. Use one destination map with mode, resolved source, pinned identity and one grant kind. Merge matching requests with configuration taking precedence, reject conflicts and mount parents before children. Retain working-directory and legacy worktree ownership so neither can accidentally be detached. Keep injected files, scope storage, package mounts and =allowedDevices= separate.
+- In =libs/runtime/src/binds.rs= and =libs/supervisor/src/binds.rs= separate serializable grant descriptions from live descriptors. Use one destination map with mode, resolved source, pinned identity and one grant kind. Merge matching requests with configuration taking precedence, reject conflicts and mount parents before children. Keep the working directory pinned separately. Worktree folders and additional checkout mounts use ordinary explicit grants. Keep injected files, scope storage, package mounts and =allowedDevices= separate.
 - Apply protected-path and private-state checks to requested and resolved paths. Preserve store-backed configuration binds. Exercise aliases, object replacement, overlap with managed mounts, both nesting orders and a working directory inside another grant. Reject nested symlink destinations at launch and runtime. Test that a read-only child cannot be redirected outside the parent. Keep recursive store-link scanning specific to configuration binds.
 
 The launch planner now combines pins and grants by destination, checks nested identities and orders parents first. Bubblewrap installs the outer mounts. The helper installs nested launch mounts before releasing the payload. Phase 4 removed the temporary configuration guard. When a configured writable parent already covers the working directory, retain its independent pin for handoff and omit the redundant bind. Before any shell hook or agent runs, =goblins-init= checks the actual working directory against the pin’s device and inode.
 
 * 2. Record grants and version history
 
-Expose =path=, =source_path=, =readonly= and =kind= in both session views and history. Version 4 adds path grants. Earlier records load with empty grants. Resume derives =configuration= grants from current settings and worktree layout, then validates the session’s =explicit= grants against their resolved sources. Report skips individually. Check that obsolete configuration disappears and retained read-only restrictions cannot supply access by themselves.
+Expose =path=, =source_path=, =readonly= and =kind= in both session views and history. Version 4 adds path grants. Earlier records load with empty grants. Resume derives =configuration= grants from current settings, then validates the session’s =explicit= grants against their resolved sources. Report skips individually. Check that obsolete configuration disappears and retained read-only restrictions cannot supply access by themselves.
 
 * 3. Add and revoke live grants from the host
 
@@ -66,11 +66,11 @@ The scope tracks contributions by connection sequence number through engine shut
 
 * 5. Launch with extra paths and delegate to members
 
-Host launches accept repeated =--ro= and =--rw= and the trailing optional =grants= parameter. Include grants in retry equality. Resolve relative paths on the client and validate pins on the daemon host. Claude receives explicit directories and worktrees. Dev shell evaluation sees explicit grants read-only. See =tests/test_path_grants.py=, =tests/test_devshell.py= and =tests/claude_shell.py=.
+Host launches accept repeated =--ro= and =--rw= and the trailing optional =grants= parameter. Include grants in retry equality. Resolve relative paths on the client and validate pins on the daemon host. Claude receives each explicit directory once, including worktree grants. Dev shell evaluation sees explicit grants read-only. See =tests/test_path_grants.py=, =tests/test_devshell.py= and =tests/claude_shell.py=.
 
-Use the supervisor handoff to select a working directory and explicit grants beneath transferable pins. Keep the effective mode or narrow it. Preserve read-only overlays, refuse configuration-only selections and verify named worktrees against the owner’s layout. A shared Docker engine can still expose wider access.
+Use the supervisor handoff to select a working directory and explicit grants beneath transferable pins. Keep the effective mode or narrow it. Preserve read-only overlays and refuse configuration-only selections. A member can use =--cwd= to start in a delegated worktree. A shared Docker engine can still expose wider access.
 
-Record the inherited working directory separately. On member resume, automatic worktree mounts require a recorded writable configuration grant at each detected destination with the same resolved source. Otherwise omit the entire optional layout and replay explicit grants independently. Exercise two independent resumes after owner exit, changed symlinks, a missing restriction beneath a writable parent, a protected working directory and an orphaned restriction. Check actual writes and skip reasons in =binds/delegation.rs= and =tests/test_path_grants.py=.
+Record the inherited working directory separately. Replay explicit grants independently. On member launch and resume, enable the optional worktree layout only when the existing grants cover its requested directories with writable access to the expected objects. Exercise two independent resumes after owner exit, changed symlinks, a missing restriction beneath a writable parent, a protected working directory and an orphaned restriction. Check actual writes and skip reasons in =binds/delegation.rs= and =tests/test_path_grants.py=.
 
 * 6. Target a raid on explicit host request
 
@@ -80,7 +80,7 @@ Capture immutable target IDs at admission, recheck membership at delivery and se
 
 * 7. Sandbox requests and runtime policies (superseded)
 
-Only the host adds runtime paths. The sandbox permission API rejects path requests before any source lookup. Worktree configuration is derived at launch. Resume rechecks explicit grants under the same mount rules. See =tests/test_path_grants.py= for rejection and replay coverage.
+Only the host adds runtime paths. The sandbox permission API rejects path requests before any source lookup. Only fresh host launches can add grants through worktree discovery. Resume rechecks explicit grants under the same mount rules. See =tests/test_path_grants.py= for rejection and replay coverage.
 
 * 8. Migrate configuration
 

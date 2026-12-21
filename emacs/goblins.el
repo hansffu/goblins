@@ -2151,29 +2151,26 @@ Pinned before any TRAMP use, from the terminal's identity."
                         (alist-get 'instance ghostel-identity)
                         (alist-get 'session ghostel-identity))))
 
+(defun goblins--session-selection (session)
+  "Return SESSION's selected directory record if it has a path."
+  (let ((selection (goblins-api-session-selected-directory (goblins-api-session session))))
+    (and (listp selection) (stringp (plist-get selection :path))
+         (not (string-empty-p (plist-get selection :path)))
+         selection)))
+
 (defun goblins--session-worktree (session)
-  "SESSION's worktree as a plist (:name NAME :path PATH), or nil."
-  (let ((worktree (plist-get session :worktree)))
-    (and (listp worktree) (stringp (plist-get worktree :path))
-         (not (string-empty-p (plist-get worktree :path)))
-         worktree)))
+  "Return the labeled selection used for worktree headings."
+  (let ((selection (goblins--session-selection session)))
+    (and (stringp (plist-get selection :label)) selection)))
 
 (defun goblins--session-directory (session)
-  "The local directory SESSION's goblin works in, or nil.
-That is its worktree when it works in one, else its repository's main
-checkout when it has a worktree folder (even when launched in a worktree),
-else its working directory: the project, bound at the same path inside the
-sandbox."
-  (let ((directory (or (plist-get (goblins--session-worktree session) :path)
-                       (let ((checkout (plist-get session :checkout)))
-                         (and (stringp checkout) (not (string-empty-p checkout))
-                              checkout))
+  "Return SESSION's selected directory or launch directory."
+  (let ((directory (or (plist-get (goblins--session-selection session) :path)
                        (plist-get session :cwd))))
     (and (stringp directory) (not (string-empty-p directory)) directory)))
 
 (defun goblins--agent-directory ()
-  "The directory of this agent terminal: its goblin's worktree, or else its
-working directory.
+  "The directory of this agent terminal: its goblin's selected directory or launch directory.
 That is the project, bound at the same path inside the sandbox, so
 `project-find-file' and friends work on the host.  A goblin without one
 works in its own /workspace, which only exists inside it."
@@ -2185,8 +2182,7 @@ works in its own /workspace, which only exists inside it."
 
 (defun goblins--follow-worktrees ()
   "Move each running agent terminal's `default-directory' to its goblin's
-worktree, or back to its main checkout or working directory, as the snapshot
-says.
+selected directory or launch directory as the snapshot changes.
 Magit, `project-find-file' and `find-file' from the terminal then open where
 the goblin works."
   (when (and goblins--snapshot goblins--instance)

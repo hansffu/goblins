@@ -1,5 +1,6 @@
 """Run the actual hook script with controlled daemon and adapter endpoints."""
 import fcntl
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -59,18 +60,27 @@ def main():
             latest(value)
             run('--report-variables')
         for launcher, permissions in [(own,False),(bypass,True)]:
-            for nested in [False,True]:
+            for nested, linked in product([False, True], repeat=2):
+                # On a main launch the checkout is the cwd. Only linked
+                # launches need it as an additional explicit grant.
+                grants = ['/work trees', '/read only:$(false)']
+                if linked:
+                    grants.insert(1, '/main checkout')
                 settings = env | {'GOBLINS_WORKTREES':'/work trees', 'GOBLINS_CHECKOUT':'/main checkout',
-                                  'GOBLINS_GRANT_COUNT':'2', 'GOBLINS_GRANT_0':'/work trees',
-                                  'GOBLINS_GRANT_1':'/read only:$(false)'}
+                                  'GOBLINS_GRANT_COUNT':str(len(grants))}
+                settings.update({f'GOBLINS_GRANT_{i}': path for i, path in enumerate(grants)})
                 if nested: settings['GOBLINS_CLAUDE_SESSION'] = 'main'
                 starts = len(rows('starts.log'))
                 result = subprocess.run([str(launcher / 'bin/claude'),'literal $(false) argument'],
                                         env=settings,capture_output=True,timeout=3)
                 assert result.returncode == 0, result.stderr
                 actual = rows('claude.log')[-1]
-                expected = [] if nested else ['--add-dir','/work trees','--add-dir','/main checkout',
-                                              '--add-dir','/read only:$(false)', '--plugin-dir','/fixture plugin']
+                expected = ['--add-dir', '/work trees']
+                if linked:
+                    expected += ['--add-dir', '/main checkout']
+                expected += ['--add-dir', '/read only:$(false)', '--plugin-dir', '/fixture plugin']
+                if nested:
+                    expected = []
                 expected += (['--dangerously-skip-permissions'] if permissions else []) + ['literal $(false) argument']
                 assert actual['args'] == expected
                 assert actual['session'] == ('nested' if nested else 'main')

@@ -315,7 +315,7 @@ requires_openai_auth=false
                         elif call['method'] == 'sessions.status':
                             if not self.status_held: self.reported_since = self.attached_since
                             since = self.reported_since
-                            status = {**fixtures['self_status'], 'agent_name':'gobbo', 'raid':None, 'worktree':None, 'attached':since is not None, 'attached_since':since}
+                            status = {**fixtures['self_status'], 'agent_name':'gobbo', 'raid':None, 'selected_directory':None, 'attached':since is not None, 'attached_since':since}
                             peer.sendall(frame({'jsonrpc':'2.0','id':call['id'],'result':status}))
                         elif call['method'] == 'inbox.status':
                             peer.sendall(frame({'jsonrpc':'2.0','id':call['id'],'result':self.inbox}))

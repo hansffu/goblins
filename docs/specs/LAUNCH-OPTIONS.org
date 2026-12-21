@@ -76,7 +76,7 @@ mkClaudeGoblin {
 
 ** CLI
 
-=goblin run CONFIG [--name NAME] [--worktree NAME] [-o|--option NAME=CHOICE]...=
+=goblin run CONFIG [--name NAME] [--cwd PATH] [-o|--option NAME=CHOICE]...=
 
 - Each =-o= takes =NAME=CHOICE=; a bare word, an empty side or the same option twice is an error.
 - The CLI sends the choices as =options= in =sessions.start=. It does not check them against the configuration; the daemon does.

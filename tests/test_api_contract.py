@@ -157,7 +157,7 @@ CASES = {
     "c16b1_stdio_cases": schema("SupervisorStdio", "c16b1_stdio_cases"),
     "c16b1_source_cases": schema("SupervisorSource", "c16b1_source_cases"),
     "c16b1_recreate_cases": schema("SupervisorRecreate", "c16b1_recreate_cases"),
-    "c16b1_worktree_cases": schema("SupervisorWorktree", "c16b1_worktree_cases"),
+    "c16b1_selected_directory_cases": schema("SupervisorSelectedDirectory", "c16b1_selected_directory_cases"),
     "c16b2_directory_cases": schema("SupervisorDirectory", "c16b2_directory_cases"),
     "c16b2_lease_cases": schema("SupervisorLease", "c16b2_lease_cases"),
     "c16b2_handoff_cases": schema("SupervisorHandoff", "c16b2_handoff_cases"),
@@ -397,7 +397,7 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(set(fixtures["sandbox_session"]),set(contract.common()["definitions"]["SandboxSession"]["properties"]))
         for hidden in ("configuration","identity","cwd","checkout","terminal","attach","detail","server_log"):
             self.assertNotIn(hidden, fixtures["sandbox_session"])
-        self.assertEqual(fixtures["sandbox_session"]["worktree"],fixtures["host_session"]["worktree"])
+        self.assertEqual(fixtures["sandbox_session"]["selected_directory"],fixtures["host_session"]["selected_directory"])
         for endpoint,name,key in [("host","sessions.start","host_launch"),("sandbox","sessions.start","member_launch"),("sandbox","targets.list","run_targets")]:
             for result in [fixtures[key],fixtures["forward_compatibility"][key]]:
                 self.assertTrue(reply(endpoint,name,result))
@@ -410,7 +410,7 @@ class ContractTests(unittest.TestCase):
         record = dict(version=4, grants=[], id="new-record", configuration="shell", agent_name="fixture",
                       cwd=None, scope=None, dev_shell=None, docker_enabled=False,
                       packages=dict(approved=[], denied=[], auto_approve=[]), variables={},
-                      sessions=[], skipped=[], worktree=None, created=1, updated=1,
+                      sessions=[], skipped=[], selected_directory=None, created=1, updated=1,
                       stopped=None, running=False)
         contract.schema_validator({"$ref":"common.json#/definitions/HistoryRecord"}).validate(record)
         self.assertTrue(contract.validate_reply("host", "history.list", dict(jsonrpc="2.0", id=1,

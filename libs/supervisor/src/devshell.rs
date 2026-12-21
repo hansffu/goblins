@@ -23,8 +23,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// A worktree's `.git` file names one directory.
-const MAX_GIT_FILE_BYTES: u64 = 4096;
 const MAX_LOCK_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_ENVIRONMENT_BYTES: u64 = 64 * 1024 * 1024;
 /// `nix develop` never exports these into the dev shell.
@@ -301,23 +299,14 @@ fn realize(
     Ok((profile, variables, script))
 }
 
-/// The flake's source tree, which evaluation sees, if it lies inside the
-/// sandbox's working directory `cwd`. Evaluation may see only what the
-/// sandbox itself can see.
-///
-/// A goblin with a worktree folder also sees it, so the tree of a worktree of
-/// its repository is visible too. Explicit launch grants also qualify.
+/// Only the working directory and pinned evaluator inputs can supply a flake.
 pub fn visible_tree(
     flake: &Path,
     cwd: &Path,
-    folder: Option<&Path>,
-    evaluator: Option<&Evaluator>,
+    covers: impl FnOnce(&Path) -> bool,
 ) -> Result<PathBuf> {
     let tree = source_tree(flake);
-    if !tree.starts_with(cwd)
-        && !folder.is_some_and(|f| tree.starts_with(f))
-        && !evaluator.is_some_and(|e| e.covers(&tree))
-    {
+    if !tree.starts_with(cwd) && !covers(&tree) {
         return Err(format!(
             "the flake's source tree {} is outside the sandbox's working directory {}\n  \
              start the sandbox in {} or a directory containing it",
@@ -330,42 +319,6 @@ pub fn visible_tree(
     Ok(tree)
 }
 
-/// The Git administrative directory of a linked worktree at `tree`, when
-/// evaluation does not see it: the tree's `.git` file names
-/// `CHECKOUT/.git/worktrees/ID` outside the tree on its first line, and the
-/// tree is not in the goblin's worktree folder, whose launches get the
-/// checkout's `.git` (`crate::worktrees::evaluator_git`). The flag says
-/// whether that path is absolute, as worktree detection at launch requires.
-/// None for anything else, including unreadable or malformed input.
-fn unseen_worktree(tree: &Path, folder: Option<&Path>) -> Option<(PathBuf, bool)> {
-    if folder.is_some_and(|f| tree.starts_with(f)) {
-        return None;
-    }
-    // The tree may be writable by a goblin: open without following a link,
-    // without blocking, and read a bounded amount.
-    let text = read_bounded(&tree.join(".git"), MAX_GIT_FILE_BYTES, ".git").ok()?;
-    let line = std::str::from_utf8(&text).ok()?.lines().next()?;
-    let named = Path::new(line.strip_prefix("gitdir:")?.trim());
-    // Git may write a relative path (worktree.useRelativePaths): resolve its
-    // `..` lexically, as the path names a directory and not a link.
-    let mut resolved = PathBuf::new();
-    for part in tree.join(named).components() {
-        match part {
-            std::path::Component::ParentDir => {
-                resolved.pop();
-            }
-            std::path::Component::CurDir => (),
-            part => resolved.push(part),
-        }
-    }
-    let linked = resolved
-        .parent()
-        .filter(|p| p.file_name().is_some_and(|n| n == "worktrees"))
-        .and_then(Path::parent)
-        .is_some_and(|p| p.file_name().is_some_and(|n| n == ".git"));
-    (linked && !resolved.starts_with(tree)).then_some((resolved, named.is_absolute()))
-}
-
 /// Snapshot and evaluate a dev shell for a host launch in the evaluator
 /// sandbox. `cwd` is the sandbox's working directory, which must contain the
 /// flake's source tree. `directory` is the session's private host directory;
@@ -373,7 +326,7 @@ fn unseen_worktree(tree: &Path, folder: Option<&Path>) -> Option<(PathBuf, bool)
 pub fn prepare(
     reference: &str,
     cwd: &Path,
-    folder: Option<&Path>,
+    hint: impl FnOnce(&Path) -> Option<String>,
     evaluator: &Evaluator,
     directory: &Path,
     cancel: &Cancellation,
@@ -383,7 +336,7 @@ pub fn prepare(
     if !fs::metadata(&path)?.is_dir() {
         return Err(format!("dev shell flake {} is not a directory", path.display()).into());
     }
-    let visible = [visible_tree(&path, cwd, folder, Some(evaluator))?];
+    let visible = [visible_tree(&path, cwd, |tree| evaluator.covers(tree))?];
     let (root, flake, _) = snapshot(
         evaluator,
         path.as_os_str(),
@@ -396,16 +349,8 @@ pub fn prepare(
         let lock = "lock the flake on the host first (for a Git flake, flake.lock must be tracked)";
         // First, and the remedy before the path of any length, as launch
         // details keep only their beginning.
-        match unseen_worktree(&visible[0], folder) {
-            Some((repository, absolute)) => format!(
-                "the flake is in a Git linked worktree whose repository evaluation does not see: {}\n  repository: {}\n{e}\n  {lock}",
-                if absolute {
-                    "launch in it as DIRECTORY/REPO/NAME of a goblin's mkGoblins worktrees.directory, or launch from the main checkout"
-                } else {
-                    "launch from the main checkout: a worktree with a relative gitdir is not detected at launch"
-                },
-                repository.display(),
-            ),
+        match hint(&visible[0]) {
+            Some(hint) => format!("{hint}\n{e}\n  {lock}"),
             None => format!("{e}\n  {lock}"),
         }
     })?;
@@ -1500,60 +1445,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn only_a_linked_worktree_outside_the_folder_names_its_unseen_repository() {
-        let root = goblins_unix::temp_directory().unwrap();
-        let (checkout, worktree) = (root.join("code/api"), root.join("trees/api/fix"));
-        let admin = checkout.join(".git/worktrees/fix");
-        fs::create_dir_all(&admin).unwrap();
-        fs::create_dir_all(&worktree).unwrap();
-        let write = |text: &str| fs::write(worktree.join(".git"), text).unwrap();
-        write(&format!("gitdir: {}\nextra: line\n", admin.display()));
-        assert_eq!(
-            unseen_worktree(&worktree, None),
-            Some((admin.clone(), true))
-        );
-        assert_eq!(
-            unseen_worktree(&worktree, Some(&root.join("trees/other"))),
-            Some((admin.clone(), true))
-        );
-        // Inside the worktree folder the evaluator gets the checkout's .git.
-        assert_eq!(
-            unseen_worktree(&worktree, Some(&root.join("trees/api"))),
-            None
-        );
-        // A relative gitdir, resolved lexically.
-        write("gitdir: ../../../code/api/.git/worktrees/fix\n");
-        assert_eq!(
-            unseen_worktree(&worktree, None),
-            Some((admin.clone(), false))
-        );
-        // Submodules and separate Git directories also use gitdir files.
-        for other in [
-            "gitdir: ../../../code/api/.git/modules/fix",
-            "gitdir: /srv/git/api.git",
-            "gitdir: .inner",
-        ] {
-            write(other);
-            assert_eq!(unseen_worktree(&worktree, None), None, "{other}");
-        }
-        // Oversized, symlinked or missing .git files give no hint.
-        write(&format!(
-            "gitdir: {}\n{}",
-            admin.display(),
-            "x".repeat(4096)
-        ));
-        assert_eq!(unseen_worktree(&worktree, None), None);
-        fs::remove_file(worktree.join(".git")).unwrap();
-        let elsewhere = root.join("gitfile");
-        fs::write(&elsewhere, format!("gitdir: {}\n", admin.display())).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, worktree.join(".git")).unwrap();
-        assert_eq!(unseen_worktree(&worktree, None), None);
-        // A main checkout's .git is a directory.
-        assert_eq!(unseen_worktree(&checkout, None), None);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
     fn generated_preview_retains_complete_wire_projection_and_truncation() {
         let fixtures: Value =
             serde_json::from_str(include_str!("../../api/tests/fixtures.json")).unwrap();
@@ -1967,11 +1858,12 @@ mod tests {
         fs::create_dir_all(repo.join(".git")).unwrap();
         fs::create_dir(&sub).unwrap();
         // A flake in a subdirectory keeps its whole repository as source.
-        assert_eq!(visible_tree(&sub, &repo, None, None).unwrap(), repo);
-        assert_eq!(visible_tree(&sub, &sub, Some(&repo), None).unwrap(), repo);
-        let error = visible_tree(&sub, &sub, None, None)
-            .unwrap_err()
-            .to_string();
+        assert_eq!(visible_tree(&sub, &repo, |_| false).unwrap(), repo);
+        assert_eq!(
+            visible_tree(&sub, &sub, |tree| tree.starts_with(&repo)).unwrap(),
+            repo
+        );
+        let error = visible_tree(&sub, &sub, |_| false).unwrap_err().to_string();
         assert!(
             error.starts_with(&format!(
                 "the flake's source tree {} is outside the sandbox's working directory {}\n",

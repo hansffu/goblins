@@ -233,6 +233,9 @@ impl Inheritance {
             lock: d.lock.clone(),
         })
     }
+    pub(crate) fn check_directory(&self, path: &Path) -> Result<()> {
+        self.binds.check_directory(path)
+    }
     /// The host directory for a host command started at sandbox `path`.
     pub(crate) fn host_directory(&self, path: &Path) -> Result<(File, PathBuf)> {
         self.binds.resolve_shared(path)
@@ -301,8 +304,6 @@ pub(crate) struct Member<'a> {
     pub protected_paths: Vec<PathBuf>,
     pub manifest: &'a Path,
     pub configuration: &'a str,
-    /// The directory in the owner's worktree folder to start in.
-    pub worktree: Option<PathBuf>,
     /// Its complete arguments when launch options were chosen, fixed by the
     /// daemon at acceptance, instead of the configuration's `args`.
     pub arguments: Option<Vec<String>>,
@@ -365,14 +366,9 @@ pub struct Session {
     /// The agent's arguments for this sandbox only, instead of
     /// `launch.shell_args` (a resumed conversation).
     pub(crate) arguments: Option<Vec<String>>,
-    /// The launch's worktree folder and worktree, or why it has none; settled
-    /// once by `settle_layout`.
-    pub(crate) worktrees: goblins_runtime::worktrees::Report,
-    layout: Option<goblins_runtime::worktrees::Layout>,
-    layout_settled: bool,
-    /// A member asked to start in a worktree of its owner's folder
-    /// (`goblin run --worktree`): that directory, as the owner's folder names it.
-    worktree_start: Option<PathBuf>,
+    pub(crate) layout_detail: Option<String>,
+    pub(crate) discover: Option<goblins_runtime::launch::Discover>,
+    layout: Option<goblins_runtime::launch::LaunchPaths>,
     /// The launch's working directory, opened once and validated: the object
     /// the layout is read from and the one mounted.
     pinned_cwd: Option<(File, PathBuf)>,
@@ -449,10 +445,9 @@ impl Session {
             skipped_paths: vec![],
             recreated: Vec::new(),
             arguments: None,
-            worktrees: Default::default(),
+            layout_detail: None,
+            discover: None,
             layout: None,
-            layout_settled: false,
-            worktree_start: None,
             pinned_cwd: None,
         };
         for name in ["store", "packages", "roots", "workspace"] {
@@ -480,7 +475,12 @@ impl Session {
     /// and Docker attachment, and a lease on every resources directory the
     /// owner holds, kept for the member's life. Everything else comes from
     /// its own definition.
-    pub(crate) fn member(member: Member, cancel: Cancel, directory: PathBuf) -> Result<Self> {
+    pub(crate) fn member(
+        member: Member,
+        support: Option<crate::LaunchSupport>,
+        cancel: Cancel,
+        directory: PathBuf,
+    ) -> Result<Self> {
         let Member {
             handoff,
             scope,
@@ -488,7 +488,6 @@ impl Session {
             protected_paths,
             manifest,
             configuration,
-            worktree,
             arguments,
         } = member;
         let manifest = crate::config::validate(manifest)?;
@@ -502,28 +501,14 @@ impl Session {
             return Err("initial package limit is 128".into());
         }
         launch.protected_paths = protected_paths;
-        let mut directory_error = None;
-        match crate::config::worktrees_directory(&manifest) {
-            Ok(path) => launch.worktrees_directory = path,
-            Err(error) => directory_error = Some(format!("worktrees.directory: {error}")),
-        }
         let mut session = Self::new_in(launch, None, cancel, directory)?;
         session.arguments = arguments;
-        session.worktrees.detail = directory_error;
+        session.configure_layout(support, &manifest, &config);
         // new_in canonicalizes cwd for host launches only. Keep the owner's
         // pinned namespace path even when its host pathname was renamed.
-        // Only the daemon can select a named worktree under the verified
-        // layout. A general --cwd or subset still needs explicit authority.
         let delegation = handoff.delegation;
-        if worktree.is_some() && !session.launch.worktrees.enable {
-            return Err("worktrees are not enabled for this goblin".into());
-        }
-        let delegated = crate::binds::Plan::delegate(
-            delegation,
-            handoff.pins,
-            handoff.working_directory,
-            worktree.as_deref(),
-        )?;
+        let delegated =
+            crate::binds::Plan::delegate(delegation, handoff.pins, handoff.working_directory)?;
         session.inherited_cwd = delegated.export_working_directory()?;
         if let Some((_, source, path)) = &session.inherited_cwd {
             session.launch.cwd = Some(path.clone());
@@ -556,12 +541,6 @@ impl Session {
         {
             session.launch.initial_packages.push(client);
         }
-        if let Some(path) = worktree {
-            if session.launch.cwd.as_ref() != Some(&path) {
-                return Err("worktree outside transferable view".into());
-            }
-            session.worktree_start = Some(path);
-        }
         session.workspace = Some(Arc::new(SharedWorkspace {
             file: File::from(OwnedFd::from(handoff.workspace)),
         }));
@@ -584,8 +563,11 @@ impl Session {
     pub(crate) fn policy(&self) -> Policy {
         policy(&self.launch, &self.configuration, &self.run_targets)
     }
+    pub(crate) fn binds(&self) -> &crate::binds::Plan {
+        self.binds.as_ref().expect("prepared session")
+    }
     pub(crate) fn grants(&self) -> Vec<goblins_runtime::binds::PathGrant> {
-        self.binds.as_ref().expect("started session").grants()
+        self.binds().grants()
     }
 
     pub(crate) fn inheritance(&self) -> Inheritance {
@@ -651,27 +633,37 @@ impl Session {
         }
         Ok(())
     }
-    /// The launch's repository layout, once settled.
-    pub(crate) fn layout(&self) -> Option<&goblins_runtime::worktrees::Layout> {
+    pub(crate) fn layout(&self) -> Option<&goblins_runtime::launch::LaunchPaths> {
         self.layout.as_ref()
     }
-    /// Look at the launch's working directory for a repository layout, once
-    /// (docs/specs/WORKTREES.org): a member looks at the directory it
-    /// inherits. A dev shell evaluates its flake before start builds the
-    /// mounts, so both ask for the same answer.
-    pub(crate) fn settle_layout(&mut self) -> Result<()> {
-        if std::mem::replace(&mut self.layout_settled, true) {
-            return Ok(());
+    /// A suggestion can select only an existing directory in the final view.
+    pub(crate) fn initial_directory(&self) -> Result<Option<goblins_runtime::SelectedDirectory>> {
+        let Some(directory) = self.layout().and_then(|l| l.selected_directory.as_ref()) else {
+            return Ok(None);
+        };
+        self.binds()
+            .check_directory(&directory.path)
+            .map_err(|reason| format!("{} is unavailable: {reason}", directory.path.display()))?;
+        Ok(Some(directory.clone()))
+    }
+
+    pub(crate) fn configure_layout(
+        &mut self,
+        support: Option<crate::LaunchSupport>,
+        manifest: &goblins_runtime::config::Manifest,
+        config: &goblins_runtime::config::Configuration,
+    ) {
+        if let Some(support) = support {
+            match (support.configure)(manifest, config) {
+                Ok(discover) => self.discover = discover,
+                Err(detail) => self.layout_detail = Some(detail),
+            }
         }
-        let wanted = self
-            .worktree_start
-            .as_ref()
-            .and_then(|path| path.file_name())
-            .map(|name| name.to_string_lossy().into_owned());
-        if self.launch.worktrees.enable
-            && self.worktrees.detail.is_none()
-            && let Some(directory) = self.launch.worktrees_directory.clone()
-        {
+    }
+
+    /// Dev shell evaluation and mount planning share a single discovery result.
+    pub(crate) fn settle_layout(&mut self, fresh: bool) -> Result<()> {
+        if let Some(discover) = self.discover.take() {
             // Everything is read from the pinned working directory, never from
             // a pathname a goblin can swap while the launch starts.
             let pinned = match &self.inherited_cwd {
@@ -685,47 +677,33 @@ impl Session {
                 }
             };
             if let Some(cwd) = pinned {
-                match goblins_runtime::worktrees::detect(&directory, &cwd) {
+                match discover(&cwd, fresh) {
                     Ok(Some(layout)) => {
                         // Nothing is exposed, not even to a dev shell's
                         // evaluation, that a mount would refuse.
                         let private = self.private_paths()?;
-                        let refusal = [&layout.folder, &layout.checkout]
-                            .into_iter()
+                        let refusal = layout
+                            .writable
+                            .iter()
+                            .map(|(path, _)| path)
                             .find_map(|path| crate::binds::validate(path, &private).err())
                             .map(|error| error.to_string());
                         match refusal {
                             None => {
-                                self.worktrees.folder = Some(layout.folder.clone());
-                                self.worktrees.checkout = Some(layout.checkout.clone());
-                                self.worktrees.worktree = layout.worktree.clone();
                                 self.layout = Some(layout);
                             }
-                            Some(error) => self.worktrees.detail = Some(error),
+                            Some(error) => self.layout_detail = Some(error),
                         }
                     }
                     Ok(None) => (),
-                    Err(detail) => self.worktrees.detail = Some(detail),
+                    Err(detail) => self.layout_detail = Some(detail),
                 }
             }
-        }
-        if let Some(name) = wanted
-            && self.worktrees.worktree.as_deref() != Some(name.as_str())
-        {
-            return Err(match &self.worktrees.detail {
-                Some(detail) => {
-                    format!("{name} is not a worktree of the owner's repository: {detail}")
-                }
-                None => format!("{name} is not a worktree of the owner's repository"),
-            }
-            .into());
         }
         Ok(())
     }
     /// Open and validate the launch's own working directory once, as a host
-    /// launch's mount would, and keep the descriptor: a member started in a
-    /// worktree must find it directly in the owner's folder, whatever a
-    /// goblin has planted there.
+    /// launch would, and keep the descriptor.
     fn pin_working_directory(&mut self) -> Result<()> {
         let Some(cwd) = self
             .launch
@@ -736,31 +714,7 @@ impl Session {
             return Ok(());
         };
         let private = self.private_paths()?;
-        let (fd, source) =
-            crate::binds::pin_directory(&cwd, &private).map_err(|error| {
-                match &self.worktree_start {
-                    Some(named) => format!(
-                        "{} is not a worktree of the owner's repository: {error}",
-                        named.display()
-                    ),
-                    None => error.to_string(),
-                }
-            })?;
-        if let Some(named) = &self.worktree_start {
-            let folder = named.parent().map(fs::canonicalize).transpose();
-            let name = named.file_name();
-            let expected = match (folder, name) {
-                (Ok(Some(folder)), Some(name)) => Some(folder.join(name)),
-                _ => None,
-            };
-            if expected.as_deref() != Some(source.as_path()) {
-                return Err(format!(
-                    "{} is not a worktree of the owner's repository: it is not a directory of the owner's worktree folder",
-                    named.display()
-                )
-                .into());
-            }
-        }
+        let (fd, source) = crate::binds::pin_directory(&cwd, &private)?;
         self.pinned_cwd = Some((fd, source));
         Ok(())
     }
@@ -786,12 +740,14 @@ impl Session {
     pub(crate) fn prepare_binds(
         &mut self,
         grants: &[goblins_protocol::contract::LaunchGrant],
-        recorded: &[goblins_runtime::binds::PathGrant],
+        replay: Option<&[goblins_runtime::binds::PathGrant]>,
     ) -> Result<()> {
         if self.binds.is_none() {
             let mut private = self.private_paths()?;
             // Before the working directory is mounted: it is pinned here.
-            self.settle_layout()?;
+            let fresh = self.delegated.is_none() && replay.is_none() && self.cwd_record.is_none();
+            let recorded = replay.unwrap_or_default();
+            self.settle_layout(fresh)?;
             let mut binds = crate::binds::plan(&self.launch.binds, &private, &self.cancel)?;
             let delegated = self.delegated.take();
             // A handed-off pin can name a different object from the path
@@ -824,45 +780,28 @@ impl Session {
             if let Some(scope) = &self.launch.scope {
                 private.extend(scope.mounts.values().cloned());
             }
-            if self.launch.allow_nix && (!grants.is_empty() || !recorded.is_empty()) {
+            if self.launch.allow_nix
+                && (!grants.is_empty() || !recorded.is_empty() || self.layout.is_some())
+            {
                 private.push(crate::evaluator::daemon_socket()?);
             }
-            self.replaying_paths = delegated.is_none() && !recorded.is_empty();
+            self.replaying_paths = replay.is_some();
             binds.restore(recorded, &private, &mut self.skipped_paths)?;
-            // The worktree folder, and for a goblin in a worktree its checkout.
-            // A launch that fails a check starts without worktree support.
-            if let Some(layout) = self.layout.clone() {
-                let mut paths = vec![layout.folder.as_path()];
-                if layout.worktree.is_some() {
-                    paths.push(layout.checkout.as_path());
-                }
-                let resumed_member =
-                    (delegated.is_none() && self.cwd_record.is_some()).then_some(recorded);
-                match binds.add_worktrees(&paths, &private, delegated.as_ref(), resumed_member) {
-                    Ok(()) => {
-                        self.launch.env.insert(
-                            goblins_runtime::worktrees::ENV.into(),
-                            layout.folder.display().to_string(),
-                        );
-                        self.launch.env.insert(
-                            goblins_runtime::worktrees::CHECKOUT_ENV.into(),
-                            layout.checkout.display().to_string(),
-                        );
-                    }
-                    Err(error) => {
-                        self.layout = None;
-                        self.worktrees = goblins_runtime::worktrees::Report {
-                            detail: Some(error.to_string()),
-                            ..Default::default()
-                        };
-                    }
-                }
-            }
             for grant in grants {
                 self.cancel.check()?;
                 binds
                     .add_launch(&grant.path, grant.readonly, &private)
                     .map_err(|e| format!("launch grant {}: {e}", grant.path.display()))?;
+            }
+            if let Some(layout) = &self.layout {
+                match binds.optional_directories(&layout.writable, &private, fresh) {
+                    Ok(true) => self.launch.env.extend(layout.env.clone()),
+                    Ok(false) => self.layout = None,
+                    Err(error) => {
+                        self.layout = None;
+                        self.layout_detail = Some(error.to_string());
+                    }
+                }
             }
             self.binds = Some(Arc::new(binds));
         }
@@ -887,7 +826,7 @@ impl Session {
         } else {
             None
         };
-        self.prepare_binds(&[], &[])?;
+        self.prepare_binds(&[], None)?;
         let binds = self.binds.as_ref().unwrap().clone();
         if self.workspace.is_none() {
             self.workspace = Some(Arc::new(SharedWorkspace {
@@ -1157,13 +1096,7 @@ impl Session {
             args.extend(["--setenv".into(), name.clone(), value.clone()]);
         }
         // One variable per directory keeps spaces, colons and newlines literal.
-        let mut directories = binds.directories()?;
-        if let Some(layout) = &self.layout {
-            directories.push(&layout.folder);
-            if layout.worktree.is_some() {
-                directories.push(&layout.checkout);
-            }
-        }
+        let directories = binds.directories()?;
         args.extend([
             "--setenv".into(),
             "GOBLINS_GRANT_COUNT".into(),
@@ -1767,7 +1700,7 @@ impl Session {
         }
         error
     }
-    /// Expose the pinned launch grants and any linked checkout’s Git directory read-only.
+    /// Supplement explicit grants only through the current shared pins.
     pub(crate) fn bind_evaluation_paths(
         &self,
         evaluator: &mut crate::evaluator::Evaluator,
@@ -1775,11 +1708,18 @@ impl Session {
     ) -> Result<()> {
         if let Some(binds) = &self.binds {
             binds.bind_launch(evaluator)?;
-        }
-        if let Some(layout) = &self.layout
-            && let Some((git, destination)) = crate::worktrees::evaluator_git(layout, tree)?
-        {
-            evaluator.bind_pinned(git, destination);
+            if let Some(layout) = &self.layout {
+                if let Some((root, extra)) = layout.evaluation_for(tree) {
+                    // A configuration bind may have won over an explicit request.
+                    // A revoked directory must never be opened by host path.
+                    for path in [root, extra] {
+                        let fd = binds.shared_directory(path)?;
+                        if !evaluator.covers(path) {
+                            evaluator.bind_pinned(fd, path.to_owned());
+                        }
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -1926,12 +1866,8 @@ impl Session {
             &mut evaluator,
             &crate::evaluator::source_tree(&current.path),
         )?;
-        let tree = crate::devshell::visible_tree(
-            &current.path,
-            cwd,
-            self.worktrees.folder.as_deref(),
-            Some(&evaluator),
-        )?;
+        let tree =
+            crate::devshell::visible_tree(&current.path, cwd, |tree| evaluator.covers(tree))?;
         // A flake whose evaluation never ends must not keep the request
         // pending until someone denies it.
         let cancel = cancel.with_limit(evaluation_limit());
@@ -2032,12 +1968,8 @@ impl Session {
             &mut evaluator,
             &crate::evaluator::source_tree(&current.path),
         )?;
-        let tree = crate::devshell::visible_tree(
-            &current.path,
-            cwd,
-            self.worktrees.folder.as_deref(),
-            Some(&evaluator),
-        )?;
+        let tree =
+            crate::devshell::visible_tree(&current.path, cwd, |tree| evaluator.covers(tree))?;
         let app = crate::devshell::app(
             current,
             name,
@@ -2236,4 +2168,4 @@ impl Drop for Session {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

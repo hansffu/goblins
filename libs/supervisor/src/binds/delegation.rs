@@ -37,7 +37,6 @@ impl Plan {
             mounts: BTreeMap::new(),
             home: PathBuf::new(),
             store_targets: BTreeMap::new(),
-            layout_pins: BTreeMap::new(),
         }
     }
 
@@ -86,7 +85,6 @@ impl Plan {
         d: Delegation,
         pins: Vec<Fd>,
         working: Option<WorkingDirectory>,
-        worktree: Option<&Path>,
     ) -> Result<Self> {
         let mut view = Self::empty();
         if pins.len() != d.grants.len() {
@@ -117,24 +115,6 @@ impl Plan {
             })?;
         }
         let mut selected = Self::empty();
-        if d.subset.is_empty() || worktree.is_some() {
-            for path in [d.worktree_folder.as_ref(), d.checkout.as_ref()]
-                .into_iter()
-                .flatten()
-            {
-                if let Some(m) = view.mounts.get(path)
-                    && !m.readonly
-                    && !view
-                        .mounts
-                        .values()
-                        .any(|child| child.readonly && child.destination.starts_with(path))
-                {
-                    selected
-                        .layout_pins
-                        .insert(path.clone(), m.source_fd.try_clone()?);
-                }
-            }
-        }
         if d.subset.is_empty() {
             for m in view.mounts.values().filter(|m| {
                 (m.cwd && cwd.as_ref() != Some(&m.destination)) || m.kind == Some(Kind::Explicit)
@@ -152,18 +132,6 @@ impl Plan {
             }
         }
         if let Some(path) = cwd {
-            if worktree == Some(path.as_path())
-                && let Some(folder) = d.worktree_folder
-                && path.parent() == Some(folder.as_path())
-            {
-                // The named worktree uses the existing folder pin only for
-                // cwd selection, after ordinary subset selection is finished.
-                let root = view
-                    .mounts
-                    .get_mut(&folder)
-                    .ok_or("missing worktree folder pin")?;
-                root.cwd = true;
-            }
             let mut m = view.select(&path)?;
             if !m.source_fd.metadata()?.is_dir() {
                 return Err("working directory must be a directory".into());
@@ -215,25 +183,6 @@ impl Plan {
         }
         Ok(())
     }
-    pub(crate) fn extension_allowed(&self, path: &Path, pin: &File) -> Result<()> {
-        if let Some(layout) = self.layout_pins.get(path)
-            && self.covering(path).is_none()
-        {
-            if same_object(layout, pin)? {
-                return Ok(());
-            }
-            return Err("worktree source changed".into());
-        }
-        let selected = self.select(path)?;
-        if selected.readonly {
-            return Err(format!("{} is read-only", path.display()).into());
-        }
-        if !same_object(&selected.source_fd, pin)? {
-            return Err("worktree source changed".into());
-        }
-        Ok(())
-    }
-
     pub(crate) fn restore(
         &mut self,
         recorded: &[PathGrant],
@@ -495,7 +444,7 @@ mod tests {
             )
             .unwrap();
         let (d, pins) = owner.export_paths().unwrap();
-        let mut member = Plan::delegate(d, pins, None, None).unwrap();
+        let mut member = Plan::delegate(d, pins, None).unwrap();
         let failed = BTreeSet::from([child.clone()]);
         let (next, detach) = member.refused_runtime(&failed, &mut vec![]).unwrap();
         assert!(next.grants().is_empty());
@@ -549,7 +498,7 @@ mod tests {
             let (mut d, pins) = owner.export_paths().unwrap();
             d.cwd = cwd;
             d.subset = subset;
-            Plan::delegate(d, pins, None, None)
+            Plan::delegate(d, pins, None)
         };
         assert!(select(Some(private.clone()), vec![]).is_err());
         for readonly in [true, false] {
@@ -614,11 +563,7 @@ mod tests {
             )
             .unwrap()
         );
-        assert!(
-            member
-                .extension_allowed(&private, &File::open(&private).unwrap())
-                .is_err()
-        );
+        assert!(member.select(&private).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -638,7 +583,7 @@ mod tests {
         .unwrap();
         owner.add_launch(&project, false, &[]).unwrap();
         let (d, pins) = owner.export_paths().unwrap();
-        let member = Plan::delegate(d, pins, None, None).unwrap();
+        let member = Plan::delegate(d, pins, None).unwrap();
         let check = |plan: &Plan| {
             let change = goblins_runtime::binds::Change::Revoke {
                 path: child.clone(),

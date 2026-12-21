@@ -10,7 +10,7 @@
     },
     {
       "name": "sessions.status",
-      "description": "Report this sandbox, its activity, attachment and fixed policy. Host-only paths, identities and sockets are excluded; its worktree path remains visible.",
+      "description": "Report this sandbox, its activity, attachment and fixed policy. Host-only paths, identities and sockets are excluded; its selected directory remains visible.",
       "paramStructure": "either",
       "params": [],
       "result": {
@@ -116,22 +116,29 @@
       "x-rust-name": "SessionsSetVariables"
     },
     {
-      "name": "sessions.set-worktree",
-      "description": "Record or clear the caller worktree. Missing/null name clears; a non-null name must identify a real worktree under its configured folder.",
+      "name": "sessions.set-directory",
+      "description": "Select a pinned accessible directory for clients and resume, or clear the selection.",
       "paramStructure": "either",
       "params": [
         {
-          "name": "name",
+          "name": "path",
           "required": false,
           "schema": {
-            "$ref": "common.json#/definitions/SetWorktreeParams/properties/name"
+            "$ref": "common.json#/definitions/SetDirectoryParams/properties/path"
+          }
+        },
+        {
+          "name": "label",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/SetDirectoryParams/properties/label"
           }
         }
       ],
       "result": {
         "name": "result",
         "schema": {
-          "$ref": "common.json#/definitions/SetWorktreeResult"
+          "$ref": "common.json#/definitions/SetDirectoryResult"
         }
       },
       "errors": [
@@ -143,17 +150,17 @@
         }
       ],
       "x-params-schema": {
-        "$ref": "common.json#/definitions/SetWorktreeParams"
+        "$ref": "common.json#/definitions/SetDirectoryParams"
       },
       "x-positional-schema": {
-        "$ref": "common.json#/x-positional-schemas/SetWorktreePositional"
+        "$ref": "common.json#/x-positional-schemas/SetDirectoryPositional"
       },
-      "x-rust-name": "SessionsSetWorktree",
+      "x-rust-name": "SessionsSetDirectory",
       "x-client-result-schema": {
-        "$ref": "common.json#/definitions/SetWorktreeReply"
+        "$ref": "common.json#/definitions/SetDirectoryReply"
       },
       "x-positional-required": [
-        "name"
+        "path"
       ]
     },
     {
@@ -247,13 +254,6 @@
           "required": false,
           "schema": {
             "$ref": "common.json#/definitions/MemberLaunchParams/properties/detached"
-          }
-        },
-        {
-          "name": "worktree",
-          "required": false,
-          "schema": {
-            "$ref": "common.json#/definitions/MemberLaunchParams/properties/worktree"
           }
         },
         {

@@ -106,6 +106,7 @@ pub(super) struct Endpoints {
 }
 impl Worker {
     pub fn start(
+        support: Option<crate::LaunchSupport>,
         source: Source,
         directory: PathBuf,
         dimensions: (u16, u16),
@@ -142,7 +143,6 @@ impl Worker {
                         auto,
                         state,
                         history,
-                        worktree,
                         arguments,
                     } => {
                         copied = auto;
@@ -169,9 +169,9 @@ impl Worker {
                                 protected_paths: protected,
                                 manifest: &manifest,
                                 configuration: &configuration,
-                                worktree,
                                 arguments,
                             },
+                            support,
                             token.clone(),
                             directory,
                         )?;
@@ -220,8 +220,7 @@ impl Worker {
                         // Before the slow work, rooting the manifest included:
                         // whether older frontends may attach the terminal. A
                         // configuration that cannot be selected fails below.
-                        if let Ok(config) =
-                            crate::config::select(checked.clone(), &name, scope.as_deref())
+                        if let Ok(config) = crate::config::select(&checked, &name, scope.as_deref())
                         {
                             results.send(Event::Mode {
                                 server: config.on_attach.is_some(),
@@ -259,21 +258,13 @@ impl Worker {
                         let editor = crate::config::editor(&manifest)?;
                         let run_targets: std::sync::Arc<[String]> =
                             crate::config::run_targets(&manifest, &name).into();
-                        let worktrees_directory = crate::config::worktrees_directory(&manifest);
-                        let config = crate::config::select(manifest, &name, scope.as_deref())?;
+                        let config = crate::config::select(&manifest, &name, scope.as_deref())?;
                         token.check()?;
                         let mut launch = crate::config::launch(&config)?;
                         launch.editor = editor;
                         let cwd_record = recreate.as_ref().and_then(|r| r.inherited_cwd.clone());
                         if cwd_record.is_none() {
                             launch.cwd = cwd.clone();
-                        }
-                        let mut directory_error = None;
-                        match worktrees_directory {
-                            Ok(path) => launch.worktrees_directory = path,
-                            Err(error) => {
-                                directory_error = Some(format!("worktrees.directory: {error}"))
-                            }
                         }
                         if launch.initial_packages.len() > 128 {
                             return Err("initial package limit is 128".into());
@@ -297,18 +288,13 @@ impl Worker {
                         session.configuration = name;
                         session.run_targets = run_targets;
                         session.arguments = arguments;
-                        session.worktrees.detail = directory_error;
+                        session.configure_layout(support, &manifest, &config);
                         if cwd_record.is_some() {
                             session.launch.cwd = cwd;
                             session.cwd_record = cwd_record;
                         }
-                        let recorded = recreate.as_ref().map_or(&[][..], |r| r.grants.as_slice());
-                        if session.cwd_record.is_some()
-                            || !grants.is_empty()
-                            || !recorded.is_empty()
-                        {
-                            session.prepare_binds(&grants, recorded)?;
-                        }
+                        let replay = recreate.as_ref().map(|r| r.grants.as_slice());
+                        session.prepare_binds(&grants, replay)?;
                         if let Some(reference) = dev_shell {
                             let cwd = dev_shell_cwd(session.launch.cwd.clone())?;
                             let mut evaluator = crate::evaluator::Evaluator::new(
@@ -319,15 +305,17 @@ impl Worker {
                                 // The host chose this flake; launch may use IFD.
                                 true,
                             )?;
-                            session.settle_layout()?;
                             let tree = goblins_runtime::devshell::parse_reference(&reference)
                                 .map(|(path, _)| crate::evaluator::source_tree(&path))?;
                             session.bind_evaluation_paths(&mut evaluator, &tree)?;
-                            let folder = session.worktrees.folder.clone();
+                            let folder = session.layout().map(|layout| layout.evaluation.0.clone());
                             session.launch.dev_shell = Some(crate::devshell::prepare(
                                 &reference,
                                 &cwd,
-                                folder.as_deref(),
+                                |tree| {
+                                    support
+                                        .and_then(|s| (s.evaluation_hint)(tree, folder.as_deref()))
+                                },
                                 &evaluator,
                                 &session.directory,
                                 &token,
@@ -413,9 +401,16 @@ impl Worker {
                     ports_network: session.ports_network()?,
                 }))?;
                 let inheritance = session.inheritance();
-                if let Some(r) = &mut recreated {
+                let selected_directory = if let Some(r) = &mut recreated {
                     r.skipped.append(&mut session.skipped_paths);
-                }
+                    restore_directory(r, session.binds());
+                    None
+                } else {
+                    session.initial_directory().unwrap_or_else(|error| {
+                        session.layout_detail = Some(error.to_string());
+                        None
+                    })
+                };
                 let started = Event::Started {
                     docker_enabled: session.docker_enabled(),
                     policy: Box::new(inheritance.policy()),
@@ -424,7 +419,8 @@ impl Worker {
                     identity: session.identity.clone().unwrap(),
                     recreated: recreated.map(Box::new),
                     auto: Box::new(auto),
-                    worktrees: Box::new(session.worktrees.clone()),
+                    selected_directory,
+                    detail: session.layout_detail.take(),
                     inherited_cwd: session.cwd_record.clone(),
                     grants: session.grants(),
                 };
@@ -707,6 +703,22 @@ fn protected_paths(
     protected.push(std::fs::canonicalize(state)?);
     Ok(protected)
 }
+/// Check after startup, when replay has settled and failed grants are gone.
+fn restore_directory(record: &mut Recreated, binds: &crate::binds::Plan) {
+    if let Some(directory) = &record.selected_directory
+        && let Err(reason) = binds.check_directory(&directory.path)
+    {
+        record.skipped.push(goblins_runtime::history::Skipped::new(
+            "selected_directory",
+            &format!(
+                "{} no longer exists or is unavailable: {reason}",
+                directory.path.display()
+            ),
+        ));
+        record.selected_directory = None;
+    }
+}
+
 /// Stage a recreated goblin's record before it starts: Docker, the recorded
 /// grants resolved against the current catalog, and its resume arguments.
 fn prepare_recreate(session: &mut Session, recreate: Recreate) -> Result<Recreated> {
@@ -735,39 +747,6 @@ fn prepare_recreate(session: &mut Session, recreate: Recreate) -> Result<Recreat
         }
     }
     session.recreated = packages.clone();
-    // The recorded worktree, if this launch's folder still has it. A record
-    // without one worked in the main checkout, even if it was launched in a
-    // worktree: the launch directory does not make it one again.
-    if recreate.worktree.is_none() {
-        session.settle_layout()?;
-        session.worktrees.worktree = None;
-    }
-    if let Some(recorded) = &recreate.worktree {
-        session.settle_layout()?;
-        match session.layout() {
-            Some(layout)
-                if goblins_runtime::worktrees::is_worktree(&layout.folder, &recorded.name) =>
-            {
-                session.worktrees.worktree = Some(recorded.name.clone());
-            }
-            Some(layout) => skipped.push(goblins_runtime::history::Skipped::new(
-                "worktree",
-                &format!(
-                    "{} no longer exists in {}",
-                    recorded.name,
-                    layout.folder.display()
-                ),
-            )),
-            None => skipped.push(goblins_runtime::history::Skipped::new(
-                "worktree",
-                session
-                    .worktrees
-                    .detail
-                    .as_deref()
-                    .unwrap_or("this launch has no worktree folder"),
-            )),
-        }
-    }
     let fresh = match &session.launch.resume_command {
         None => None,
         Some(template) => {
@@ -785,6 +764,7 @@ fn prepare_recreate(session: &mut Session, recreate: Recreate) -> Result<Recreat
         serde_json::json!({"packages":packages,"skipped":skipped,"fresh":fresh}),
     );
     Ok(Recreated {
+        selected_directory: recreate.selected_directory,
         packages,
         auto_approve,
         skipped,
@@ -877,7 +857,7 @@ mod output_tests {
         };
         let directory = root.join("session");
         goblins_unix::private_directory(&directory).unwrap();
-        let worker = Worker::start(source, directory, (24, 80), Default::default(), None);
+        let worker = Worker::start(None, source, directory, (24, 80), Default::default(), None);
         let mut used = false;
         loop {
             match worker
@@ -953,7 +933,7 @@ mod output_tests {
     }
     #[test]
     fn a_resume_restores_what_still_exists_and_skips_the_rest() {
-        use goblins_runtime::worktrees::Worktree;
+        use goblins_runtime::SelectedDirectory;
         let root = std::fs::canonicalize(goblins_unix::temp_directory().unwrap()).unwrap();
         let checkout = root.join("code/api");
         let folder = root.join("trees/api");
@@ -975,7 +955,7 @@ mod output_tests {
             let launch: crate::config::Launch = serde_json::from_value(serde_json::json!({"shell":"/unused", "posix_shell":"/unused", "helper":"/unused", "bwrap":"/unused", "flake":"unused", "client_package":"/unused"})).unwrap();
             let mut session = Session::new(launch, None, Cancel::default()).unwrap();
             session.launch.cwd = Some(cwd.to_path_buf());
-            session.launch.worktrees_directory = Some(root.join("trees"));
+            session.discover = Some(crate::session::tests::fixture_paths(root.join("trees")));
             session.launch.resume_command = Some(vec!["--resume".into(), "{session_id}".into()]);
             session
         };
@@ -989,32 +969,36 @@ mod output_tests {
                 .map(|id| ("session_id".to_string(), id.to_string()))
                 .into_iter()
                 .collect(),
-            worktree: worktree.map(|name| Worktree {
-                name: name.into(),
+            selected_directory: worktree.map(|name| SelectedDirectory {
+                label: Some(name.into()),
                 path: folder.join(name),
             }),
+        };
+        let resume = |session: &mut Session, record| {
+            session.prepare_binds(&[], None).unwrap();
+            let mut staged = prepare_recreate(session, record).unwrap();
+            restore_directory(&mut staged, session.binds());
+            staged
         };
         // The worktree it worked in still exists: it works there again, and
         // the agent resumes its conversation.
         let mut restored = session(&checkout);
-        let staged =
-            prepare_recreate(&mut restored, recreate(Some("fix"), false, Some("c819"))).unwrap();
+        let staged = resume(&mut restored, recreate(Some("fix"), false, Some("c819")));
         assert!(staged.skipped.is_empty() && staged.fresh.is_none());
-        assert_eq!(restored.worktrees.worktree.as_deref(), Some("fix"));
+        assert_eq!(staged.selected_directory.unwrap().path, worktree);
         assert_eq!(
             restored.arguments,
             Some(vec!["--resume".into(), "c819".into()])
         );
-        // It worked in the main checkout: relaunched in the worktree it was
-        // first launched in, it does not work in that worktree again.
+        // A cleared selection stays cleared even with a launch suggestion.
         let mut main = session(&worktree);
-        prepare_recreate(&mut main, recreate(None, false, Some("c819"))).unwrap();
-        assert_eq!(main.worktrees.worktree, None);
-        assert_eq!(main.worktrees.checkout.as_deref(), Some(checkout.as_path()));
+        let staged = resume(&mut main, recreate(None, false, Some("c819")));
+        assert_eq!(staged.selected_directory, None);
+        assert_eq!(main.layout().unwrap().evaluation.1, checkout.join(".git"));
         // What is gone is skipped with why: a removed worktree, Docker the
         // configuration no longer offers, a conversation it cannot resume.
         let mut gone = session(&checkout);
-        let staged = prepare_recreate(&mut gone, recreate(Some("removed"), true, None)).unwrap();
+        let staged = resume(&mut gone, recreate(Some("removed"), true, None));
         let skipped: Vec<_> = staged
             .skipped
             .iter()
@@ -1028,12 +1012,17 @@ mod output_tests {
                     "the configuration runs without a scope, so without Docker"
                 ),
                 (
-                    "worktree",
-                    format!("removed no longer exists in {}", folder.display()).as_str()
+                    "selected_directory",
+                    format!(
+                        "{} no longer exists or is unavailable: {}",
+                        folder.join("removed").display(),
+                        std::io::Error::from_raw_os_error(libc::ENOENT)
+                    )
+                    .as_str()
                 ),
             ]
         );
-        assert_eq!(gone.worktrees.worktree, None);
+        assert_eq!(staged.selected_directory, None);
         assert_eq!(
             staged.fresh.as_deref(),
             Some("variable 'session_id' is not recorded")

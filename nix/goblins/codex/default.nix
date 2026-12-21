@@ -2,7 +2,7 @@
 { pkgs }:
 let
   inherit (pkgs) lib;
-  skills = import ../skills.nix { inherit lib; };
+  skills = import ../skills.nix { inherit pkgs; };
   userSkills = import ../user-skills.nix { inherit pkgs; };
   skillFile = name: "codex/skills/${name}/SKILL.md";
   skillFiles = lib.mapAttrs' (name: text: lib.nameValuePair (skillFile name) text);
@@ -38,11 +38,12 @@ in
       settings,
       nix,
       host,
+      worktrees,
     }:
     {
       "codex/config.toml" = (pkgs.formats.toml { }).generate "goblins-codex.toml" settings;
     }
-    // skillFiles (skills { inherit nix host; }).always;
+    // skillFiles (skills { inherit nix host worktrees; }).always;
   # Your own skills (`skills`), as injectedFiles.
   mkUserSkills = userSkills "mkCodexGoblin" {
     directory = "codex/skills";

@@ -35,20 +35,12 @@ pkgs.writeShellScriptBin binName ''
   # when its checkout is trusted: copy the checkout's trust to the worktree
   # this launch is in. Any failure leaves only that question.
   ${adapter}/bin/goblins-claude trust-worktree
-  # A goblin with a worktree folder works in its worktrees and its main
-  # checkout by path, wherever it was launched: make both Claude Code working
-  # directories, so it reads and edits there without asking. They go before
-  # the other options because --add-dir takes several values and would
-  # swallow a prompt.
-  worktrees=()
-  if [ -n "''${GOBLINS_WORKTREES:-}" ]; then worktrees=(--add-dir "$GOBLINS_WORKTREES"); fi
-  if [ -n "''${GOBLINS_CHECKOUT:-}" ]; then worktrees+=(--add-dir "$GOBLINS_CHECKOUT"); fi
+  # The supervisor lists explicit directories once, including any worktree
+  # grants. Keep --add-dir before --plugin-dir so it cannot swallow a prompt.
+  directories=()
   for ((i=0; i<''${GOBLINS_GRANT_COUNT:-0}; i++)); do
     key=GOBLINS_GRANT_$i
-    dir="''${!key}"
-    if [[ "$dir" != "''${GOBLINS_WORKTREES:-}" && "$dir" != "''${GOBLINS_CHECKOUT:-}" ]]; then
-      worktrees+=(--add-dir "$dir")
-    fi
+    directories+=(--add-dir "''${!key}")
   done
-  exec "$claude_executable" "''${worktrees[@]}" --plugin-dir ${lib.escapeShellArg plugin} "''${permissions[@]}" "$@"
+  exec "$claude_executable" "''${directories[@]}" --plugin-dir ${lib.escapeShellArg plugin} "''${permissions[@]}" "$@"
 ''

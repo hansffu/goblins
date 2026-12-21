@@ -1,11 +1,9 @@
 //! Git worktrees (docs/specs/WORKTREES.org): names, finding a launch's
 //! repository layout and the worktree a goblin works in. Nothing here runs
 //! Git: it reads the small files Git writes.
-use serde::{Deserialize, Serialize};
 use std::{
     ffi::CString,
     fs::{self, File},
-    io::Read,
     os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     path::{Path, PathBuf},
 };
@@ -14,47 +12,71 @@ use std::{
 pub const ENV: &str = "GOBLINS_WORKTREES";
 /// The environment variable that holds the main checkout, set with [`ENV`].
 pub const CHECKOUT_ENV: &str = "GOBLINS_CHECKOUT";
-/// Bytes read from a `.git` file or a `gitdir` record.
-const MAX_GIT_FILE: u64 = 4096;
+#[path = "../metadata.rs"]
+mod metadata;
+use metadata::{checkout_of, open_beneath, pin, read_small, valid_name};
 
-/// A worktree's name: its branch and its directory name.
-pub fn valid_name(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    (1..=100).contains(&bytes.len())
-        && bytes[0].is_ascii_alphanumeric()
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+use goblins_runtime::{
+    SelectedDirectory,
+    config::{self, Configuration, Manifest},
+    launch::{Discover, LaunchPaths},
+};
+
+/// Only the selected configuration can opt a launch into discovery.
+pub fn configure(manifest: &Manifest, config: &Configuration) -> Result<Option<Discover>, String> {
+    if !config.worktrees.enable {
+        return Ok(None);
+    }
+    let Some(directory) = config::worktrees_directory(manifest, |name| std::env::var(name).ok())
+        .map_err(|error| format!("worktrees: worktrees.directory: {error}"))?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(discovery(directory)))
 }
 
-/// The worktree a goblin works in: `Session.worktree`, and what a history
-/// record remembers.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Worktree {
-    pub name: String,
-    pub path: PathBuf,
+fn discovery(directory: PathBuf) -> Discover {
+    Box::new(move |cwd, fresh| {
+        launch(&directory, cwd, fresh).map_err(|error| format!("worktrees: {error}"))
+    })
 }
 
-/// What a launch's worktree support came to, reported in `Started`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Report {
-    /// The mounted folder, `GOBLINS_WORKTREES`; None without worktree support.
-    pub folder: Option<PathBuf>,
-    /// The main checkout, `GOBLINS_CHECKOUT`, set with the folder: where a
-    /// goblin works when it works in no worktree.
-    #[serde(default)]
-    pub checkout: Option<PathBuf>,
-    /// The worktree the goblin starts in: its launch directory is in one, or
-    /// a resume restored the recorded one.
-    pub worktree: Option<String>,
-    /// Why the launch has no worktree support although it was expected to.
-    pub detail: Option<String>,
+/// Called on the supervisor host with the pinned launch directory.
+/// Only new host launches create a missing project folder.
+fn launch(directory: &Path, cwd: &File, fresh: bool) -> Result<Option<LaunchPaths>, String> {
+    let Some(layout) = detect(directory, cwd, fresh)? else {
+        return Ok(None);
+    };
+    let Layout {
+        folder,
+        checkout,
+        worktree,
+        checkout_pin,
+    } = layout;
+    let folder_pin = pin(&folder)?;
+    let mut writable = vec![(folder.clone(), folder_pin)];
+    if let Some(pin) = checkout_pin {
+        writable.push((checkout.clone(), pin));
+    }
+    Ok(Some(LaunchPaths {
+        writable,
+        env: [
+            (ENV.into(), folder.display().to_string()),
+            (CHECKOUT_ENV.into(), checkout.display().to_string()),
+        ]
+        .into(),
+        evaluation: (folder.clone(), checkout.join(".git")),
+        selected_directory: worktree.map(|name| SelectedDirectory {
+            path: folder.join(&name),
+            label: Some(name),
+        }),
+    }))
 }
 
 /// Where a launch's repository, worktree folder and worktree are.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Layout {
+#[derive(Debug)]
+struct Layout {
+    checkout_pin: Option<File>,
     /// `DIRECTORY/REPO`, canonical.
     pub folder: PathBuf,
     /// The main checkout, canonical.
@@ -76,20 +98,26 @@ pub struct Layout {
 /// - anything else is None.
 ///
 /// An Err says why a launch that looked like one gets no support.
-pub fn detect(directory: &Path, cwd: &File) -> Result<Option<Layout>, String> {
+fn detect(directory: &Path, cwd: &File, fresh: bool) -> Result<Option<Layout>, String> {
     let here = path_of(cwd.as_raw_fd()).map_err(|e| format!("the working directory: {e}"))?;
     if open_beneath(cwd.as_raw_fd(), ".git", libc::O_PATH | libc::O_DIRECTORY).is_ok() {
         let repo = here
             .file_name()
             .ok_or("the repository root has no name to use for its worktree folder")?;
         let folder = directory.join(repo);
-        fs::create_dir_all(&folder).map_err(|e| {
-            format!(
-                "cannot create the worktree folder {}: {e}",
-                folder.display()
-            )
-        })?;
-        return layout(&folder, &here, None).map(Some);
+        if fresh {
+            fs::create_dir_all(&folder).map_err(|e| {
+                format!(
+                    "cannot create the worktree folder {}: {e}",
+                    folder.display()
+                )
+            })?;
+        } else if fs::symlink_metadata(&folder)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Ok(None);
+        }
+        return layout(&folder, &here, None, None).map(Some);
     }
     let Ok(directory) = fs::canonicalize(directory) else {
         return Ok(None);
@@ -116,7 +144,7 @@ pub fn detect(directory: &Path, cwd: &File) -> Result<Option<Layout>, String> {
             worktree.display()
         ));
     }
-    let git = match open_beneath(root.as_raw_fd(), ".git", libc::O_RDONLY) {
+    let git = match open_beneath(root.as_raw_fd(), ".git", libc::O_RDONLY | libc::O_NONBLOCK) {
         Ok(git) => File::from(git),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
@@ -130,18 +158,29 @@ pub fn detect(directory: &Path, cwd: &File) -> Result<Option<Layout>, String> {
         .to_str()
         .filter(|n| valid_name(n))
         .ok_or_else(|| format!("{} is not a valid worktree name", name.to_string_lossy()))?;
-    let checkout = checkout_of(&worktree, git).map_err(|e| {
+    let (checkout, pin) = checkout_of(&worktree, git).map_err(|e| {
         format!(
             "{} is not a worktree of a repository: {e}",
             worktree.display()
         )
     })?;
-    layout(&directory.join(repo), &checkout, Some(name.to_string())).map(Some)
+    layout(
+        &directory.join(repo),
+        &checkout,
+        Some(name.to_string()),
+        Some(pin),
+    )
+    .map(Some)
 }
 
 /// The folder and checkout must exist apart from each other, as canonical
 /// paths.
-fn layout(folder: &Path, checkout: &Path, worktree: Option<String>) -> Result<Layout, String> {
+fn layout(
+    folder: &Path,
+    checkout: &Path,
+    worktree: Option<String>,
+    checkout_pin: Option<File>,
+) -> Result<Layout, String> {
     let folder = fs::canonicalize(folder)
         .map_err(|e| format!("the worktree folder {}: {e}", folder.display()))?;
     if folder.starts_with(checkout) || checkout.starts_with(&folder) {
@@ -152,96 +191,13 @@ fn layout(folder: &Path, checkout: &Path, worktree: Option<String>) -> Result<La
         ));
     }
     Ok(Layout {
+        checkout_pin,
         folder,
         checkout: checkout.to_path_buf(),
         worktree,
     })
 }
 
-/// The main checkout of the worktree at `worktree` whose `.git` file is `git`,
-/// opened beneath the pinned worktree: the file must name
-/// `CHECKOUT/.git/worktrees/ID`, and that directory's `gitdir` record must
-/// name this very file. A goblin that can write the worktree cannot point the
-/// mount at another repository without also writing that repository.
-fn checkout_of(worktree: &Path, mut git: File) -> Result<PathBuf, String> {
-    let text = read_small(&mut git, Path::new(".git"))?;
-    let admin = text
-        .lines()
-        .next()
-        .and_then(|line| line.strip_prefix("gitdir:"))
-        .map(|rest| PathBuf::from(rest.trim()))
-        .filter(|path| path.is_absolute())
-        .ok_or("its .git file does not name an absolute gitdir")?;
-    let admin = fs::canonicalize(&admin).map_err(|e| format!("{}: {e}", admin.display()))?;
-    let dot_git = admin
-        .parent()
-        .filter(|parent| parent.file_name().is_some_and(|n| n == "worktrees"))
-        .and_then(Path::parent)
-        .filter(|dot_git| dot_git.file_name().is_some_and(|n| n == ".git"))
-        .ok_or("its gitdir is not CHECKOUT/.git/worktrees/ID")?;
-    let checkout = dot_git.parent().ok_or("its gitdir has no checkout")?;
-    if !fs::symlink_metadata(dot_git).is_ok_and(|m| m.is_dir()) {
-        return Err(format!("{} is not a directory", dot_git.display()));
-    }
-    let record = admin.join("gitdir");
-    let recorded = PathBuf::from(
-        read_small(
-            &mut File::open(&record).map_err(|e| format!("{}: {e}", record.display()))?,
-            &record,
-        )?
-        .trim(),
-    );
-    // Compared with the pinned worktree's own path, which no goblin can
-    // choose: another repository's record names that repository's worktree.
-    if fs::canonicalize(&recorded).ok().as_deref() != Some(worktree.join(".git").as_path()) {
-        return Err("the checkout's record of the worktree does not point back to it".into());
-    }
-    Ok(checkout.to_path_buf())
-}
-
-fn read_small(file: &mut File, path: &Path) -> Result<String, String> {
-    let mut text = String::new();
-    file.take(MAX_GIT_FILE)
-        .read_to_string(&mut text)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(text)
-}
-
-const RESOLVE_NO_MAGICLINKS: u64 = 0x02;
-const RESOLVE_NO_SYMLINKS: u64 = 0x04;
-const RESOLVE_BENEATH: u64 = 0x08;
-#[repr(C)]
-struct OpenHow {
-    flags: u64,
-    mode: u64,
-    resolve: u64,
-}
-/// Open `relative` beneath the directory `directory` without following any
-/// symlink.
-pub fn open_beneath(directory: RawFd, relative: &str, flags: i32) -> std::io::Result<OwnedFd> {
-    let name = CString::new(relative)
-        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
-    let how = OpenHow {
-        flags: (flags | libc::O_CLOEXEC) as u64,
-        mode: 0,
-        resolve: RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS,
-    };
-    // SAFETY: a plain syscall with a valid NUL-terminated name and `how`.
-    let fd = unsafe {
-        libc::syscall(
-            libc::SYS_openat2,
-            directory,
-            name.as_ptr(),
-            &how,
-            size_of::<OpenHow>(),
-        )
-    };
-    if fd < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: the syscall returned a new descriptor that nothing else owns.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
-}
 /// The directory above the directory `directory`, by the object itself.
 fn open_beneath_parent(directory: RawFd) -> std::io::Result<OwnedFd> {
     let name = CString::new("..").unwrap();
@@ -260,16 +216,60 @@ fn open_beneath_parent(directory: RawFd) -> std::io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 /// The path an opened object has now.
-pub fn path_of(fd: RawFd) -> std::io::Result<PathBuf> {
+fn path_of(fd: RawFd) -> std::io::Result<PathBuf> {
     fs::read_link(format!("/proc/self/fd/{fd}"))
 }
 
-/// Whether `name` is a directory in `folder` that looks like a worktree: a
-/// real directory with a `.git` file, not a symlink.
-pub fn is_worktree(folder: &Path, name: &str) -> bool {
-    valid_name(name)
-        && fs::symlink_metadata(folder.join(name)).is_ok_and(|m| m.is_dir())
-        && fs::symlink_metadata(folder.join(name).join(".git")).is_ok_and(|m| m.is_file())
+/// The Git administrative directory of a linked worktree at `tree`, when
+/// evaluation does not see it: the tree's `.git` file names
+/// `CHECKOUT/.git/worktrees/ID` outside the tree on its first line, and the
+/// tree is not in the goblin's worktree folder, whose launches get the
+/// checkout's `.git` through the launch plan. The flag says
+/// whether that path is absolute, as worktree detection at launch requires.
+/// None for anything else, including unreadable or malformed input.
+fn unseen_worktree(tree: &Path, folder: Option<&Path>) -> Option<(PathBuf, bool)> {
+    if folder.is_some_and(|f| tree.starts_with(f)) {
+        return None;
+    }
+    // The tree may be writable by a goblin: open without following a link,
+    // without blocking, and read a bounded amount.
+    let dir = pin(tree).ok()?;
+    let git = open_beneath(dir.as_raw_fd(), ".git", libc::O_RDONLY | libc::O_NONBLOCK).ok()?;
+    let text = read_small(&mut File::from(git), Path::new(".git")).ok()?;
+    let line = text.lines().next()?;
+    let named = Path::new(line.strip_prefix("gitdir:")?.trim());
+    // Git may write a relative path (worktree.useRelativePaths): resolve its
+    // `..` lexically, as the path names a directory and not a link.
+    let mut resolved = PathBuf::new();
+    for part in tree.join(named).components() {
+        match part {
+            std::path::Component::ParentDir => {
+                resolved.pop();
+            }
+            std::path::Component::CurDir => (),
+            part => resolved.push(part),
+        }
+    }
+    let linked = resolved
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|n| n == "worktrees"))
+        .and_then(Path::parent)
+        .is_some_and(|p| p.file_name().is_some_and(|n| n == ".git"));
+    (linked && !resolved.starts_with(tree)).then_some((resolved, named.is_absolute()))
+}
+
+/// Explain a failed snapshot without adding any visibility to the evaluator.
+pub fn evaluation_hint(tree: &Path, folder: Option<&Path>) -> Option<String> {
+    let (repository, absolute) = unseen_worktree(tree, folder)?;
+    Some(format!(
+        "the flake is in a Git linked worktree whose repository evaluation does not see: {}\n  repository: {}",
+        if absolute {
+            "launch in it as DIRECTORY/REPO/NAME of a goblin's mkGoblins worktrees.directory, or launch from the main checkout"
+        } else {
+            "launch from the main checkout: a worktree with a relative gitdir is not detected at launch"
+        },
+        repository.display(),
+    ))
 }
 
 #[cfg(test)]
@@ -293,8 +293,62 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_a_linked_worktree_outside_the_folder_names_its_unseen_repository() {
+        let root = goblins_unix::temp_directory().unwrap();
+        let (checkout, worktree) = (root.join("code/api"), root.join("trees/api/fix"));
+        let admin = checkout.join(".git/worktrees/fix");
+        fs::create_dir_all(&admin).unwrap();
+        fs::create_dir_all(&worktree).unwrap();
+        let write = |text: &str| fs::write(worktree.join(".git"), text).unwrap();
+        write(&format!("gitdir: {}\nextra: line\n", admin.display()));
+        assert_eq!(
+            unseen_worktree(&worktree, None),
+            Some((admin.clone(), true))
+        );
+        assert_eq!(
+            unseen_worktree(&worktree, Some(&root.join("trees/other"))),
+            Some((admin.clone(), true))
+        );
+        // Inside the worktree folder the evaluator gets the checkout's .git.
+        assert_eq!(
+            unseen_worktree(&worktree, Some(&root.join("trees/api"))),
+            None
+        );
+        // A relative gitdir, resolved lexically.
+        write("gitdir: ../../../code/api/.git/worktrees/fix\n");
+        assert_eq!(
+            unseen_worktree(&worktree, None),
+            Some((admin.clone(), false))
+        );
+        // Submodules and separate Git directories also use gitdir files.
+        for other in [
+            "gitdir: ../../../code/api/.git/modules/fix",
+            "gitdir: /srv/git/api.git",
+            "gitdir: .inner",
+        ] {
+            write(other);
+            assert_eq!(unseen_worktree(&worktree, None), None, "{other}");
+        }
+        // Oversized, symlinked or missing .git files give no hint.
+        write(&format!(
+            "gitdir: {}\n{}",
+            admin.display(),
+            "x".repeat(4096)
+        ));
+        assert_eq!(unseen_worktree(&worktree, None), None);
+        fs::remove_file(worktree.join(".git")).unwrap();
+        let elsewhere = root.join("gitfile");
+        fs::write(&elsewhere, format!("gitdir: {}\n", admin.display())).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, worktree.join(".git")).unwrap();
+        assert_eq!(unseen_worktree(&worktree, None), None);
+        // A main checkout's .git is a directory.
+        assert_eq!(unseen_worktree(&checkout, None), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     fn look(directory: &Path, cwd: &Path) -> Result<Option<Layout>, String> {
-        detect(directory, &File::open(cwd).unwrap())
+        detect(directory, &File::open(cwd).unwrap(), true)
     }
 
     /// A checkout `base/code/api` with a linked worktree `fix` in `base/trees/api`.
@@ -320,19 +374,18 @@ mod tests {
     }
 
     #[test]
-    fn names_are_branch_and_directory_names() {
-        for good in ["a", "fix-login", "v1.2_x", &"a".repeat(100)] {
-            assert!(valid_name(good), "{good}");
-        }
-        for bad in ["", ".hidden", "-x", "a/b", "a b", "..", &"a".repeat(101)] {
-            assert!(!valid_name(bad), "{bad}");
-        }
-    }
-
-    #[test]
     fn a_checkouts_root_gets_its_folder_and_creates_it() {
         let (_base, checkout, trees) = repository();
         fs::remove_dir_all(trees.join("api")).unwrap();
+        let cwd = File::open(&checkout).unwrap();
+        assert!(discovery(trees.clone())(&cwd, false).unwrap().is_none());
+        assert!(!trees.join("api").exists());
+        fs::write(trees.join("api"), "not a directory").unwrap();
+        for fresh in [true, false] {
+            let error = discovery(trees.clone())(&cwd, fresh).unwrap_err();
+            assert!(error.starts_with("worktrees: "), "{error}");
+        }
+        fs::remove_file(trees.join("api")).unwrap();
         let found = look(&trees, &checkout).unwrap().unwrap();
         assert_eq!(found.folder, trees.join("api"));
         assert_eq!((found.checkout, found.worktree), (checkout, None));
@@ -365,13 +418,13 @@ mod tests {
             trees.join("api/plain"),
             base.path().to_path_buf(),
         ] {
-            assert_eq!(look(&trees, &cwd), Ok(None), "{}", cwd.display());
+            assert!(matches!(look(&trees, &cwd), Ok(None)), "{}", cwd.display());
         }
         // A directory that does not exist yet turns nothing on.
-        assert_eq!(
+        assert!(matches!(
             look(&base.path().join("absent"), &trees.join("api/fix")),
             Ok(None)
-        );
+        ));
     }
 
     #[test]
@@ -409,7 +462,7 @@ mod tests {
     }
 
     #[test]
-    fn a_worktree_that_is_a_symlink_or_has_a_bad_name_is_refused_or_ignored() {
+    fn a_symlinked_cwd_detects_the_canonical_worktree() {
         let (_base, _checkout, trees) = repository();
         symlink(trees.join("api/fix"), trees.join("api/alias")).unwrap();
         // The canonical cwd of a symlinked directory is the real one.
@@ -418,9 +471,6 @@ mod tests {
             look(&trees, &real).unwrap().unwrap().worktree.as_deref(),
             Some("fix")
         );
-        assert!(!is_worktree(&trees.join("api"), "alias"));
-        assert!(is_worktree(&trees.join("api"), "fix"));
-        assert!(!is_worktree(&trees.join("api"), "../api/fix"));
     }
 
     #[test]
@@ -435,13 +485,13 @@ mod tests {
         fs::rename(trees.join("api/fix"), trees.join("api/saved")).unwrap();
         symlink(trees.join("b/fix"), trees.join("api/fix")).unwrap();
         // The pinned object is still the first worktree, and b's back-pointer proves nothing for it.
-        let error = detect(&trees, &pinned).unwrap_err();
+        let error = detect(&trees, &pinned, true).unwrap_err();
         assert!(error.contains("does not point back"), "{error}");
         // A pinned directory below the worktree is followed up by the objects, not the names.
         fs::create_dir_all(trees.join("api/saved/src")).unwrap();
         let below = File::open(trees.join("api/saved/src")).unwrap();
         fs::rename(trees.join("api/saved"), trees.join("api/moved")).unwrap();
-        assert!(detect(&trees, &below).is_err());
+        assert!(detect(&trees, &below, true).is_err());
     }
 
     #[test]

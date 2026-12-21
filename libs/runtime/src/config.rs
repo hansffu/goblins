@@ -280,7 +280,7 @@ pub fn check_mappings(forward: &[String], reverse: &[String]) -> std::result::Re
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorktreeOptions {
-    /// False: no worktree folder, no `GOBLINS_WORKTREES`, no `goblin worktree`.
+    /// False: no worktree folder, no `GOBLINS_WORKTREES`, no `goblin-worktree`.
     #[serde(default = "enabled")]
     pub enable: bool,
 }
@@ -588,9 +588,6 @@ pub struct Launch {
     pub integration: Option<String>,
     #[serde(default)]
     pub docker: Option<Docker>,
-    /// mkGoblin's `worktrees`.
-    #[serde(default)]
-    pub worktrees: WorktreeOptions,
     /// mkGoblin's `ports`.
     #[serde(default)]
     pub ports: Ports,

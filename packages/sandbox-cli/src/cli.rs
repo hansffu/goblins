@@ -294,24 +294,6 @@ pub enum Command {
         #[command(subcommand)]
         command: FlakeCommand,
     },
-    /// Work in a Git worktree of this goblin's repository, creating it if needed
-    ///
-    /// Creates $GOBLINS_WORKTREES/NAME on a branch NAME (an existing branch is
-    /// checked out; a new one starts at HEAD or --base), makes it this goblin's
-    /// worktree and prints its path. Run it inside the repository, then work in
-    /// the printed path. --main goes back to the main checkout, which has the
-    /// branch it has checked out (such as main or master).
-    Worktree {
-        #[arg(required_unless_present = "main", conflicts_with = "main")]
-        name: Option<String>,
-        /// The commit or branch a new branch starts from (default: HEAD)
-        #[arg(long, conflicts_with = "main")]
-        base: Option<String>,
-        /// Clear this goblin's worktree: it works in the main checkout, whose
-        /// path is printed
-        #[arg(long)]
-        main: bool,
-    },
     /// Run a raid member with a configuration this goblin may run (raid owners only)
     Run {
         config: String,
@@ -320,11 +302,8 @@ pub enum Command {
         /// A launch option of the configuration, NAME=CHOICE (see goblin targets)
         #[arg(short = 'o', long = "option", value_name = "NAME=CHOICE")]
         options: Vec<String>,
-        /// Start the member in this worktree of this goblin's worktree folder
-        #[arg(long)]
-        worktree: Option<String>,
         /// Start inside a transferable directory, keeping its effective mode
-        #[arg(long, conflicts_with = "worktree")]
+        #[arg(long)]
         cwd: Option<std::path::PathBuf>,
         /// Narrow sandbox grants to selected paths. Shared Docker containers retain the wider engine view.
         #[arg(long, value_name = "PATH")]

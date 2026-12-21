@@ -2,6 +2,8 @@
 
 These instructions apply to both Codex and Claude Code (`CLAUDE.md` imports this file).
 
+For a walkthrough of adding a feature, see [Adding features](docs/FEATURES.org).
+
 ## Testing
 
 Work inside `nix develop`. Use the Git-backed flake, not `path:.`, so ignored build artifacts are not copied into the Nix store.
