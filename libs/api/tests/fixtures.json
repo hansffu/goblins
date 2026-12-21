@@ -6480,8 +6480,13 @@
     },
     {
       "direction": "daemon-to-supervisor",
-      "frame": {"jsonrpc":"2.0","method":"Command.Paths","params":{"serial":1,"change":"{}","owner":null,"pin":null}},
+      "frame": {"jsonrpc":"2.0","method":"Command.Paths","params":{"serial":1,"change":"{}","pin":null}},
       "valid": true
+    },
+    {
+      "direction": "daemon-to-supervisor",
+      "frame": {"jsonrpc":"2.0","method":"Command.Paths","params":{"serial":1,"change":"{}","owner":null,"pin":null}},
+      "valid": false
     },
     {
       "direction": "daemon-to-supervisor",
