@@ -397,7 +397,7 @@ mkGoblins {
 }
 #+end_src
 
-A goblin launched at a repository's root gets its worktree folder read-write and =GOBLINS_WORKTREES=. Inside the goblin, =goblin worktree NAME= creates or enters a worktree on branch =NAME= and prints its path; Emacs follows the goblin there and =goblins resume= brings it back. The daemon never runs Git on the host. See [[file:docs/USAGE.org::*Git worktrees][Git worktrees]] for the layout, the checks and =goblin run --worktree=.
+A goblin launched at a repository's root gets its worktree folder read-write and =GOBLINS_WORKTREES=. Inside the goblin, =goblin-worktree NAME= creates or enters a worktree on branch =NAME= and prints its path; Emacs follows the goblin there and =goblins resume= brings it back. The daemon never runs Git on the host. See [[file:docs/USAGE.org::*Git worktrees][Git worktrees]] for the layout, the checks and =goblin run --worktree=.
 
 * Raids
 
@@ -493,7 +493,7 @@ goblin flake run [#APP] [-- ARGS]
 goblin raid create NAME               # create a raid and own it
 goblin targets                        # the configurations it may run, and their options
 goblin run CONFIG --name NAME         # as owner: run a member into the raid
-goblin worktree NAME                  # work in a Git worktree on its own branch (see Git worktrees)
+goblin-worktree NAME                  # work in a Git worktree on its own branch (see Git worktrees)
 goblin list | stop NAME               # as owner: the members you can stop
 goblin detach                         # detach this goblin's terminal
 goblin send NAME --message TEXT       # message a raid member

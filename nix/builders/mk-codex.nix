@@ -142,6 +142,7 @@ mkGoblin (
         settings = codexSettings;
         nix = options.allowNix or false;
         host = options.hostCommands.enable or false;
+        worktrees = options.worktrees.enable or true;
       };
     devShellInjectedFiles =
       devShellInjectedFiles // codex.devShellInjectedFiles (options.allowNix or false);

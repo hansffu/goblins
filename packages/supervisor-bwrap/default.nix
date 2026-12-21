@@ -7,7 +7,8 @@ import ../../nix/builders/rust.nix {
   source = ./.;
   testPackages = [ "goblins-worktrees" ];
   libs = [
-    ../../features/worktrees
+    ../../features/worktrees/src
+    ../../features/worktrees/metadata.rs
     ../../libs/supervisor
     ../../libs/runtime
     ../../libs/api

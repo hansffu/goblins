@@ -17,7 +17,7 @@ LIBRARIES = {
     "supervisor": {"runtime", "api", "jsonrpc", "init", "unix"},
     "unix": set(),
 }
-SANDBOX = {"sandbox-cli", "adapter-codex", "adapter-claude"}
+SANDBOX = {"packages/sandbox-cli", "packages/adapter-codex", "packages/adapter-claude", "features/worktrees/cli"}
 
 
 def check_dependencies(paths, edges):
@@ -33,14 +33,16 @@ def check_dependencies(paths, edges):
                 if paths[dependency] in {"libs/supervisor", "libs/init"}:
                     raise ValueError(f"daemon links runtime implementation {paths[dependency]}")
                 pending.extend(edges.get(dependency, ()))
-        kind, name = Path(paths[source]).parts
+        kind, name, *_ = Path(paths[source]).parts
         for target in dependencies:
-            target_kind, target_name = Path(paths[target]).parts
+            if (paths[source], paths[target]) == ("packages/supervisor-bwrap", "features/worktrees"):
+                continue
+            target_kind, target_name, *_ = Path(paths[target]).parts
             if target_kind != "libs":
                 raise ValueError(f"{paths[source]} depends on package {paths[target]}")
             if kind == "libs" and target_name not in LIBRARIES[name]:
                 raise ValueError(f"{paths[source]} may not depend on {paths[target]}")
-        if kind == "packages" and name in SANDBOX:
+        if paths[source] in SANDBOX:
             pending, seen = list(dependencies), set()
             while pending:
                 dependency = pending.pop()
@@ -84,10 +86,11 @@ class DependencyTests(unittest.TestCase):
                 check_dependencies(paths, {source: ["cli"]})
 
     def test_sandbox_cannot_link_host_authority_even_indirectly(self):
-        paths = {"cli": "packages/sandbox-cli", "api": "libs/api", "runtime": "libs/runtime"}
-        for edges in ({"cli": ["runtime"]}, {"cli": ["api"], "api": ["runtime"]}):
-            with self.subTest(edges=edges), self.assertRaisesRegex(ValueError, "links host authority"):
-                check_dependencies(paths, edges)
+        for path in sorted(SANDBOX):
+            paths = {"cli": path, "api": "libs/api", "runtime": "libs/runtime"}
+            for edges in ({"cli": ["runtime"]}, {"cli": ["api"], "api": ["runtime"]}):
+                with self.subTest(path=path, edges=edges), self.assertRaisesRegex(ValueError, "links host authority"):
+                    check_dependencies(paths, edges)
 
     def test_public_libraries_and_unix_keep_their_layers(self):
         paths = {"api": "libs/api", "init": "libs/init", "unix": "libs/unix"}

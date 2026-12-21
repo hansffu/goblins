@@ -830,6 +830,8 @@ in
     let
       inherit (pkgs) lib;
       variants = {
+        claude-disabled = mkClaudeGoblin { worktrees.enable = false; };
+        codex-disabled = mkCodexGoblin { worktrees.enable = false; };
         claude = mkClaudeGoblin { };
         claude-nix = mkClaudeGoblin { allowNix = true; };
         codex = mkCodexGoblin { };
@@ -886,6 +888,8 @@ in
           )
         );
     in
+    assert always "claude-disabled" == lib.remove "goblins-worktrees" expected.claude;
+    assert always "codex-disabled" == lib.remove "goblins-worktrees" expected.claude;
     assert always "claude" == expected.claude && always "codex" == expected.claude;
     assert always "claude-nix" == expected.claude-nix && always "codex-nix" == expected.claude-nix;
     assert devShell "claude" == [ "goblins-devshell" ] && devShell "codex" == [ "goblins-devshell" ];
@@ -1120,7 +1124,7 @@ in
   sandbox-cli-name =
     pkgs.runCommand "goblins-sandbox-cli-name" { nativeBuildInputs = [ pkgs.gnugrep ]; }
       ''
-        files="${../skills}/*/SKILL.md ${../nix/goblins/claude}/* ${../nix/goblins/codex}/*"
+        files="${../features/worktrees/SKILL.md} ${../skills}/*/SKILL.md ${../nix/goblins/claude}/* ${../nix/goblins/codex}/*"
         if grep -nE '(^|[^-_/.[:alnum:]])goblins (send|reply|inbox|status|run|attach|stop|raid|request-package|enable-docker|devshell|flake|editor|variable|integration|set-state|list|kill|detach|completions)\b' $files | grep -v 'on the host' \
           || grep -nE '/run/goblins/bin/goblins([^-[:alnum:]]|$)' $files; then
           echo 'In-sandbox instructions must call goblin, not goblins' >&2
@@ -1977,13 +1981,15 @@ in
         ];
       };
       client = "${import ../packages/sandbox-cli { inherit pkgs; }}";
+      worktree = (import ../features/worktrees { inherit pkgs; }).package;
       expected = {
-        # allowedPackages without duplicates, the client, Docker, bash, nix.
+        # allowedPackages without duplicates, the client, worktree command, Docker, bash, nix.
         full = [
           "${secondTool}"
           "${lib.getBin pkgs.coreutils}"
           "${splitTool.bin}"
           client
+          "${worktree}"
           "${lib.getBin pkgs.docker-client}"
           "${lib.getBin pkgs.bashInteractive}"
           "${lib.getBin pkgs.nix}"
@@ -1995,12 +2001,14 @@ in
           "${lib.getBin pkgs.coreutils}"
           "${splitTool.bin}"
           client
+          "${worktree}"
           "${lib.getBin pkgs.docker-client}"
           "${lib.getBin pkgs.bashInteractive}"
           "${lib.getBin pkgs.nix}"
         ];
         plain = [
           client
+          "${worktree}"
           "${lib.getBin pkgs.bashInteractive}"
         ];
       };
@@ -2009,6 +2017,7 @@ in
         pkgs.coreutils
         splitTool
         (import ../packages/sandbox-cli { inherit pkgs; })
+        worktree
         pkgs.docker-client
         pkgs.bashInteractive
         pkgs.nix
@@ -2035,6 +2044,11 @@ in
         passAsFile = [ "expected" ];
       }
       ''
+        for completion in share/bash-completion/completions/goblin-worktree \
+            share/fish/vendor_completions.d/goblin-worktree.fish share/zsh/site-functions/_goblin-worktree; do
+          grep -Eq -- '(--|-l )main' "${worktree}/$completion"
+          grep -Eq -- '(--|-l )base' "${worktree}/$completion"
+        done
         manifest=${recordGoblins.config}
         jq -e --slurpfile e "$expectedPath" '
           .goblins as $g | $e[0] as $e
@@ -2050,7 +2064,7 @@ in
           and $g.full.env.SSL_CERT_FILE == "/own/bundle.crt"
           and $g.plain.env.SSL_CERT_FILE == env.certs + "/ca-bundle.crt"
           and $g.plain.env.SSL_CERT_DIR == env.certs
-          and ($g.plain.env.PKG_CONFIG_PATH | split(":") | length) == 4
+          and ($g.plain.env.PKG_CONFIG_PATH | split(":") | length) == 6
           and ($g.full.scopes.work.initial_roots != $g.full.initial_roots)
           and $g.full.allowed_devices == ["/dev/dri/renderD128", "/dev/net/tun"]
           and $g.full.scopes.work.allowed_devices == ["/dev/kvm", "/dev/dri/renderD128", "/dev/net/tun"]

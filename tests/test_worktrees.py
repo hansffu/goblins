@@ -1,4 +1,4 @@
-"""Working on a branch in a Git worktree, as a goblin does: its folder, the goblin worktree command, helpers, a launch in a worktree, resume, and dev shells."""
+"""Working on a branch in a Git worktree, as a goblin does: its folder, the goblin-worktree command, helpers, a launch in a worktree, resume, and dev shells."""
 import json
 import os
 from pathlib import Path
@@ -135,6 +135,7 @@ class WorktreeWorkflow(unittest.TestCase):
         checkout = self.repository()
         linked = self.link(checkout, "fix")
         disabled = self.launch(linked, "plain")
+        self.assertEqual(self.run_in(disabled["id"], "! command -v goblin-worktree")[0], 0)
         (checkout / ".git/worktrees/fix/gitdir").write_text("/unrelated/.git\n")
         invalid = self.launch(linked)
         self.assertIn("does not point back", invalid["detail"])
@@ -179,8 +180,8 @@ class WorktreeWorkflow(unittest.TestCase):
             self.assertEqual(self.run_in(owner, "pwd")[:2], (0, str(checkout)))
             self.assertEqual(self.sandbox(owner, "sessions.set-directory", {}), {"selected_directory": None})
 
-        with step("goblin worktree makes a branch the goblin works and commits in"):
-            code, out, err = self.run_in(owner, "goblin worktree fix")
+        with step("goblin-worktree makes a branch the goblin works and commits in"):
+            code, out, err = self.run_in(owner, "goblin-worktree fix")
             self.assertEqual((code, out), (0, str(folder / "fix")), err)
             self.assertIn("fix", self.git(checkout, "branch", "--list", "fix"), "the branch is visible on the host")
             self.assertEqual(self.d.get(owner)["selected_directory"], {"label": "fix", "path": str(folder / "fix")})
@@ -190,11 +191,22 @@ class WorktreeWorkflow(unittest.TestCase):
             self.assertEqual(code, 0, err)
             self.assertIn(" x", self.git(folder / "fix", "log", "--oneline"))
 
+        with step("invalid names and forged or symlinked targets leave the selection alone"):
+            (folder / "forged").mkdir()
+            (folder / "forged/.git").write_text((folder / "fix/.git").read_text())
+            (folder / "alias").symlink_to(folder / "fix")
+            for name, reason in [("../escape", "not a valid worktree name"),
+                                 ("forged", "does not point back"), ("alias", "not a worktree")]:
+                code, out, err = self.run_in(owner, f"goblin-worktree {name}")
+                self.assertEqual((code, out), (1, ""), err)
+                self.assertIn(reason, err)
+                self.assertEqual(self.d.get(owner)["selected_directory"], {"label": "fix", "path": str(folder / "fix")})
+
         with step("again nothing is made; an existing branch is checked out, a new one starts at --base"):
-            self.assertEqual(self.run_in(owner, "goblin worktree fix")[:2], (0, str(folder / "fix")))
+            self.assertEqual(self.run_in(owner, "goblin-worktree fix")[:2], (0, str(folder / "fix")))
             self.git(checkout, "branch", "old")
-            self.assertEqual(self.run_in(owner, "goblin worktree old")[:2], (0, str(folder / "old")))
-            code, out, err = self.run_in(owner, "goblin worktree two --base main")
+            self.assertEqual(self.run_in(owner, "goblin-worktree old")[:2], (0, str(folder / "old")))
+            code, out, err = self.run_in(owner, "goblin-worktree two --base main")
             self.assertEqual((code, out), (0, str(folder / "two")), err)
             self.assertEqual(self.git(folder / "two", "log", "--oneline").count("\n"), 0,
                              "two starts at main, without fix's commit")
@@ -202,7 +214,7 @@ class WorktreeWorkflow(unittest.TestCase):
             self.git(checkout, "worktree", "remove", str(folder / "two"))
 
         with step("--main goes back to the main checkout, and the record follows"):
-            code, out, err = self.run_in(owner, "goblin worktree --main")
+            code, out, err = self.run_in(owner, "goblin-worktree --main")
             self.assertEqual((code, out), (0, str(checkout)), err)
             main = {"path": str(checkout), "label": None}
             self.assertEqual(self.d.get(owner)["selected_directory"], main)
@@ -245,13 +257,13 @@ class WorktreeWorkflow(unittest.TestCase):
                               f'git -C "{worktree}" status --short --branch')
             self.assertEqual((code, out.split("\n")),
                              (0, [str(worktree / "src"), "main", str(folder), str(checkout), "## hostfix"]), err)
-            code, out, err = self.run_in(record["id"], "goblin worktree --main")
+            code, out, err = self.run_in(record["id"], "goblin-worktree --main")
             self.assertEqual((code, out), (0, str(checkout)), err)
             self.assertEqual((self.d.get(record["id"])["selected_directory"], self.d.get(record["id"])["checkout"]),
                              (main, str(checkout)))
 
         with step("a resumed goblin works in its worktree again"):
-            self.assertEqual(self.run_in(owner, "goblin worktree fix")[0], 0)
+            self.assertEqual(self.run_in(owner, "goblin-worktree fix")[0], 0)
             self.d.wait(lambda: (r := self.d.record(owner)) and r.get("selected_directory") == {"label": "fix", "path": str(folder / "fix")})
             resumed = self.resume(owner)
             self.assertEqual((resumed["selected_directory"], resumed["skipped"]),
@@ -327,7 +339,7 @@ class DevShellWorktreeWorkflow(WorktreeWorkflow):
         self.flake(worktree, "linked")
         self.git(worktree, "add", "flake.nix")
         record = self.launch_shell(checkout)
-        code, out, err = self.run_in(record["id"], "goblin worktree fix")
+        code, out, err = self.run_in(record["id"], "goblin-worktree fix")
         self.assertEqual((code, out), (0, str(worktree)), err)
         self.d.wait(lambda: (r := self.d.record(record["id"])) and r.get("selected_directory"))
         self.assert_shell(self.d.get(record["id"]), checkout, "main", "original")

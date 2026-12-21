@@ -756,7 +756,7 @@ Use =goblins run claude --ro ../reference --rw ../reference/notes --ro ../settin
 
 Goblins mounts parents first in either flag order. A nested path must already exist and cannot cross a symlink or mount. The working directory remains writable even under a read-only grant. Asking for conflicting modes at the same path fails startup. Matching grants share a mount. Claude receives launch directories and worktrees through =--add-dir=. Goblins excludes directories granted only by configuration, including inherited configuration restrictions. Granting a file never adds its parent, so Claude may still prompt before editing that file.
 
-Every grant has one kind. Goblins derives =configuration= grants from current settings and the detected worktree layout. Paths given at launch, added at runtime or inherited by members are =explicit=. At the same path, matching modes and pinned objects share one mount and configuration wins. Resume validates each explicit path against its recorded resolved source and checks for submounts. Missing, retargeted, invalid and conflicting paths appear in =skipped=. A recorded read-only restriction can still constrain a restored writable parent. It cannot grant a path on its own.
+Every grant has one kind. Goblins derives =configuration= grants from current settings. Paths added by worktree discovery, given at launch, added at runtime or inherited by members are =explicit=. At the same path, matching modes and pinned objects share one mount and configuration wins. Resume validates each explicit path against its recorded resolved source and checks for submounts. Missing, retargeted, invalid and conflicting paths appear in =skipped=. A recorded read-only restriction can still constrain a restored writable parent. It cannot grant a path on its own.
 
 * Sharing paths with a running goblin
 
@@ -789,7 +789,7 @@ Each conversation has a record with a short id of its own, such as =k3f9x2ab=. =
 
 Resuming launches the recorded configuration with the recorded scope, dev shell and working directory, using the manifest of the =goblins= you run, like =goblins run=. The agent name is reused when it is free. Before the agent starts, the recorded package grants are mounted in the order they were granted, so the agent's first command already has them, and a goblin that had Docker attaches to its scope's engine.
 
-A goblin that worked in a Git worktree (see Git worktrees) has it in its record. Resuming launches in the recorded working directory, as always, and restores the worktree if its name is still a worktree in the new launch's folder; otherwise =resume= reports =Skipped: worktree — REASON= and none is set. Nothing is created in its place.
+Resume starts in the recorded launch directory. It restores a selected directory, such as a Git worktree, if the restored mounts still cover it and the directory exists. Otherwise resume reports the skipped selection and leaves it unset.
 
 Resuming is best effort: a package that cannot be restored, because it is gone, broken, unfree or failed to download or build, is skipped with the reason and the goblin starts without it. If the current configuration's scope no longer offers Docker, the goblin starts without Docker. =resume= prints each skipped item as =Skipped: NAME — REASON=, =goblins history= lists them, and they stay in the record, so the next resume tries them again. Without =--detached=, =resume= waits until the goblin runs, reports what it skipped, and attaches.
 
@@ -1203,7 +1203,7 @@ A host launch's choices are checked against the manifest of the =goblins= you ru
 
 * Git worktrees
 
-A goblin can work on its own branch in its own Git worktree of its repository, without planning it before the launch. Nothing changes for a goblin that does not use one, apart from one extra mount and one environment variable. The design is in [[file:specs/WORKTREES.org][specs/WORKTREES.org]] and [[file:adr/0019-worktrees.md][ADR 0019]].
+A goblin can work on its own branch in a Git worktree of its repository. See [[file:specs/WORKTREES.org][specs/WORKTREES.org]] and [[file:adr/0022-worktrees-as-a-feature.md][ADR 0022]].
 
 #+begin_src nix
 mkGoblins {
@@ -1214,7 +1214,7 @@ mkGoblins {
 #+end_src
 
 - =mkGoblins.worktrees.directory= is an absolute or =$HOME=-relative path, expanded like file grants from the daemon's environment. Null turns worktrees off.
-- =mkGoblin.worktrees.enable= (default true): false gives that configuration no worktree folder, no =GOBLINS_WORKTREES= and a failing =goblin worktree=.
+- =mkGoblin.worktrees.enable= defaults to true. Setting it to false omits the command and skill and disables worktree discovery for that configuration.
 
 Worktrees live at =DIRECTORY/REPO/NAME=, where =REPO= is the basename of the main checkout and =NAME= is both the directory and the branch. Two checkouts with the same basename share a folder. At launch the working directory decides:
 
@@ -1222,17 +1222,21 @@ Worktrees live at =DIRECTORY/REPO/NAME=, where =REPO= is the basename of the mai
 - A worktree, =DIRECTORY/REPO/NAME= or below, whose =.git= file names =CHECKOUT/.git/worktrees/ID= where =gitdir= points back at the worktree: the goblin also gets the checkout and the folder, with the same two variables, and its worktree is =NAME=. A =.git= file that points elsewhere is refused, so a goblin cannot redirect the mount to another repository by editing it.
 - Anything else, including below a checkout's root: nothing changes.
 
-Both mounts are validated like the working directory, including protected paths, the folder and the checkout must not contain each other, and a launch that fails a check starts without worktree support and says why in its =detail=. Raid members follow the same rules from the working directory they inherit, and the dev shell evaluator gets the main =.git= read-only for a flake in a worktree. A flake in any other Git linked worktree, outside the folder or with worktrees off, cannot be evaluated, because its repository lies outside the flake's tree; the launch fails, and its =detail= names that repository and suggests launching from the main checkout, or, for a worktree whose =.git= file names an absolute path, launching in it as =DIRECTORY/REPO/NAME= of a configuration's worktree folder. Every worktree of a repository is visible to every goblin of that repository, other raids' included. The daemon never runs Git on the host: goblins can write the repository's =.git=, so host-side Git there could run code a goblin planted.
+The folder and any additional checkout mount use ordinary explicit read-write grants. The folder and checkout must not contain each other. If detection fails, the session detail explains why. Raid members follow the same rules from the working directory they inherit, and the dev shell evaluator gets the main =.git= read-only for a flake in a worktree. A flake in any other Git linked worktree, outside the folder or with worktrees off, cannot be evaluated, because its repository lies outside the flake's tree; the launch fails, and its =detail= names that repository and suggests launching from the main checkout, or, for a worktree whose =.git= file names an absolute path, launching in it as =DIRECTORY/REPO/NAME= of a configuration's worktree folder. The folder grant exposes sibling worktrees, including those used by other raids. The daemon never runs Git on the host: goblins can write the repository's =.git=, so host-side Git there could run code a goblin planted.
 
 *Inside a goblin.*
 
 #+begin_src sh
-goblin worktree NAME [--base REF]   # create or enter a worktree, record it, print its path
-goblin worktree --main              # clear: work in the main checkout, print its path
+goblin-worktree NAME [--base REF]   # create or enter a worktree, record it, print its path
+goblin-worktree --main              # select the main checkout and print its path
 goblin run CONFIG --worktree NAME   # as owner: start a member in a worktree
 #+end_src
 
-=goblin worktree NAME= runs =git worktree add= in the sandbox when =$GOBLINS_WORKTREES/NAME= does not exist (on branch =NAME= if it exists, otherwise =-b NAME= from =REF=, default =HEAD=), sets the goblin's worktree to =NAME= and prints the path. =goblin worktree --main= clears it and prints the main checkout's path: the goblin works there again, even if it was launched in a worktree, and Emacs and =goblins resume= follow it there (the session's =checkout=). The branch the main checkout has, such as =master=, cannot be a worktree, so =--main= is the way back to it. =NAME= matches =[A-Za-z0-9][A-Za-z0-9._-]{0,99}=. The daemon records the worktree in the session (=worktree=, followed by Emacs and other host clients) and in the history record, but does not watch the filesystem: a removed worktree stays set until the goblin changes it. Listing and removing are plain Git (=git worktree list=, =git worktree remove=). The =goblins-worktrees= skill tells agents to run =goblin worktree NAME= and work in the printed path, and not to use Claude Code's =--worktree= or EnterWorktree, or Codex's own worktree features, because Goblins does not track those and installs no agent hooks. A Claude goblin with a worktree folder gets the folder and the main checkout as extra working directories (=--add-dir "$GOBLINS_WORKTREES" --add-dir "$GOBLINS_CHECKOUT"=), so Claude Code reads and edits its worktrees and the main checkout without asking about paths outside its working directories, wherever it was launched. A Claude goblin started in a worktree of a checkout the user has trusted in Claude Code trusts that worktree automatically, so Claude Code does not ask whether to trust the folder: before Claude Code starts, the launcher records the worktree as trusted in =$CLAUDE_CONFIG_DIR/.claude.json=, as accepting the dialog would, and only when the checkout is trusted there. A worktree of an untrusted checkout still gets the dialog, and so does any worktree if Claude Code changes how it stores trust. Codex goblins already run with full filesystem access inside the sandbox.
+Run =goblin-worktree NAME= inside the repository. If =$GOBLINS_WORKTREES/NAME= is missing, the command runs =git worktree add= in the sandbox on branch =NAME= if it exists, or creates it from =--base REF= (default =HEAD=). Names match =[A-Za-z0-9][A-Za-z0-9._-]{0,99}=. The command checks that the worktree and the main checkout's Git metadata point to each other before selecting the directory. Use =goblin-worktree --main= to select the main checkout on its current branch.
+
+Both forms print the selected path. Emacs and =goblins resume= follow the selection. Your running shell stays in its original directory and keeps its dev shell, so change into the printed directory to work there. Selection grants no access. Use =git worktree list= and =git worktree remove PATH= to list and remove worktrees.
+
+A Claude goblin with a worktree folder gets the folder and the main checkout as extra working directories (=--add-dir "$GOBLINS_WORKTREES" --add-dir "$GOBLINS_CHECKOUT"=), so Claude Code reads and edits its worktrees and the main checkout without asking about paths outside its working directories, wherever it was launched. A Claude goblin started in a worktree of a checkout the user has trusted in Claude Code trusts that worktree automatically, so Claude Code does not ask whether to trust the folder: before Claude Code starts, the launcher records the worktree as trusted in =$CLAUDE_CONFIG_DIR/.claude.json=, as accepting the dialog would, and only when the checkout is trusted there. A worktree of an untrusted checkout still gets the dialog, and so does any worktree if Claude Code changes how it stores trust. Codex goblins already run with full filesystem access inside the sandbox.
 
 * State, workspace and authority
 

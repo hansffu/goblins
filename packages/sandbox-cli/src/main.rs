@@ -6,7 +6,6 @@ mod init;
 mod port;
 mod preview;
 mod terminal;
-mod worktree;
 use clap::Parser;
 use goblins_jsonrpc as rpc;
 use goblins_protocol::REQUEST_SOCKET;
@@ -210,9 +209,6 @@ fn run() -> Result<i32, String> {
             }
             cli::Command::Complete { words } => return cli::complete(words),
             cli::Command::Raid { command } => return raid(command),
-            cli::Command::Worktree { name, base, main } => {
-                return worktree::run(name, base, main);
-            }
             cli::Command::Targets => {
                 print!(
                     "{}",

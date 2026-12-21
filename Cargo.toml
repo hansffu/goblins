@@ -1,3 +1,3 @@
 [workspace]
-members = ["features/worktrees", "packages/supervisor-bwrap", "packages/mount-helper", "libs/api", "libs/jsonrpc", "libs/init", "libs/runtime", "libs/supervisor", "libs/unix", "packages/sandbox-cli", "packages/daemon", "packages/adapter-codex", "packages/adapter-claude"]
+members = ["features/worktrees", "features/worktrees/cli", "packages/supervisor-bwrap", "packages/mount-helper", "libs/api", "libs/jsonrpc", "libs/init", "libs/runtime", "libs/supervisor", "libs/unix", "packages/sandbox-cli", "packages/daemon", "packages/adapter-codex", "packages/adapter-claude"]
 resolver = "3"

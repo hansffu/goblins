@@ -6,7 +6,7 @@ let
   adapter = import ../../../packages/adapter-claude { inherit pkgs; };
   hooks = import ./hooks.nix { inherit pkgs adapter; };
   plugin = import ./plugin.nix { inherit pkgs adapter; };
-  skills = import ../skills.nix { inherit lib; };
+  skills = import ../skills.nix { inherit pkgs; };
   userSkills = import ../user-skills.nix { inherit pkgs; };
   skillFile = name: "claude-code/.claude/skills/${name}/SKILL.md";
   skillFiles = lib.mapAttrs' (name: text: lib.nameValuePair (skillFile name) text);
@@ -44,9 +44,10 @@ in
       settings,
       nix,
       host,
+      worktrees,
     }:
     let
-      selected = skills { inherit nix host; };
+      selected = skills { inherit nix host worktrees; };
     in
     {
       "claude-code/managed-settings.json" =

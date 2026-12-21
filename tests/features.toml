@@ -89,10 +89,10 @@ checks = ["rust"]
 paths = ["packages/daemon/src/raid.rs", "packages/daemon/src/controller/raids.rs", "packages/daemon/src/controller/paths.rs", "skills/goblins-raids/*", "skills/goblins-spawn/*"]
 
 [features.worktrees]
-description = "Git worktrees: folders, mounts, the goblin worktree command, members, dev shells and resume"
+description = "Git worktrees: folders, mounts, the goblin-worktree command, members, dev shells and resume"
 python = ["test_worktrees"]
 checks = ["rust"]
-paths = ["libs/runtime/src/worktrees.rs", "features/worktrees/*", "packages/sandbox-cli/src/worktree.rs", "skills/goblins-worktrees/*"]
+paths = ["libs/runtime/src/worktrees.rs", "features/worktrees/*"]
 
 [features.messaging]
 description = "Host conversations, questions, mailboxes, the communications log and operation completion notices"

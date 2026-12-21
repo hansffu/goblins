@@ -71,7 +71,7 @@ let
       allowedRunTargets ? [ ],
       # Git worktrees (docs/specs/WORKTREES.org); they need
       # mkGoblins.worktrees.directory. enable: false gives this configuration no
-      # worktree folder and no working `goblin worktree`.
+      # worktree folder and no `goblin-worktree` command.
       worktrees ? { },
       # Options a raid owner picks when it runs this configuration (goblin run
       # -o NAME=CHOICE): { NAME = { description ? null; choices.CHOICE =
@@ -106,6 +106,7 @@ let
       initialPackages =
         allowedPackages
         ++ [ client ]
+        ++ lib.optional worktreeOptions.enable (import ../../features/worktrees { inherit pkgs; }).package
         ++ lib.optional dockerOptions.enable pkgs.docker-client
         # bash is on PATH whatever allowedPackages holds.
         ++ [ pkgs.bashInteractive ]
