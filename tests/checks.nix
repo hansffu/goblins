@@ -623,6 +623,7 @@ in
           ../Cargo.toml
           ../Cargo.lock
           ../packages
+          ../features
           ../libs
         ];
       };
