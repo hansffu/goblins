@@ -216,6 +216,17 @@ impl Controller {
         if events.is_empty() {
             return;
         }
+        for event in &events {
+            match &event.change {
+                raid::Change::Left { session, .. } => self.release_path_pins(session),
+                raid::Change::Dissolved { members, .. } => {
+                    for id in members {
+                        self.release_path_pins(id);
+                    }
+                }
+                _ => {}
+            }
+        }
         self.raid_events += events.len();
         self.raid_prompts(&events);
         self.raid_outbox.extend(events);

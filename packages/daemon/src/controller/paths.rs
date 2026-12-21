@@ -17,6 +17,26 @@ pub(super) struct Batch {
     snapshot: Option<Value>,
 }
 
+impl Batch {
+    fn release_unused_pin(
+        &mut self,
+        sessions: &BTreeMap<String, Active>,
+        raids: &crate::raid::Raids,
+    ) {
+        if self.pin.is_some()
+            && !self.outcomes.iter().any(|(id, error)| {
+                error.is_some()
+                    && sessions
+                        .get(id)
+                        .is_some_and(|a| a.live() && a.record.state == "running")
+                    && raids.of(id).is_some_and(|r| r.id == self.raid)
+            })
+        {
+            self.pin = None;
+        }
+    }
+}
+
 impl Controller {
     pub(super) fn path_change_pending(&self, id: &str) -> bool {
         self.path_calls.contains_key(id)
@@ -125,10 +145,16 @@ impl Controller {
 
     fn deliver(&mut self, serial: u64, mut b: Batch) -> Option<Value> {
         let need_pin = matches!(b.change, Change::Grant { .. }) && b.pin.is_none();
+        // A completed grant without its original pin cannot safely start over
+        // if a failed recipient later rejoins the raid.
+        let released = need_pin && b.outcomes.values().any(Option::is_none);
         while let Some(id) = b.queued.pop_first() {
             let mut send = || -> std::result::Result<(), String> {
                 if !self.raids.of(&id).is_some_and(|r| r.id == b.raid) {
                     return Err("member left raid".into());
+                }
+                if released {
+                    return Err("original raid grant pin released".into());
                 }
                 if self.path_calls.contains_key(&id) {
                     return Err("member path change pending".into());
@@ -194,9 +220,7 @@ impl Controller {
                 .collect::<Vec<_>>()
         );
         if b.key.is_some() {
-            if b.outcomes.values().all(Option::is_none) {
-                b.pin = None;
-            }
+            b.release_unused_pin(&self.sessions, &self.raids);
             if self.path_receipts.len() == RECEIPTS {
                 self.path_receipts.remove(0);
             }
@@ -228,15 +252,65 @@ impl Controller {
 
     pub(super) fn release_path_pins(&mut self, id: &str) {
         for b in &mut self.path_receipts {
-            if b.outcomes.get(id).is_some_and(Option::is_some)
-                && !b.outcomes.iter().any(|(target, error)| {
-                    error.is_some()
-                        && target != id
-                        && self.sessions.get(target).is_some_and(|a| a.live())
-                })
-            {
-                b.pin = None;
+            if b.outcomes.get(id).is_some_and(Option::is_some) {
+                b.release_unused_pin(&self.sessions, &self.raids);
             }
         }
+    }
+}
+
+#[test]
+fn partial_grant_only_holds_a_pin_for_live_raid_recipients() {
+    for stopped in [true, false] {
+        let mut d = super::tests::daemon();
+        let root = d.state.clone();
+        let _a = super::tests::live(&mut d, "a");
+        let _b = super::tests::live(&mut d, "b");
+        d.raids
+            .invite("raid".into(), "crew", &["b".into(), "a".into()], "host")
+            .unwrap();
+        let path = root.join("project");
+        fs::create_dir(&path).unwrap();
+        let grant = |d: &mut Controller, serial| {
+            d.begin_paths(
+                serial,
+                "crew".into(),
+                Change::Grant {
+                    path: path.clone(),
+                    readonly: true,
+                },
+                true,
+                Some("share".into()),
+            )
+            .unwrap()
+        };
+        assert!(grant(&mut d, 1).is_none());
+        if stopped {
+            d.sessions.get_mut("a").unwrap().record.state = "stopped".into();
+            d.release_path_pins("a");
+        }
+        d.path_calls.remove("a");
+        assert!(d.path_result(1, "a", Err("failed".into()), None).is_none());
+        d.path_calls.remove("b");
+        let pin = OwnedFd::from(File::open(&path).unwrap()).into();
+        d.path_result(1, "b", Ok(json!({})), Some(pin))
+            .unwrap()
+            .unwrap();
+        assert_eq!(d.path_receipts[0].pin.is_some(), !stopped);
+        if !stopped {
+            d.sandbox_control_for_test("a", "raids.leave", json!({}))
+                .unwrap();
+            assert!(d.path_receipts[0].pin.is_none());
+            fs::rename(&path, root.join("original")).unwrap();
+            fs::create_dir(&path).unwrap();
+            d.raids
+                .invite(String::new(), "crew", &["a".into()], "host")
+                .unwrap();
+            let result = grant(&mut d, 2).unwrap();
+            assert!(result["propagation"][0]["error"].is_string());
+            assert!(d.path_calls.is_empty());
+        }
+        drop(d);
+        fs::remove_dir_all(root).unwrap();
     }
 }

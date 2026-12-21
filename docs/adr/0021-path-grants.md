@@ -45,7 +45,7 @@ The mount helper already mounts into a running sandbox: for an approved package 
 - The member's working directory, `goblin run --cwd DIR`, must be visible in the owner's transferable view, and the member gets it with the narrowed effective mode there. A working directory inside a read-only grant stays read-only.
 - Each member receives its own configuration and detects its own worktree layout. A named worktree uses the verified folder pin. An owner’s configuration alone cannot authorize a general path selection. Preserve read-only overlays beneath selected roots.
 - The host can target a raid by name or ID with `goblins grant --raid RAID --rw PATH` (or `--ro`) and `goblins revoke --raid RAID PATH`. Capture every running session ID including invited members and the owner. Recheck membership at delivery, use the same destination for each, and check grant identity against the first success. Keep successes and report all outcomes. Revocation removes an independently acquired explicit grant at that path too. An absent destination counts as success for raid revocation only. It leaves differently named slices and stopped sessions alone.
-- Supply `--key ID` on the original raid operation to retry failed recipients only. Bind the key to the raid ID, change and captured session IDs. A fresh operation captures current membership.
+- Supply `--key ID` on the original raid operation to retry failed recipients only. Bind the key to the raid ID, change and captured session IDs. Release the first success pin once no failed target is running in the raid. A returning member cannot retry against a new source after release. A fresh operation captures current membership.
 
 ### Docker
 
