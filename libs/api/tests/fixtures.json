@@ -186,6 +186,7 @@
       ],
       "recreated_from": null,
       "skipped": [],
+      "grants": [{"path": "/remote/alias", "source_path": "/remote/data", "readonly": true, "kind": "configuration"}],
       "worktree": {"name": "branch", "path": "/host/worktrees/branch", "future": true},
       "checkout": "/host/repository",
       "options": {"model": "fast"},
@@ -211,6 +212,7 @@
       "terminal_interrupted": false,
       "terminal_detached": false,
       "terminal_attached": false,
+      "grants": [{"path": "/remote/alias", "source_path": "/remote/data", "readonly": true, "kind": "configuration"}],
       "worktree": {"name": "branch", "path": "/host/worktrees/branch", "future": true},
       "options": {"model": "fast"},
       "future": {"ignored": true}
@@ -258,6 +260,7 @@
     "permission_bypass": null,
     "allowed_run_targets": [],
     "raid": {"id": "raid-id", "name": "raid", "role": null, "owner": "session-id", "paused": false, "owner_name": "goblin"},
+    "grants": [{"path": "/remote/alias", "source_path": "/remote/data", "readonly": true, "kind": "configuration"}],
     "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
     "created_by": null,
     "options": {},
@@ -319,6 +322,7 @@
         "permission_bypass": null,
         "allowed_run_targets": [],
         "raid": [],
+        "grants": [],
         "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
         "created_by": null,
         "options": {}
@@ -331,6 +335,7 @@
     {"schema": "SetWorktreeReply", "result": {}, "valid": false},
     {
       "schema": "SetWorktreeReply",
+      "grants": [],
       "result": {"worktree": {"name": "branch", "path": "/tmp/branch", "future": true}},
       "valid": true
     },
@@ -387,6 +392,7 @@
     ],
     "recreated_from": null,
     "skipped": [],
+    "grants": [{"path": "/remote/alias", "source_path": "/remote/data", "readonly": true, "kind": "configuration"}],
     "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
     "checkout": "/host/repository",
     "options": {"model": "fast"},
@@ -412,6 +418,7 @@
     "terminal_interrupted": false,
     "terminal_detached": false,
     "terminal_attached": false,
+    "grants": [{"path": "/remote/alias", "source_path": "/remote/data", "readonly": true, "kind": "configuration"}],
     "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
     "options": {"model": "fast"},
     "ports": [{"direction": "forward", "host_address": "127.0.0.1", "host_port": 41000, "goblin_port": 9229, "spec": "0:9229", "source": "host"}]
@@ -476,6 +483,7 @@
         ],
         "recreated_from": null,
         "skipped": [],
+        "grants": [],
         "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
         "checkout": "/host/repository",
         "options": {"model": "fast"}
@@ -532,6 +540,7 @@
         ],
         "recreated_from": null,
         "skipped": [],
+        "grants": [],
         "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
         "checkout": "/host/repository",
         "options": {"model": "fast"}
@@ -588,6 +597,7 @@
         ],
         "recreated_from": null,
         "skipped": [],
+        "grants": [],
         "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
         "checkout": "/host/repository",
         "options": {"model": "fast"},
@@ -616,6 +626,7 @@
         "terminal_interrupted": false,
         "terminal_detached": false,
         "terminal_attached": false,
+        "grants": [],
         "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
         "options": {"model": "fast"}
       },
@@ -642,6 +653,7 @@
         "terminal_interrupted": false,
         "terminal_detached": false,
         "terminal_attached": false,
+        "grants": [],
         "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
         "options": {"model": "fast"}
       },
@@ -668,6 +680,7 @@
         "terminal_interrupted": false,
         "terminal_detached": false,
         "terminal_attached": false,
+        "grants": [],
         "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
         "options": {"model": "fast"},
         "future": [1, 2]
@@ -723,6 +736,7 @@
         ],
         "recreated_from": null,
         "skipped": [],
+        "grants": [],
         "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
         "checkout": "/host/repository",
         "options": {"model": "fast"}
@@ -750,6 +764,7 @@
         "terminal_interrupted": false,
         "terminal_detached": false,
         "terminal_attached": false,
+        "grants": [],
         "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
         "options": {"model": "fast"}
       },
@@ -804,6 +819,7 @@
         ],
         "recreated_from": null,
         "skipped": [],
+        "grants": [],
         "worktree": {"name": "branch", "path": "/host/worktrees/branch"},
         "checkout": "/host/repository",
         "options": {"model": "fast"}
@@ -861,6 +877,10 @@
       "valid": true,
       "decoded": true
     },
+    {"endpoint": "host", "method": "sessions.start", "params": ["launch-key", "/host/manifest", "shell", null, null, null, null, 24, 80, false, null, null, {}, [{"path": "/remote/ref", "readonly": true}]], "valid": true, "decoded": true},
+    {"endpoint": "host", "method": "sessions.start", "params": {"key": "launch-key", "configuration": "/host/manifest", "name": "shell", "rows": 24, "cols": 80, "grants": [{"path": "/remote/ref", "readonly": false}]}, "valid": true, "decoded": true},
+    {"endpoint": "host", "method": "sessions.start", "params": {"key": "launch-key", "configuration": "/host/manifest", "name": "shell", "rows": 24, "cols": 80, "grants": [{"path": "/remote/ref"}]}, "valid": false, "decoded": false},
+    {"endpoint": "host", "method": "sessions.start", "params": {"key": "launch-key", "configuration": "/host/manifest", "name": "shell", "rows": 24, "cols": 80, "grants": [{"path": "/remote/ref", "readonly": true, "source": "configuration"}]}, "valid": false, "decoded": false},
     {"endpoint": "host", "method": "sessions.start", "params": null, "valid": false, "decoded": false},
     {
       "endpoint": "sandbox",
@@ -887,6 +907,12 @@
       "endpoint": "sandbox",
       "method": "sessions.start",
       "params": {"key": "member-key", "name": "shell", "cwd": "/tmp"},
+      "valid": true,
+      "decoded": true
+    },
+    {"endpoint":"sandbox","method":"sessions.start","params":["member-key","shell",null,true,null,{},"/repo",[{"path":"/repo","readonly":true}]],"valid":true,"decoded":true},
+    {
+      "endpoint":"sandbox","method":"sessions.start","params":{"key":"member-key","name":"shell","cwd":false},
       "valid": false,
       "decoded": false
     },
@@ -927,6 +953,14 @@
     },
     {"endpoint": "host", "method": "sessions.resize", "params": ["session-id", 30, 120], "valid": true, "decoded": true},
     {"endpoint": "host", "method": "sessions.resize", "params": null, "valid": false, "decoded": false},
+    {"endpoint":"host","method":"sessions.grant","params":{"raid":"crew","path":"/tmp/a","readonly":true,"key":"retry"},"valid":true,"decoded":true},
+    {"endpoint":"host","method":"sessions.revoke","params":{"raid":"crew","path":"/tmp/a"},"valid":true,"decoded":true},
+    {"endpoint":"host","method":"sessions.revoke","params":{"session":"a","path":"/tmp/a","propagate":"yes"},"valid":false,"decoded":false},
+    {"endpoint": "host", "method": "sessions.grant", "params": {"session":"a","path":"/tmp/a","readonly":true}, "valid":true, "decoded":true},
+    {"endpoint": "host", "method": "sessions.grant", "params": {"session":"a","path":"/tmp/a"}, "valid":false, "decoded":false},
+    {"endpoint": "host", "method": "sessions.revoke", "params": {"session":"a","path":"/tmp/a","source":"approved"}, "valid":false, "decoded":false},
+    {"endpoint": "host", "method": "sessions.revoke", "params": {"session":"a","path":"/tmp/a","source":"other"}, "valid":false, "decoded":false},
+    {"endpoint": "host", "method": "sessions.revoke", "params": {"session":"a","path":"/tmp/a","source":"policy"}, "valid":false, "decoded":false},
     {"endpoint": "host", "method": "sessions.stop", "params": {"session": "goblin"}, "valid": true, "decoded": true},
     {"endpoint": "host", "method": "sessions.stop", "params": ["session-id"], "valid": true, "decoded": true},
     {"endpoint": "host", "method": "sessions.stop", "params": null, "valid": false, "decoded": false},
@@ -1887,6 +1921,11 @@
     {"result": {"accepted": false, "request": "a", "approved": true}, "valid": false}
   ],
   "permission_request_parameter_cases": [
+    {"params": {"kind": "path", "reason": "read", "grant": {"path": "/tmp/reference", "readonly": true}}, "valid": false},
+    {"params": ["path", "", "edit", null, false, null, {"path": "/tmp/project", "readonly": false}], "valid": false},
+    {"params": {"kind": "path", "reason": "missing"}, "valid": false},
+    {"params": {"kind": "docker", "reason": "mixed", "grant": {"path": "/tmp/x", "readonly": true}}, "valid": false},
+    {"params": {"kind": "path", "reason": "spoof", "grant": {"path": "/tmp/x", "readonly": true, "extension": "test"}}, "valid": false},
     {"params": {"kind": "package", "package": "hello", "reason": "x"}, "valid": true},
     {"params": ["package", "hello", "x"], "valid": true},
     {"params": {"kind": "docker", "reason": "x"}, "valid": true},
@@ -4298,7 +4337,7 @@
         "directory": "/tmp/history",
         "records": [
           {
-            "version": 3,
+            "version": 4,
             "id": "r",
             "configuration": "shell",
             "agent_name": "scout",
@@ -4310,6 +4349,7 @@
             "variables": {"session_name": "hello", "session_id": "thread"},
             "sessions": ["s1", "s2"],
             "skipped": [{"name": "docker", "reason": "not restored"}],
+            "grants": [{"path": "/remote/alias", "source_path": "/remote/data", "readonly": true, "kind": "configuration"}],
             "worktree": {"name": "topic", "path": "/tmp/tree"},
             "created": 1,
             "updated": 9,
@@ -4328,7 +4368,7 @@
         "directory": "/tmp/history",
         "records": [
           {
-            "version": 4,
+            "version": 5,
             "id": "r",
             "configuration": "shell",
             "agent_name": "scout",
@@ -4340,6 +4380,7 @@
             "variables": {"session_name": "hello", "session_id": "thread"},
             "sessions": ["s1", "s2"],
             "skipped": [{"name": "docker", "reason": "not restored"}],
+            "grants": [{"path": "/remote/alias", "source_path": "/remote/data", "readonly": true, "kind": "configuration"}],
             "worktree": {"name": "topic", "path": "/tmp/tree"},
             "created": 1,
             "updated": 9,
@@ -6439,6 +6480,16 @@
     },
     {
       "direction": "daemon-to-supervisor",
+      "frame": {"jsonrpc":"2.0","method":"Command.Paths","params":{"serial":1,"change":"{}","pin":null}},
+      "valid": true
+    },
+    {
+      "direction": "daemon-to-supervisor",
+      "frame": {"jsonrpc":"2.0","method":"Command.Paths","params":{"serial":1,"change":"{}","owner":null,"pin":null}},
+      "valid": false
+    },
+    {
+      "direction": "daemon-to-supervisor",
       "frame": {
         "jsonrpc": "2.0",
         "method": "Command.Diff",
@@ -6456,7 +6507,7 @@
       "frame": {
         "jsonrpc": "2.0",
         "method": "Event.Call",
-        "params": {"serial": 18446744073709551615, "result": "{\"Ok\":{\"$fd\":0}}"}
+        "params": {"serial": 18446744073709551615, "pin": null, "result": "{\"Ok\":{\"$fd\":0}}"}
       },
       "valid": true
     },
@@ -7617,6 +7668,8 @@
         "identity": {"pid": 0, "helper_userns": 0, "mount_owner": 0, "source_mountns": 0, "mountns": 0},
         "recreated": null,
         "auto": {"rooted": [], "skipped": []},
+        "grants": [],
+        "inherited_cwd": null,
         "worktrees": {}
       },
       "valid": true
@@ -7654,6 +7707,8 @@
           ]
         },
         "auto": {"rooted": [], "skipped": []},
+        "grants": [{"path": "/remote/alias", "source_path": "/remote/data", "readonly": true, "kind": "configuration"}],
+        "inherited_cwd": {"source_path": "/remote/repo", "readonly": true},
         "worktrees": {"folder": "relative", "checkout": null, "worktree": "", "detail": null}
       },
       "valid": true
@@ -7682,6 +7737,8 @@
         "identity": {"pid": 0, "helper_userns": 0, "mount_owner": 0, "source_mountns": 0, "mountns": 0},
         "recreated": null,
         "auto": {"rooted": [], "skipped": []},
+        "grants": [],
+        "inherited_cwd": null,
         "worktrees": {}
       },
       "valid": true
@@ -7710,6 +7767,8 @@
         "identity": {"pid": 0, "helper_userns": 0, "mount_owner": 0, "source_mountns": 0, "mountns": 0},
         "recreated": null,
         "auto": {"rooted": [], "skipped": []},
+        "grants": [],
+        "inherited_cwd": null,
         "worktrees": {}
       },
       "valid": true
@@ -7738,6 +7797,8 @@
         "identity": {"pid": 0, "helper_userns": 0, "mount_owner": 0, "source_mountns": 0, "mountns": 0},
         "recreated": null,
         "auto": {"rooted": [], "skipped": []},
+        "grants": [],
+        "inherited_cwd": null,
         "worktrees": {}
       },
       "valid": true
@@ -7766,6 +7827,8 @@
         "identity": {"pid": 0, "helper_userns": 0, "mount_owner": 0, "source_mountns": 0, "mountns": 0},
         "recreated": null,
         "auto": {"rooted": [], "skipped": []},
+        "grants": [],
+        "inherited_cwd": null,
         "worktrees": {}
       },
       "valid": true
@@ -7794,6 +7857,8 @@
         "identity": {"pid": 0, "helper_userns": 0, "mount_owner": 0, "source_mountns": 0, "mountns": 0},
         "recreated": null,
         "auto": {"rooted": [], "skipped": []},
+        "grants": [],
+        "inherited_cwd": null,
         "worktrees": {}
       },
       "valid": true
@@ -7822,6 +7887,8 @@
         "identity": {"pid": 0, "helper_userns": 0, "mount_owner": 0, "source_mountns": 0, "mountns": 0},
         "recreated": null,
         "auto": {"rooted": [], "skipped": []},
+        "grants": [],
+        "inherited_cwd": null,
         "worktrees": {}
       },
       "valid": true
@@ -7849,6 +7916,8 @@
         "identity": {"pid": 0, "helper_userns": 0, "mount_owner": 0, "source_mountns": 0, "mountns": 0},
         "recreated": null,
         "auto": {"rooted": [], "skipped": []},
+        "grants": [],
+        "inherited_cwd": null,
         "worktrees": {}
       },
       "valid": false
@@ -7882,6 +7951,8 @@
           "identity": {"pid": 0, "helper_userns": 0, "mount_owner": 0, "source_mountns": 0, "mountns": 0},
           "recreated": null,
           "auto": {"rooted": [], "skipped": []},
+          "grants": [],
+          "inherited_cwd": null,
           "worktrees": {}
         }
       },
@@ -7923,6 +7994,8 @@
             ]
           },
           "auto": {"rooted": [], "skipped": []},
+          "grants": [{"path": "/remote/alias", "source_path": "/remote/data", "readonly": true, "kind": "configuration"}],
+          "inherited_cwd": {"source_path": "/remote/repo", "readonly": true},
           "worktrees": {"folder": "relative", "checkout": null, "worktree": "", "detail": null}
         }
       },
@@ -7955,6 +8028,8 @@
           "identity": {"pid": 0, "helper_userns": 0, "mount_owner": 0, "source_mountns": 0, "mountns": 0},
           "recreated": null,
           "auto": {"rooted": [], "skipped": []},
+          "grants": [],
+          "inherited_cwd": null,
           "worktrees": {}
         }
       },
@@ -7987,6 +8062,8 @@
           "identity": {"pid": 0, "helper_userns": 0, "mount_owner": 0, "source_mountns": 0, "mountns": 0},
           "recreated": null,
           "auto": {"rooted": [], "skipped": []},
+          "grants": [],
+          "inherited_cwd": null,
           "worktrees": {}
         }
       },
@@ -8019,6 +8096,8 @@
           "identity": {"pid": 0, "helper_userns": 0, "mount_owner": 0, "source_mountns": 0, "mountns": 0},
           "recreated": null,
           "auto": {"rooted": [], "skipped": []},
+          "grants": [],
+          "inherited_cwd": null,
           "worktrees": {}
         }
       },
@@ -8051,6 +8130,8 @@
           "identity": {"pid": 0, "helper_userns": 0, "mount_owner": 0, "source_mountns": 0, "mountns": 0},
           "recreated": null,
           "auto": {"rooted": [], "skipped": []},
+          "grants": [],
+          "inherited_cwd": null,
           "worktrees": {}
         }
       },
@@ -8083,6 +8164,8 @@
           "identity": {"pid": 0, "helper_userns": 0, "mount_owner": 0, "source_mountns": 0, "mountns": 0},
           "recreated": null,
           "auto": {"rooted": [], "skipped": []},
+          "grants": [],
+          "inherited_cwd": null,
           "worktrees": {}
         }
       },
@@ -8115,6 +8198,8 @@
           "identity": {"pid": 0, "helper_userns": 0, "mount_owner": 0, "source_mountns": 0, "mountns": 0},
           "recreated": null,
           "auto": {"rooted": [], "skipped": []},
+          "grants": [],
+          "inherited_cwd": null,
           "worktrees": {}
         }
       },
@@ -8146,6 +8231,8 @@
           "identity": {"pid": 0, "helper_userns": 0, "mount_owner": 0, "source_mountns": 0, "mountns": 0},
           "recreated": null,
           "auto": {"rooted": [], "skipped": []},
+          "grants": [],
+          "inherited_cwd": null,
           "worktrees": {}
         }
       },

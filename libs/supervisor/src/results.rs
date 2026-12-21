@@ -176,12 +176,14 @@ mod tests {
             results.send(Event::Mode { server: true }).unwrap();
             results
                 .send(Event::Call {
+                    pin: None,
                     serial: 1,
                     result: Ok(serde_json::json!(1)),
                 })
                 .unwrap();
             results
                 .send(Event::Call {
+                    pin: None,
                     serial: 2,
                     result: Ok(serde_json::json!(2)),
                 })

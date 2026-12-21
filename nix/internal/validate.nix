@@ -160,14 +160,13 @@ let
     && builtins.length forward + builtins.length reverse <= 64
     && builtins.all portSpec forward
     && builtins.all reverseSpec reverse;
+  pathList = paths: builtins.isList paths && builtins.all builtins.isString paths;
   defaultKeys = [
     "allowedPackages"
     "allowedDevices"
     "env"
-    "rwDirs"
-    "rwFiles"
-    "roDirs"
-    "roFiles"
+    "rw"
+    "ro"
     "injectedFiles"
     "scopeStorage"
   ];
@@ -187,7 +186,10 @@ in
     lib.assertMsg (
       builtins.isAttrs defaults
       && builtins.all (name: builtins.elem name defaultKeys) (builtins.attrNames defaults)
-    ) "mkScope: defaults accepts only ${lib.concatStringsSep ", " defaultKeys}";
+    ) "mkScope: defaults accepts only ${lib.concatStringsSep ", " defaultKeys}"
+    && lib.assertMsg (
+      pathList (defaults.rw or [ ]) && pathList (defaults.ro or [ ])
+    ) "mkScope: defaults.rw and defaults.ro must be lists of path strings";
   goblin =
     options:
     let
@@ -198,10 +200,8 @@ in
         allowNix
         allowedDomains
         allowedDevices
-        rwDirs
-        rwFiles
-        roDirs
-        roFiles
+        rw
+        ro
         args
         resumeCommand
         onAttach
@@ -295,15 +295,8 @@ in
       fail "allowNix requires allowedDomains = null: the host Nix daemon downloads over the host network"
     else if allowedDomains != null && allowedDomains != [ ] then
       fail "allowedDomains must be null (open) or [] (offline); domain filters are not supported"
-    else if
-      !builtins.all (paths: builtins.isList paths && builtins.all builtins.isString paths) [
-        rwDirs
-        rwFiles
-        roDirs
-        roFiles
-      ]
-    then
-      fail "rwDirs, rwFiles, roDirs and roFiles must be lists of path strings"
+    else if !pathList rw || !pathList ro then
+      fail "rw and ro must be lists of path strings"
     else if
       !builtins.isList allowedDevices
       || !builtins.all (

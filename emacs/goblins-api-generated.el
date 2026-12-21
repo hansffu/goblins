@@ -191,6 +191,10 @@
   "Read running from the compatible history-record view RECORD."
   (plist-get (goblins-api-history-record-raw record) :running))
 
+(defun goblins-api-history-record-grants (record)
+  "Read grants from the compatible history-record view RECORD."
+  (plist-get (goblins-api-history-record-raw record) :grants))
+
 (cl-defstruct (goblins-api-history-variables (:constructor goblins-api-history-variables (raw))) raw)
 
 (defun goblins-api-history-variables-session-name (record)
@@ -293,11 +297,39 @@
   "Read options from the compatible configuration-target view RECORD."
   (plist-get (goblins-api-configuration-target-raw record) :options))
 
+(cl-defstruct (goblins-api-session (:constructor goblins-api-session (raw))) raw)
+
+(defun goblins-api-session-grants (record)
+  "Read grants from the compatible session view RECORD."
+  (plist-get (goblins-api-session-raw record) :grants))
+
+(cl-defstruct (goblins-api-path-grant (:constructor goblins-api-path-grant (raw))) raw)
+
+(defun goblins-api-path-grant-path (record)
+  "Read path from the compatible path-grant view RECORD."
+  (plist-get (goblins-api-path-grant-raw record) :path))
+
+(defun goblins-api-path-grant-source-path (record)
+  "Read source_path from the compatible path-grant view RECORD."
+  (plist-get (goblins-api-path-grant-raw record) :source_path))
+
+(defun goblins-api-path-grant-readonly (record)
+  "Read readonly from the compatible path-grant view RECORD."
+  (plist-get (goblins-api-path-grant-raw record) :readonly))
+
+(defun goblins-api-path-grant-kind (record)
+  "Read kind from the compatible path-grant view RECORD."
+  (plist-get (goblins-api-path-grant-raw record) :kind))
+
 (defconst goblins-api-state-subscribe 'state.subscribe)
 
 (defconst goblins-api-state-unsubscribe 'state.unsubscribe)
 
 (defconst goblins-api-state-changed 'state.changed)
+
+(defconst goblins-api-sessions-grant 'sessions.grant)
+
+(defconst goblins-api-sessions-revoke 'sessions.revoke)
 
 (provide 'goblins-api-generated)
 ;;; goblins-api-generated.el ends here

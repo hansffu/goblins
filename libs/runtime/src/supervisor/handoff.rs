@@ -37,6 +37,8 @@ pub(super) fn decode_stdio(value: Value, d: &mut Descriptors) -> io::Result<Stdi
 
 fn recreate_to_wire(value: &crate::Recreate) -> contract::Recreate {
     contract::Recreate {
+        inherited_cwd: value.inherited_cwd.clone(),
+        grants: Some(value.grants.clone()),
         packages: value.packages.clone(),
         auto_approve: value.auto_approve.clone(),
         docker: value.docker,
@@ -49,6 +51,8 @@ fn recreate_to_wire(value: &crate::Recreate) -> contract::Recreate {
 }
 fn recreate_from_wire(value: contract::Recreate) -> crate::Recreate {
     crate::Recreate {
+        inherited_cwd: value.inherited_cwd,
+        grants: value.grants.unwrap_or_default(),
         packages: value.packages,
         auto_approve: value.auto_approve,
         docker: value.docker,
@@ -73,6 +77,7 @@ pub(super) fn encode_source_wire(source: &Source, b: &mut Builder) -> io::Result
             recreate,
             sequence,
             arguments,
+            grants,
             manifest_digest,
         } => WireSource::Host {
             configuration: configuration.clone(),
@@ -87,6 +92,7 @@ pub(super) fn encode_source_wire(source: &Source, b: &mut Builder) -> io::Result
             sequence: *sequence,
             arguments: arguments.clone(),
             manifest_digest: manifest_digest.clone(),
+            grants: Some(grants.clone()),
         },
         Source::Member {
             scope,
@@ -135,6 +141,7 @@ fn decode_source(value: Value, d: &mut Descriptors) -> io::Result<Source> {
             recreate,
             sequence,
             arguments,
+            grants,
             manifest_digest,
         } => Source::Host {
             configuration,
@@ -148,6 +155,7 @@ fn decode_source(value: Value, d: &mut Descriptors) -> io::Result<Source> {
             recreate: recreate.map(recreate_from_wire),
             sequence,
             arguments,
+            grants: grants.unwrap_or_default(),
             manifest_digest,
         },
         WireSource::Member {
@@ -193,6 +201,11 @@ pub(super) fn encode_handoff_wire(h: &Handoff, b: &mut Builder) -> io::Result<Wi
             })
         })
         .transpose()?;
+    let pins = h
+        .pins
+        .iter()
+        .map(|fd| b.fd(fd))
+        .collect::<io::Result<Vec<_>>>()?;
     let count = h.leases.len();
     // Count cannot exceed the unchanged logical-byte budget; do not reserve
     // attacker-declared storage, or invent a smaller public ancestry limit.
@@ -205,6 +218,13 @@ pub(super) fn encode_handoff_wire(h: &Handoff, b: &mut Builder) -> io::Result<Wi
         .map(|l| lease(l, b))
         .collect::<io::Result<Vec<_>>>()?;
     let header = WireHandoff {
+        pins: (!pins.is_empty()).then_some(pins),
+        delegation: (h.delegation.cwd.is_some()
+            || !h.delegation.subset.is_empty()
+            || !h.pins.is_empty()
+            || h.delegation.cwd_readonly)
+            .then(|| serde_json::to_string(&h.delegation))
+            .transpose()?,
         transfer: b.transfer,
         count,
         workspace,
@@ -387,7 +407,21 @@ impl Decoder {
                 })
             })
             .transpose()?;
+        let delegation: crate::binds::Delegation = h
+            .delegation
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?
+            .unwrap_or_default();
+        let pins = h.pins.unwrap_or_default();
+        if delegation.grants.len() != pins.len() {
+            return Err(invalid("missing path descriptor"));
+        }
         let handoff = Handoff {
+            delegation,
+            pins: pins
+                .into_iter()
+                .map(|fd| d.take(fd).map(Fd::from))
+                .collect::<io::Result<_>>()?,
             workspace: d.take(h.workspace)?.into(),
             working_directory,
             dev_shell: serde_json::from_str(&h.dev_shell)?,

@@ -140,7 +140,7 @@ Claude is the simpler first target; Codex can follow.
 ** Nix
 
 - The backend option on =mkGoblin= and the agent builders, carried in the manifest record.
-- Validation refuses sandbox-only options with an unsandboxed backend: =allowedDomains=, =rwDirs=, =roDirs=, =rwFiles=, =roFiles=, =docker=, =ports=, =scope=, =allowedScopes=, =scopeStorage=, =hostCommands=, =allowNix= (the host's Nix is just there), and =injectedFiles= unless it gets a host meaning.
+- Validation refuses sandbox-only options with an unsandboxed backend: =allowedDomains=, =rw=, =ro=, =docker=, =ports=, =scope=, =allowedScopes=, =scopeStorage=, =hostCommands=, =allowNix= (the host's Nix is just there), and =injectedFiles= unless it gets a host meaning.
 - =mkClaudeGoblin= builds a launcher and plugin for the host backend; =mkCodexGoblin= passes the skills directory to the adapter.
 
 * Trust

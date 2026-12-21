@@ -604,6 +604,20 @@ fn encode_command(command: &Command, b: &mut Builder) -> io::Result<()> {
                     app: app.clone(),
                 },
             )?,
+        Command::Paths {
+            serial,
+            change,
+            pin,
+        } => {
+            let pin = pin.as_ref().map(|fd| b.fd(fd)).transpose()?;
+            b.notification::<contract::supervisor_notifications::CommandPaths>(
+                contract::SupervisorCommandPathsParams {
+                    serial: *serial,
+                    change: serde_json::to_string(change)?,
+                    pin,
+                },
+            )?
+        }
         Command::Diff { serial, changes } => b
             .notification::<contract::supervisor_notifications::CommandDiff>(
                 contract::SupervisorCommandDiffParams {
@@ -851,6 +865,18 @@ fn decode_command(method: &str, mut p: Params, d: &mut Descriptors) -> io::Resul
                 app: wire.app,
             }
         }
+        name if name == contract::supervisor_notifications::CommandPaths::NAME => {
+            let wire = contract::SupervisorCommandPathsParams {
+                serial: p.take("serial")?,
+                change: p.take("change")?,
+                pin: p.take("pin")?,
+            };
+            Command::Paths {
+                serial: wire.serial,
+                change: serde_json::from_str(&wire.change).map_err(other)?,
+                pin: wire.pin.map(|fd| d.take(fd).map(Fd::from)).transpose()?,
+            }
+        }
         name if name == contract::supervisor_notifications::CommandDiff::NAME => {
             let wire = contract::SupervisorCommandDiffParams {
                 serial: p.take("serial")?,
@@ -1083,10 +1109,16 @@ fn encode_event(event: &Event, b: &mut Builder) -> io::Result<()> {
                 },
             )?;
         }
-        Event::Call { serial, result } => {
+        Event::Call {
+            serial,
+            result,
+            pin,
+        } => {
+            let pin = pin.as_ref().map(|fd| b.fd(fd)).transpose()?;
             let result = serde_json::to_string(result)?;
             b.notification::<contract::supervisor_notifications::EventCall>(
                 contract::SupervisorEventCallParams {
+                    pin,
                     serial: *serial,
                     result,
                 },
@@ -1159,6 +1191,8 @@ fn encode_event(event: &Event, b: &mut Builder) -> io::Result<()> {
             recreated,
             auto,
             worktrees,
+            inherited_cwd,
+            grants,
         } => {
             let policy = encode_started_policy(policy);
             // Keep policy/path serialization before opaque dev_shell encoding.
@@ -1176,6 +1210,8 @@ fn encode_event(event: &Event, b: &mut Builder) -> io::Result<()> {
                     recreated: encode_started_recreated(recreated),
                     auto: Box::new(encode_started_auto(auto)),
                     worktrees: Box::new(encode_started_report(worktrees)),
+                    inherited_cwd: inherited_cwd.clone(),
+                    grants: grants.clone(),
                 },
             )?;
         }
@@ -1190,7 +1226,7 @@ fn encode_event(event: &Event, b: &mut Builder) -> io::Result<()> {
     }
     Ok(())
 }
-fn decode_event(method: &str, mut p: Params, _d: &mut Descriptors) -> io::Result<Event> {
+fn decode_event(method: &str, mut p: Params, d: &mut Descriptors) -> io::Result<Event> {
     let event = match method {
         name if name == contract::supervisor_notifications::EventSandboxOpened::NAME => {
             let wire = contract::SupervisorEventSandboxOpenedParams {
@@ -1353,9 +1389,11 @@ fn decode_event(method: &str, mut p: Params, _d: &mut Descriptors) -> io::Result
             let wire = contract::SupervisorEventCallParams {
                 serial: p.take("serial")?,
                 result: p.take("result")?,
+                pin: p.take("pin")?,
             };
             let result = serde_json::from_str(&wire.result).map_err(other)?;
             Event::Call {
+                pin: wire.pin.map(|fd| d.take(fd).map(Fd::from)).transpose()?,
                 serial: wire.serial,
                 result,
             }
@@ -1441,6 +1479,8 @@ fn decode_event(method: &str, mut p: Params, _d: &mut Descriptors) -> io::Result
                 recreated: p.take("recreated")?,
                 auto: p.take("auto")?,
                 worktrees: p.take("worktrees")?,
+                inherited_cwd: p.take("inherited_cwd")?,
+                grants: p.take("grants")?,
             };
             Event::Started {
                 docker_enabled: wire.docker_enabled,
@@ -1451,6 +1491,8 @@ fn decode_event(method: &str, mut p: Params, _d: &mut Descriptors) -> io::Result
                 recreated: decode_started_recreated(wire.recreated),
                 auto: decode_started_auto(*wire.auto),
                 worktrees: decode_started_report(*wire.worktrees),
+                inherited_cwd: wire.inherited_cwd,
+                grants: wire.grants,
             }
         }
 

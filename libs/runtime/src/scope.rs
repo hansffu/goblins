@@ -1,7 +1,7 @@
 //! Private scope process protocol. Descriptors use frame-local indices.
 pub use goblins_protocol::contract::scope_metadata::{DockerConfig, DockerPart, Join, Message};
 
-pub const API: u32 = 1;
+pub const API: u32 = 2;
 pub const CONTROL_FD: i32 = 3;
 /// Match the existing daemon CLI cleanup wait; scope Drop was unbounded.
 pub const RELEASE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
@@ -99,7 +99,7 @@ mod migration_happy_path_tests {
             {"kind":"Lease","directory":"/resource","lock":{"$fd":2}}
         ]);
         let cases = [
-            ("Setup",json!({"api":1,"name":"shared","directory":"/runtime"})),
+            ("Setup",json!({"api":2,"name":"shared","directory":"/runtime"})),
             ("AddMember",json!({"fd":{"$fd":0}})),
             ("Stop",json!({})), ("Stopping",json!({})),
             ("Idle",json!({"added":3})),
@@ -113,6 +113,9 @@ mod migration_happy_path_tests {
             ("AttachDocker",json!({"config":config,"parts":parts,"more":true})),
             ("AttachDocker",json!({"config":null,"parts":[],"more":false})),
             ("ExtendDocker",json!({"parts":[{"kind":"Store"}],"more":false})),
+            ("ReserveDocker",json!({"parts":[{"kind":"Grant","source":{"$fd":0},"destination":"/work","readonly":true}]})),
+            ("FinishDocker",json!({"commit":false})),
+            ("FinishDocker",json!({"commit":true})),
             ("DockerPending",json!({})), ("DockerAttached",json!({"socket":"/docker.sock"})),
             ("DetachDocker",json!({})), ("DockerDetached",json!({})),
             ("Leave",json!({})), ("Left",json!({})),

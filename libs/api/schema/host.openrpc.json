@@ -244,6 +244,13 @@
           "schema": {
             "$ref": "common.json#/definitions/HostLaunchParams/properties/options"
           }
+        },
+        {
+          "name": "grants",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/HostLaunchParams/properties/grants"
+          }
         }
       ],
       "result": {
@@ -2576,6 +2583,131 @@
       "x-client-result-schema": {
         "$ref": "common.json#/definitions/PortsChangeReply"
       }
+    },
+    {
+      "name": "sessions.grant",
+      "description": "Grant host path access on one session or every running member of a raid.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "session",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/SessionsGrantParams/properties/session"
+          }
+        },
+        {
+          "name": "path",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/SessionsGrantParams/properties/path"
+          }
+        },
+        {
+          "name": "readonly",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/SessionsGrantParams/properties/readonly"
+          }
+        },
+        {
+          "name": "raid",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/SessionsGrantParams/properties/raid"
+          }
+        },
+        {
+          "name": "key",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/SessionsGrantParams/properties/key"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "common.json#/definitions/HostSession"
+        }
+      },
+      "errors": [
+        {
+          "$ref": "common.json#/components/errors/RecordAbsentOrNoLongerRetained"
+        },
+        {
+          "$ref": "common.json#/components/errors/StaleOrConflictingOperation"
+        },
+        {
+          "$ref": "common.json#/components/errors/ResourceLimitOrUnavailableRuntime"
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/SessionsGrantParams"
+      },
+      "x-positional-schema": {
+        "not": {}
+      },
+      "x-rust-name": "SessionsGrant"
+    },
+    {
+      "name": "sessions.revoke",
+      "description": "Revoke host path access on one session or every running member of a raid.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "session",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/SessionsRevokeParams/properties/session"
+          }
+        },
+        {
+          "name": "path",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/SessionsRevokeParams/properties/path"
+          }
+        },
+        {
+          "name": "raid",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/SessionsRevokeParams/properties/raid"
+          }
+        },
+        {
+          "name": "key",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/SessionsRevokeParams/properties/key"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "common.json#/definitions/HostSession"
+        }
+      },
+      "errors": [
+        {
+          "$ref": "common.json#/components/errors/RecordAbsentOrNoLongerRetained"
+        },
+        {
+          "$ref": "common.json#/components/errors/StaleOrConflictingOperation"
+        },
+        {
+          "$ref": "common.json#/components/errors/ResourceLimitOrUnavailableRuntime"
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/SessionsRevokeParams"
+      },
+      "x-positional-schema": {
+        "not": {}
+      },
+      "x-rust-name": "SessionsRevoke"
     }
   ],
   "x-notifications": [

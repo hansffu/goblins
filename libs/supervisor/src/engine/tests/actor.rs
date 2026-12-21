@@ -122,7 +122,7 @@ fn a_full_worker_refuses_one_request_without_delaying_cancel_or_stop() {
             .count(),
         1
     );
-    assert_eq!(messages.iter().filter(|m| matches!(m, Message::Event(Event::Call { serial: 5, result: Err(e) }) if e == "resource limit reached")).count(), 1);
+    assert_eq!(messages.iter().filter(|m| matches!(m, Message::Event(Event::Call { pin: None, serial: 5, result: Err(e) }) if e == "resource limit reached")).count(), 1);
     assert!(
         !messages
             .iter()
@@ -225,11 +225,13 @@ fn full_control_output_backpressures_the_engine_without_losing_results() {
     );
     for serial in 0..EVENTS {
         actor.output.push_back(Message::Event(Event::Call {
+            pin: None,
             serial: serial as _,
             result: Ok(serde_json::json!("x".repeat(512 * 1024))),
         }));
         results
             .try_send(Event::Call {
+                pin: None,
                 serial: (EVENTS + serial) as _,
                 result: Ok(serde_json::json!(serial)),
             })
@@ -257,6 +259,7 @@ fn full_control_output_backpressures_the_engine_without_losing_results() {
         for received in peer.receive() {
             match received.message {
                 Message::Event(Event::Call {
+                    pin: None,
                     serial,
                     result: Ok(value),
                 }) => {

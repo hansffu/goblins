@@ -183,7 +183,7 @@ To try Goblins from a checkout without configuring anything, =nix shell .#dev-go
 | =args=, =env=                        | Arguments and environment variables; values are literal, not shell-expanded      |
 | =description=                      | One line shown to users and agents                                               |
 | =allowedPackages=                  | Packages available at startup; defaults to =commonTools=                           |
-| =rwDirs=, =rwFiles=, =roDirs=, =roFiles= | Host paths bound into the sandbox, read-write or read-only; =$HOME= and =~/= work    |
+| =rw= and =ro= | Host files and directories mounted read-write or read-only. Paths can use =$HOME= and =~/= |
 | =allowedDevices= | Extra host character devices, for example =allowedDevices = [ "/dev/kvm" ];= for Android emulators. Defaults to =[]= |
 | =allowedDomains=                   | =null= (default): open internet; =[]=: no network. Domain filtering is not supported |
 | =injectedFiles=                    | Files placed read-only under =/etc= inside the sandbox                             |
@@ -192,6 +192,21 @@ To try Goblins from a checkout without configuring anything, =nix shell .#dev-go
 | =allowedRunTargets=                | See [[*Raids][Raids]]                                                                         |
 | =ports=                            | =forward=: host ports forwarded to the goblin while it runs; =reverse=: goblin ports that lead to the host's =127.0.0.1=; =requests = false= refuses its port requests. See [[*Ports][Ports]] |
 | =launchOptions=                    | Choices a raid owner picks when it runs this configuration, such as the model. See [[*Raids][Raids]] |
+
+Share extra directories or files at launch with =goblins run shell --ro ../reference --rw ../project=. Repeat either flag as needed. Paths are relative to the directory where the CLI runs. The working directory stays writable. Resume reopens launch grants unless you removed them with =goblins revoke NAME PATH=.
+
+Use =goblins grant --raid RAID --rw PATH= or =goblins revoke --raid RAID PATH= to change the exact path for every running member, including invited peers. Revocation removes matching explicit grants even when a member acquired them independently. Inspect =propagation= for each result. Supply =--key ID= on the original command and repeat it to retry only failed targets. Stopped members keep their recorded access.
+
+Use =goblins list= on the host or =goblin status= inside a sandbox to see path grants, their resolved sources and access modes. =goblins history --json= shows the grants recorded for each launch. Resume derives configuration and worktree grants again and rechecks all explicit paths against their recorded targets before starting the agent.
+
+Give a running goblin access to another directory or file from the host. For example, to share a reference tree with =morb= and later remove it, run
+
+#+begin_src sh
+goblins grant morb --ro "$HOME/reference"
+goblins revoke morb "$HOME/reference"
+#+end_src
+
+Use =--rw= for write access. Revocation affects fresh lookups. An open file can still be used. See [[file:docs/USAGE.org::*Sharing paths with a running goblin][Sharing paths with a running goblin]] for nesting and Docker limits.
 
 =commonTools= holds the tools an agent working in a source repository expects on =PATH=: coreutils, findutils, diffutils, GNU grep, sed, awk and tar, gzip, less, which, curl, Git, jq, ripgrep and fd. =bash= is always on =PATH=, whatever =allowedPackages= holds.
 
@@ -254,7 +269,7 @@ mkGoblins {
 
 - A goblin joins at most one scope, chosen when it starts: its =scope=, or =goblins run CONFIG --scope NAME= for a scope in its =allowedScopes=. Without either, it runs unscoped. Goblins a raid owner runs always join its scope.
 - A scope starts with its first member and stops after its last member exits. Persistent scopes keep their storage and Docker data under =~/.cache/goblins=; temporary ones (=persistent = false=) delete it.
-- Storage is a fresh directory managed by Goblins, mounted at =path=; it does not reuse what is already at that path on the host. Remove =rwDirs= entries for the same path when moving a cache into a scope.
+- Storage is a fresh directory managed by Goblins, mounted at =path=; it does not reuse what is already at that path on the host. Remove =rw= entries for the same path when moving a cache into a scope.
 - Set =defaults.allowedDevices = [ "/dev/kvm" ];= in =mkScope= to grant KVM to every member. Each member also keeps its own device grants.
 - Every goblin that may join a scope must have the same online/offline network policy.
 - =namespaces.pid.enable = false= stops members seeing each other's processes.
@@ -266,7 +281,7 @@ Only put goblins you trust equally in one scope.
 
 - Members can read and modify the scope's storage. With the shared PID namespace they can see each other's processes, read their command lines and environment through =/proc=, and signal them.
 - Members share the scope's network, including published ports, and every port forward into it: a forward made for one member also reaches whichever member, or Docker container, listens on that port.
-- With Docker, every member controls the same containers, images and volumes, and can reach other members' file grants through Docker. Read-only grants stay read-only but are readable by the whole group, and grants remain available until the engine stops, even after the granting goblin exits.
+- With Docker, every member controls the same containers, images and volumes, and can reach other members' file grants through Docker. The engine uses each member’s most specific grant at a path. If any member can write there, every member can write through containers. Grants remain available until the engine stops, even after revocation or member exit.
 - Persistent images, build cache and volumes can keep source code and secrets. Leaving a persistent scope does not erase them, and there is no disk quota.
 - Scopes are shared within one Goblins server; persistent scopes are locked so two servers cannot use one at once. Keep scope names distinct between unrelated trust groups.
 
@@ -358,7 +373,7 @@ goblins run shell --dev-shell .           # devShells.<system>.default
 goblins run claude --dev-shell .#rust
 #+end_src
 
-The flake must be in the goblin's working directory and fully locked. Goblins evaluates it on the host in a restricted evaluator and mounts the result; the =shellHook= runs inside the sandbox only. Goblins a raid owner runs start in its dev shell.
+Fully lock the flake and make its source tree visible through the working directory, worktree folder or a launch grant. The evaluator sees launch grants read-only. Goblins evaluates it on the host in a restricted evaluator and mounts the result; the =shellHook= runs inside the sandbox only. Goblins a raid owner runs start in its dev shell.
 
 When the flake changes, the goblin asks for the new version:
 
@@ -409,7 +424,9 @@ reviewer = mkClaudeGoblin {
 
 The owner sees them with =goblin targets= and picks them with =goblin run reviewer -o model=opus -o effort=high=. See [[file:docs/USAGE.org::*Launch options][Launch options]] for the full form and limits.
 
-A goblin the owner runs shares its working directory, scope and dev shell, but is not its child: it keeps running when the owner stops, and only the raid's owner can stop it. It can have access its owner lacks, if its configuration grants it, and packages approved for the owner before it ran are approved for it on request. It starts from the configuration the host last used, so a rebuild reaches new goblins after your next launch or a server restart.
+Members inherit pinned launch and live grants, including read-only restrictions. The owner's configuration alone gives them no access. Use =goblin run reviewer --cwd /project --ro /project= to narrow sandbox access. Shared Docker containers still see the wider engine view. A member keeps its inherited grants on resume after the owner exits.
+
+By default a goblin the owner runs shares its working directory, scope and dev shell, but is not its child: it keeps running when the owner stops, and only the raid's owner can stop it. It can have access its owner lacks, if its configuration grants it, and packages approved for the owner before it ran are approved for it on request. It starts from the configuration the host last used, so a rebuild reaches new goblins after your next launch or a server restart.
 
 #+begin_src sh
 goblins raid invite review chief critic   # host: create raid 'review', owned by chief
@@ -433,7 +450,9 @@ goblins server status | logs | stop  # stop also stops every goblin
 goblins tui                          # approvals; add --plain for a line-based UI
 
 goblins configurations               # configured names, as JSON
-goblins run CONFIG [--name NAME] [--detached] [--scope S] [--dev-shell FLAKE] [--raid R]
+goblins run CONFIG [--ro PATH]... [--rw PATH]... [--name NAME] [--detached] [--scope S] [--dev-shell FLAKE] [--raid R]
+goblins grant (NAME | --raid RAID [--key ID]) (--ro PATH | --rw PATH)
+goblins revoke (NAME | --raid RAID [--key ID]) PATH
 goblins list                         # running goblins and recent history
 goblins history                      # conversations that can be resumed
 goblins resume ID [--detached]       # resume one in a new goblin with the same environment
@@ -563,7 +582,7 @@ See [[file:emacs/README.org][the Emacs guide]] for all keys, the workspace layou
 
 - Goblins is shared-kernel confinement built on Linux namespaces and seccomp, not a virtual machine. It has not been audited.
 - Network access is open by default. Set =allowedDomains = []= for an offline goblin.
-- The working directory and every =rw*= path you grant are your real files: the goblin can change or delete them. Use =goblins server start --workspace DIR= to give each top-level goblin a disposable copy at =/workspace= instead.
+- The working directory and every writable path you grant are your real files: the goblin can change or delete them. Use =goblins server start --workspace DIR= to give each top-level goblin a disposable copy at =/workspace= instead.
 - Agent config directories are mounted writable, so agents can read your credentials there.
 - An agent's own permission prompts are a second check inside the sandbox, not part of it. With =bypassPermissions=, the agent does whatever the sandbox allows without asking; without it, it asks as its own settings say, which your settings can also turn off. =goblin status= shows what the configuration requests, not the agent's effective mode.
 - Package grants can only add packages from Goblins' pinned nixpkgs. They do not activate development setup hooks; use a dev shell for that.
@@ -571,8 +590,8 @@ See [[file:emacs/README.org][the Emacs guide]] for all keys, the workspace layou
 - A host command (=hostCommands.enable=) runs as you, outside the sandbox, once you approve it, with your files, services, credentials and the server's environment. It runs whatever the files it reads say, such as scripts, build files and tests the goblin can change, also after you approved. Approve each one as you would let the goblin run anything as you.
 - A port forward makes a goblin's server reachable from every program on the host that can reach the host side, and from the network when you configure an address such as =0.0.0.0=. A goblin can only ask for forwards on =127.0.0.1=, each needing your approval; servers it starts are reachable only through the ports you forwarded.
 - A reverse exposes that host service to every process in the goblin, or in its whole scope, including an offline one. A service that does not authenticate local connections, such as many databases, dev servers and debugging ports, is then fully exposed to the goblin. Reverse only what you would let the goblin use as you.
-- A raid owner runs only the configurations its =allowedRunTargets= lists, by default none; a goblin it runs has its own configuration's access, not the owner's. One with host commands or =allowNix= has them whatever its owner has.
-- Goblins do not survive a server restart; a resumed one starts afresh apart from its packages, Docker and agent conversation. There are no live file or network grants yet, and no domain allowlist.
+- A raid owner runs only the configurations its =allowedRunTargets= lists, by default none. Created members inherit transferable path grants and have their own configuration’s access, including host commands or =allowNix= when enabled.
+- Goblins stop on a server restart. Resume attempts to restore packages, Docker and the agent conversation. Resume rechecks recorded path grants and reports skipped paths. There is no domain allowlist.
 - At most 16 goblins run at once.
 
 * Documentation

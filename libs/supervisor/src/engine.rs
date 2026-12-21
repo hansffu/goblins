@@ -1871,6 +1871,8 @@ mod tests {
             recreated: None,
             auto: Box::default(),
             worktrees: Box::default(),
+            inherited_cwd: None,
+            grants: vec![],
         }
     }
     /// A local runtime that has started on a plain configuration.

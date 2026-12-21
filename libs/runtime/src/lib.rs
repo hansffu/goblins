@@ -18,6 +18,7 @@ pub mod exec;
 pub mod guardian;
 pub mod history;
 pub mod lease;
+pub mod path_mount;
 pub mod policy;
 pub mod ports;
 pub mod sandbox;
@@ -35,6 +36,10 @@ pub const NIX_DEV_SHELL: &str =
 /// What a recreated goblin takes from its record.
 #[derive(Serialize, Deserialize)]
 pub struct Recreate {
+    #[serde(default)]
+    pub inherited_cwd: Option<goblins_protocol::contract::InheritedCwd>,
+    #[serde(default)]
+    pub grants: Vec<binds::PathGrant>,
     /// Approved package names, in grant order.
     pub packages: Vec<String>,
     /// Auto-approved names, resolved again but not mounted.
@@ -83,6 +88,7 @@ pub enum Source {
         /// The digest of the manifest contents `arguments` were fixed from
         /// (`config::digest`). The launch fails when the contents changed.
         manifest_digest: Option<String>,
+        grants: Vec<goblins_protocol::contract::LaunchGrant>,
     },
     /// A goblin a raid owner runs, from the daemon's current manifest. It
     /// starts once the owner's handoff arrives.
@@ -157,6 +163,8 @@ impl AsRawFd for Fd {
 /// inside its descriptors, to the member's runtime.
 #[derive(Debug)]
 pub struct Handoff {
+    pub delegation: binds::Delegation,
+    pub pins: Vec<Fd>,
     /// A fresh lease on every resources directory the owner holds, its own
     /// and each it inherited, each its own open file description. The
     /// member keeps them for its whole life, so they stay after any owner in
@@ -210,6 +218,11 @@ pub use goblins_protocol::contract::Replay;
 /// What the daemon asks of a runtime.
 #[derive(Debug)]
 pub enum Command {
+    Paths {
+        serial: u64,
+        change: binds::Change,
+        pin: Option<Fd>,
+    },
     /// Best-effort diagnostic logging, independent of request admission.
     RecordEvent {
         event: String,
@@ -411,6 +424,7 @@ pub enum Event {
         result: std::result::Result<crate::catalog::Preview, String>,
     },
     Started {
+        inherited_cwd: Option<goblins_protocol::contract::InheritedCwd>,
         docker_enabled: bool,
         /// What the configuration allows and what this implementation can
         /// do, fixed for the goblin's life.
@@ -423,6 +437,7 @@ pub enum Event {
         auto: Box<Auto>,
         /// The launch's worktree folder and worktree, or why it has none.
         worktrees: Box<crate::worktrees::Report>,
+        grants: Vec<crate::binds::PathGrant>,
     },
     Progress {
         request: String,
@@ -442,6 +457,7 @@ pub enum Event {
     /// The reply to a sandbox call waiting on the runtime (`Command::Run`,
     /// `Command::Diff`), or why it failed.
     Call {
+        pin: Option<Fd>,
         serial: u64,
         result: std::result::Result<serde_json::Value, String>,
     },

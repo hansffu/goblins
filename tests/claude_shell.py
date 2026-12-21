@@ -60,7 +60,9 @@ def main():
             run('--report-variables')
         for launcher, permissions in [(own,False),(bypass,True)]:
             for nested in [False,True]:
-                settings = env | {'GOBLINS_WORKTREES':'/work trees', 'GOBLINS_CHECKOUT':'/main checkout'}
+                settings = env | {'GOBLINS_WORKTREES':'/work trees', 'GOBLINS_CHECKOUT':'/main checkout',
+                                  'GOBLINS_GRANT_COUNT':'2', 'GOBLINS_GRANT_0':'/work trees',
+                                  'GOBLINS_GRANT_1':'/read only:$(false)'}
                 if nested: settings['GOBLINS_CLAUDE_SESSION'] = 'main'
                 starts = len(rows('starts.log'))
                 result = subprocess.run([str(launcher / 'bin/claude'),'literal $(false) argument'],
@@ -68,7 +70,7 @@ def main():
                 assert result.returncode == 0, result.stderr
                 actual = rows('claude.log')[-1]
                 expected = [] if nested else ['--add-dir','/work trees','--add-dir','/main checkout',
-                                              '--plugin-dir','/fixture plugin']
+                                              '--add-dir','/read only:$(false)', '--plugin-dir','/fixture plugin']
                 expected += (['--dangerously-skip-permissions'] if permissions else []) + ['literal $(false) argument']
                 assert actual['args'] == expected
                 assert actual['session'] == ('nested' if nested else 'main')

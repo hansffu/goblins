@@ -172,7 +172,7 @@ Labels: *[E]* existing functionality, *[P]* proposed change, *[V]* assumption th
 6. *Working directory and files.*
    - The cwd is accepted only if it lies inside a shared mount, a path that is identical on both sides:
      - the shared working directory, which is bound at its host path;
-     - or a declared =rwDirs=/=roDirs= grant.
+     - or a declared =rw=/=ro= grant.
    - A shared mount takes precedence over its private parent. A project at =~/code/goblins= or in a test's =/tmp/...= checkout is shared even though the sandbox's home and =/tmp= are otherwise private tmpfs. Choose the innermost matching mount.
    - Any path not inside a shared mount is refused: the rest of the sandbox's home and =/tmp=, and =/workspace= (snapshot mode). The refusal says why: files there exist only inside the sandbox.
    - Resolve it from the pinned descriptor (=binds::Plan=), opening beneath it with =openat2(RESOLVE_BENEATH|RESOLVE_NO_MAGICLINKS)=, then =fchdir=. This matches the existing "pin the object" approach.

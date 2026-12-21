@@ -339,10 +339,7 @@ fn a_capability_held_elsewhere_keeps_every_directory_of_its_chain_for_the_engine
     assert!(!b_session.exists());
 }
 
-#[test]
-fn a_layout_whose_checkout_is_protected_is_refused_before_anything_uses_it() {
-    let root = std::fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
-    // A checkout that holds protected state, and a worktree of it in the folder.
+fn linked_worktree(root: &Path) -> (PathBuf, PathBuf) {
     let checkout = root.join("code/api");
     let admin = checkout.join(".git/worktrees/fix");
     let worktree = root.join("trees/api/fix");
@@ -358,6 +355,66 @@ fn a_layout_whose_checkout_is_protected_is_refused_before_anything_uses_it() {
         format!("{}\n", worktree.join(".git").display()),
     )
     .unwrap();
+    (checkout, worktree)
+}
+
+#[test]
+fn resumed_member_cannot_regain_an_excluded_worktree_layout() {
+    use goblins_runtime::binds::PathGrantKind;
+    let root = std::fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
+    let (checkout, worktree) = linked_worktree(&root);
+    let folder = worktree.parent().unwrap();
+    let launch = || {
+        let launch: Launch = serde_json::from_value(json!({"shell":"/unused", "posix_shell":"/unused", "helper":"/unused", "bwrap":"/unused", "flake":"unused", "client_package":"/unused"})).unwrap();
+        let mut session = Session::new(launch, None, Cancel::default()).unwrap();
+        session.launch.cwd = Some(worktree.clone());
+        session.launch.worktrees_directory = Some(root.join("trees"));
+        session
+    };
+    let mut standalone = launch();
+    standalone.prepare_binds(&[], &[]).unwrap();
+    let recorded = standalone.grants();
+    let resume = |grants: &[_]| {
+        let mut member = launch();
+        member.cwd_record = Some(goblins_protocol::contract::InheritedCwd {
+            source_path: worktree.clone(),
+            readonly: false,
+        });
+        member.prepare_binds(&[], grants).unwrap();
+        member
+    };
+    assert!(resume(&recorded).layout().is_some());
+    assert!(resume(&[]).layout().is_none());
+    for path in [folder, checkout.as_path()] {
+        let mut narrowed = recorded.clone();
+        narrowed
+            .iter_mut()
+            .find(|g| g.path == path)
+            .unwrap()
+            .readonly = true;
+        let member = resume(&narrowed);
+        assert!(member.layout().is_none());
+        assert!(member.grants().is_empty());
+    }
+    let mut explicit = recorded;
+    explicit
+        .iter_mut()
+        .find(|g| g.path == checkout)
+        .unwrap()
+        .kind = PathGrantKind::Explicit;
+    let member = resume(&explicit);
+    assert!(member.layout().is_none());
+    let grants = member.grants();
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].path, checkout);
+    assert_eq!(grants[0].kind, PathGrantKind::Explicit);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_layout_whose_checkout_is_protected_is_refused_before_anything_uses_it() {
+    let root = std::fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
+    let (checkout, worktree) = linked_worktree(&root);
     let state = checkout.join(".git/state");
     std::fs::create_dir_all(&state).unwrap();
     let launch: Launch = serde_json::from_value(json!({"shell":"/unused", "posix_shell":"/unused", "helper":"/unused", "bwrap":"/unused", "flake":"unused", "client_package":"/unused"})).unwrap();

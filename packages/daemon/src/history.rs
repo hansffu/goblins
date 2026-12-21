@@ -17,9 +17,9 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 /// Older versions read as the current one, which they are a subset of.
-const READABLE: &[u32] = &[1, 2, VERSION];
+const READABLE: &[u32] = &[1, 2, 3, VERSION];
 /// Records kept by default; `goblins server start --keep-sessions N`.
 pub const DEFAULT_KEEP: usize = 100;
 /// Names per package list.
@@ -63,6 +63,11 @@ pub struct Record {
     /// What could not be restored when this goblin was last recreated, and why.
     /// Skipped packages stay in `approved`, so the next recreate tries again.
     pub skipped: Vec<Skipped>,
+    /// Descriptor-free snapshot of the last successful launch.
+    #[serde(default, deserialize_with = "read_grants")]
+    pub grants: Vec<contract::PathGrant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherited_cwd: Option<contract::InheritedCwd>,
     /// The worktree the goblin works in, written whenever it changes. A resume
     /// restores it if the new launch's folder still has it.
     #[serde(default)]
@@ -74,6 +79,44 @@ pub struct Record {
     pub stopped: Option<u64>,
 }
 use goblins_runtime::history::Skipped;
+// Early v4 files used a list. Normalize only at the persistence boundary;
+// never turn a configuration or worktree pin into explicit authority.
+fn read_grants<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<contract::PathGrant>, D::Error> {
+    use serde::de::Error;
+    Vec::<serde_json::Value>::deserialize(d)?
+        .into_iter()
+        .map(|mut grant| {
+            if let Some(old) = grant.as_object_mut().and_then(|g| g.remove("sources")) {
+                let entries = old
+                    .as_array()
+                    .filter(|a| !a.is_empty())
+                    .ok_or_else(|| D::Error::custom("invalid v4 grant"))?;
+                let mut protected = false;
+                for entry in entries {
+                    let kind = match entry["kind"].as_str() {
+                        Some("inherited") => entry["original_kind"].as_str(),
+                        other => other,
+                    };
+                    match kind {
+                        Some("configuration" | "extension") => protected = true,
+                        Some("launch" | "approved") => (),
+                        _ => return Err(D::Error::custom("unknown v4 grant kind")),
+                    }
+                }
+                grant["kind"] = if protected {
+                    "configuration"
+                } else {
+                    "explicit"
+                }
+                .into();
+            }
+            serde_json::from_value(grant).map_err(D::Error::custom)
+        })
+        .collect()
+}
+
 /// Public projection only; persisted fields/version ownership stays here.
 impl From<&Record> for contract::HistoryRecord {
     fn from(record: &Record) -> Self {
@@ -101,6 +144,8 @@ impl From<&Record> for contract::HistoryRecord {
                     reason: s.reason.clone(),
                 })
                 .collect(),
+            inherited_cwd: record.inherited_cwd.clone(),
+            grants: record.grants.clone(),
             worktree: record.worktree.as_ref().map(|w| contract::WireWorktree {
                 name: w.name.clone(),
                 path: w.path.clone(),
@@ -203,6 +248,8 @@ impl Record {
             sessions: vec![],
             skipped: vec![],
             worktree: None,
+            inherited_cwd: None,
+            grants: vec![],
             created: now,
             updated: now,
             stopped: None,
@@ -930,6 +977,21 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    fn early_v4_grants_normalize_once_at_the_file_boundary() {
+        let mut value = serde_json::to_value(record("prior", 1)).unwrap();
+        value["grants"] = serde_json::json!([
+            {"path":"/a","source_path":"/a","readonly":true,"sources":[{"kind":"approved"},{"kind":"configuration"}]},
+            {"path":"/b","source_path":"/b","readonly":true,"sources":[{"kind":"inherited","original_kind":"launch"}]}
+        ]);
+        let prior: Record = serde_json::from_value(value).unwrap();
+        let normalized = serde_json::to_value(&prior).unwrap();
+        assert_eq!(normalized["grants"][0]["kind"], "configuration");
+        assert_eq!(normalized["grants"][1]["kind"], "explicit");
+        assert!(normalized["grants"][1].get("sources").is_none());
+        assert_eq!(serde_json::from_value::<Record>(normalized).unwrap(), prior);
+    }
+
+    #[test]
     fn version_three_adds_the_worktree_and_version_two_reads_without_one() {
         let (_store, root) = store();
         let directory = root.join("worktrees");
@@ -941,6 +1003,7 @@ mod tests {
         fs::write(directory.join("old.json"), v2.to_string()).unwrap();
         // A version 3 record keeps the worktree it was written with.
         let mut recorded = record("new", 2);
+        recorded.version = 3;
         recorded.worktree = Some(goblins_runtime::worktrees::Worktree {
             name: "fix".into(),
             path: "/w/api/fix".into(),
@@ -954,7 +1017,7 @@ mod tests {
         assert_eq!(loaded["old"].version, VERSION);
         assert_eq!(loaded["old"].worktree, None);
         assert_eq!(loaded["new"].worktree, recorded.worktree);
-        assert_eq!(VERSION, 3);
+        assert_eq!(VERSION, 4);
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -1414,10 +1477,13 @@ mod tests {
         use serde_json::json;
         let root = unix::temp_directory().unwrap();
         let mut originals = BTreeMap::new();
-        for version in [1, 2, 3, 4] {
+        for version in [1, 2, 3, 4, 5] {
             let id = format!("v{version}");
             let mut value = serde_json::to_value(record(&id, version)).unwrap();
             value["version"] = json!(version);
+            if version <= 3 {
+                value.as_object_mut().unwrap().remove("grants");
+            }
             if version <= 2 {
                 value.as_object_mut().unwrap().remove("worktree");
             }
@@ -1434,10 +1500,11 @@ mod tests {
         let loaded = load(&root).unwrap();
         assert_eq!(
             loaded.keys().cloned().collect::<Vec<_>>(),
-            ["v1", "v2", "v3"]
+            ["v1", "v2", "v3", "v4"]
         );
-        for id in ["v1", "v2", "v3"] {
-            assert_eq!(loaded[id].version, 3);
+        for id in ["v1", "v2", "v3", "v4"] {
+            assert_eq!(loaded[id].version, VERSION);
+            assert!(loaded[id].grants.is_empty());
             assert!(loaded[id].packages.auto_approve.is_empty());
             assert!(loaded[id].worktree.is_none());
         }
@@ -1487,5 +1554,4 @@ mod tests {
             assert_eq!(p.select(&records, &running, 20), expected, "{params}");
         }
     }
-
 }

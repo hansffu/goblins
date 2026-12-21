@@ -15,10 +15,8 @@ let
     // {
       allowedPackages = list "allowedPackages" commonTools;
       allowedDevices = list "allowedDevices" [ ];
-      rwDirs = list "rwDirs" [ ];
-      rwFiles = list "rwFiles" [ ];
-      roDirs = list "roDirs" [ ];
-      roFiles = list "roFiles" [ ];
+      rw = list "rw" [ ];
+      ro = list "ro" [ ];
       env = attrs "env";
       injectedFiles = attrs "injectedFiles";
       scopeStorage = attrs "scopeStorage";
@@ -49,10 +47,8 @@ let
       allowNix ? false,
       allowedDomains ? null,
       allowedDevices ? [ ],
-      rwDirs ? [ ],
-      rwFiles ? [ ],
-      roDirs ? [ ],
-      roFiles ? [ ],
+      rw ? [ ],
+      ro ? [ ],
       injectedFiles ? { },
       # Mounted like injectedFiles, only in sandboxes launched with a dev shell.
       devShellInjectedFiles ? { },
@@ -171,10 +167,8 @@ let
         allowNix
         allowedDomains
         allowedDevices
-        rwDirs
-        rwFiles
-        roDirs
-        roFiles
+        rw
+        ro
         env
         args
         resumeCommand
@@ -208,10 +202,7 @@ let
         initial_packages = binOutputs;
         initial_roots = initialRoots;
         binds = {
-          rw_dirs = rwDirs;
-          rw_files = rwFiles;
-          ro_dirs = roDirs;
-          ro_files = roFiles;
+          inherit rw ro;
         };
         inherit
           args

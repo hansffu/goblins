@@ -28,6 +28,36 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Mount one host file or directory in a running goblin
+    Grant {
+        id_or_name: String,
+        /// Treat ID_OR_NAME as a raid and target every running member, including invited peers
+        #[arg(long)]
+        raid: bool,
+        /// Retry a raid operation on the original session IDs
+        #[arg(long, requires = "raid")]
+        key: Option<String>,
+        #[arg(
+            long,
+            value_name = "PATH",
+            required_unless_present = "ro",
+            conflicts_with = "ro"
+        )]
+        rw: Option<PathBuf>,
+        #[arg(long, value_name = "PATH")]
+        ro: Option<PathBuf>,
+    },
+    /// Remove revocable access for fresh lookups (open descriptors survive)
+    Revoke {
+        id_or_name: String,
+        /// Treat ID_OR_NAME as a raid and target every running member, including invited peers
+        #[arg(long)]
+        raid: bool,
+        /// Retry a raid operation on the original session IDs
+        #[arg(long, requires = "raid")]
+        key: Option<String>,
+        path: PathBuf,
+    },
     /// Clear persistent scope storage and Docker data
     Scope {
         #[command(subcommand)]
@@ -104,6 +134,12 @@ pub enum Command {
         /// Start in this flake's dev shell, like `nix develop` (goblins it runs share it)
         #[arg(long, value_name = "FLAKE[#ATTR]", value_hint = clap::ValueHint::DirPath)]
         dev_shell: Option<String>,
+        /// Mount a file or directory read-only at launch (repeatable)
+        #[arg(long, value_name = "PATH")]
+        ro: Vec<PathBuf>,
+        /// Mount a file or directory read-write at launch (repeatable)
+        #[arg(long, value_name = "PATH")]
+        rw: Vec<PathBuf>,
         /// Start without attaching to its terminal
         #[arg(long, visible_alias = "detached")]
         detatched: bool,
@@ -194,7 +230,7 @@ pub enum Command {
     },
     /// Detach a sandbox's terminal by live name or immutable session ID
     Detach { id_or_name: String },
-    /// List agent names, session IDs, configurations and lifecycle state
+    /// List agent names, session IDs, configurations, path grants and lifecycle state
     List,
     /// Stop one agent by live name or immutable session ID
     Stop { id_or_name: String },
@@ -659,7 +695,9 @@ fn completion_target(words: Vec<String>) -> Option<(Option<PathBuf>, Slot)> {
             instance: None,
             ..
         } if goblin == TARGET => Slot::Goblin,
-        Command::Detach { id_or_name }
+        Command::Grant { id_or_name, .. }
+        | Command::Revoke { id_or_name, .. }
+        | Command::Detach { id_or_name }
         | Command::Kill { id_or_name, .. }
         | Command::Stop { id_or_name, .. }
             if id_or_name == TARGET =>

@@ -1,6 +1,6 @@
 //! Trusted per-session helper. No listener, setuid bit, or host capabilities.
-//! The private controller pipes never reach the payload. Only canonical store
-//! basenames are accepted after startup; no mount flags, destinations, or PIDs.
+//! Private controller pipes carry package names. A separate descriptor socket
+//! carries path grants. Neither channel reaches the payload.
 use std::{
     env,
     ffi::CString,
@@ -31,6 +31,7 @@ const MOVE_MOUNT_T_EMPTY_PATH: i32 = 0x40;
 const CLOSE_RANGE_CLOEXEC: u32 = 4;
 const MAX_HELPER_COMMAND: u64 = 256;
 mod docker_bind;
+mod path_mount;
 
 fn cvt(n: i32) -> io::Result<i32> {
     if n < 0 {
@@ -81,10 +82,13 @@ fn link_beneath(root: RawFd, path: &str) -> io::Result<OwnedFd> {
     open_beneath(root, path, libc::O_NOFOLLOW)
 }
 fn open_beneath(root: RawFd, path: &str, flags: i32) -> io::Result<OwnedFd> {
+    open_resolved(root, path, flags, 0)
+}
+fn open_resolved(root: RawFd, path: &str, flags: i32, extra: u64) -> io::Result<OwnedFd> {
     let how = OpenHow {
         flags: (libc::O_PATH | libc::O_CLOEXEC | flags) as u64,
         mode: 0,
-        resolve: RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS,
+        resolve: RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | extra,
     }; // BENEATH | NO_SYMLINKS | NO_MAGICLINKS
     fd(unsafe {
         libc::syscall(
@@ -326,9 +330,17 @@ fn run() -> io::Result<i32> {
     if env::args().nth(1).as_deref() == Some("--docker-bind") {
         return docker_bind::run();
     }
-    // helper [--init-control FD] [--network-namespaces USER NET PID|-]
+    // helper --path-control FD [--init-control FD] [--network-namespaces USER NET PID|-]
     //        PAYLOAD_STDIN PAYLOAD_STDOUT SECCOMP_FD BIND_FDS BWRAP [arguments...]
     let mut args: Vec<String> = env::args().collect();
+    if args.get(1).map(String::as_str) != Some("--path-control") || args.len() < 3 {
+        return Err(io::Error::other("missing path channel"));
+    }
+    let channel: RawFd = args[2].parse().map_err(io::Error::other)?;
+    if channel < 3 {
+        return Err(io::Error::other("invalid path channel"));
+    }
+    args.drain(1..3);
     // The daemon's private channel to goblins-init passes through Bubblewrap
     // to the payload unchanged; this helper never reads it.
     let init_control = if args.get(1).is_some_and(|arg| arg == "--init-control") {
@@ -397,6 +409,21 @@ fn run() -> io::Result<i32> {
         cvt(unsafe { libc::fcntl(source, libc::F_GETFD) })?;
         sources.push(unsafe { OwnedFd::from_raw_fd(source) });
     }
+    if [input, output, seccomp].contains(&channel)
+        || init_control
+            .iter()
+            .chain(&sources)
+            .any(|f| f.as_raw_fd() == channel)
+        || network.as_ref().is_some_and(|(u, n, p)| {
+            u.as_raw_fd() == channel
+                || n.as_raw_fd() == channel
+                || p.as_ref().is_some_and(|v| v.as_raw_fd() == channel)
+        })
+    {
+        return Err(io::Error::other("aliased path channel"));
+    }
+    cvt(unsafe { libc::fcntl(channel, libc::F_GETFD) })?;
+    let _path_control = unsafe { OwnedFd::from_raw_fd(channel) };
     let parent = unsafe { libc::getppid() };
     cvt(unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) })?;
     if unsafe { libc::getppid() } != parent {
@@ -534,7 +561,7 @@ fn run() -> io::Result<i32> {
     if inode(&host_mounts)? != inode(&open(&format!("/proc/{pid}/ns/mnt"), libc::O_RDONLY)?)? {
         return Err(io::Error::other("sandbox PID namespace mapping mismatch"));
     }
-    drop((proc, host_mounts));
+    drop(host_mounts);
     // info-fd precedes pivot_root. block-fd holds the payload. A trusted mount
     // under the final root identifies completion of the pivot; no agent runs.
     let mut root = None;
@@ -596,6 +623,8 @@ fn run() -> io::Result<i32> {
         },
     ];
     cvt(unsafe { libc::syscall(libc::SYS_capset, &hdr, caps.as_ptr()) as i32 })?;
+    let mut grants = path_mount::Grants::new(&root, &proc, &source_ns, &ns);
+    grants.startup(channel)?;
     if register_scope {
         // The payload remains behind Bubblewrap's block-fd until the scope
         // process owns this namespace registration. The helper pins the child
@@ -626,12 +655,25 @@ fn run() -> io::Result<i32> {
             use std::os::unix::process::ExitStatusExt;
             return Ok(status.code().unwrap_or(128 + status.signal().unwrap_or(0)));
         }
-        let mut ready = libc::pollfd {
-            fd: 0,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        if cvt(unsafe { libc::poll(&mut ready, 1, 20) })? == 0 {
+        let mut ready = [
+            libc::pollfd {
+                fd: 0,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: channel,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        if cvt(unsafe { libc::poll(ready.as_mut_ptr(), 2, 20) })? == 0 {
+            continue;
+        }
+        if ready[1].revents != 0 {
+            grants.serve(channel)?;
+        }
+        if ready[0].revents == 0 {
             continue;
         }
         let mut bytes = Vec::new();

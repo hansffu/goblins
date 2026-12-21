@@ -325,6 +325,15 @@ fn run() -> Result<i32, String> {
                     },
                     record.id.as_deref().unwrap_or("unknown")
                 );
+                for grant in record.grants {
+                    println!(
+                        "Grant: {} {} from {} ({})",
+                        if grant.readonly { "ro" } else { "rw" },
+                        goblins_protocol::plain_text(&grant.path.display().to_string()),
+                        goblins_protocol::plain_text(&grant.source_path.display().to_string()),
+                        grant.kind
+                    );
+                }
                 return Ok(0);
             }
             // Goblins do not attach to each other's terminals: a member always
@@ -333,10 +342,22 @@ fn run() -> Result<i32, String> {
                 config,
                 name,
                 worktree,
+                cwd,
+                ro,
+                rw,
                 options,
                 ..
             } => {
-                let params = launch_params(random_key()?, config, name, worktree, &options)?;
+                let mut params = launch_params(random_key()?, config, name, worktree, &options)?;
+                params.cwd = cwd.map(absolute).transpose()?;
+                for (paths, readonly) in [(ro, true), (rw, false)] {
+                    for path in paths {
+                        params.grants.push(contract::LaunchGrant {
+                            path: absolute(path)?,
+                            readonly,
+                        });
+                    }
+                }
                 println!(
                     "{}",
                     call_typed_with_wire::<contract::sandbox::SessionsStart>(params)?.1
@@ -703,6 +724,8 @@ fn launch_params(
     options: &[String],
 ) -> Result<contract::MemberLaunchParams, String> {
     Ok(contract::MemberLaunchParams {
+        cwd: None,
+        grants: vec![],
         key,
         name: config,
         agent_name: name,
@@ -771,6 +794,21 @@ fn flake_run(installable: Option<&str>, args: Vec<String>) -> Result<i32, String
     let error = std::process::Command::new(&program).args(args).exec();
     Err(format!("cannot execute {}: {error}", program.display()))
 }
+fn absolute(path: std::path::PathBuf) -> Result<std::path::PathBuf, String> {
+    let mut out = std::path::PathBuf::new();
+    for part in std::path::absolute(path)
+        .map_err(|e| e.to_string())?
+        .components()
+    {
+        if part == std::path::Component::ParentDir {
+            out.pop();
+        } else {
+            out.push(part);
+        }
+    }
+    Ok(out)
+}
+
 fn permission_params(kind: &str, reason: String) -> contract::PermissionParams {
     contract::PermissionParams {
         kind: kind.into(),

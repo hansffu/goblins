@@ -826,14 +826,15 @@ def check_supervisor_source_stdio_metadata():
         check(name,{"oneOf":branches,"x-rust-name":rust,"x-rust-derives":serde if derives is None else derives})
     def fields(*rows):return [(*row,False) for row in rows]
     record("SupervisorWorktree","Worktree",[("name","String",string),("path","::std::path::PathBuf",path)],["Clone","Debug","PartialEq","Eq"]+serde)
-    record("SupervisorRecreate","Recreate",[("packages","Vec<String>",strings),("auto_approve","Vec<String>",strings),("docker","bool",boolean),("variables","::std::collections::BTreeMap<String, String>",{"type":"object","additionalProperties":string}),("worktree","Option<crate::contract::Worktree>",optional(ref("SupervisorWorktree")))],["Clone","Debug"]+serde,closed=False,defaults=("worktree",))
+    record("SupervisorRecreate","Recreate",[("packages","Vec<String>",strings),("auto_approve","Vec<String>",strings),("docker","bool",boolean),("variables","::std::collections::BTreeMap<String, String>",{"type":"object","additionalProperties":string}),("worktree","Option<crate::contract::Worktree>",optional(ref("SupervisorWorktree"))),("grants","Option<Vec<crate::contract::PathGrant>>",optional({"type":"array","items":ref("PathGrant")})),("inherited_cwd","Option<crate::contract::InheritedCwd>",{**ref("InheritedCwd"),"x-rust-skip-serializing-if":"Option::is_none"})],["Clone","Debug"]+serde,closed=False,defaults=("worktree","grants","inherited_cwd"))
     enum("SupervisorStdio","WireStdio",[
         ("Fds",fields(("fds","[crate::contract::Descriptor; 3]",{"type":"array","items":descriptor,"minItems":3,"maxItems":3}))),
         ("Tty",fields(("slave","crate::contract::Descriptor",descriptor))),
         ("NewPty",fields(("rows","u16",uint(16)),("cols","u16",uint(16))))],["Clone","Debug"]+serde)
     enum("SupervisorSource","WireSource",[
         ("Host",fields(("configuration","::std::path::PathBuf",path),("name","String",string),("scope","Option<String>",{"type":["string","null"]}),("dev_shell","Option<String>",{"type":["string","null"]}),("workspace","Option<::std::path::PathBuf>",optional(path)),("cwd","Option<::std::path::PathBuf>",optional(path)),("state","::std::path::PathBuf",path),("history","Option<::std::path::PathBuf>",optional(path)),("recreate","Option<crate::contract::Recreate>",optional(ref("SupervisorRecreate"))),("sequence","u64",ref("SupervisorSequence")))+[
-            ("arguments","Option<Vec<String>>",optional(strings),True),("manifest_digest","Option<String>",{"type":["string","null"]},True)]),
+            ("arguments","Option<Vec<String>>",optional(strings),True),("manifest_digest","Option<String>",{"type":["string","null"]},True),
+            ("grants","Option<Vec<crate::contract::LaunchGrant>>",optional({"type":"array","items":ref("LaunchGrant")}),True)]),
         ("Member",fields(("scope","Option<crate::contract::Descriptor>",optional(descriptor)),("owner_scope","Option<String>",{"type":["string","null"]}),("manifest","::std::path::PathBuf",path),("configuration","String",string),("auto","::std::collections::BTreeMap<String, ::std::path::PathBuf>",{"type":"object","additionalProperties":path}),("state","::std::path::PathBuf",path),("history","Option<::std::path::PathBuf>",optional(path)))+[
             ("worktree","Option<::std::path::PathBuf>",optional(path),True),("arguments","Option<Vec<String>>",optional(strings),True)])],["Clone","Debug"]+serde)
 
@@ -851,7 +852,7 @@ def check_supervisor_handoff_metadata():
     path=ref("SupervisorPath");descriptor=ref("SupervisorDescriptor")
     record("SupervisorDirectory","WireDirectory",[("fd","crate::contract::Descriptor",descriptor),("source","::std::path::PathBuf",path),("destination","::std::path::PathBuf",path)])
     record("SupervisorLease","WireLease",[("directory","::std::path::PathBuf",path),("lock","crate::contract::Descriptor",descriptor)])
-    record("SupervisorHandoff","WireHandoff",[("transfer","u64",ref("SupervisorSequence")),("count","usize",ref("SupervisorLeaseCount")),("workspace","crate::contract::Descriptor",descriptor),("working_directory","Option<crate::contract::WireDirectory>",optional(ref("SupervisorDirectory"))),("dev_shell","String",{"type":"string"}),("docker","bool",{"type":"boolean"}),("leases","Vec<crate::contract::WireLease>",{"type":"array","items":ref("SupervisorLease")}),("more","bool",{"type":"boolean"})])
+    record("SupervisorHandoff","WireHandoff",[("transfer","u64",ref("SupervisorSequence")),("count","usize",ref("SupervisorLeaseCount")),("workspace","crate::contract::Descriptor",descriptor),("working_directory","Option<crate::contract::WireDirectory>",optional(ref("SupervisorDirectory"))),("dev_shell","String",{"type":"string"}),("docker","bool",{"type":"boolean"}),("leases","Vec<crate::contract::WireLease>",{"type":"array","items":ref("SupervisorLease")}),("more","bool",{"type":"boolean"}),("pins","Option<Vec<crate::contract::Descriptor>>",{"type":"array","items":descriptor,"x-rust-default":True,"x-rust-skip-serializing-if":"Option::is_none"}),("delegation","Option<String>",{"type":"string","x-rust-default":True,"x-rust-skip-serializing-if":"Option::is_none"})])
     if {k:v for k,v in defs["SupervisorLeaseCount"].items() if k!="description"}!={"type":"integer","minimum":0,"maximum":2**64-1,"x-json-integer":True}:
         raise ValueError("private native lease count differs")
     if defs["SupervisorSourceSlot"]!=ref("SupervisorSource") or defs["SupervisorHandoffSlot"]!=optional(ref("SupervisorHandoff")):
@@ -1108,7 +1109,7 @@ def check_supervisor_devshell_metadata():
         "CommandRunParams":obj({"serial":ref("Sequence"),"app":{"type":"string"}}),
         "CommandDiffParams":obj({"serial":ref("Sequence"),"changes":ref("DevShellChanges")}),
         "EventRefreshParams":obj({"approval":ref("Sequence"),"result":ref("RefreshResult")}),
-        "EventCallParams":obj({"serial":ref("Sequence"),"result":ref("CallResult")}),
+        "EventCallParams":obj({"serial":ref("Sequence"),"result":ref("CallResult"),"pin":{"anyOf":[ref("Descriptor"),{"type":"null"}]}}),
         "EventDevShellParams":obj({"summary":ref("DevShellSummaryText")}),
     }
     for name,value in expected.items():
@@ -1340,9 +1341,10 @@ def check_private_contracts():
         'Event.Granted':('supervisor-to-daemon','SupervisorEventGrantedParams',['reply', 'detail', 'output']),
         'Command.Refresh':('daemon-to-supervisor','SupervisorCommandRefreshParams',['approval', 'changes']),
         'Command.Run':('daemon-to-supervisor','SupervisorCommandRunParams',['serial', 'app']),
+        'Command.Paths':('daemon-to-supervisor','SupervisorCommandPathsParams',['serial','change','pin']),
         'Command.Diff':('daemon-to-supervisor','SupervisorCommandDiffParams',['serial', 'changes']),
         'Event.Refresh':('supervisor-to-daemon','SupervisorEventRefreshParams',['approval', 'result']),
-        'Event.Call':('supervisor-to-daemon','SupervisorEventCallParams',['serial', 'result']),
+        'Event.Call':('supervisor-to-daemon','SupervisorEventCallParams',['serial', 'result','pin']),
         'Event.DevShell':('supervisor-to-daemon','SupervisorEventDevShellParams',['summary']),
         'Command.PrepareHostJob':('daemon-to-supervisor','SupervisorCommandPrepareHostJobParams',['request', 'cwd']),
         'Command.RunHostJob':('daemon-to-supervisor','SupervisorCommandRunHostJobParams',['request', 'argv', 'env', 'timeout']),
@@ -1361,7 +1363,7 @@ def check_private_contracts():
         'Event.InitLost':('supervisor-to-daemon','SupervisorEmptyParams',[]),
         'Event.PayloadExited':('supervisor-to-daemon','SupervisorEmptyParams',[]),
         'Command.ScopeMembership':('daemon-to-supervisor','SupervisorCommandScopeMembershipParams',['result']),
-        'Event.Started':('supervisor-to-daemon','SupervisorEventStartedParams',['docker_enabled','policy','support','dev_shell','identity','recreated','auto','worktrees']),
+        'Event.Started':('supervisor-to-daemon','SupervisorEventStartedParams',['docker_enabled','policy','support','dev_shell','identity','recreated','auto','worktrees','grants','inherited_cwd']),
         'Command.RecordEvent':('daemon-to-supervisor','SupervisorCommandRecordEventParams',['event', 'fields']),
         'Command.SandboxSend':('daemon-to-supervisor','SupervisorCommandSandboxSendParams',['connection', 'message']),
         'Command.SandboxClose':('daemon-to-supervisor','SupervisorCommandSandboxCloseParams',['connection']),
@@ -1407,7 +1409,7 @@ def check_private_contracts():
             params=[{"name":field,"required":field in schema.get("required",[]),"schema":{"$ref":f"common.json#/definitions/{record}/properties/{field}"}} for field in order]
             if row.get("params")!=params:raise ValueError("private parameter catalog differs from DTO")
             schema_validator(pointer).check_schema(schema)
-    if common().get("x-rust-explicit-records")!=['SupervisorDescriptor', 'SupervisorRecreate', 'SupervisorWorktree', 'SupervisorDirectory', 'SupervisorLease', 'SupervisorHandoff', 'SupervisorTerminalStatus', 'SupervisorApprovalRequest', 'SupervisorApprovalReply', 'SupervisorPreview', 'SupervisorEventGrantedParams', 'SupervisorDevShellChanges', 'SupervisorDevShellSummary', 'SupervisorHostOutcome', 'SupervisorEventHostJobFinishedParams', 'SupervisorStartedEditor', 'SupervisorStartedOnAttach', 'SupervisorStartedHandlers', 'SupervisorStartedScopePolicy', 'SupervisorStartedDevShellPolicy', 'SupervisorStartedPolicy', 'SupervisorStartedIdentity', 'SupervisorStartedSkipped', 'SupervisorStartedRecreated', 'SupervisorStartedAuto', 'SupervisorStartedReport', 'SupervisorEventStartedParams', 'SupervisorRelayCall', 'ScopeDefinition', 'ScopePorts', 'ScopeJoin', 'ScopeDockerConfig', 'ScopeSetupParams', 'ScopeAddMemberParams', 'ScopeStopParams', 'ScopeStoppingParams', 'ScopeIdleParams', 'ScopeJoinedParams', 'ScopeOpenStorageParams', 'ScopeStorageParams', 'ScopeRegisterMemberParams', 'ScopeRegisteredParams', 'ScopeAttachDockerParams', 'ScopeExtendDockerParams', 'ScopeDockerPendingParams', 'ScopeDockerAttachedParams', 'ScopeDetachDockerParams', 'ScopeDockerDetachedParams', 'ScopeLeaveParams', 'ScopeLeftParams', 'ScopeErrorParams', 'ScopePortsParams', 'ScopePortsResultParams', 'GuardianLease', 'GuardianRetainParams', 'GuardianRetainedParams']:
+    if common().get("x-rust-explicit-records")!=['SupervisorDescriptor', 'SupervisorRecreate', 'SupervisorWorktree', 'SupervisorDirectory', 'SupervisorLease', 'SupervisorHandoff', 'SupervisorTerminalStatus', 'SupervisorApprovalRequest', 'SupervisorApprovalReply', 'SupervisorPreview', 'SupervisorEventGrantedParams', 'SupervisorDevShellChanges', 'SupervisorDevShellSummary', 'SupervisorHostOutcome', 'SupervisorEventHostJobFinishedParams', 'SupervisorStartedEditor', 'SupervisorStartedOnAttach', 'SupervisorStartedHandlers', 'SupervisorStartedScopePolicy', 'SupervisorStartedDevShellPolicy', 'SupervisorStartedPolicy', 'SupervisorStartedIdentity', 'SupervisorStartedSkipped', 'SupervisorStartedRecreated', 'SupervisorStartedAuto', 'SupervisorStartedReport', 'SupervisorEventStartedParams', 'SupervisorRelayCall', 'ScopeDefinition', 'ScopePorts', 'ScopeJoin', 'ScopeDockerConfig', 'ScopeSetupParams', 'ScopeAddMemberParams', 'ScopeStopParams', 'ScopeStoppingParams', 'ScopeIdleParams', 'ScopeJoinedParams', 'ScopeOpenStorageParams', 'ScopeStorageParams', 'ScopeRegisterMemberParams', 'ScopeRegisteredParams', 'ScopeAttachDockerParams', 'ScopeExtendDockerParams', 'ScopeDockerPendingParams', 'ScopeDockerAttachedParams', 'ScopeDetachDockerParams', 'ScopeDockerDetachedParams', 'ScopeLeaveParams', 'ScopeLeftParams', 'ScopeErrorParams', 'ScopePortsParams', 'ScopePortsResultParams', 'GuardianLease', 'GuardianRetainParams', 'GuardianRetainedParams', 'ScopeReserveDockerParams', 'ScopeFinishDockerParams']:
         raise ValueError("private explicit record registry differs")
     descriptor=common()["definitions"]["SupervisorDescriptor"]
     expected_property={"$ref":"#/definitions/SupervisorDescriptorIndex","x-rust-type":"usize","x-rust-field-name":"index"}

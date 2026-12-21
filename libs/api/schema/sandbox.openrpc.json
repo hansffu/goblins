@@ -262,6 +262,20 @@
           "schema": {
             "$ref": "common.json#/definitions/MemberLaunchParams/properties/options"
           }
+        },
+        {
+          "name": "cwd",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/MemberLaunchParams/properties/cwd"
+          }
+        },
+        {
+          "name": "grants",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/MemberLaunchParams/properties/grants"
+          }
         }
       ],
       "result": {

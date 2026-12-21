@@ -830,6 +830,12 @@
         },
         "port_requests": {
           "type": "boolean"
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PathGrant"
+          }
         }
       },
       "required": [
@@ -854,7 +860,8 @@
         "created_by",
         "options",
         "ports",
-        "port_requests"
+        "port_requests",
+        "grants"
       ],
       "additionalProperties": true
     },
@@ -1082,6 +1089,12 @@
         "port_requests": {
           "type": "boolean",
           "default": true
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PathGrant"
+          }
         }
       },
       "required": [
@@ -1103,7 +1116,8 @@
         "raid",
         "worktree",
         "created_by",
-        "options"
+        "options",
+        "grants"
       ],
       "additionalProperties": true
     },
@@ -1808,6 +1822,19 @@
             "$ref": "#/definitions/PortMapping"
           },
           "maxItems": 64
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PathGrant"
+          }
+        },
+        "propagation": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PathOutcome"
+          },
+          "default": []
         }
       },
       "required": [
@@ -1851,7 +1878,8 @@
         "worktree",
         "checkout",
         "options",
-        "ports"
+        "ports",
+        "grants"
       ],
       "additionalProperties": true
     },
@@ -2138,6 +2166,12 @@
             "$ref": "#/definitions/PortMappingReply"
           },
           "default": []
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PathGrant"
+          }
         }
       },
       "required": [
@@ -2178,7 +2212,8 @@
         "skipped",
         "worktree",
         "checkout",
-        "options"
+        "options",
+        "grants"
       ],
       "additionalProperties": true
     },
@@ -2312,6 +2347,12 @@
             "$ref": "#/definitions/PortMapping"
           },
           "maxItems": 64
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PathGrant"
+          }
         }
       },
       "required": [
@@ -2336,7 +2377,8 @@
         "terminal_attached",
         "worktree",
         "options",
-        "ports"
+        "ports",
+        "grants"
       ],
       "additionalProperties": true
     },
@@ -2473,6 +2515,12 @@
             "$ref": "#/definitions/PortMappingReply"
           },
           "default": []
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PathGrant"
+          }
         }
       },
       "required": [
@@ -2495,7 +2543,8 @@
         "terminal_detached",
         "terminal_attached",
         "worktree",
-        "options"
+        "options",
+        "grants"
       ],
       "additionalProperties": true
     },
@@ -2679,6 +2728,13 @@
         "options": {
           "$ref": "#/definitions/HostLaunchOptions",
           "default": {}
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/LaunchGrant"
+          },
+          "default": []
         }
       },
       "required": [
@@ -2688,7 +2744,7 @@
         "cols"
       ],
       "additionalProperties": false,
-      "description": "name is required/nonempty for an ordinary launch and empty/omitted for recreate. Recreate forbids explicit agent_name,cwd,scope,dev_shell,raid; it resolves the record and retries before ordinary validation. cwd must be absolute; dev_shell is an absolute PATH[#ATTR] reference; raid has the existing raid-name grammar. Domain validators retain diagnostics and refusal order."
+      "description": "name is required/nonempty for an ordinary launch and empty/omitted for recreate. Recreate forbids explicit agent_name,cwd,scope,dev_shell,raid and nonempty grants; it resolves the record and retries before ordinary validation. cwd must be absolute; dev_shell is an absolute PATH[#ATTR] reference; raid has the existing raid-name grammar. Domain validators retain diagnostics and refusal order."
     },
     "MemberLaunchParams": {
       "type": "object",
@@ -2726,6 +2782,23 @@
         "options": {
           "$ref": "#/definitions/LaunchOptions",
           "default": {}
+        },
+        "cwd": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/LaunchGrant"
+          },
+          "default": []
         }
       },
       "required": [
@@ -9932,6 +10005,15 @@
               "type": "null"
             }
           ]
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PathGrant"
+          }
+        },
+        "inherited_cwd": {
+          "$ref": "#/definitions/InheritedCwd"
         }
       },
       "required": [
@@ -9951,10 +10033,11 @@
         "created",
         "updated",
         "stopped",
-        "running"
+        "running",
+        "grants"
       ],
       "additionalProperties": true,
-      "description": "Public history projection; running is boolean online and explicitly null offline. Persisted Record remains a separate closed domain type without running. Load accepts versions1/2/3 and normalizes to3 in memory without rewriting; raw persistence DTO deserialization still permits future u32 versions. Canonical online result additionally requires version3 and boolean running."
+      "description": "History versions 1 through 4 normalize to version 4 in memory. Online records have boolean running, offline records have null."
     },
     "HistoryListResult": {
       "type": "object",
@@ -9985,7 +10068,7 @@
               "items": {
                 "properties": {
                   "version": {
-                    "const": 3
+                    "const": 4
                   },
                   "running": {
                     "type": "boolean"
@@ -10941,6 +11024,29 @@
           "x-rust-field-name": "worktree",
           "x-rust-type": "Option<crate::contract::Worktree>",
           "x-rust-default": true
+        },
+        "grants": {
+          "x-rust-field-name": "grants",
+          "x-rust-type": "Option<Vec<crate::contract::PathGrant>>",
+          "x-rust-default": true,
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/PathGrant"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "inherited_cwd": {
+          "$ref": "#/definitions/InheritedCwd",
+          "x-rust-type": "Option<crate::contract::InheritedCwd>",
+          "x-rust-field-name": "inherited_cwd",
+          "x-rust-default": true,
+          "x-rust-skip-serializing-if": "Option::is_none"
         }
       },
       "required": [
@@ -10956,7 +11062,9 @@
         "auto_approve",
         "docker",
         "variables",
-        "worktree"
+        "worktree",
+        "grants",
+        "inherited_cwd"
       ],
       "x-rust-derives": [
         "Clone",
@@ -11162,6 +11270,21 @@
               "x-rust-type": "Option<Vec<String>>",
               "x-rust-default": true
             },
+            "grants": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/LaunchGrant"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "x-rust-type": "Option<Vec<crate::contract::LaunchGrant>>",
+              "x-rust-default": true
+            },
             "manifest_digest": {
               "type": [
                 "string",
@@ -11191,7 +11314,8 @@
             "recreate",
             "sequence",
             "arguments",
-            "manifest_digest"
+            "manifest_digest",
+            "grants"
           ]
         },
         {
@@ -11436,6 +11560,23 @@
           "type": "boolean",
           "x-rust-field-name": "more",
           "x-rust-type": "bool"
+        },
+        "pins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SupervisorDescriptor"
+          },
+          "x-rust-type": "Option<Vec<crate::contract::Descriptor>>",
+          "x-rust-field-name": "pins",
+          "x-rust-default": true,
+          "x-rust-skip-serializing-if": "Option::is_none"
+        },
+        "delegation": {
+          "type": "string",
+          "x-rust-type": "Option<String>",
+          "x-rust-field-name": "delegation",
+          "x-rust-default": true,
+          "x-rust-skip-serializing-if": "Option::is_none"
         }
       },
       "required": [
@@ -11457,7 +11598,9 @@
         "dev_shell",
         "docker",
         "leases",
-        "more"
+        "more",
+        "pins",
+        "delegation"
       ],
       "x-rust-derives": [
         "Clone",
@@ -13016,11 +13159,22 @@
         },
         "result": {
           "$ref": "#/definitions/SupervisorCallResult"
+        },
+        "pin": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SupervisorDescriptor"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "serial",
-        "result"
+        "result",
+        "pin"
       ],
       "additionalProperties": false
     },
@@ -14148,6 +14302,26 @@
           "$ref": "#/definitions/SupervisorStartedReport",
           "x-rust-field-name": "worktrees",
           "x-rust-type": "Box<crate::contract::started_metadata::Report>"
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PathGrant"
+          },
+          "x-rust-field-name": "grants",
+          "x-rust-type": "Vec<crate::contract::PathGrant>"
+        },
+        "inherited_cwd": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/InheritedCwd"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "x-rust-field-name": "inherited_cwd",
+          "x-rust-type": "Option<crate::contract::InheritedCwd>"
         }
       },
       "required": [
@@ -14158,7 +14332,9 @@
         "identity",
         "recreated",
         "auto",
-        "worktrees"
+        "worktrees",
+        "grants",
+        "inherited_cwd"
       ],
       "additionalProperties": false,
       "x-rust-name": "SupervisorEventStartedParams",
@@ -14170,7 +14346,9 @@
         "identity",
         "recreated",
         "auto",
-        "worktrees"
+        "worktrees",
+        "grants",
+        "inherited_cwd"
       ],
       "x-rust-derives": [
         "Serialize",
@@ -15659,6 +15837,44 @@
             "params"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "enum": [
+                "ReserveDocker"
+              ]
+            },
+            "params": {
+              "$ref": "#/definitions/ScopeReserveDockerParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "enum": [
+                "FinishDocker"
+              ]
+            },
+            "params": {
+              "$ref": "#/definitions/ScopeFinishDockerParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
         }
       ],
       "x-rust-name": "Message",
@@ -15782,6 +15998,16 @@
           "name": "PortsResult",
           "kind": "struct",
           "schema-ref": "#/definitions/ScopePortsResultParams"
+        },
+        {
+          "name": "ReserveDocker",
+          "kind": "struct",
+          "schema-ref": "#/definitions/ScopeReserveDockerParams"
+        },
+        {
+          "name": "FinishDocker",
+          "kind": "struct",
+          "schema-ref": "#/definitions/ScopeFinishDockerParams"
         }
       ]
     },
@@ -16681,6 +16907,212 @@
         "options"
       ],
       "additionalProperties": true
+    },
+    "LaunchGrant": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "$ref": "#/definitions/HostPath"
+        },
+        "readonly": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "readonly"
+      ],
+      "additionalProperties": false
+    },
+    "PathGrantKind": {
+      "type": "string",
+      "enum": [
+        "configuration",
+        "explicit"
+      ]
+    },
+    "PathGrant": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "$ref": "#/definitions/HostPath"
+        },
+        "source_path": {
+          "$ref": "#/definitions/HostPath"
+        },
+        "readonly": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/definitions/PathGrantKind"
+        }
+      },
+      "required": [
+        "path",
+        "source_path",
+        "readonly",
+        "kind"
+      ],
+      "additionalProperties": true
+    },
+    "SupervisorCommandPathsParams": {
+      "type": "object",
+      "properties": {
+        "serial": {
+          "$ref": "#/definitions/SupervisorSequence"
+        },
+        "change": {
+          "type": "string"
+        },
+        "pin": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SupervisorDescriptor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "serial",
+        "change",
+        "pin"
+      ],
+      "additionalProperties": false
+    },
+    "SessionsGrantParams": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "path": {
+          "$ref": "#/definitions/HostPath"
+        },
+        "readonly": {
+          "type": "boolean"
+        },
+        "key": {
+          "$ref": "#/definitions/OperationKey"
+        },
+        "raid": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "readonly"
+      ],
+      "additionalProperties": false
+    },
+    "SessionsRevokeParams": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "path": {
+          "$ref": "#/definitions/HostPath"
+        },
+        "key": {
+          "$ref": "#/definitions/OperationKey"
+        },
+        "raid": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "ScopeReserveDockerParams": {
+      "type": "object",
+      "properties": {
+        "parts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ScopeDockerPart"
+          },
+          "x-rust-type": "Vec<DockerPart>",
+          "x-rust-field-name": "parts"
+        }
+      },
+      "required": [
+        "parts"
+      ],
+      "additionalProperties": false,
+      "x-rust-name": "ScopeReserveDockerParams",
+      "x-rust-module": "scope_metadata",
+      "x-rust-field-order": [
+        "parts"
+      ],
+      "x-rust-derives": [
+        "Debug",
+        "Serialize",
+        "Deserialize"
+      ]
+    },
+    "ScopeFinishDockerParams": {
+      "type": "object",
+      "properties": {
+        "commit": {
+          "type": "boolean",
+          "x-rust-type": "bool",
+          "x-rust-field-name": "commit"
+        }
+      },
+      "required": [
+        "commit"
+      ],
+      "additionalProperties": false,
+      "x-rust-name": "ScopeFinishDockerParams",
+      "x-rust-module": "scope_metadata",
+      "x-rust-field-order": [
+        "commit"
+      ],
+      "x-rust-derives": [
+        "Debug",
+        "Serialize",
+        "Deserialize"
+      ]
+    },
+    "InheritedCwd": {
+      "type": "object",
+      "properties": {
+        "source_path": {
+          "$ref": "#/definitions/HostPath"
+        },
+        "readonly": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "source_path",
+        "readonly"
+      ],
+      "additionalProperties": false
+    },
+    "PathOutcome": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session",
+        "error"
+      ],
+      "additionalProperties": true
     }
   },
   "x-api-version": 1,
@@ -16983,10 +17415,17 @@
         {
           "$ref": "#/definitions/HostLaunchOptions",
           "default": {}
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/LaunchGrant"
+          },
+          "default": []
         }
       ],
       "minItems": 9,
-      "maxItems": 13
+      "maxItems": 14
     },
     "HostSessionsStopPositional": {
       "type": "array",
@@ -17060,10 +17499,27 @@
         {
           "$ref": "#/definitions/LaunchOptions",
           "default": {}
+        },
+        {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/LaunchGrant"
+          },
+          "default": []
         }
       ],
       "minItems": 3,
-      "maxItems": 6
+      "maxItems": 8
     },
     "SandboxSessionsStopPositional": {
       "type": "array",
@@ -19060,7 +19516,9 @@
         "created",
         "updated",
         "stopped",
-        "running"
+        "running",
+        "grants",
+        "inherited_cwd"
       ],
       "required-nullable": [
         "cwd",
@@ -19686,7 +20144,8 @@
         "updated",
         "configuration",
         "docker_enabled",
-        "running"
+        "running",
+        "grants"
       ]
     },
     {
@@ -19785,6 +20244,29 @@
         "allowed_scopes",
         "options"
       ]
+    },
+    {
+      "name": "session",
+      "schemas": [
+        "HostSession",
+        "SandboxSession",
+        "SelfStatus"
+      ],
+      "fields": [
+        "grants"
+      ]
+    },
+    {
+      "name": "path-grant",
+      "schemas": [
+        "PathGrant"
+      ],
+      "fields": [
+        "path",
+        "source_path",
+        "readonly",
+        "kind"
+      ]
     }
   ],
   "x-elisp-identities": [
@@ -19806,6 +20288,18 @@
       "kind": "notification",
       "method": "state.changed",
       "direction": "server-to-client"
+    },
+    {
+      "name": "goblins-api-sessions-grant",
+      "endpoint": "host",
+      "kind": "method",
+      "method": "sessions.grant"
+    },
+    {
+      "name": "goblins-api-sessions-revoke",
+      "endpoint": "host",
+      "kind": "method",
+      "method": "sessions.revoke"
     }
   ],
   "x-rust-tagged-enums": [
@@ -19897,7 +20391,9 @@
     "ScopePortsResultParams",
     "GuardianLease",
     "GuardianRetainParams",
-    "GuardianRetainedParams"
+    "GuardianRetainedParams",
+    "ScopeReserveDockerParams",
+    "ScopeFinishDockerParams"
   ],
   "x-rust-external-enums": [
     "SupervisorSpawnKind",

@@ -323,6 +323,15 @@ pub enum Command {
         /// Start the member in this worktree of this goblin's worktree folder
         #[arg(long)]
         worktree: Option<String>,
+        /// Start inside a transferable directory, keeping its effective mode
+        #[arg(long, conflicts_with = "worktree")]
+        cwd: Option<std::path::PathBuf>,
+        /// Narrow sandbox grants to selected paths. Shared Docker containers retain the wider engine view.
+        #[arg(long, value_name = "PATH")]
+        ro: Vec<std::path::PathBuf>,
+        /// Select a writable path already writable by this owner
+        #[arg(long, value_name = "PATH")]
+        rw: Vec<std::path::PathBuf>,
         /// Return once it is starting (the only mode: goblins do not attach)
         #[arg(long, visible_alias = "detached")]
         detatched: bool,
@@ -338,9 +347,9 @@ pub enum Command {
     },
     /// The configurations this goblin may run, with their launch options
     Targets,
-    /// Show the name and identity of this sandbox
+    /// Show this sandbox’s identity, policy and path grants
     Status,
-    /// List the members created in the raid this goblin owns
+    /// List members created in this goblin’s raid and their path grants
     List,
     /// Stop a member created in the raid this goblin owns
     Kill { session: String },
@@ -802,7 +811,10 @@ impl InboxCommand {
         use goblins_protocol::contract::{self, Method};
         use goblins_protocol::messages::{Claim, Next, Requeue, operation_key};
         Ok(match self {
-            Self::Status => (contract::sandbox::InboxStatus::NAME, serde_json::to_value(contract::MailboxStatusParams {})?),
+            Self::Status => (
+                contract::sandbox::InboxStatus::NAME,
+                serde_json::to_value(contract::MailboxStatusParams {})?,
+            ),
             Self::Next { key } => (
                 contract::sandbox::InboxNext::NAME,
                 serde_json::to_value(Next {

@@ -1,12 +1,39 @@
 use serde::Deserialize;
 
+#[derive(Debug, Default, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Delegation {
+    pub grants: Vec<PathGrant>,
+    pub cwd_readonly: bool,
+    pub worktree_folder: Option<PathBuf>,
+    pub checkout: Option<PathBuf>,
+    pub cwd: Option<PathBuf>,
+    pub subset: Vec<goblins_protocol::contract::LaunchGrant>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum Change {
+    Grant { path: PathBuf, readonly: bool },
+    Revoke { path: PathBuf },
+    RaidRevoke { path: PathBuf },
+}
+
+impl Change {
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Grant { path, .. } | Self::Revoke { path } | Self::RaidRevoke { path } => path,
+        }
+    }
+}
+
+pub use goblins_protocol::contract::{PathGrant, PathGrantKind};
+
 #[derive(Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Declarations {
-    pub rw_dirs: Vec<String>,
-    pub rw_files: Vec<String>,
-    pub ro_dirs: Vec<String>,
-    pub ro_files: Vec<String>,
+    pub rw: Vec<String>,
+    pub ro: Vec<String>,
 }
 
 use crate::Result;

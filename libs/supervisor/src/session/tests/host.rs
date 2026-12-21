@@ -124,7 +124,7 @@ fn a_bind_source_swapped_after_its_check_still_mounts_the_checked_directory() {
     fs::write(source.join("original"), "ORIGINAL-GRANT").unwrap();
     let original = fs::metadata(&source).unwrap();
     let declarations = Declarations {
-        ro_dirs: vec![source.display().to_string()],
+        ro: vec![source.display().to_string()],
         ..Default::default()
     };
     let plan = crate::binds::plan(
@@ -474,3 +474,5 @@ fn a_configured_forward_that_cannot_listen_ends_the_launch_with_its_error() {
     assert!(error.contains(&reported), "{error} / {reported}");
     session.stop();
 }
+
+mod path_grants;

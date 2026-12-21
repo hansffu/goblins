@@ -700,7 +700,7 @@ In the workspace the goblin's saved windows come back beside it."
 ;;;; Info
 
 (defcustom goblins-info-section-functions
-  '(goblins--info-packages goblins--info-permissions goblins--info-raid)
+  '(goblins--info-packages goblins--info-grants goblins--info-permissions goblins--info-raid)
   "Functions that insert sections of the info view.
 Each is called with the session record and the snapshot, with point at the
 end of the buffer.  Add your own to show more."
@@ -737,6 +737,18 @@ end of the buffer.  Add your own to show more."
     ;; Granted on request without asking: copied from the goblin's creator.
     (goblins--info-row "Auto" (string-join auto ", "))
     (unless (or startup granted auto) (insert "  none\n"))))
+
+(defun goblins--info-grants (session _snapshot)
+  "Show the destination, access mode and kind of each grant in SESSION."
+  (let ((grants (goblins-api-session-grants (goblins-api-session session))))
+    (unless (seq-empty-p grants)
+      (goblins--info-heading "Path grants")
+      (seq-doseq (raw grants)
+        (let ((grant (goblins-api-path-grant raw)))
+          (goblins--info-row
+           (if (eq (goblins-api-path-grant-readonly grant) t) "read-only" "read-write")
+           (format "%s  %s" (goblins-api-path-grant-kind grant)
+                   (goblins-api-path-grant-path grant))))))))
 
 (defun goblins--info-permissions (session snapshot)
   (let ((records (cl-remove-if-not

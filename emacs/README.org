@@ -250,6 +250,8 @@ Agents that do not run in Goblins can be listed too.  =M-x goblins-external-agen
 | =S-TAB=                      | cycle: headings only, goblins folded, everything unfolded |
 | =p=                          | permissions of the goblin: current request, history      |
 | =I=                          | info: everything the daemon knows about the goblin       |
+| =+ f= / =+ F=                | grant a host file or directory read-write / read-only    |
+| =+ r=                        | revoke an explicit path grant                            |
 | =K=                          | stop the goblin (only it: no other goblin stops with it); on a terminal, close it (its program and everything it started end) after asking; on a running host command, stop that command (SIGTERM, SIGKILL after 10 seconds) |
 | =t=                          | a new shell terminal of the goblin, listed below it      |
 | =e=                          | Eshell inside the goblin, in its directory               |
@@ -265,6 +267,10 @@ Agents that do not run in Goblins can be listed too.  =M-x goblins-external-agen
 | =g= / =gr=                   | reconnect the daemon of the line                         |
 | =?=                          | key help                                                 |
 | =q=                          | leave the workspace                                      |
+
+On a goblin line, the =+= commands affect only that goblin. On a raid heading they affect every running member, including the owner and invited goblins. Choose a file or directory on the daemon’s machine. If some members fail, Emacs lists their errors and the successful changes stay in place.
+
+Use =I= to see each path, its access mode and its kind. The =+ r= command offers exact explicit destinations, even if the file has disappeared. On a raid it combines the members’ choices and removes matching grants even if members obtained them independently. Configuration grants and the working directory stay protected. Open file descriptors can still work after revocation, and a shared Docker engine retains access until it stops.
 
 The raid page lists the members (role, directory, whether its owner created it, =[term]= when an Emacs terminal is open) and the running goblins that could join, and says when the raid is paused.  =i= invites the goblin at point or one you choose, =x= kicks the member at point (kicking the owner pauses the raid), =o= makes the member at point owner (resuming a paused raid), =R= sets a member's role, =D= dissolves the raid (with a prefix argument it also stops the members), =RET= opens a goblin and =?= lists the keys.  Invitations join at once; there is no acceptance step.
 

@@ -1287,6 +1287,13 @@
           "schema": {
             "$ref": "common.json#/definitions/SupervisorEventCallParams/properties/result"
           }
+        },
+        {
+          "name": "pin",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/SupervisorEventCallParams/properties/pin"
+          }
         }
       ],
       "x-params-schema": {
@@ -1771,7 +1778,7 @@
       "x-rust-name": "EventStarted",
       "direction": "supervisor-to-daemon",
       "paramStructure": "by-name",
-      "description": "Publish descriptor-free launch metadata using generated nested policy/support/identity/recreation/worktree records. All eight fields are required; recreated may be null, while dev_shell is an opaque String encoding Option<DevShellSummary>. Parse fields in original order, including inner dev_shell before identity, without early whole-record validation or new policy checks. No capabilities or adoption token are introduced.",
+      "description": "Publish descriptor-free launch metadata using generated nested policy/support/identity/recreation/worktree records. All nine fields are required; recreated may be null, while dev_shell is an opaque String encoding Option<DevShellSummary>. Parse fields in original order, including inner dev_shell before identity, without early whole-record validation or new policy checks. No capabilities or adoption token are introduced.",
       "params": [
         {
           "name": "docker_enabled",
@@ -1827,6 +1834,20 @@
           "required": true,
           "schema": {
             "$ref": "common.json#/definitions/SupervisorEventStartedParams/properties/worktrees"
+          }
+        },
+        {
+          "name": "grants",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/SupervisorEventStartedParams/properties/grants"
+          }
+        },
+        {
+          "name": "inherited_cwd",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/SupervisorEventStartedParams/properties/inherited_cwd"
           }
         }
       ],
@@ -2074,6 +2095,45 @@
       "sender": "supervisor",
       "receiver": "daemon",
       "connection-state": "starting or operational port forward event"
+    },
+    {
+      "name": "Command.Paths",
+      "x-rust-name": "CommandPaths",
+      "direction": "daemon-to-supervisor",
+      "paramStructure": "by-name",
+      "description": "Apply a host path change encoded as JSON and return grants through Event.Call.",
+      "params": [
+        {
+          "name": "serial",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/SupervisorCommandPathsParams/properties/serial"
+          }
+        },
+        {
+          "name": "change",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/SupervisorCommandPathsParams/properties/change"
+          }
+        },
+        {
+          "name": "pin",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/SupervisorCommandPathsParams/properties/pin"
+          }
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/SupervisorCommandPathsParams"
+      },
+      "x-positional-schema": {
+        "not": {}
+      },
+      "sender": "daemon",
+      "receiver": "supervisor",
+      "connection-state": "operational host path mutation"
     }
   ],
   "x-contract-chunk": "supervisor-complete",

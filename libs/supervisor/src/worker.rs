@@ -60,7 +60,10 @@ pub(super) fn cancelled(command: Command) -> Event {
             approval,
             result: Err(message),
         },
-        Command::Run { serial, .. } | Command::Diff { serial, .. } => Event::Call {
+        Command::Run { serial, .. }
+        | Command::Diff { serial, .. }
+        | Command::Paths { serial, .. } => Event::Call {
+            pin: None,
             serial,
             result: Err(message),
         },
@@ -190,6 +193,7 @@ impl Worker {
                         sequence,
                         arguments,
                         manifest_digest,
+                        grants,
                     } => {
                         // Chosen launch options were fixed against one
                         // manifest's contents: launch those or nothing, so
@@ -208,7 +212,9 @@ impl Worker {
                         // that cannot be rooted only does not become current:
                         // the launch reports its own errors, such as no Nix daemon.
                         let checked = match digest {
-                            Some(digest) => crate::config::validate_matching(&configuration, digest)?,
+                            Some(digest) => {
+                                crate::config::validate_matching(&configuration, digest)?
+                            }
                             None => crate::config::validate(&configuration)?,
                         };
                         // Before the slow work, rooting the manifest included:
@@ -258,7 +264,10 @@ impl Worker {
                         token.check()?;
                         let mut launch = crate::config::launch(&config)?;
                         launch.editor = editor;
-                        launch.cwd = cwd;
+                        let cwd_record = recreate.as_ref().and_then(|r| r.inherited_cwd.clone());
+                        if cwd_record.is_none() {
+                            launch.cwd = cwd.clone();
+                        }
                         let mut directory_error = None;
                         match worktrees_directory {
                             Ok(path) => launch.worktrees_directory = path,
@@ -289,6 +298,17 @@ impl Worker {
                         session.run_targets = run_targets;
                         session.arguments = arguments;
                         session.worktrees.detail = directory_error;
+                        if cwd_record.is_some() {
+                            session.launch.cwd = cwd;
+                            session.cwd_record = cwd_record;
+                        }
+                        let recorded = recreate.as_ref().map_or(&[][..], |r| r.grants.as_slice());
+                        if session.cwd_record.is_some()
+                            || !grants.is_empty()
+                            || !recorded.is_empty()
+                        {
+                            session.prepare_binds(&grants, recorded)?;
+                        }
                         if let Some(reference) = dev_shell {
                             let cwd = dev_shell_cwd(session.launch.cwd.clone())?;
                             let mut evaluator = crate::evaluator::Evaluator::new(
@@ -299,18 +319,10 @@ impl Worker {
                                 // The host chose this flake; launch may use IFD.
                                 true,
                             )?;
-                            // The mounts are built later, at start: a flake in a
-                            // worktree needs the layout, and the checkout's
-                            // `.git`, now.
                             session.settle_layout()?;
                             let tree = goblins_runtime::devshell::parse_reference(&reference)
                                 .map(|(path, _)| crate::evaluator::source_tree(&path))?;
-                            if let Some(layout) = session.layout()
-                                && let Some((git, destination)) =
-                                    crate::worktrees::evaluator_git(layout, &tree)?
-                            {
-                                evaluator.bind_pinned(git, destination);
-                            }
+                            session.bind_evaluation_paths(&mut evaluator, &tree)?;
                             let folder = session.worktrees.folder.clone();
                             session.launch.dev_shell = Some(crate::devshell::prepare(
                                 &reference,
@@ -401,6 +413,9 @@ impl Worker {
                     ports_network: session.ports_network()?,
                 }))?;
                 let inheritance = session.inheritance();
+                if let Some(r) = &mut recreated {
+                    r.skipped.append(&mut session.skipped_paths);
+                }
                 let started = Event::Started {
                     docker_enabled: session.docker_enabled(),
                     policy: Box::new(inheritance.policy()),
@@ -410,6 +425,8 @@ impl Worker {
                     recreated: recreated.map(Box::new),
                     auto: Box::new(auto),
                     worktrees: Box::new(session.worktrees.clone()),
+                    inherited_cwd: session.cwd_record.clone(),
+                    grants: session.grants(),
                 };
                 // What an export hands over, before the daemon can ask.
                 if let Ok(mut published) = published.lock() {
@@ -452,15 +469,65 @@ impl Worker {
                                     })
                                 })
                                 .map_err(|e| e.to_string());
-                            if results.send(Event::Call { serial, result }).is_err() {
+                            if results
+                                .send(Event::Call {
+                                    pin: None,
+                                    serial,
+                                    result,
+                                })
+                                .is_err()
+                            {
                                 break;
                             }
+                        }
+                        Ok((
+                            Command::Paths {
+                                serial,
+                                change,
+                                pin,
+                            },
+                            _,
+                        )) => {
+                            let export = match &change {
+                                goblins_runtime::binds::Change::Grant { path, .. }
+                                    if pin.is_none() =>
+                                {
+                                    Some(path.clone())
+                                }
+                                _ => None,
+                            };
+                            // A lost acknowledgement ends the worker and drops the session.
+                            let result = match session.apply_path(change, None, pin)? {
+                                Ok(()) => {
+                                    *published.lock().map_err(|_| "inheritance unavailable")? =
+                                        Some(session.inheritance());
+                                    Ok(serde_json::to_value(session.grants())?)
+                                }
+                                Err(reason) => Err(reason),
+                            };
+                            let pin = if result.is_ok() {
+                                export.map(|path| session.grant_pin(&path)).transpose()?
+                            } else {
+                                None
+                            };
+                            results.send(Event::Call {
+                                pin,
+                                serial,
+                                result,
+                            })?;
                         }
                         Ok((Command::Diff { serial, changes }, cancel)) => {
                             let result = session
                                 .diff_refresh(&changes, &cancel)
                                 .map_err(|e| e.to_string());
-                            if results.send(Event::Call { serial, result }).is_err() {
+                            if results
+                                .send(Event::Call {
+                                    pin: None,
+                                    serial,
+                                    result,
+                                })
+                                .is_err()
+                            {
                                 break;
                             }
                         }
@@ -767,6 +834,7 @@ mod output_tests {
             .into_iter()
             .map(|(command, _)| match cancelled(command) {
                 Event::Call {
+                    pin: None,
                     serial,
                     result: Err(_),
                 } => serial,
@@ -804,6 +872,7 @@ mod output_tests {
             recreate: None,
             sequence: 1,
             arguments: Some(vec!["--fast".into()]),
+            grants: vec![],
             manifest_digest: Some(digest),
         };
         let directory = root.join("session");
@@ -829,12 +898,12 @@ mod output_tests {
         goblins_unix::private_directory(&root.join("state")).unwrap();
         let manifest = |args: &str| {
             serde_json::json!({
-                "api": 5, "helper_api": 6, "scopes": {},
+                "api": 6, "helper_api": 7, "scopes": {},
                 "goblins": {"shell": {
                     "allow_nix": false, "entry": "/unused/bin/bash",
                     "posix_shell": "/unused/bin/bash", "initial_packages": [],
                     "initial_roots": "/unused",
-                    "binds": {"rw_dirs": [], "rw_files": [], "ro_dirs": [], "ro_files": []},
+                    "binds": {"rw": [], "ro": []},
                     "bwrap": "/unused", "pasta": "/unused", "args": [args], "env": {},
                     "client_package": "/unused", "helper": "/unused", "flake": "unused",
                 }},
@@ -911,6 +980,8 @@ mod output_tests {
             session
         };
         let recreate = |worktree: Option<&str>, docker: bool, session_id: Option<&str>| Recreate {
+            inherited_cwd: None,
+            grants: vec![],
             packages: vec![],
             auto_approve: vec![],
             docker,

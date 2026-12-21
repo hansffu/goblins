@@ -163,7 +163,7 @@ fn missing_configuration(root: &Path) -> String {
 fn preflight(root: &Path) -> Value {
     fs::write(
         root.join("manifest.json"),
-        json!({"api":5,"helper_api":6,"goblins":{}}).to_string(),
+        json!({"api":6,"helper_api":7,"goblins":{}}).to_string(),
     )
     .unwrap();
     json!({"supervisor_api":1,"path":"manifest.json","directory":root.join("manifests"),"sequence":17})
@@ -176,7 +176,7 @@ fn an_unjoined_scope_reports_idle_but_only_stop_ends_it() {
     let mut peer = Peer::start(
         root,
         "Setup",
-        json!({"api":1,"name":"probe","directory":directory}),
+        json!({"api":goblins_runtime::scope::API,"name":"probe","directory":directory}),
         vec![],
         &[],
         false,
@@ -394,7 +394,7 @@ fn preflight_adopts_an_unrooted_relative_manifest_and_rejects_wrong_terminal_inp
         if mode == "invalid-manifest" {
             fs::write(
                 root.join("manifest.json"),
-                json!({"api":1,"helper_api":6,"goblins":{}}).to_string(),
+                json!({"api":1,"helper_api":7,"goblins":{}}).to_string(),
             )
             .unwrap();
         }
@@ -403,7 +403,7 @@ fn preflight_adopts_an_unrooted_relative_manifest_and_rejects_wrong_terminal_inp
             // version's records reject field by field.
             fs::write(
                 root.join("manifest.json"),
-                json!({"api":2,"helper_api":6,"goblins":{"shell":{
+                json!({"api":2,"helper_api":7,"goblins":{"shell":{
                     "build_spec":"/nix/store/00000000000000000000000000000000-spec.json",
                     "args":[],"env":{},"client_package":"/unused",
                     "helper":"/unused","flake":"unused"}}})

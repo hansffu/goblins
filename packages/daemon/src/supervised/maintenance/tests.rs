@@ -360,6 +360,37 @@ fn already_cancelled_maintenance_never_spawns_or_creates_operation_state() {
     fs::remove_dir_all(root).unwrap();
 }
 
+// Exercise the absent runtime directly. The real CLI may discover a system
+// manifest even with an empty home and no manifest environment variables.
+#[test]
+fn clear_scope_without_a_manifest_reaches_the_peer() {
+    let _fork = goblins_unix::forking();
+    let root = goblins_unix::temp_directory().unwrap();
+    let (stdout, stderr) = files(&root);
+    let result = oneshot::request(
+        &executable(&root, "maintenance-cli-no-manifest"),
+        Message::Maintenance(Maintenance {
+            supervisor_api: supervisor::API,
+            operation: MaintenanceOperation::ClearScope {
+                runtime: None,
+                name: None,
+                dry_run: true,
+            },
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        }),
+        Expected::Maintenance,
+        || false,
+    )
+    .unwrap();
+    assert!(matches!(
+        result,
+        Message::MaintenanceFinished { result: Ok(()) }
+    ));
+    reaped(&root);
+    fs::remove_dir_all(root).unwrap();
+}
+
 // The CLI host checks use the same scripted protocol peer as the unit tests.
 // Ready is an event after stderr and the first output bytes were written.
 fn cli_peer(root: &Path, mode: &str, request: Maintenance, mut channel: Channel) {
@@ -367,14 +398,22 @@ fn cli_peer(root: &Path, mode: &str, request: Maintenance, mut channel: Channel)
         os::unix::process::CommandExt,
         process::{Command, Stdio},
     };
-    assert!(matches!(
-        request.operation,
-        MaintenanceOperation::ClearScope {
-            runtime: None,
-            name: None,
-            dry_run: true
+    let expected = match mode {
+        "maintenance-cli-no-manifest" => None,
+        "maintenance-cli-cancel" | "maintenance-cli-tty" => {
+            Some(root.join("manifest.json").canonicalize().unwrap())
         }
-    ));
+        _ => panic!("unexpected CLI fixture {mode}"),
+    };
+    let MaintenanceOperation::ClearScope {
+        runtime,
+        name: None,
+        dry_run: true,
+    } = request.operation
+    else {
+        panic!("expected scope clear --all --dry-run");
+    };
+    assert_eq!(runtime, expected);
     let mut output = File::from(OwnedFd::from(request.stdout));
     let mut error = File::from(OwnedFd::from(request.stderr));
     if mode == "maintenance-cli-tty" {

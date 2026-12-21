@@ -222,7 +222,7 @@ goblins [--state-dir DIR] exec [-t] [-e K=V]... [-w DIR] [--instance I] [--sessi
 - *Emacs integration:*
   - Ghostel directory tracking in goblin terminals maps OSC 7 reports to =/goblins:<name>:= paths.
   - =goblins-run='s refusal of remote directories is revisited.
-- *Files visible on both sides* (the host cwd and =rwDirs=/=roDirs=, bound at the same path) are still
+- *Files visible on both sides* (the host cwd and =rw=/=ro=, bound at the same path) are still
   opened as =/goblins:= paths. Duplicate buffers and TRAMP overhead are accepted costs. In return the agent's
   view stays consistent, and there is no host-path mapping, so no symlink-escape risk.
 - *Tools:* TRAMP needs =/bin/sh=, which every sandbox has, plus the following. A goblin without them gets a

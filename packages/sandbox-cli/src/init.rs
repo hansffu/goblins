@@ -614,8 +614,28 @@ unsafe fn reset_signals() {
     }
 }
 
-/// `goblins-init FD -- PROGRAM [ARGS...]`
+fn check_cwd(dev: &str, ino: &str) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    // Stat the process's actual working directory. A later rename cannot
+    // change that reference, which exec preserves.
+    let cwd = std::fs::metadata(".").map_err(|e| format!("checking working directory: {e}"))?;
+    if dev != cwd.dev().to_string() || ino != cwd.ino().to_string() {
+        return Err("working directory changed during launch".into());
+    }
+    Ok(())
+}
+
+/// `goblins-init FD -- PROGRAM [ARGS...]`, optionally preceded by a cwd check.
 pub fn run(args: &[String]) -> Result<i32, String> {
+    if let [flag, dev, ino, separator, program, rest @ ..] = args
+        && flag == "--check-cwd"
+        && separator == "--"
+    {
+        use std::os::unix::process::CommandExt;
+        check_cwd(dev, ino)?;
+        let error = std::process::Command::new(program).args(rest).exec();
+        return Err(format!("starting {program}: {error}"));
+    }
     let (fd, program) = match args {
         [fd, separator, program @ ..] if separator == "--" && !program.is_empty() => (
             fd.parse::<RawFd>()
@@ -725,6 +745,21 @@ pub fn run(args: &[String]) -> Result<i32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn checked_launch_refuses_a_different_working_directory_before_exec() {
+        use std::os::unix::fs::MetadataExt;
+        let cwd = std::fs::metadata(".").unwrap();
+        let dev = cwd.dev().to_string();
+        let ino = cwd.ino().to_string();
+        check_cwd(&dev, &ino).unwrap();
+        assert!(check_cwd(&(cwd.dev() ^ 1).to_string(), &ino).is_err());
+        let wrong = (cwd.ino() ^ 1).to_string();
+        let args = ["--check-cwd", &dev, &wrong, "--", "/missing"].map(String::from);
+        assert_eq!(
+            run(&args).unwrap_err(),
+            "working directory changed during launch"
+        );
+    }
     #[test]
     fn wait_statuses_map_to_shell_exit_codes() {
         assert_eq!(exit_code(7 << 8), 7);

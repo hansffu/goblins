@@ -4,6 +4,7 @@ emacsclient on the host."""
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -27,6 +28,8 @@ class EditorWorkflow(unittest.TestCase):
         self.dir = Path(temp.name)
         # Stands in for emacsclient: records its arguments, can block or fail.
         self.client = self.dir / "emacsclient"
+        mv = shutil.which("mv")
+        self.assertIsNotNone(mv)
         self.client.write_text(f"""#!/bin/sh
 if [ "$3" = --eval ]; then
   printf '%s\\n' "$4" >> {self.dir}/eval
@@ -35,7 +38,9 @@ if [ "$3" = --eval ]; then
   fi
   exit 0
 fi
-printf '%s\\n' "$@" > {self.dir}/args
+# The test reads args while the next editor invocation replaces it.
+printf '%s\\n' "$@" > "{self.dir}/args.$$" || exit 1
+"{mv}" "{self.dir}/args.$$" "{self.dir}/args" || exit 1
 echo $$ > {self.dir}/pid
 while [ -e {self.dir}/block ]; do sleep 0.05; done
 if [ -e {self.dir}/fail ]; then echo "emacsclient: edit aborted" >&2; exit 3; fi

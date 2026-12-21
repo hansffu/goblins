@@ -41,6 +41,15 @@ class ConfiguredBindsWorkflow(unittest.TestCase):
         self.addCleanup(client.close)
         client.expect("[>#]", timeout=60)
 
+        with step("session and history describe the same configured paths"):
+            session, = d.rpc.call("sessions.list", {})
+            grants = {g["path"]: g for g in session["grants"]}
+            for name in ("readonly", "writable", "ro-file", "rw-file"):
+                path = str(granted / name)
+                self.assertEqual(grants[path], dict(path=path, source_path=path, readonly=name in ("readonly", "ro-file"),
+                                                    kind="configuration"))
+            self.assertEqual(d.wait(lambda: d.record(session["id"]))["grants"], session["grants"])
+
         with step("the fish configuration is loaded and stays read-only"):
             client.send("printf 'CONFIG=%s\\n' $GOBLIN_FISH_CONFIG; config_probe; "
                         "echo forbidden > $HOME/.config/fish/new-file; printf 'CONFIG_RO=%s\\n' $status\n")

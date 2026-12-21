@@ -1,0 +1,101 @@
+#+title: Path grants at launch and at runtime
+
+This is the implementation plan for [[file:../adr/0021-path-grants.md][ADR 0021]]. Phases 0 through 6 and 8 are implemented. Phase 7 is superseded. The delivery checks below cover the combined workflow before merge. The goal is to let a running goblin use a second checkout without restarting. Keep the existing worktree commands, session fields and Claude trust handling. Further worktree design is deferred.
+
+* 0. Prove live mounts work before changing the public interface
+
+Use a Rust host test with the real Bubblewrap launch and =packages/mount-helper=, the same user and mount namespaces, capability drops and root as production. Record the kernel, namespace ownership, mount flags and failing syscall with errno for each failure. Test the two unknowns independently.
+
+- Open a directory and a regular file in the supervisor, pass each pinned descriptor over a private Unix socket with =SCM_RIGHTS= and clone it in the helper onto an existing destination. Rename and replace the source after opening it. The goblin must see the original object.
+- Create missing parents and both placeholder types on the root, home and =/tmp= tmpfs mounts. Check launch-time mount IDs. Grant =~/code/second= beside the working directory =~/code/goblins=. Race the helper with symlink swaps, wrong types and pre-existing contents. Mount through the pinned destination. Verify unrelated tmpfs mounts, host binds and existing files remain unchanged.
+- Combine the two, check read-only and writable access from an already running process, detach and check fresh lookups and cleanup. Repeat with a writable child in a read-only directory and the inverse. Check the helper can detach the intended mount even if a writable ancestor is renamed.
+
+Record the results in the ADR. If cloning fails, try passing a detached mount prepared in the namespace that owns the source. If creation fails, determine which destinations launch can reserve and revisit arbitrary runtime paths before proceeding. Keep validation tied to the opened object and retain the production privilege boundary. Resolve any change to the promised interface before phase 1.
+
+** Verification status
+
+All three =session::tests::host::path_grants= tests passed on Linux 7.3.9 with verified reopening in the session’s source namespace and launch-reserved destinations on the read-only root. Private staging and =renameat2(RENAME_NOREPLACE)= preserved a competing directory created before pinning in both home and =/tmp=. The [[file:../adr/0021-path-grants.md][ADR]] records the failed syscalls, mount flags and limits of the race checks. The working assumption is to preserve the read-only root, refuse a missing runtime destination there and suggest granting it at launch. Add no reservation CLI. Keep the supervisor’s original pin alive through identity verification and check submounts against the actual source used for cloning.
+
+To reproduce on a host with user namespaces enabled, run ~RUST_TEST_NOCAPTURE=1 CARGO_TARGET_DIR="$PWD/target/host" nix develop -c just test-rust-host~ from this Git checkout.
+
+* 1. Unify launch planning
+
+- In =libs/runtime/src/binds.rs= and =libs/supervisor/src/binds.rs= separate serializable grant descriptions from live descriptors. Use one destination map with mode, resolved source, pinned identity and one grant kind. Merge matching requests with configuration taking precedence, reject conflicts and mount parents before children. Retain working-directory and legacy worktree ownership so neither can accidentally be detached. Keep injected files, scope storage, package mounts and =allowedDevices= separate.
+- Apply protected-path and private-state checks to requested and resolved paths. Preserve store-backed configuration binds. Exercise aliases, object replacement, overlap with managed mounts, both nesting orders and a working directory inside another grant. Reject nested symlink destinations at launch and runtime. Test that a read-only child cannot be redirected outside the parent. Keep recursive store-link scanning specific to configuration binds.
+
+The launch planner now combines pins and grants by destination, checks nested identities and orders parents first. Bubblewrap installs the outer mounts. The helper installs nested launch mounts before releasing the payload. Phase 4 removed the temporary configuration guard. When a configured writable parent already covers the working directory, retain its independent pin for handoff and omit the redundant bind. Before any shell hook or agent runs, =goblins-init= checks the actual working directory against the pin’s device and inode.
+
+* 2. Record grants and version history
+
+Expose =path=, =source_path=, =readonly= and =kind= in both session views and history. Version 4 adds path grants. Earlier records load with empty grants. Resume derives =configuration= grants from current settings and worktree layout, then validates the session’s =explicit= grants against their resolved sources. Report skips individually. Check that obsolete configuration disappears and retained read-only restrictions cannot supply access by themselves.
+
+* 3. Add and revoke live grants from the host
+
+- While Bubblewrap holds the payload behind =--block-fd=, install nested launch mounts through pinned destinations in the helper. Preserve recursive launch semantics, abort on any mismatch and test both nesting orders before removing the launch guard. For live mounts use verified reopening and private staging in home and =/tmp= as demonstrated in phase 0.
+- Promote the prototype to a bounded private helper protocol and bump =helper_api=. Validate message length, descriptor count, destination and operation. Keep package traffic working. Reject runtime sources with submounts. Apply the ADR's mount flags before exposure. Track mount identity and remove only unused placeholders created by the helper. Verify a large tree with store links receives no recursive scan or implicit store grants.
+- Implement =goblins grant= and =goblins revoke= with host RPCs. Serialize each session's mutations through the supervisor and daemon controller. Pin and validate, mount, then publish the session and history update. Until phase 4, refuse live grants on Docker-attached sessions and refuse Docker attachment while live grants are present. Exercise both orders, concurrent requests and resume. Reconcile an uncertain helper outcome before accepting further changes, stopping the session if its view cannot be verified.
+- Remove the explicit grant at the named path only. Refuse changes that would hide existing descendants. Test duplicate requests, concurrent stop, helper disconnect, partial failure, restoring the outer mode and an open descriptor surviving detach. Restore explicit grants before agent start under runtime rules, checking the recorded resolved path and submounts again.
+
+** Phase 3a handoff
+
+The supervisor and helper speak =helper_api= 7. The supervisor sends one bounded request at a time on a private =SOCK_SEQPACKET= pair. It registers each outer Bubblewrap mount, sends the pins for recursive nested mounts in parent-first order and finishes staging before scope registration and payload release. The existing working-directory check remains in place. The shared engine now receives the current pins as typed grants.
+
+=Plan::append_args= validates nested pins and emits only outer Bubblewrap binds. The helper mounts nested paths before releasing the payload. A same-mode working directory directly covered by a configuration grant keeps its independent pin without a second sandbox mount.
+
+=Session::mount_path= takes a destination, an already validated source file descriptor and a read-only flag. =Session::detach_path= takes the original destination. The inner result reports a definite helper refusal or success. Treat a transport failure as uncertain and stop the session unless the actual view can be reconciled. The supervisor must supply the policy and private-state checks, serialize mutations with record updates, protect non-revocable contributions and coordinate engine reservations for attached sessions.
+
+The helper creates missing live destinations only on the private home and =/tmp= mounts. It refuses pre-existing standalone entries and missing paths on the read-only root. Cleanup is best effort. An ancestor rename can leave an empty placeholder at its new location, while detach follows the held mount descriptor. No runtime grant scans store links.
+
+** Phase 3b handoff
+
+The host CLI and =sessions.grant= and =sessions.revoke= now return the updated session. The daemon holds one request per session until the supervisor replies or the session ends, including when the caller disconnects. A concurrent mutation gets a conflict. The worker checks a candidate plan before mounting and replaces the pinned plan after success. A definite refusal leaves it unchanged. A transport error drops the session. The daemon updates the available history record and publishes the snapshot together. If it cannot commit the returned snapshot it stops the session.
+
+The helper stages home and =/tmp= after launch mounts and accepts replay under runtime rules before =Finish= releases startup. It verifies existing mounts for matching grants and protects configuration and working-directory pins against detach. Recreated explicit grants are checked against the recorded resolved path, in parent-first order. Rejected grants go to =skipped=. See =tests/test_path_grants.py=, the production path tests in =libs/supervisor/src/session/tests/host/path_grants.rs= and the on-demand Docker workflow.
+
+Host requests default to the named session. Phases 5 and 6 add member inheritance and raid targeting. Phase 8 covers configuration migration.
+
+* 4. Make Docker understand the same view
+
+Before exposing nested grants to Docker, change =libs/supervisor/src/scope_docker.rs= and the engine mount code to compute the most specific covering mode per member, then combine those modes across members as ADR 0021 specifies. Keep identity conflicts and store boundaries. Exercise both arrival orders, including a new parent over existing children, and verify actual container reads and writes.
+
+Reuse =ExtendDocker= grant parts to reserve filesystem changes, commit after the sandbox mounts and release reservations on cancellation or failure. Test concurrent conflicting members and engine exit between reservation and commit. Preserve the engine's retained access after sandbox revocation until engine shutdown. Document that lifetime and the wider access a shared engine can expose. Remove the temporary exclusions from phase 3 and test both attachment orders.
+
+** Phase 4 implementation
+
+The scope tracks contributions by connection sequence number through engine shutdown. It resolves each member’s nearest ancestor before combining modes. The helper assembles a changed tree privately, checks nested destinations against pins and publishes the recursive clone in one move. Attachment sends the current plan, including explicit paths. Scope API 2 adds =ReserveDocker= and =FinishDocker= for live changes. The supervisor rolls back a sandbox mount if publication fails. See =scope_docker.rs= for conflict and mode tests, the Rust host path tests for lost commit acknowledgement and =tests/test_docker.py= for both attachment orders, retained access and shared writes.
+
+* 5. Launch with extra paths and delegate to members
+
+Host launches accept repeated =--ro= and =--rw= and the trailing optional =grants= parameter. Include grants in retry equality. Resolve relative paths on the client and validate pins on the daemon host. Claude receives explicit directories and worktrees. Dev shell evaluation sees explicit grants read-only. See =tests/test_path_grants.py=, =tests/test_devshell.py= and =tests/claude_shell.py=.
+
+Use the supervisor handoff to select a working directory and explicit grants beneath transferable pins. Keep the effective mode or narrow it. Preserve read-only overlays, refuse configuration-only selections and verify named worktrees against the owner’s layout. A shared Docker engine can still expose wider access.
+
+Record the inherited working directory separately. On member resume, automatic worktree mounts require a recorded writable configuration grant at each detected destination with the same resolved source. Otherwise omit the entire optional layout and replay explicit grants independently. Exercise two independent resumes after owner exit, changed symlinks, a missing restriction beneath a writable parent, a protected working directory and an orphaned restriction. Check actual writes and skip reasons in =binds/delegation.rs= and =tests/test_path_grants.py=.
+
+* 6. Target a raid on explicit host request
+
+Use =--raid RAID= for every running session in the raid, including invited peers and members created before an ownership transfer. Otherwise change one named session. The host RPCs require exactly one of =session= and =raid=. Use the same named destination on every target. Remove any explicit grant there regardless of origin. Count an absent destination as a raid success so a keyed retry cannot revoke a subsequent grant there. Leave differently named grants and stopped sessions alone.
+
+Capture immutable target IDs at admission, recheck membership at delivery and serialize each mutation with launch snapshots. Confirm the first successful grant pin against every subsequent grant. Preserve the per-session Docker transaction. Retain successes and report failures per target. Test conflicts, invited peers, independent grants, a reused name, keyed retries and launches racing both operations. See =packages/daemon/src/controller/paths.rs= and =tests/test_path_grants.py=.
+
+* 7. Sandbox requests and runtime policies (superseded)
+
+Only the host adds runtime paths. The sandbox permission API rejects path requests before any source lookup. Worktree configuration is derived at launch. Resume rechecks explicit grants under the same mount rules. See =tests/test_path_grants.py= for rejection and replay coverage.
+
+* 8. Migrate configuration
+
+- Replace the four bind lists with =rw= and =ro= in Nix builders, wrappers, generated manifests, examples and fixtures. Infer type after opening. Bump manifest API from 5 to 6, reject old declarations clearly and test the Home Manager and discovered-manifest launch paths.
+
+** Phase 8 implementation
+
+Manifest API 6 carries =binds.rw= and =binds.ro= through generic and agent builders, scope defaults and Home Manager. Helper API 7 is unchanged. Configuration uses the same descriptor validation as launch grants and scans only configured directories for store links. Devices still require =allowedDevices=. See =tests/checks.nix=, =tests/test_configuration.py=, =tests/test_server.py= and =tests/test_binds.py= for evaluation, discovery and live mount coverage.
+
+* Delivery checks
+
+For each RPC change update =libs/api/schema/=, coverage and =docs/API.org= together, including grant kinds and selectors, retry behavior and resume rules where applicable, then run =just api-generate=. Update =README.org=, CLI help and relevant skills with each visible feature. Map tests in =tests/features.toml= and run =just test-feature-check=. Follow =AGENTS.md= for review, feature selection and the final merge gate inside Git-backed =nix develop=. Run the real Docker integration and report any blocked checks.
+
+Finish with a live owner and two members. Grant a read-only reference tree at launch, grant a writable checkout to the owner from the host during the session, grant that path to the raid, start a third member, then revoke from the raid. Verify independently obtained matching grants disappear, ordinary fresh lookups lose the removed mount, the same agent and terminal remain live and resume restores only eligible grants. Repeat the engine lifetime checks with a shared scope.
+
+** Delivery coverage
+
+=tests/test_docker.py= exercises the combined workflow in =DockerSharedScopeWorkflow.test_raid_path_grants_across_revoke_and_engine_restart=. A named terminal remains open across the host grant and revocation. The last member uses the retained checkout through Docker after the other three sessions exit. Resume starts a new engine without the checkout before a member explicitly granted the checkout again returns. Run =just test-feature docker= for this workflow and =just test-feature slow= for the optional tool integrations. The Testcontainers case needs =GOBLINS_TESTCONTAINERS_CLASSPATH= as described in [[file:../USAGE.org][USAGE.org]].

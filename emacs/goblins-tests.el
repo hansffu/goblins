@@ -2618,6 +2618,97 @@ project's root, a directory inside it and a directory in no project."
                ((symbol-function 'goblins--display-main) #'ignore))
        ,@body)))
 
+(ert-deftest goblins-sidebar-grants-capture-the-line-before-reading-a-path ()
+  (goblins-test--raid-sidebar
+    (with-current-buffer source (setq goblins--features '("path-grants")))
+    (goblins-test--raid-calls calls
+      (goto-char (point-min))
+      (cl-letf (((symbol-function 'read-file-name)
+                 (lambda (_prompt _dir _default mustmatch &rest _)
+                   (should mustmatch)
+                   (with-current-buffer sidebar (re-search-forward "session-a"))
+                   "/tmp/checkout/")))
+        (call-interactively (key-binding (kbd "+ f"))))
+      (should (equal (pop calls)
+                     '(sessions.grant :raid "r1" :path "/tmp/checkout" :readonly :json-false)))
+      (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) "/tmp/a file")))
+        (call-interactively (key-binding (kbd "+ F"))))
+      (should (equal (pop calls)
+                     '(sessions.grant :session "session-a" :path "/tmp/a file" :readonly t)))
+      (cl-letf (((symbol-function 'read-file-name)
+                 (lambda (&rest _) (setq goblins--instance "daemon-b") "/tmp/other")))
+        (should-error (goblins-sidebar-grant-read-write) :type 'user-error))
+      (goto-char (point-min))
+      (re-search-forward "/p/two")
+      (should-error (goblins-sidebar-grant-read-only) :type 'user-error)
+      (should-not calls))))
+
+(ert-deftest goblins-grant-path-returns-the-remote-daemons-local-path ()
+  (cl-letf (((symbol-function 'goblins--host-file)
+             (lambda (_daemon _path) "/ssh:box:/home/u/"))
+            ((symbol-function 'read-file-name)
+             (lambda (&rest _) "/ssh:box:/home/u/x")))
+    (should (equal (goblins--read-grant-path "/ssh:box:/run/goblins" "Grant: ")
+                   "/home/u/x"))))
+
+(ert-deftest goblins-grant-path-refuses-a-file-on-another-machine ()
+  (cl-letf (((symbol-function 'read-file-name)
+             (lambda (&rest _) "/ssh:other:/tmp/file")))
+    (should-error (goblins--read-grant-path "/tmp/goblins-test" "Grant: ")
+                  :type 'user-error)))
+
+(ert-deftest goblins-sidebar-revoke-completes-only-explicit-destinations ()
+  (goblins-test--raid-sidebar
+    (with-current-buffer source
+      (setq goblins--features '("path-grants"))
+      (let ((sessions (plist-get goblins--snapshot :sessions)))
+        (setf (plist-get (aref sessions 0) :grants)
+              [(:kind "configuration" :path "/protected")
+               (:kind "explicit" :path "/gone" :source_path "/resolved")]
+              (plist-get (aref sessions 1) :grants)
+              [(:kind "explicit" :path "/gone") (:kind "explicit" :path "/second")]
+              (plist-get (aref sessions 2) :grants)
+              [(:kind "explicit" :path "/unrelated")])))
+    (goblins-test--raid-calls calls
+      (goto-char (point-min))
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_prompt choices _predicate match &rest _)
+                   (should match)
+                   (should (equal (sort choices #'string<) '("/gone" "/second")))
+                   "/second")))
+        (call-interactively (key-binding (kbd "+ r"))))
+      (should (equal (pop calls) '(sessions.revoke :raid "r1" :path "/second")))
+      (re-search-forward "session-a")
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_prompt choices &rest _)
+                   (should (equal choices '("/gone"))) "/gone")))
+        (goblins-sidebar-revoke-path))
+      (should (equal (pop calls) '(sessions.revoke :session "session-a" :path "/gone"))))))
+
+(ert-deftest goblins-sidebar-grant-reports-partial-raid-errors ()
+  (goblins-test--raid-sidebar
+    (with-current-buffer source (setq goblins--features '("path-grants")))
+    (goto-char (point-min))
+    (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) "/tmp/file"))
+              ((symbol-function 'goblins--host-call)
+               (lambda (&rest _)
+                 '(:propagation [(:session "session-a" :error nil)
+                                 (:session "session-b" :error "mode conflict")]))))
+      (should (string-match-p
+               "1 of 2 failed.*session-b: mode conflict"
+               (error-message-string
+                (should-error (goblins-sidebar-grant-read-only) :type 'user-error)))))))
+
+(ert-deftest goblins-info-shows-grant-modes-kinds-and-destinations ()
+  (with-temp-buffer
+    (goblins--info-grants
+     '(:grants [(:path "/config" :readonly t :kind "configuration")
+                (:path "/alias" :source_path "/source" :readonly :json-false :kind "explicit")])
+     nil)
+    (should (string-match-p "read-only +configuration +/config" (buffer-string)))
+    (should (string-match-p "read-write +explicit +/alias" (buffer-string)))
+    (should-not (string-match-p "/source" (buffer-string)))))
+
 (defmacro goblins-test--manifest (var json &rest body)
   "Run BODY with VAR naming a temporary manifest file holding JSON."
   (declare (indent 2))

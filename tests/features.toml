@@ -29,10 +29,10 @@ broad = [
 docs = ["docs/*", "README.org", "emacs/README.org", "AGENTS.md", "CLAUDE.md"]
 
 [features.sandbox]
-description = "Filesystem isolation, binds, snapshots, GC retention and live package grants; kernel backstops are Rust host tests"
-python = ["test_isolation", "test_binds", "test_workspace", "test_packages"]
+description = "Filesystem isolation, binds, snapshots, GC retention, live packages, configuration and explicit path grants; kernel backstops are Rust host tests"
+python = ["test_docker.DockerSharedScopeWorkflow.test_raid_path_grants_across_revoke_and_engine_restart", "test_isolation", "test_path_grants", "test_binds", "test_server.ServerTests.test_discovered_manifest_launches_with_configured_paths", "test_workspace", "test_packages"]
 checks = ["rust", "rust-host"]
-paths = ["libs/supervisor/src/binds.rs", "libs/supervisor/src/snapshot.rs", "libs/supervisor/src/session/*"]
+paths = ["libs/runtime/src/binds.rs", "libs/supervisor/src/binds.rs", "libs/supervisor/src/binds/*", "packages/daemon/src/controller/paths.rs", "libs/supervisor/src/snapshot.rs", "libs/supervisor/src/session/*", "libs/supervisor/src/session/tests/host/path_grants.rs", "tests/path-grants/*", "libs/runtime/src/path_mount.rs", "packages/mount-helper/src/path_mount.rs"]
 
 [features.lifecycle]
 description = "Daemon management, configuration discovery, names and responsiveness"
@@ -54,7 +54,7 @@ paths = ["packages/daemon/src/remote.rs", "tests/fake-ssh"]
 
 [features.terminals]
 description = "Terminals in the sandbox: supervisor-emulated PTYs, their host and sandbox APIs, attachment, exit notices and CLIs"
-python = ["test_terminals"]
+python = ["test_docker.DockerSharedScopeWorkflow.test_raid_path_grants_across_revoke_and_engine_restart", "test_terminals"]
 checks = ["rust"]
 paths = ["libs/runtime/src/terminal.rs", "libs/supervisor/src/screen.rs", "packages/daemon/src/controller/terminals.rs", "packages/daemon/src/terminal.rs", "libs/api/src/terminal.rs", "packages/sandbox-cli/src/terminal.rs", "skills/goblins-terminals/*"]
 
@@ -71,10 +71,10 @@ checks = ["rust", "rust-host"]
 paths = ["libs/api/src/ports.rs", "libs/runtime/src/ports.rs", "libs/supervisor/src/ports.rs", "libs/supervisor/src/ports/*", "packages/mount-helper/src/sockets.rs", "packages/daemon/src/controller/ports.rs", "packages/daemon/src/controller/tests/port_calls.rs", "packages/daemon/src/port.rs", "packages/sandbox-cli/src/port.rs", "skills/goblins-ports/*"]
 
 [features.docker]
-description = "Sandbox Docker engines and their cross-feature integrations"
+description = "Sandbox Docker engines, nested grants and rollback on scope disconnect"
 python = ["test_docker", "test_cleanup", "test_devshell.DevShellDockerWorkflow", "test_run_targets.RunTargetDockerTests", "test_host_commands.HostDockerAcceptance"]
-checks = ["rust"]
-paths = ["libs/supervisor/src/docker.rs", "libs/supervisor/src/docker/*", "libs/supervisor/src/cleanup.rs", "libs/supervisor/src/scope*.rs", "packages/docker/*", "skills/goblins-docker/*"]
+checks = ["rust", "rust-host"]
+paths = ["packages/mount-helper/src/docker_bind.rs", "libs/supervisor/src/session/path_mount.rs", "libs/supervisor/src/session/tests/host/path_grants.rs", "libs/supervisor/src/docker.rs", "libs/supervisor/src/docker/*", "libs/supervisor/src/cleanup.rs", "libs/supervisor/src/scope*.rs", "packages/docker/*", "skills/goblins-docker/*"]
 
 [features.devshell]
 description = "Nix access, devshell launch/refresh/diff and flake execution"
@@ -84,9 +84,9 @@ paths = ["libs/supervisor/src/devshell.rs", "libs/supervisor/src/evaluator.rs", 
 
 [features.raids]
 description = "Raid membership, ownership and spawning run targets"
-python = ["test_raids", "test_crashes.CrashWorkflows.test_the_daemon_dies", "test_run_targets"]
+python = ["test_docker.DockerSharedScopeWorkflow.test_raid_path_grants_across_revoke_and_engine_restart", "test_raids", "test_path_grants", "test_crashes.CrashWorkflows.test_the_daemon_dies", "test_run_targets"]
 checks = ["rust"]
-paths = ["packages/daemon/src/raid.rs", "packages/daemon/src/controller/raids.rs", "skills/goblins-raids/*", "skills/goblins-spawn/*"]
+paths = ["packages/daemon/src/raid.rs", "packages/daemon/src/controller/raids.rs", "packages/daemon/src/controller/paths.rs", "skills/goblins-raids/*", "skills/goblins-spawn/*"]
 
 [features.worktrees]
 description = "Git worktrees: folders, mounts, the goblin worktree command, members, dev shells and resume"
@@ -102,9 +102,9 @@ paths = ["packages/daemon/src/mailbox*", "packages/daemon/src/messaging.rs", "pa
 
 [features.history]
 description = "Persistence, recreation and CLI/native/Emacs resume"
-python = ["test_history", "test_worktrees.WorktreeWorkflow", "test_codex_native.NativeProtocol.test_a_recorded_conversation_gets_the_goblins_policy_and_a_missing_one_fails", "test_codex_native.NativeProtocol.test_a_terminal_resuming_the_conversation_draws_its_history", "test_codex_config.CodexConfigTests.test_a_codex_goblin_handles_its_inbox_and_resumes_its_conversation", "test_emacs.EmacsTests.test_a_status_workspace_shows_activity_messages_decisions_and_resume"]
+python = ["test_docker.DockerSharedScopeWorkflow.test_raid_path_grants_across_revoke_and_engine_restart", "test_history", "test_path_grants", "test_worktrees.WorktreeWorkflow", "test_codex_native.NativeProtocol.test_a_recorded_conversation_gets_the_goblins_policy_and_a_missing_one_fails", "test_codex_native.NativeProtocol.test_a_terminal_resuming_the_conversation_draws_its_history", "test_codex_config.CodexConfigTests.test_a_codex_goblin_handles_its_inbox_and_resumes_its_conversation", "test_emacs.EmacsTests.test_a_status_workspace_shows_activity_messages_decisions_and_resume"]
 checks = ["rust"]
-paths = ["packages/daemon/src/history.rs", "packages/daemon/src/records.rs"]
+paths = ["libs/runtime/src/history.rs", "packages/daemon/src/history.rs", "packages/daemon/src/records.rs"]
 
 [features.codex]
 description = "Codex configuration, native adapter and operation notices"

@@ -136,8 +136,8 @@ let
   # The daemon reads the manifest with this limit.
   maxManifestBytes = 1024 * 1024;
   manifest = builtins.toJSON {
-    api = 5;
-    helper_api = 6;
+    api = 6;
+    helper_api = 7;
     worktrees = {
       directory = worktrees.directory or null;
     };

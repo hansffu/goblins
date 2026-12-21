@@ -41,7 +41,12 @@ with `-o NAME=CHOICE`, once per option, for example
 you leave out adds nothing, so the configuration's own setting applies. `goblin raid members` shows the
 options each member was run with.
 
-A member shares your workspace, working directory, scope, dev shell and Docker
+A member inherits your explicit grants and records them in its own history. Use `--cwd DIR` to select a
+transferable directory. Repeated `--ro PATH` and `--rw PATH` select a subset
+while keeping the working directory. Configuration alone cannot authorize a
+selection. Only the host can grant new paths at runtime. A shared Docker engine can still expose wider access.
+
+By default a member shares your workspace, working directory, scope, dev shell and Docker
 attachment, but runs its own configuration and access (for example another
 agent type); it gains no access for you. Packages you were approved before you
 ran it are approved for it on request without asking the user; packages you

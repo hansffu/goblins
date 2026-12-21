@@ -37,6 +37,7 @@ fn request(command: &Command) -> bool {
             | Command::Refresh { .. }
             | Command::Run { .. }
             | Command::Diff { .. }
+            | Command::Paths { .. }
             | Command::Spawn { .. }
             | Command::Attach { .. }
             | Command::TerminalCall { .. }

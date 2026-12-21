@@ -110,10 +110,11 @@ impl Reply {
             Message::Join(_) => Self::Joined,
             Message::OpenStorage { .. } => Self::Storage,
             Message::RegisterMember { .. } => Self::Registered,
-            Message::AttachDocker { more: true, .. } | Message::ExtendDocker { more: true, .. } => {
-                Self::DockerPending
-            }
-            Message::AttachDocker { more: false, .. }
+            Message::ReserveDocker { .. }
+            | Message::AttachDocker { more: true, .. }
+            | Message::ExtendDocker { more: true, .. } => Self::DockerPending,
+            Message::FinishDocker { .. }
+            | Message::AttachDocker { more: false, .. }
             | Message::ExtendDocker { more: false, .. } => Self::DockerAttached,
             Message::DetachDocker {} => Self::DockerDetached,
             _ => return Err("invalid scope exchange request".into()),
@@ -366,6 +367,35 @@ impl Client {
             }
         }
     }
+    pub fn reserve_docker(
+        &self,
+        grant: crate::scope_docker::Part,
+        cancel: &Cancellation,
+    ) -> Result<()> {
+        let mut channel = self.channel.lock().map_err(|_| "scope channel poisoned")?;
+        let mut fds = vec![];
+        let parts = vec![grant.encode(&mut fds)];
+        exchange(
+            &mut channel,
+            Message::ReserveDocker { parts },
+            fds,
+            cancel,
+            None,
+        )?;
+        Ok(())
+    }
+    pub fn finish_docker(&self, commit: bool) -> Result<()> {
+        let mut channel = self.channel.lock().map_err(|_| "scope channel poisoned")?;
+        // Once queued, drain the response even if shutdown begins.
+        exchange(
+            &mut channel,
+            Message::FinishDocker { commit },
+            vec![],
+            &Cancellation::default(),
+            None,
+        )?;
+        Ok(())
+    }
     pub fn detach_docker(&self, cancel: &Cancellation) -> Result<()> {
         let mut channel = self.channel.lock().map_err(|_| "scope channel poisoned")?;
         let frame = exchange(&mut channel, Message::DetachDocker {}, vec![], cancel, None)?;
@@ -482,7 +512,7 @@ mod tests {
         let mut server = Channel::new(server).unwrap();
         assert!(matches!(
             scope::decode(server.receive().unwrap().unwrap().value).unwrap(),
-            Message::AttachDocker { more: false, .. }
+            Message::FinishDocker { .. } | Message::AttachDocker { more: false, .. }
         ));
         assert!(matches!(
             scope::decode(server.receive().unwrap().unwrap().value).unwrap(),

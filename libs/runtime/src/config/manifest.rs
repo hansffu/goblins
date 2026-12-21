@@ -4,8 +4,8 @@ use crate::Result;
 use std::{collections::BTreeMap, path::Path};
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 /// The manifest API this daemon reads, and the mount helper API it speaks.
-const API: u32 = 5;
-const HELPER_API: u32 = 6;
+const API: u32 = 6;
+const HELPER_API: u32 = 7;
 fn bytes(path: &Path) -> Result<Vec<u8>> {
     goblins_unix::read_regular(path, MAX_MANIFEST_BYTES, "configuration")
 }
@@ -297,12 +297,12 @@ mod tests {
             .extend(extra.as_object().unwrap().clone());
         value
     }
-    /// The fields every v3 record has.
+    /// The fields every current record has.
     fn record() -> Value {
         json!({
             "allow_nix": false, "entry": "/unused/bin/bash", "posix_shell": "/unused/bin/bash",
             "initial_packages": [], "initial_roots": "/unused",
-            "binds": {"rw_dirs": [], "rw_files": [], "ro_dirs": [], "ro_files": []},
+            "binds": {"rw": [], "ro": []},
             "bwrap": "/unused", "pasta": "/unused",
             "args": [], "env": {}, "client_package": "/unused", "helper": "/unused",
             "flake": "unused",
@@ -310,7 +310,7 @@ mod tests {
     }
     fn manifest(goblins: Value) -> Value {
         json!({
-            "api": 5, "helper_api": 6, "goblins": goblins,
+            "api": 6, "helper_api": 7, "goblins": goblins,
             "scopes": {
                 "work": {"persistent": false, "pid": true},
                 "other": {"persistent": false, "pid": true},
@@ -328,6 +328,36 @@ mod tests {
         let result = crate::config::validate(&path);
         std::fs::remove_dir_all(directory).unwrap();
         result
+    }
+
+    #[test]
+    fn typed_bind_lists_are_incompatible_even_when_empty() {
+        let mut old = manifest(json!({"shell": goblin(json!({}))}));
+        old["goblins"]["shell"]["binds"] =
+            json!({"rw_dirs": [], "rw_files": [], "ro_dirs": [], "ro_files": []});
+        old["api"] = json!(5);
+        assert_eq!(
+            validated(&old).err().unwrap().to_string(),
+            "incompatible manifest/helper API"
+        );
+        old["api"] = json!(API);
+        assert!(
+            validated(&old)
+                .err()
+                .unwrap()
+                .to_string()
+                .starts_with("invalid configuration")
+        );
+    }
+
+    #[test]
+    fn the_old_package_only_helper_cannot_launch_a_session() {
+        let mut old = manifest(json!({"shell": goblin(json!({}))}));
+        old["helper_api"] = json!(6);
+        assert_eq!(
+            validated(&old).err().unwrap().to_string(),
+            "incompatible manifest/helper API"
+        );
     }
 
     #[test]
@@ -364,7 +394,7 @@ mod tests {
                 .to_string(),
             "incompatible manifest/helper API"
         );
-        old["api"] = json!(5);
+        old["api"] = json!(API);
         std::fs::write(&path, old.to_string()).unwrap();
         let data = read(&path).unwrap();
         assert_eq!(
@@ -386,7 +416,7 @@ mod tests {
     fn a_version_2_manifest_fails_validation_with_the_version_error() {
         // A goblin record as manifest API 2 wrote it.
         let v2 = json!({
-            "api": 2, "helper_api": 6, "scopes": {},
+            "api": 2, "helper_api": 7, "scopes": {},
             "goblins": {"shell": {
                 "build_spec": "/nix/store/00000000000000000000000000000000-spec.json",
                 "args": [], "env": {}, "client_package": "/unused",
@@ -418,8 +448,8 @@ mod tests {
             validate(&path).err().unwrap().to_string(),
             "incompatible manifest/helper API"
         );
-        let v5 = manifest(json!({"shell": goblin(json!({}))}));
-        std::fs::write(&path, v5.to_string()).unwrap();
+        let current = manifest(json!({"shell": goblin(json!({}))}));
+        std::fs::write(&path, current.to_string()).unwrap();
         assert!(validate(&path).is_ok());
         std::fs::remove_dir_all(dir).unwrap();
     }

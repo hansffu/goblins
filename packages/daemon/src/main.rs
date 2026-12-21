@@ -39,6 +39,31 @@ fn signals() {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     }
 }
+// Resolve relative names lexically. Only the daemon host opens the source,
+// and an ordinary symlink must retain its requested mount destination.
+fn grant_path(path: PathBuf) -> std::io::Result<PathBuf> {
+    let mut absolute = PathBuf::new();
+    for component in std::path::absolute(path)?.components() {
+        match component {
+            std::path::Component::ParentDir => {
+                absolute.pop();
+            }
+            _ => absolute.push(component),
+        }
+    }
+    Ok(absolute)
+}
+
+fn launch_grant(
+    path: PathBuf,
+    readonly: bool,
+) -> std::io::Result<goblins_protocol::contract::LaunchGrant> {
+    Ok(goblins_protocol::contract::LaunchGrant {
+        path: grant_path(path)?,
+        readonly,
+    })
+}
+
 fn execute(cli: Cli) -> Result<i32> {
     let Some(command) = cli.command else {
         Cli::command().print_help()?;
@@ -268,6 +293,45 @@ fn execute(cli: Cli) -> Result<i32> {
                 tui::serve(state)?;
             }
         }
+        Command::Grant {
+            id_or_name: session,
+            raid,
+            key,
+            rw,
+            ro,
+        } => {
+            let readonly = ro.is_some();
+            let path = grant_path(ro.or(rw).expect("clap requires a path"))?;
+            let (_, value) = Client::connect(&state)?
+                .call_typed_with_wire::<goblins_protocol::contract::host::SessionsGrant>(
+                goblins_protocol::contract::SessionsGrantParams {
+                    session: (!raid).then(|| session.clone()),
+                    raid: raid.then_some(session),
+                    key,
+                    path,
+                    readonly,
+                },
+            )?;
+            println!("{value}");
+        }
+        Command::Revoke {
+            id_or_name: session,
+            raid,
+            key,
+            path,
+        } => {
+            let path = grant_path(path)?;
+            let (_, value) = Client::connect(&state)?
+                .call_typed_with_wire::<goblins_protocol::contract::host::SessionsRevoke>(
+                goblins_protocol::contract::SessionsRevokeParams {
+                    session: (!raid).then(|| session.clone()),
+                    raid: raid.then_some(session),
+                    key,
+                    path,
+                },
+            )?;
+            println!("{value}");
+        }
         Command::List => println!("{}", sessions_list(&mut Client::connect(&state)?)?),
         Command::Stop { id_or_name } | Command::Kill { id_or_name } => println!(
             "{}",
@@ -317,6 +381,8 @@ fn execute(cli: Cli) -> Result<i32> {
             )?
         ),
         Command::Run {
+            ro,
+            rw,
             config,
             name,
             scope,
@@ -364,6 +430,12 @@ fn execute(cli: Cli) -> Result<i32> {
             return attachment::run(
                 state,
                 attachment::Start {
+                    grants: ro
+                        .into_iter()
+                        .map(|path| (path, true))
+                        .chain(rw.into_iter().map(|path| (path, false)))
+                        .map(|(path, readonly)| launch_grant(path, readonly))
+                        .collect::<std::io::Result<_>>()?,
                     name: config,
                     configuration,
                     agent_name: name,
@@ -672,7 +744,7 @@ mod tests {
             let mut value = json!({
                 "allow_nix": false, "entry": "/unused/bin/bash", "posix_shell": "/unused/bin/bash",
                 "initial_packages": [], "initial_roots": "/unused",
-                "binds": {"rw_dirs": [], "rw_files": [], "ro_dirs": [], "ro_files": []},
+                "binds": {"rw": [], "ro": []},
                 "bwrap": "/unused", "pasta": "/unused", "args": [], "env": {},
                 "client_package": "/unused", "helper": "/unused", "flake": "unused",
             });
@@ -684,7 +756,7 @@ mod tests {
         };
         std::fs::write(
             &path,
-            json!({"api": 5, "helper_api": 6, "scopes": {}, "goblins": {
+            json!({"api": 6, "helper_api": 7, "scopes": {}, "goblins": {
                 "claude": record(json!({
                     "description": "Claude", "scope": "work", "allowed_scopes": ["other"],
                     "launch_options": {"model": {"description": "Model", "choices": {
