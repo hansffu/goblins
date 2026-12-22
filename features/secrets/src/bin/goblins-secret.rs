@@ -205,7 +205,6 @@ fn read_value(secret: &str) -> Result<String, String> {
     let mut stdin = std::io::stdin().lock();
     let mut value = String::new();
     if stdin.is_terminal() {
-        eprint!("Value of {secret}: ");
         let fd = stdin.as_raw_fd();
         // SAFETY: plain calls on an open terminal with a valid termios.
         let old = unsafe {
@@ -220,6 +219,8 @@ fn read_value(secret: &str) -> Result<String, String> {
             }
             old
         };
+        // Only now: what is typed before the echo is off shows and is lost.
+        eprint!("Value of {secret}: ");
         let result = stdin.read_line(&mut value);
         // SAFETY: as above.
         unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &old) };
