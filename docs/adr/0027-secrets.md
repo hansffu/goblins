@@ -2,7 +2,7 @@
 
 Date: 2026-12-22
 
-Status: Proposed. The plan is [SECRETS.org](../specs/SECRETS.org).
+Status: Accepted. The plan is [SECRETS.org](../specs/SECRETS.org).
 
 ## Context
 
