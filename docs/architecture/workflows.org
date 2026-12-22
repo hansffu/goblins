@@ -31,7 +31,7 @@ sequenceDiagram
         C-->>CLI: Host role, instance, features and limits
         CLI-->>User: Server started
         loop While running
-            Server->>C: tick, then sleep 5 ms
+            Server->>C: tick, then wait up to 5 ms
         end
     end
 #+end_src

@@ -4,7 +4,7 @@
 
 * Responsibility and execution model
 
-The daemon is a headless host process. It owns policy, identity, lifecycle and permission state without opening an approval terminal. The TUI, Emacs and CLI are clients; closing a frontend does not stop sessions. The server entry point repeatedly calls =Controller::tick=, sleeping 5 ms between ticks. This is a nonblocking polling loop rather than an async executor.
+The daemon is a headless host process. It owns policy, identity, lifecycle and permission state without opening an approval terminal. The TUI, Emacs and CLI are clients; closing a frontend does not stop sessions. The server entry point repeatedly calls =Controller::tick=. Between ticks it waits at most 5 ms, and less when a host client connects, sends or can take queued output. This is a nonblocking polling loop rather than an async executor.
 
 #+begin_src mermaid :file diagrams/daemon-responsibility-and-execution-model.svg :background-color "'#282c34'"
 flowchart TB

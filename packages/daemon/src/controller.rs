@@ -4034,6 +4034,37 @@ impl Controller {
             self.dirty |= a.publish_activity(background.contains(id));
         }
     }
+    /// Wait at most `limit` for the next tick, less when a host client connects,
+    /// sends or can take queued output. Runtime events do not end the wait.
+    pub fn wait(&self, limit: std::time::Duration) {
+        let poll = |fd, events| libc::pollfd {
+            fd,
+            events,
+            revents: 0,
+        };
+        let mut fds = vec![poll(self.listener.as_raw_fd(), libc::POLLIN)];
+        // A tick no longer reads a closing connection, so its unread input or
+        // hangup would end every wait at once.
+        fds.extend(
+            self.connections
+                .iter()
+                .filter(|c| !c.close && !c.dead)
+                .filter_map(|c| {
+                    let output = if c.output.is_empty() {
+                        0
+                    } else {
+                        libc::POLLOUT
+                    };
+                    Some(poll(c.peer.as_ref()?.as_raw_fd(), libc::POLLIN | output))
+                }),
+        );
+        let result =
+            unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, limit.as_millis() as i32) };
+        // A signal ends the wait, for the caller to look at.
+        if result < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            std::thread::sleep(limit);
+        }
+    }
     pub fn tick(&mut self) -> Result<()> {
         self.scopes.tick(&self.state);
         self.scope_ports();
@@ -8857,6 +8888,30 @@ mod tests {
                 "{method} {params}"
             );
         }
+        drop(d);
+        fs::remove_dir_all(path).unwrap();
+    }
+    #[test]
+    fn a_host_client_ends_the_wait_between_ticks_but_a_closing_one_does_not() {
+        let mut d = daemon();
+        let path = d.state.clone();
+        let long = std::time::Duration::from_secs(20);
+        let short = std::time::Duration::from_millis(50);
+        let waited = |d: &Controller, limit| {
+            let started = Instant::now();
+            d.wait(limit);
+            started.elapsed()
+        };
+        let mut client = UnixStream::connect(path.join("host.sock")).unwrap();
+        assert!(waited(&d, long) < long / 2, "a connecting client waited");
+        d.tick().unwrap();
+        assert!(waited(&d, short) >= short, "an idle client ended the wait");
+        client.write_all(b"C").unwrap();
+        assert!(waited(&d, long) < long / 2, "a request waited");
+        d.connections[0].close = true;
+        assert!(waited(&d, short) >= short, "unread input ended the wait");
+        drop(client);
+        assert!(waited(&d, short) >= short, "a hangup ended the wait");
         drop(d);
         fs::remove_dir_all(path).unwrap();
     }

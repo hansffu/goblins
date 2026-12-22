@@ -47,7 +47,7 @@ pub fn foreground(
     }
     while !STOP.load(Ordering::Relaxed) && !daemon.shutdown_ready() {
         daemon.tick()?;
-        thread::sleep(Duration::from_millis(5));
+        daemon.wait(Duration::from_millis(5));
     }
     println!("Goblins server stopping; cleaning up agents");
     finish(daemon, &mut io::stdout().lock())
