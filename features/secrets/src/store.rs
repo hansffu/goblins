@@ -1,11 +1,11 @@
 //! The encrypted file. GPG runs as the human's own `gpg`, with their agent
 //! and pinentry. Plaintext stays in memory.
-use crate::replace;
+use crate::{read, replace};
 use std::{
     fs,
     io::{Read, Write},
     os::unix::process::CommandExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
@@ -87,16 +87,46 @@ impl Gpg<'_> {
     }
 }
 
-/// `$XDG_CONFIG_HOME/goblins/secrets.gpg`.
+/// The encrypted file: the one `config.toml` names in `$XDG_CONFIG_HOME/goblins`,
+/// or `secrets.gpg` there. Read each time, so a change applies at once.
 pub fn path() -> Result<PathBuf, String> {
-    let path = std::env::var_os("XDG_CONFIG_HOME")
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let directory = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .or_else(|| home.as_ref().map(|home| home.join(".config")))
         .ok_or("HOME is not set")?
-        .join("goblins/secrets.gpg");
+        .join("goblins");
+    let config = directory.join("config.toml");
+    let path = configured(&read(&config)?, home.as_deref())
+        .map_err(|e| format!("{}: {e}", config.display()))?
+        .unwrap_or_else(|| directory.join("secrets.gpg"));
     // A dotfiles link stays a link when the file behind it is replaced.
     Ok(fs::canonicalize(&path).unwrap_or(path))
+}
+
+/// `file` in `[secrets]`, absolute or below `$HOME`. Other tables belong to
+/// whatever uses them later.
+fn configured(text: &str, home: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    let document: DocumentMut = text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let Some(secrets) = document.get("secrets") else {
+        return Ok(None);
+    };
+    let secrets = secrets.as_table_like().ok_or("[secrets] is not a table")?;
+    let Some(file) = secrets.get("file") else {
+        return Ok(None);
+    };
+    let file = file.as_str().ok_or("secrets.file must be a string")?;
+    let path = match (file.strip_prefix("$HOME/"), home) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => file.into(),
+    };
+    if !path.is_absolute() {
+        return Err("secrets.file must be absolute or start with $HOME/".into());
+    }
+    Ok(Some(path))
 }
 
 /// The decrypted file: one string per secret name.
@@ -168,5 +198,26 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(error, "it is not valid TOML at line 2");
+    }
+
+    #[test]
+    fn the_configuration_names_the_file() {
+        let configured = |text| configured(text, Some(Path::new("/home/me")));
+        for (text, expected) in [
+            ("", None),
+            ("[other]\nfile = 1", None),
+            ("[secrets]\nfile = \"/keys/s.gpg\"", Some("/keys/s.gpg")),
+            ("[secrets]\nfile = \"$HOME/s.gpg\"", Some("/home/me/s.gpg")),
+        ] {
+            assert_eq!(configured(text), Ok(expected.map(PathBuf::from)), "{text}");
+        }
+        for text in [
+            "[secrets",
+            "secrets = 1",
+            "[secrets]\nfile = 1",
+            "[secrets]\nfile = \"s.gpg\"",
+        ] {
+            assert!(configured(text).is_err(), "{text}");
+        }
     }
 }

@@ -535,6 +535,7 @@ in
       evaluate =
         settings:
         (evalModules {
+          specialArgs = { inherit pkgs; };
           modules = [
             homeManagerModule
             {
@@ -599,6 +600,18 @@ in
     assert disabled.home.packages == [ ] && disabled.xdg.configFile == { };
     assert enabled.home.packages == [ goblinsLib.builders.host ];
     assert enabled.xdg.configFile."goblins/manifest.json".source == expected;
+    assert !(enabled.xdg.configFile ? "goblins/config.toml");
+    assert
+      builtins.fromTOML (
+        builtins.readFile
+          (evaluate {
+            enable = true;
+            goblins = { inherit shell; };
+            secrets.file = "$HOME/keys/goblins.gpg";
+          }).xdg.configFile."goblins/config.toml".source
+      ) == {
+        secrets.file = "$HOME/keys/goblins.gpg";
+      };
     expected;
 
   # Each runnable Rust package builds with only its listed library sources.
