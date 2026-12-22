@@ -14,16 +14,11 @@ import ../../nix/builders/rust.nix {
     supervisor
     pkgs.nix
   ];
+  # The libraries' own tests run in their rust-* checks, not again here.
   libs = [
     ../../libs/unix
     ../../libs/runtime
     ../../libs/api
     ../../libs/jsonrpc
-  ];
-  testPackages = [
-    "goblins-unix"
-    "goblins-runtime"
-    "goblins-protocol"
-    "goblins-jsonrpc"
   ];
 }
