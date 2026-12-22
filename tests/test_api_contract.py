@@ -513,10 +513,8 @@ class ContractTests(unittest.TestCase):
     def test_communications_parameters_and_payload_pairs(self):
         fixtures=contract.read("fixtures.json")
         entry=contract.method("host","communications.list")
-        for value in fixtures["communications_parameter_cases"]:
-            structural=contract.schema_validator(entry["x-positional-schema"] if isinstance(value,list) else entry["x-params-schema"]).is_valid(value)
-            valid=structural and (not isinstance(value,dict) or 1<=value.get("limit",100)<=100)
-            self.assertEqual(accepts(lambda: contract.validate_params("host","communications.list",value)),valid,str(value))
+        for case in fixtures["communications_parameter_cases"]:
+            self.assertEqual(accepts(lambda: contract.validate_params("host","communications.list",case["value"])),case["valid"],str(case))
         self.assertTrue(contract.validate_params("host","communications.list",dict(after=0,limit=100)))
         page=dict(events=[fixtures["communications_event"]],cursor=1,latest=1,oldest=1,session=None)
         self.assertTrue(contract.validate_reply("host","communications.list",dict(jsonrpc="2.0",id=1,result=page)))

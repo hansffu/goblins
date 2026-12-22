@@ -11003,6 +11003,9 @@ what `history.list' answers: a list of records, or an error plist."
     (should (goblins--menu-connected-p))
     (setq goblins--subscription nil)
     (should-not (goblins--menu-connected-p))
+    (dolist (key '("L" "R" "H"))
+      (should (eq (plist-get (cdr (transient-get-suffix 'goblins-status-dispatch key)) :if)
+                  #'goblins--menu-connected-p)))
     (should (equal (substring-no-properties (goblins--menu-heading))
                    "Goblins  server not running"))))
 

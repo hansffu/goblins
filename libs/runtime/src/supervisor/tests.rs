@@ -991,14 +991,13 @@ fn strict_envelopes_and_logical_byte_budget_fail_closed() {
         assert!(Decoder::default().receive(frame).is_err());
     }
     let oversized = "x".repeat(channel::MAX_BODY);
-    assert!(
-        Encoder::default()
-            .prepare(Message::Command(Command::SandboxSend {
-                connection: 1,
-                message: json!(oversized)
-            }))
-            .is_err()
-    );
+    let Err(error) = Encoder::default().prepare(Message::Command(Command::SandboxSend {
+        connection: 1,
+        message: json!(oversized),
+    })) else {
+        panic!("encoded an oversized message");
+    };
+    assert_eq!(error.to_string(), "control message too large");
     let mut frame = Encoder::default()
         .prepare(Message::Command(Command::Stop))
         .unwrap()
@@ -1006,7 +1005,7 @@ fn strict_envelopes_and_logical_byte_budget_fail_closed() {
         .pop_front()
         .unwrap();
     frame.value["params"]["oversized"] = json!(oversized);
-    assert!(Decoder::default().receive(frame).is_err());
+    c16a_error(frame, "control message too large");
 }
 
 #[test]
@@ -4461,28 +4460,73 @@ fn c17d1_host_job_plain_fields_nested_errors_and_extraction_precedence() {
 }
 #[test]
 fn c17d1_host_outcome_plain_nested_compatibility_and_independent_flags() {
-    for value in [
-        json!({"Ok":{"cancelled":false,"timed_out":false,"truncated":false}}),
-        json!({"Ok":{"exit_code":null,"signal":null,"spawn_error":null,"cancelled":true,"timed_out":true,"truncated":true,"future":{"$fd":0}}}),
-        json!({"Ok":[i32::MAX,i32::MIN,"{\"$fd\":0}",true,true,true]}),
-        json!({"Err":"failed"}),
-        json!({"Ok":{"cancelled":false,"timed_out":false}}),
-        json!({"Ok":{"cancelled":false,"timed_out":null,"truncated":false}}),
-        json!({"Ok":{"signal":-2147483649_i64,"cancelled":false,"timed_out":false,"truncated":false}}),
-        json!({"Ok":{},"Err":"failed"}),
-        json!({}),
-        json!(null),
+    let outcome = |exit_code: Value, signal: Value, error: Value, flags: [bool; 3]| {
+        let [cancelled, timed_out, truncated] = flags;
+        json!({"Ok":{"exit_code":exit_code,"signal":signal,"spawn_error":error,"cancelled":cancelled,"timed_out":timed_out,"truncated":truncated}})
+    };
+    let flags = |flags| outcome(json!(null), json!(null), json!(null), flags);
+    for (value, expected) in [
+        (
+            json!({"Ok":{"cancelled":false,"timed_out":false,"truncated":false}}),
+            Ok(flags([false, false, false])),
+        ),
+        (
+            json!({"Ok":{"cancelled":true,"timed_out":false,"truncated":false}}),
+            Ok(flags([true, false, false])),
+        ),
+        (
+            json!({"Ok":{"cancelled":false,"timed_out":true,"truncated":false}}),
+            Ok(flags([false, true, false])),
+        ),
+        (
+            json!({"Ok":{"cancelled":false,"timed_out":false,"truncated":true}}),
+            Ok(flags([false, false, true])),
+        ),
+        (
+            json!({"Ok":{"exit_code":null,"signal":null,"spawn_error":null,"cancelled":true,"timed_out":true,"truncated":true,"future":{"$fd":0}}}),
+            Ok(flags([true, true, true])),
+        ),
+        (
+            json!({"Ok":[i32::MAX,i32::MIN,"{\"$fd\":0}",true,true,true]}),
+            Ok(outcome(
+                json!(i32::MAX),
+                json!(i32::MIN),
+                json!("{\"$fd\":0}"),
+                [true, true, true],
+            )),
+        ),
+        (json!({"Err":"failed"}), Ok(json!({"Err":"failed"}))),
+        (
+            json!({"Ok":{"cancelled":false,"timed_out":false}}),
+            Err("missing field `truncated`"),
+        ),
+        (
+            json!({"Ok":{"cancelled":false,"timed_out":null,"truncated":false}}),
+            Err("invalid type: null, expected a boolean"),
+        ),
+        (
+            json!({"Ok":{"signal":-2147483649_i64,"cancelled":false,"timed_out":false,"truncated":false}}),
+            Err("invalid value: integer `-2147483649`, expected i32"),
+        ),
+        (
+            json!({"Ok":{},"Err":"failed"}),
+            Err("invalid value: map, expected map with a single key"),
+        ),
+        (
+            json!({}),
+            Err("invalid value: map, expected map with a single key"),
+        ),
+        (
+            json!(null),
+            Err("invalid type: null, expected string or map"),
+        ),
     ] {
-        let old =
-            serde_json::from_value::<Result<HostOutcome, String>>(value.clone())
-                .map(|v| serde_json::to_value(v).unwrap())
-                .map_err(|e| e.to_string());
         let frame = Frame {
             value: json!({"jsonrpc":"2.0","method":"Event.HostJobFinished","params":{"request":"r","outcome":value}}),
             fds: vec![],
         };
-        match old {
-            Err(expected) => c16a_error(frame, &expected),
+        match expected {
+            Err(expected) => c16a_error(frame, expected),
             Ok(expected) => {
                 let received = Decoder::default().receive(frame).unwrap().unwrap();
                 assert!(received.adopted.is_none());
