@@ -16,6 +16,7 @@ pub mod channel;
 pub mod config;
 pub mod devshell;
 pub mod exec;
+pub mod feature;
 pub mod guardian;
 pub mod history;
 pub mod launch;

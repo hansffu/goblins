@@ -25,7 +25,7 @@ mod scope_process;
 mod supervisor_process;
 pub use entry::main as control_main;
 
-/// Host-side launch behavior chosen by the supervisor executable.
+/// Host-side feature behavior chosen by the supervisor executable.
 #[derive(Clone, Copy)]
 pub struct LaunchSupport {
     pub configure: fn(
@@ -34,6 +34,8 @@ pub struct LaunchSupport {
     )
         -> std::result::Result<Option<goblins_runtime::launch::Discover>, String>,
     pub evaluation_hint: fn(&std::path::Path, Option<&std::path::Path>) -> Option<String>,
+    /// What answers `features.call` from the goblin's sandbox.
+    pub features: goblins_runtime::feature::Handlers,
 }
 
 mod scope_storage;

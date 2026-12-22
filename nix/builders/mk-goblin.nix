@@ -82,6 +82,10 @@ let
       # reverse specs [HOST:]GOBLIN made while this goblin runs; requests:
       # false refuses `goblin request-port`.
       ports ? { },
+      # Options for features linked into the supervisor (docs/FEATURES.org), by
+      # feature name: { NAME = { ... }; }. Only the feature reads its table. It
+      # is in the Nix store, so it must not hold secrets.
+      features ? { },
     }@options:
     let
       worktreeOptions = {
@@ -187,6 +191,7 @@ let
         launchOptions
         worktrees
         ports
+        features
         ;
       docker = dockerOptions;
       hostCommands = hostCommandOptions;
@@ -252,7 +257,8 @@ let
         ports = {
           inherit (portOptions) forward reverse requests;
         };
-      };
+      }
+      // lib.optionalAttrs (features != { }) { inherit features; };
     };
 in
 mkGoblin

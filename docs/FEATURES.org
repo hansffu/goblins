@@ -19,6 +19,8 @@ The root [[file:../Cargo.toml][Cargo workspace]] includes =features/worktrees= a
 
 [[file:../packages/supervisor-bwrap/src/main.rs][The supervisor executable]] passes =Some(LaunchSupport { … })= to =control_main=, supplying =configure= and =evaluation_hint=. The latter explains a possible cause of failed flake evaluation. The supervisor also runs with =None=. This is a specific place to supply launch behavior. A standalone command needs no launch registration.
 
+The third field, =features=, is empty for worktrees; see [[*Answer calls from the sandbox][Answer calls from the sandbox]].
+
 ** Discover once on the server
 
 [[file:../features/worktrees/src/lib.rs][configure]] checks the selected configuration's =worktrees.enable= and resolves =mkGoblins.worktrees.directory= on the server. With support disabled or no directory configured, it returns no discovery function. In [[file:../libs/supervisor/src/session.rs][settle_layout]], the supervisor calls the function once with an open descriptor for the pinned launch directory and a flag indicating a fresh host launch. Mount planning and dev shell evaluation share the result.
@@ -62,6 +64,19 @@ Resume starts in the recorded launch directory and revalidates =selected_directo
 [[file:../emacs/goblins.el][Emacs]] follows session snapshots, preferring the selection over =cwd= for the terminal buffer's =default-directory=. It uses =goblins--host-file= to interpret server paths on the right host. For a user-initiated launch, =goblins-run-with-worktree= reads =worktrees_directory= from =server.status=, checks the server against the project directory, runs Git there through Emacs and launches in the resulting directory. Test local and remote sessions. A remote server path is data until the client maps it to that server.
 
 For a wire change, update [[file:../libs/api/schema/][the schemas]], producers, consumers, contract tests and [[file:API.org][API.org]] together. Document ownership, ordering, errors and null behavior. Reuse shared descriptors and errors, run =just api-generate= for tracked Emacs readers and let Cargo generate Rust types. Worktrees uses generic directory selection and member =cwd= in place of dedicated worktree RPCs and member flags.
+
+* Answer calls from the sandbox
+
+A feature whose sandbox command needs something only the host has can answer calls in the goblin's supervisor. Worktrees does not need this.
+
+1. Write a handler in the feature's host crate, of the type =Handler= in [[file:../libs/runtime/src/feature.rs][goblins_runtime::feature]]: =fn(Call) -> Result<Value, String>=. An =Err= reaches the caller as its error message.
+2. Register it under the feature's name in [[file:../packages/supervisor-bwrap/src/main.rs][the supervisor executable]]: =features: &[("NAME", goblins_NAME::call)]= in =LaunchSupport=.
+3. Call it from the sandbox command with =features.call= and ={"feature": "NAME", "body": …}=. The reply is ={"body": …}=. See [[file:API.org][API.org]] for errors and limits.
+4. Put options in the configuration as =features.NAME = { … }=, which =mkGoblin=, =mkClaudeGoblin= and =mkCodexGoblin= accept. They are in the Nix store, so they must not hold secrets.
+
+=Call= holds the session ID, the pinned launch directory as an open descriptor with the host path it was opened at, the options (null without any), the body and =cancelled=. The core checks neither options nor body: validate both, and treat the body as written by an untrusted goblin. It never logs or records bodies or replies, so keep them out of the feature's own error messages too.
+
+Each call runs on its own thread and may block. When the caller goes away or the goblin ends, =cancelled= becomes true: check it while waiting, stop any child process and return. The supervisor can also exit or be killed without waiting for handlers, so start children with =PR_SET_PDEATHSIG= as well.
 
 * Package and verify a feature
 

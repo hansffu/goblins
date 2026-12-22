@@ -90,6 +90,10 @@ pub struct Configuration {
     /// mkGoblin's `ports` (ADR 0023); absent at the defaults.
     #[serde(default)]
     pub ports: Ports,
+    /// mkGoblin's `features`: options by feature name, passed to its handler
+    /// unread (`crate::feature`).
+    #[serde(default)]
+    pub features: BTreeMap<String, serde_json::Value>,
     #[serde(skip)]
     pub selected_scope: Option<Scope>,
 }
@@ -591,6 +595,9 @@ pub struct Launch {
     /// mkGoblin's `ports`.
     #[serde(default)]
     pub ports: Ports,
+    /// mkGoblin's `features`.
+    #[serde(default)]
+    pub features: BTreeMap<String, serde_json::Value>,
 }
 fn default_args() -> Vec<String> {
     vec!["--noprofile".into(), "--norc".into()]

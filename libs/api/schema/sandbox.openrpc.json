@@ -1842,6 +1842,54 @@
       "x-client-result-schema": {
         "$ref": "common.json#/definitions/PortsChangeReply"
       }
+    },
+    {
+      "name": "features.call",
+      "description": "Call a feature linked into the supervisor. The supervisor answers without the daemon and never logs or records either body. A call may block until its feature is done; disconnecting cancels it. An unknown feature is refused with -32004 and a feature's own failure is -32009 with its message.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "feature",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/FeaturesCallParams/properties/feature"
+          }
+        },
+        {
+          "name": "body",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/FeaturesCallParams/properties/body"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "common.json#/definitions/FeaturesCallResult"
+        }
+      },
+      "errors": [
+        {
+          "$ref": "common.json#/components/errors/InvalidParameters"
+        },
+        {
+          "$ref": "common.json#/components/errors/RecordAbsent"
+        },
+        {
+          "$ref": "common.json#/components/errors/StaleOrConflictingOperation"
+        },
+        {
+          "$ref": "common.json#/components/errors/UnexpectedTrailingInput"
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/FeaturesCallParams"
+      },
+      "x-rust-name": "FeaturesCall",
+      "x-positional-schema": {
+        "not": {}
+      }
     }
   ],
   "x-notifications": [

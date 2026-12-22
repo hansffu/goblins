@@ -131,6 +131,7 @@ pub fn check(
             | contract::sandbox::TerminalsClose::NAME
             | contract::sandbox::PortsList::NAME
             | contract::sandbox::PortsRemove::NAME
+            | contract::sandbox::FeaturesCall::NAME
     ) {
         return Err(Refusal::Policy {
             code: -32601,
@@ -147,6 +148,7 @@ pub fn check(
                 | contract::sandbox::FlakeRun::NAME
                 | contract::sandbox::DevShellDiff::NAME
                 | contract::sandbox::EditorOpen::NAME
+                | contract::sandbox::FeaturesCall::NAME
         )
     {
         return Err(Refusal::Policy {
@@ -323,6 +325,8 @@ pub fn check(
                 .map_err(|e| invalid(e.to_string()))?;
             None
         }
+        // The supervisor decodes and answers it, never the daemon.
+        contract::sandbox::FeaturesCall::NAME => None,
         contract::sandbox::RaidsCreate::NAME => {
             let _ = contract::decode_params::<contract::sandbox::RaidsCreate>(call.params.clone())
                 .map_err(|e| invalid(e.to_string()))?;

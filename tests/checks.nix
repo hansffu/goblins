@@ -338,6 +338,8 @@ let
       onAttach.command = [ "client" ];
       onDetach = [ ];
     }
+    { features = [ ]; }
+    { features.dummy = true; }
     { launchOptions = [ ]; }
     { launchOptions.mode = [ "fast" ]; }
     { launchOptions.mode.choices = { }; }
@@ -656,6 +658,8 @@ in
         pkgs.gnugrep
         pkgs.gnused
       ];
+      # No feature has this name; the launch carries its options regardless.
+      features.dummy.any = [ "table" ];
       allowedDomains = [ ];
       allowedRunTargets = [ "shell" ];
     };
@@ -2151,6 +2155,10 @@ in
         reverse = [ "6379" "15432:5432/tcp" ];
         requests = true;
       };
+    assert !((mkGoblin base).goblin ? features);
+    assert (mkGoblin (base // { features.dummy.a = 1; })).goblin.features == { dummy.a = 1; };
+    assert (mkClaudeGoblin { features.dummy.a = 1; }).goblin.features == { dummy.a = 1; };
+    assert (mkCodexGoblin { features.dummy.a = 1; }).goblin.features == { dummy.a = 1; };
     assert (mkGoblin (base // { scope = "work"; })).goblin.scope == "work";
     assert (mkCodexGoblin { allowedScopes = [ "work" ]; }).goblin.allowed_scopes == [ "work" ];
     assert (mkClaudeGoblin { scope = "work"; }).goblin.scope == "work";

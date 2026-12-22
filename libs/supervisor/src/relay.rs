@@ -1,11 +1,18 @@
 //! Linux sandbox RPC transport. The daemon receives checked calls, never sockets.
+//! Feature calls are answered here and never reach it.
 use goblins_jsonrpc::{self as rpc, Decoder};
-use goblins_runtime::{Event, policy::Capabilities, sandbox};
-use serde_json::Value;
+use goblins_protocol::contract::{self, Method, sandbox::FeaturesCall};
+use goblins_runtime::{Event, feature, policy::Capabilities, sandbox};
+use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
     io::{self, Read, Write},
     os::unix::net::UnixStream,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::Instant,
 };
 
@@ -17,10 +24,22 @@ pub(crate) struct Relay {
     next: u64,
     peers: BTreeMap<u64, Peer>,
     closing: VecDeque<u64>,
+    features: feature::Handlers,
 }
 struct Waiting {
     id: Value,
     initialize: bool,
+}
+/// A feature's handler at work on its own thread. Dropping this, with its
+/// peer or the relay, tells the handler to stop.
+struct Running {
+    cancelled: Arc<AtomicBool>,
+    reply: mpsc::Receiver<Result<Value, String>>,
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
 }
 struct Peer {
     stream: UnixStream,
@@ -31,11 +50,18 @@ struct Peer {
     queued: usize,
     initialized: bool,
     waiting: Option<Waiting>,
+    feature: Option<Running>,
     close: bool,
     dead: bool,
     calls: usize,
 }
 impl Relay {
+    pub fn new(features: feature::Handlers) -> Self {
+        Self {
+            features,
+            ..Self::default()
+        }
+    }
     pub fn open(&mut self, stream: UnixStream, events: &mut VecDeque<Event>) {
         assert!(
             events.len() < crate::engine::EVENTS,
@@ -60,6 +86,7 @@ impl Relay {
                 queued: 0,
                 initialized: false,
                 waiting: None,
+                feature: None,
                 close: false,
                 dead: false,
                 calls: 0,
@@ -67,25 +94,9 @@ impl Relay {
         );
         events.push_back(Event::SandboxOpened { connection });
     }
-    /// A notification does not complete the waiting call (host.submitted).
     pub fn send(&mut self, connection: u64, message: Value) {
         if let Some(peer) = self.peers.get_mut(&connection) {
-            if let Some(waiting) = &peer.waiting
-                && message.get("id") == Some(&waiting.id)
-                && (message.get("result").is_some() || message.get("error").is_some())
-            {
-                if waiting.initialize && message.get("result").is_some() {
-                    peer.initialized = true;
-                    peer.decoder = Decoder::new(
-                        goblins_protocol::messages::MAX_REQUEST,
-                        Some(Instant::now()),
-                    );
-                } else {
-                    peer.close = true;
-                }
-                peer.waiting = None;
-            }
-            peer.queue(message);
+            peer.send(message);
         }
     }
     pub fn close(&mut self, connection: u64) {
@@ -130,18 +141,24 @@ impl Relay {
         now: Instant,
     ) {
         self.closed_events(events);
+        let features = self.features;
         self.peers.retain(|connection, peer| {
             // Reading may yield a call and a subsequent closure. Reserve both
             // before advancing this producer; never coalesce semantic events.
             if events.len() + 2 > crate::engine::EVENTS {
                 return true;
             }
+            peer.finish_feature();
             peer.flush();
             if let Some(call) = peer.read(published, capabilities, stopping, now) {
-                events.push_back(Event::SandboxCall {
-                    connection: *connection,
-                    call,
-                });
+                if call.method == contract::sandbox::FeaturesCall::NAME {
+                    peer.start_feature(features, published, call);
+                } else {
+                    events.push_back(Event::SandboxCall {
+                        connection: *connection,
+                        call,
+                    });
+                }
             }
             // Transport refusals get a bounded write in this round, too.
             if peer.close {
@@ -162,7 +179,7 @@ fn check_selection(
     published: &crate::engine::Published,
     call: &rpc::Call,
 ) -> Result<(), goblins_runtime::policy::Refusal> {
-    use goblins_protocol::contract::{self, Method, sandbox::SessionsSetDirectory};
+    use goblins_protocol::contract::sandbox::SessionsSetDirectory;
     use goblins_runtime::policy::Refusal;
     if call.method != SessionsSetDirectory::NAME {
         return Ok(());
@@ -186,7 +203,81 @@ fn check_selection(
     Ok(())
 }
 
+// Start the handler of a checked call, or say why there is none.
+fn run_feature(
+    features: feature::Handlers,
+    published: &crate::engine::Published,
+    params: Value,
+) -> Result<Running, (i32, String)> {
+    let params =
+        contract::decode_params::<FeaturesCall>(params).map_err(|e| (-32602, e.to_string()))?;
+    let (name, handler) = *features
+        .iter()
+        .find(|(name, _)| *name == params.feature)
+        .ok_or((-32004, "unknown feature".to_string()))?;
+    let goblin = published.lock().ok().and_then(|p| p.clone());
+    let call = goblin
+        .ok_or("the goblin is not running".into())
+        .and_then(|g| g.feature_call(name, params.body))
+        .map_err(|e| (-32009, e.to_string()))?;
+    let cancelled = call.cancelled.clone();
+    let (sender, reply) = mpsc::sync_channel(1);
+    // A thread that cannot start drops the sender, as one that panics does.
+    let _ = std::thread::Builder::new().spawn(move || {
+        let _ = sender.send(handler(call));
+    });
+    Ok(Running { cancelled, reply })
+}
+
 impl Peer {
+    /// A notification does not complete the waiting call (host.submitted).
+    fn send(&mut self, message: Value) {
+        if let Some(waiting) = &self.waiting
+            && message.get("id") == Some(&waiting.id)
+            && (message.get("result").is_some() || message.get("error").is_some())
+        {
+            if waiting.initialize && message.get("result").is_some() {
+                self.initialized = true;
+                self.decoder = Decoder::new(
+                    goblins_protocol::messages::MAX_REQUEST,
+                    Some(Instant::now()),
+                );
+            } else {
+                self.close = true;
+            }
+            self.waiting = None;
+        }
+        self.queue(message);
+    }
+    fn start_feature(
+        &mut self,
+        features: feature::Handlers,
+        published: &crate::engine::Published,
+        call: rpc::Call,
+    ) {
+        match run_feature(features, published, call.params) {
+            Ok(running) => self.feature = Some(running),
+            Err((code, message)) => {
+                self.send(rpc::error(call.id.unwrap_or_default(), code, &message))
+            }
+        }
+    }
+    fn finish_feature(&mut self) {
+        let (Some(running), Some(waiting)) = (&self.feature, &self.waiting) else {
+            return;
+        };
+        let result = match running.reply.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err("the feature failed".into()),
+        };
+        let id = waiting.id.clone();
+        self.feature = None;
+        self.send(match result {
+            Ok(body) => rpc::result(id, json!({ "body": body })),
+            Err(message) => rpc::error(id, -32009, &message),
+        });
+    }
     fn queue(&mut self, value: Value) {
         match rpc::encode(&value) {
             Ok(data) if self.queued + data.len() <= QUEUE => {
@@ -327,7 +418,6 @@ impl Peer {
 mod tests {
     use super::*;
     use goblins_runtime::policy::{Policy, Support};
-    use serde_json::json;
     use std::{net::Shutdown, time::Duration};
 
     struct Fixture {
@@ -746,6 +836,115 @@ mod tests {
         assert!(
             matches!(f.events.pop_front(), Some(Event::SandboxCall { call, .. }) if call.method == "inbox.status")
         );
+    }
+    fn echo(call: feature::Call) -> Result<Value, String> {
+        let (fd, path) = call.directory.unwrap();
+        assert!(fd.metadata().unwrap().is_dir());
+        Ok(json!([call.session, path, call.options, call.body]))
+    }
+    /// Blocks until cancelled, then removes the file named by its options.
+    fn block(call: feature::Call) -> Result<Value, String> {
+        while !call.cancelled.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::fs::remove_file(call.options.as_str().unwrap()).unwrap();
+        Ok(Value::Null)
+    }
+    const DUMMIES: feature::Handlers = &[
+        ("echo", echo),
+        ("block", block),
+        ("fail", |_| Err("locked".into())),
+        ("panic", |_| panic!("dummy feature")),
+    ];
+    /// A connection past initialize that sent one feature call.
+    fn feature_call(relay: &mut Relay, feature: &str, body: Value) -> UnixStream {
+        let (stream, mut client) = UnixStream::pair().unwrap();
+        relay.open(stream, &mut VecDeque::new());
+        let connection = relay.next;
+        relay.peers.get_mut(&connection).unwrap().initialized = true;
+        let call = rpc::request(
+            json!(2),
+            FeaturesCall::NAME,
+            json!({"feature":feature,"body":body}),
+        );
+        client.write_all(&rpc::encode(&call).unwrap()).unwrap();
+        client
+    }
+    #[test]
+    fn features_answer_calls_without_the_daemon_or_stalling_others() {
+        let _no_forks = goblins_unix::no_forks();
+        let root = goblins_unix::temp_directory().unwrap();
+        let resources = root.join("goblin-id/resources");
+        std::fs::create_dir_all(&resources).unwrap();
+        let project = root.join("project");
+        std::fs::create_dir(&project).unwrap();
+        let marker = root.join("blocked");
+        std::fs::write(&marker, "").unwrap();
+        let goblin = crate::session::Inheritance::fixture_in("shell", &[], resources)
+            .with_feature(&project, "echo", json!({"any":["table"]}))
+            .with_feature(&project, "block", json!(marker));
+        let published = crate::engine::Published::default();
+        *published.lock().unwrap() = Some(goblin);
+        let policy = Policy::fixture("shell", &[]);
+        let support = Support::linux();
+        let mut relay = Relay::new(DUMMIES);
+        let mut events = VecDeque::new();
+        let mut until = |relay: &mut Relay, done: &mut dyn FnMut(&Relay) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !done(relay) {
+                assert!(Instant::now() < deadline, "the relay did not get there");
+                let capabilities = Capabilities {
+                    policy: &policy,
+                    support: &support,
+                };
+                relay.tick(&published, &capabilities, false, &mut events);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+
+        // One call blocks throughout; the others are answered meanwhile.
+        let blocked = feature_call(&mut relay, "block", Value::Null);
+        until(&mut relay, &mut |r| r.peers[&1].feature.is_some());
+        for (feature, expected) in [
+            (
+                "echo",
+                rpc::result(
+                    json!(2),
+                    json!({"body":["goblin-id", project, {"any":["table"]}, {"secret":1}]}),
+                ),
+            ),
+            ("fail", rpc::error(json!(2), -32009, "locked")),
+            ("panic", rpc::error(json!(2), -32009, "the feature failed")),
+            ("missing", rpc::error(json!(2), -32004, "unknown feature")),
+        ] {
+            let mut client = feature_call(&mut relay, feature, json!({"secret":1}));
+            until(&mut relay, &mut |r| r.peers.len() == 1);
+            assert_eq!(
+                rpc::read_started(&mut client, Some(Instant::now())).unwrap(),
+                expected
+            );
+        }
+
+        // The caller going away stops the handler, and so does the goblin ending.
+        assert!(marker.exists());
+        drop(blocked);
+        until(&mut relay, &mut |_| !marker.exists());
+        assert!(relay.peers.is_empty());
+        std::fs::write(&marker, "").unwrap();
+        let _blocked = feature_call(&mut relay, "block", Value::Null);
+        until(&mut relay, &mut |r| {
+            r.peers.values().any(|p| p.feature.is_some())
+        });
+        relay.end(&mut VecDeque::new());
+        until(&mut relay, &mut |_| !marker.exists());
+
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::SandboxCall { .. })),
+            "a feature call reached the daemon"
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn output_cap_and_connection_cap_close_only_the_affected_peer() {
