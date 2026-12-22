@@ -46,28 +46,26 @@ class ConfigurationTests(unittest.TestCase):
 class EvaluationErrorTests(unittest.TestCase):
     def test_removed_options_fail_as_unexpected_mkgoblin_arguments(self):
         # Nix cannot catch this error (builtins.tryEval does not), so the Nix
-        # checks test the formals and forwarding and this evaluates the failure.
+        # checks (goblins-api) test the formals and forwarding of every removed
+        # option and this evaluates the failure once for each builder.
         builders = {
             "mkGoblin": '{ pkg = pkgs.bashInteractive; binName = "bash"; }',
             "mkClaudeGoblin": "{ }",
             "mkCodexGoblin": "{ pkg = flake.inputs.llm-agents.packages.x86_64-linux.codex; }",
         }
         for builder, base in builders.items():
-            for option in ("allowUnixSockets", "allowedHostPorts", "publishedPorts", "outName",
-                           "rwDirs", "rwFiles", "roDirs", "roFiles"):
-                with self.subTest(builder=builder, option=option):
-                    expression = (
-                        f'let flake = builtins.getFlake "{FLAKE}"; '
-                        "pkgs = flake.inputs.nixpkgs.legacyPackages.x86_64-linux; "
-                        "b = flake.lib.x86_64-linux.builders; "
-                        f"in (b.{builder} ({base} // {{ {option} = null; }})).goblin.initial_roots.drvPath"
-                    )
-                    result = subprocess.run(["nix", "eval", "--impure", "--raw", "--expr", expression],
-                                            capture_output=True, text=True, timeout=300)
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn(f"function 'mkGoblin' called with unexpected argument '{option}'",
-                                  result.stderr)
-
+            with self.subTest(builder=builder):
+                expression = (
+                    f'let flake = builtins.getFlake "{FLAKE}"; '
+                    "pkgs = flake.inputs.nixpkgs.legacyPackages.x86_64-linux; "
+                    "b = flake.lib.x86_64-linux.builders; "
+                    f"in (b.{builder} ({base} // {{ rwDirs = null; }})).goblin.initial_roots.drvPath"
+                )
+                result = subprocess.run(["nix", "eval", "--impure", "--raw", "--expr", expression],
+                                        capture_output=True, text=True, timeout=300)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("function 'mkGoblin' called with unexpected argument 'rwDirs'",
+                              result.stderr)
 
     def test_an_oversized_manifest_fails_evaluation_with_the_size_limit(self):
         expression = (
