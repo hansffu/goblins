@@ -512,14 +512,7 @@ A reverse (=ports.reverse=, made from the configuration or with =goblins port re
 
 ** Secrets
 
-A goblin can use credentials you keep encrypted on the server's machine; [[file:../docs/USAGE.org::*Secrets][the usage guide]] explains how. From Emacs:
-
-- =M-x goblins-secret-add= gives the goblins of the current project a secret. Choose a stored one, or type a new name and then its value, which is not shown. Then type the environment variable they get it as. This adds the variable to =.goblins= in the directory =goblins-run= launches in (in a Git worktree, the main checkout's) and approves the secret for that project.
-- =+ s= in the sidebar gives the goblin at point a secret until it stops. Secrets its project's =.goblins= asks for without your approval come first, with their variable filled in. After the variable, Emacs asks whether to add the secret to the project too, which also approves it there.
-- =+ S= takes back a secret granted to the goblin at point. =.goblins= or the configuration may still give it the same variable.
-- =M-x goblins-secret-unlock= lets GPG ask for your passphrase now. The other commands do so themselves when they list or store secrets. Emacs waits for the answer; =C-g= gives up.
-
-These commands run =goblins-secret= from the directory of =goblins-executable=, or of the endpoint's =:program=, when that is an absolute path, and otherwise from the =PATH=. For a daemon on another machine they run it there through ssh, where there is no terminal: a pinentry that needs one fails, and the error says to run =goblins-secret unlock= in a terminal on that machine. A value goes to the command through a pipe and is never an argument, in a file or in a history.
+=M-x goblins-secret-add=, =M-x goblins-secret-unlock= and =+ s= and =+ S= in the sidebar store secrets and give them to goblins. See [[file:../docs/guides/SECRETS.org::*From Emacs][the secrets guide]].
 
 * Inside goblins: TRAMP, shells and the editor
 

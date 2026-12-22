@@ -1,0 +1,14 @@
+#+title: Editor integration
+
+Open files from a sandbox in the Emacs on your host, including Git commit messages.
+
+With =editor.emacs.enable = true;= on =mkGoblins= (see the Nix API), every goblin gets the tools TRAMP needs (coreutils, sed, grep, findutils, gawk) and =EDITOR= and =VISUAL= set to =/run/goblins/bin/goblins-editor=; a goblin's own =env= still wins.
+
+#+begin_src sh
+# Inside a sandbox; like emacsclient, a position applies to the next file.
+goblin editor open +12:3 notes.md /tmp/diagram.svg
+goblin editor open --no-wait /tmp/plot.png
+git commit          # opens the message in your Emacs and waits for C-x #
+#+end_src
+
+The daemon runs =emacsclient -a false= (=editor.emacs.command=, by default from the daemon's =PATH=) without a shell, always with =/goblins:<agent name>:/abs/path= names it builds itself, so a goblin cannot open another goblin's files or host paths. It first pins that name in Emacs to the requesting goblin of this daemon (=goblins-pin-host=, so goblins.el must be loaded in the Emacs that runs the server), whatever daemon Emacs is configured for. When Emacs has the name pinned to another goblin the edit fails and nothing is opened. goblins.el then asks you before it opens the files (=goblins-editor-approval=, default =ask=); until you decide the edit waits, and refused it fails. Blocking edits end when you are done with every file (=C-x #=), with emacsclient's exit status; closing the waiting command kills the client. Without a running Emacs server the edit fails at once. =emacsclient= finds the server as usual, from the daemon's environment (=EMACS_SOCKET_NAME= or =XDG_RUNTIME_DIR=).

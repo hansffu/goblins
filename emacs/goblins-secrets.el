@@ -3,8 +3,8 @@
 ;;; Commentary:
 
 ;; Stores secrets, adds them to projects and grants them to running goblins by
-;; running `goblins-secret' on the server's machine.  See the Secrets chapter
-;; of docs/USAGE.org.
+;; running `goblins-secret' on the server's machine.  See
+;; docs/guides/SECRETS.org.
 ;;
 ;; A value goes from `read-passwd' to the command's standard input through a
 ;; pipe.  `call-process-region' and `process-file' would write it to a
