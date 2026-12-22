@@ -1,27 +1,20 @@
 name: Tests
 
+# Every pushed commit gets its own result, which a pull request from this
+# repository shows too.
 on:
   push:
-    branches: [master]
     # Documentation-only changes are exempt from the merge gate (AGENTS.md).
-    paths-ignore: &docs
+    paths-ignore:
       - "docs/**"
       - README.org
       - emacs/README.org
       - AGENTS.md
       - CLAUDE.md
-  pull_request:
-    paths-ignore: *docs
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  # A new push to a pull request replaces its running tests; every pushed
-  # commit elsewhere keeps its own result.
-  group: tests-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: true
 
 jobs:
   # The dev shell compiles Emacs packages and libghostty-vt, which no binary
