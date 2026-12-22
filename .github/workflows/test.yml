@@ -1,0 +1,106 @@
+name: Tests
+
+on:
+  push:
+    branches: [master]
+    # Documentation-only changes are exempt from the merge gate (AGENTS.md).
+    paths-ignore: &docs
+      - "docs/**"
+      - README.org
+      - emacs/README.org
+      - AGENTS.md
+      - CLAUDE.md
+  pull_request:
+    paths-ignore: *docs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A new push to a pull request replaces its running tests; every pushed
+  # commit elsewhere keeps its own result.
+  group: tests-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  # The dev shell compiles Emacs packages and libghostty-vt, which no binary
+  # cache has. Build it once per flake.lock and flake.nix, not in every stage.
+  dev-shell:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      cache-key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: key
+        run: echo "key=dev-shell-${{ hashFiles('flake.nix', 'flake.lock') }}" >> "$GITHUB_OUTPUT"
+
+      - &nix
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          # The binary cache of the llm-agents flake input.
+          extra_nix_config: |
+            extra-substituters = https://cache.numtide.com
+            extra-trusted-public-keys = niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g=
+
+      - id: cache
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+          # Save the rooted dev shell without what was only needed to build it.
+          gc-max-store-size-linux: 0
+
+      - name: Build the development shell
+        if: steps.cache.outputs.hit-primary-key != 'true'
+        run: nix develop --profile "$HOME/dev-shell" --command true
+
+  test-merge:
+    needs: dev-shell
+    name: ${{ matrix.stage }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # The stages of `just test-merge`; test_features.py checks the list.
+        stage: [rust, rust-host, python, emacs, nix, packaged-smoke]
+    timeout-minutes: 120
+    env:
+      # Otherwise install-nix-action picks a longer directory, which the sidebar
+      # tests see shortened.
+      TMPDIR: /tmp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The sandbox tests need what a desktop host has: user namespaces, which
+      # Ubuntu's AppArmor restricts, and subordinate IDs.
+      - name: Allow user namespaces
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apt-get update -q
+          sudo apt-get install -qy uidmap
+          grep "^$USER:" /etc/subuid /etc/subgid
+
+      - *nix
+
+      - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: ${{ needs.dev-shell.outputs.cache-key }}
+          save: false
+
+      - name: Run the stage
+        run: nix develop --command just test-merge -j 4 --stage ${{ matrix.stage }}
+
+      - name: Upload test logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-logs-${{ matrix.stage }}
+          path: target/test-fixtures/last-run/*.log
+          if-no-files-found: ignore

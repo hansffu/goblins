@@ -3,6 +3,7 @@ from collections import Counter
 from io import StringIO
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -11,7 +12,7 @@ from unittest.mock import patch
 from contextlib import redirect_stdout
 
 from run import unique_suite
-from tasks import ROOT, cases, changed_paths, check_manifest, commands, load_manifest, load_suite, make_plan, recommend
+from tasks import ROOT, cases, changed_paths, check_manifest, commands, load_manifest, load_suite, make_plan, recommend, select_stage
 
 
 class FeatureTests(unittest.TestCase):
@@ -87,6 +88,15 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(make_plan(("real-agents",), data).env["GOBLINS_TEST_CODEX"], "1")
         with self.assertRaisesRegex(ValueError, "Unknown features"):
             make_plan(("exce",), data)
+
+    def test_ci_runs_every_stage_of_the_merge_gate(self):
+        data = load_manifest()
+        steps = commands(make_plan(("full",), data), 4, data)
+        workflow = (ROOT / ".github/workflows/test.yml").read_text()
+        stages = re.search(r"^ +stage: \[(.+)\]$", workflow, re.MULTILINE)[1].split(", ")
+        self.assertCountEqual([step for stage in stages for step in select_stage(steps, stage)], steps)
+        with self.assertRaisesRegex(ValueError, "no stage rsut"):
+            select_stage(steps, "rsut")
 
     def test_planning_never_builds_or_creates_the_test_cache(self):
         with tempfile.TemporaryDirectory(prefix="goblins-plan-") as folder:
