@@ -63,10 +63,13 @@ def fixture_path(installable):
     root = cache_directory() / "roots" / hashlib.sha256(installable.encode()).hexdigest()[:20]
     root.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
+    resolved = run_fixtures / root.name if run_fixtures else None
+    # A fixture this run has already resolved needs no wait for another's build.
+    if resolved and resolved.exists():
+        return Path(resolved.read_text())
     # Worker processes share roots. Keep fixture builds serial even when test
     # execution overlaps, to bound Nix work and avoid competing out-link writes.
     with fixture_lock(cache_directory() / "fixture-build.lock"):
-        resolved = run_fixtures / root.name if run_fixtures else None
         if resolved and resolved.exists():
             return Path(resolved.read_text())
         output = command(["nix", "build", "--no-write-lock-file", "--print-out-paths",
