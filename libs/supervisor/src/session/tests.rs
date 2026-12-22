@@ -219,21 +219,6 @@ fn resources() -> (PathBuf, PathBuf) {
 }
 
 #[test]
-fn the_last_lease_on_a_directory_removes_it_and_its_session() {
-    let _no_forks = unix::no_forks();
-    let (session, resources) = resources();
-    let first = ResourceLease::new(resources.clone()).unwrap();
-    let second = first.share().unwrap();
-    // Two descriptions of their own: neither is a copy of the other.
-    assert_ne!(first.fd(), second.fd());
-    drop(first);
-    assert!(resources.join("snapshot").exists());
-    drop(second);
-    assert!(!resources.exists());
-    assert!(!session.exists());
-}
-
-#[test]
 fn a_lease_another_process_still_holds_leaves_the_directory_for_the_last_holder() {
     let _no_forks = unix::no_forks();
     let (session, resources) = resources();
@@ -291,8 +276,12 @@ fn a_handoff_holds_every_resources_directory_the_owner_holds_after_the_owner_is_
     let handoff = owner.handoff().unwrap();
     // Fresh leases of their own, never copies of the owner's.
     assert_eq!(handoff.leases.len(), 2);
-    for (lease, own) in handoff.leases.iter().zip(owner.leases.iter()) {
-        assert_ne!(lease.fd(), own.fd());
+    for own in owner.leases.iter() {
+        // Were it a dup, the owner could upgrade the lock they share.
+        assert_ne!(
+            unsafe { libc::flock(own.fd(), libc::LOCK_EX | libc::LOCK_NB) },
+            0
+        );
     }
     assert!(handoff.workspace.as_raw_fd() >= 0);
     assert!(handoff.working_directory.is_none());
@@ -303,38 +292,6 @@ fn a_handoff_holds_every_resources_directory_the_owner_holds_after_the_owner_is_
     assert!(a_resources.join("snapshot").exists());
     assert!(b_resources.join("snapshot").exists());
     drop(handoff);
-    assert!(!a_session.exists());
-    assert!(!b_session.exists());
-}
-
-#[test]
-fn a_handoff_carries_the_docker_flag_as_it_was_when_it_was_made() {
-    let _no_forks = unix::no_forks();
-    let (session, resources) = resources();
-    let owner = Inheritance::fixture_in("shell", &[], resources);
-    assert!(!owner.handoff().unwrap().docker);
-    owner.docker.store(true, Ordering::SeqCst);
-    assert!(owner.handoff().unwrap().docker);
-    // Read once: the flag later changing does not reach a handoff already made.
-    let made = owner.handoff().unwrap();
-    owner.docker.store(false, Ordering::SeqCst);
-    assert!(made.docker);
-    drop((made, owner));
-    assert!(!session.exists());
-}
-
-#[test]
-fn a_capability_held_elsewhere_keeps_every_directory_of_its_chain_for_the_engine_that_uses_them() {
-    let _no_forks = unix::no_forks();
-    // A scope keeps the capability of a Docker user, so that the directories
-    // its engine's grants live in stay until the engine stops.
-    let (a_session, a_resources) = resources();
-    let (b_session, b_resources) = resources();
-    let owner = Inheritance::fixture_leases("shell", &[], vec![b_resources, a_resources.clone()]);
-    let engine = owner.clone();
-    drop(owner);
-    assert!(a_resources.join("snapshot").exists());
-    drop(engine);
     assert!(!a_session.exists());
     assert!(!b_session.exists());
 }

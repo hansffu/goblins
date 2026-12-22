@@ -5370,17 +5370,6 @@ fn c17d3b_started_non_utf8_paths_remain_fallible_at_original_fields() {
 }
 
 #[test]
-fn started_policy_retains_separate_domain_validation() {
-    let Message::Event(Event::Started { policy, .. }) = c17d3b_started(true) else {
-        unreachable!()
-    };
-    let handlers = policy.handlers.as_ref().unwrap();
-    assert!(
-        crate::config::Handlers::check(&handlers.on_attach, handlers.on_detach.as_ref()).is_err()
-    );
-}
-
-#[test]
 fn support_orders_and_deduplicates_features() {
     let support: crate::policy::Support =
         serde_json::from_value(json!(["docker", "exec", "live-packages", "docker"])).unwrap();

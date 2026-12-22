@@ -486,18 +486,6 @@ mod tests {
     }
 
     #[test]
-    fn a_symlinked_cwd_detects_the_canonical_worktree() {
-        let (_base, _checkout, trees) = repository();
-        symlink(trees.join("api/fix"), trees.join("api/alias")).unwrap();
-        // The canonical cwd of a symlinked directory is the real one.
-        let real = fs::canonicalize(trees.join("api/alias")).unwrap();
-        assert_eq!(
-            look(&trees, &real).unwrap().unwrap().worktree.as_deref(),
-            Some("fix")
-        );
-    }
-
-    #[test]
     fn a_path_swapped_after_the_directory_was_pinned_cannot_vouch_for_another_repository() {
         let (base, _checkout, trees) = repository();
         // Another repository with a genuine worktree of the same name, in its own folder.

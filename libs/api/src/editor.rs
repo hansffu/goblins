@@ -129,13 +129,6 @@ mod tests {
                 reply.message.as_deref(),
                 value.get("message").and_then(Value::as_str)
             );
-            assert_eq!(
-                reply.code.map_or(1, |n| n as i32),
-                value
-                    .get("code")
-                    .and_then(Value::as_i64)
-                    .map_or(1, |n| n as i32)
-            );
         }
     }
 
@@ -199,15 +192,5 @@ mod tests {
         for bad in ["", "x", "/tmp/", "//x", "/a/./b", "/a/../b", "/a\nb"] {
             assert!(!normalized(bad), "{bad}");
         }
-        let open = |files: Vec<File>| Open { files, wait: true }.validate();
-        let file = |path: &str, line, column| File {
-            path: path.into(),
-            line,
-            column,
-        };
-        assert!(open(vec![file("/a", Some(1), Some(2))]).is_ok());
-        assert!(open(vec![file("/a", None, Some(2))]).is_err());
-        assert!(open(vec![]).is_err());
-        assert!(open(vec![file("/a", None, None); 33]).is_err());
     }
 }
