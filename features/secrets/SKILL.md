@@ -13,7 +13,7 @@ goblin-secret run GH_TOKEN NPM_TOKEN -- ./release.sh
 
 Name only the variables the command needs. `goblin-secret run --all` gives it every one; avoid that for commands that run third-party code. `run` exits with the command's status. If a secret cannot be fetched, the command does not run and the error says why.
 
-The shell expands `$GH_TOKEN` before `run` sets it. When the command line itself needs the value, let an inner shell expand it: `goblin-secret run API_KEY -- sh -c 'curl -H "Authorization: Bearer $API_KEY" https://api.example.com'`.
+The shell expands `$GH_TOKEN` before `run` sets it. When the command needs the value somewhere else, let an inner shell expand it, but never into a program's arguments, which other processes can read. Give `curl` a header on standard input: `goblin-secret run API_KEY -- sh -c 'printf "Authorization: Bearer %s" "$API_KEY" | curl -H @- https://api.example.com'`.
 
 A fetch can wait while GPG asks the human for a passphrase. If it fails because GPG is locked or a secret is not approved, tell the human what the error says and continue with other work.
 
