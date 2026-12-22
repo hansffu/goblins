@@ -3,6 +3,7 @@ let
   helper = import ../mount-helper { inherit pkgs; };
   controller = import ./. { inherit pkgs ghostty-vt; };
   supervisor = import ../supervisor-bwrap { inherit pkgs ghostty-vt; };
+  secrets = (import ../../features/secrets { inherit pkgs; }).host;
   # Both launchers exec the controller directly, with the same pinned tools.
   launcher =
     fallback:
@@ -15,6 +16,9 @@ let
   host = (launcher "unset GOBLINS_DEFAULT_MANIFEST").overrideAttrs (old: {
     nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.installShellFiles ];
     buildCommand = old.buildCommand + ''
+      ln -s ${secrets}/bin/goblins-secret "$out/bin/"
+      mkdir -p "$out/share"
+      cp -r --no-preserve=mode ${secrets}/share/. "$out/share/"
       for shell in bash fish zsh; do
         ${controller}/bin/goblins completions "$shell" > "goblins.$shell"
       done
@@ -28,6 +32,7 @@ let
     (launcher "export GOBLINS_DEFAULT_MANIFEST=${config}").overrideAttrs (old: {
       buildCommand = old.buildCommand + ''
         ln -s ${host}/share "$out/share"
+        ln -s ${secrets}/bin/goblins-secret "$out/bin/"
       '';
     });
 in

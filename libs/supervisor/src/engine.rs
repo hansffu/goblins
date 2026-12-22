@@ -140,9 +140,11 @@ impl Engine {
             }
             Source::Host { .. } => (None, None),
         };
+        let features = support.map(|s| s.features).unwrap_or_default();
         let worker = Worker::start(support, source, directory, dimensions, published.clone(), handoff);
         let mut local = Self::new(worker, host_jobs);
         local.published = published;
+        local.relay = relay::Relay::new(features);
         local.start = start;
         local.terminals = terminals;
         Ok(local)

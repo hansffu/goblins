@@ -3301,6 +3301,10 @@ Unlike `goblins-status' this never displays the buffer."
 (autoload 'goblins-eshell "goblins-tramp" nil t)
 (autoload 'goblins-dired "goblins-tramp" nil t)
 (autoload 'goblins-find-file "goblins-tramp" nil t)
+(autoload 'goblins-secret-add "goblins-secrets" nil t)
+(autoload 'goblins-secret-unlock "goblins-secrets" nil t)
+(autoload 'goblins-sidebar-grant-secret "goblins-secrets" nil t)
+(autoload 'goblins-sidebar-revoke-secret "goblins-secrets" nil t)
 
 ;;;###autoload
 (defun goblins-status (&optional directory)

@@ -6,4 +6,5 @@ publish = false
 
 [dependencies]
 goblins-supervisor = { path = "../../libs/supervisor" }
+goblins-secrets = { path = "../../features/secrets" }
 goblins-worktrees = { path = "../../features/worktrees" }

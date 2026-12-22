@@ -705,6 +705,19 @@ The retained positional request is =[files, wait]=; both fields are required and
 
 The =editor-open= feature and configured editor policy are required. Trailing input is refused before parameter/policy checks; file validation remains before editor policy. The daemon derives each =/goblins:HOST:PATH= name and pins that host to this daemon/session before opening, invokes no shell, and permits at most eight pending edits per sandbox. Disconnect kills/reaps the client, and goblin stop returns =-32009=. Missing editor/spawn failure also returns =-32009=; capacity is =-32010=. The CLI has no response timeout. Legacy readers independently accept signed i64 =code= (cast to i32, otherwise 1) and string =message= (otherwise absent), including non-object replies; these fallbacks do not weaken the current producer contract.
 
+** Features
+
+*** =features.call=
+
+Calls a feature linked into the goblin's supervisor (see [[file:FEATURES.org][FEATURES.org]]).
+
+- Input :: ={"feature", "body"}=, both required, by name only. =feature= is the name it is registered under and =body= any JSON, whose meaning is the feature's.
+- Output :: ={"body"}=, the feature's reply, any JSON.
+
+The supervisor answers this itself; the daemon sees neither the call nor the reply, and Goblins never logs or records either. The feature learns which goblin called from the socket, its launch directory and its configuration's options for that feature. A call may block, for example on the human, without delaying the goblin's other calls, but it holds one of the goblin's 8 connections. Disconnecting or sending more bytes cancels it, and so does the goblin ending.
+
+An unknown feature fails with =-32004= and =unknown feature=, a feature's own failure with =-32009= and its message. The 4 KiB request and 1 MiB response limits apply; trailing input is refused before the parameters are checked.
+
 ** Raid members
 
 A raid owner sees and stops only the goblins it ran in its raid, while it owns it.

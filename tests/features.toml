@@ -94,6 +94,12 @@ python = ["test_worktrees"]
 checks = ["rust"]
 paths = ["features/worktrees/*"]
 
+[features.secrets]
+description = "Secrets: the project file, approvals, grants, GPG, goblin-secret, goblins-secret and the Emacs commands"
+python = ["test_secrets"]
+checks = ["rust", "emacs"]
+paths = ["features/secrets/*", "emacs/goblins-secrets.el"]
+
 [features.messaging]
 description = "Host conversations, questions, mailboxes, the communications log and operation completion notices"
 python = ["test_raids.CrewWorkflow", "test_raids.OwnerWorkflow", "test_raids.CrewCarriesOnWorkflow", "test_operation_notices"]

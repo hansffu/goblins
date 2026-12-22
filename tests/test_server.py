@@ -71,6 +71,10 @@ raise SystemExit(not result.wasSuccessful())
                 break
             self.assertLess(time.monotonic(), deadline, records)
             time.sleep(.02)
+        # The supervisor answers feature calls; this build registers no `dummy`.
+        peer = RPC(self.state / records[0]["id"] / "resources/request.sock"); self.addCleanup(peer.close)
+        with self.assertRaisesRegex(ValueError, "unknown feature"):
+            peer.call("features.call", {"feature": "dummy", "body": {"any": ["table"]}})
         pids = [r["identity"]["pid"] for r in records]
         self.assertIn("2 live agents", self.cli("server", "status"))
         self.assertIn("daemon ready", self.cli("server", "logs"))

@@ -881,35 +881,6 @@ goblins terminal close snikk app
 - *Inside a goblin*, =goblin terminal create|list|read|send|run|wait|close= does the same for the goblin's own terminals, with the same options and no goblin name; =create --notify= puts one notice in the goblin's inbox when the program exits (not when it is closed or the goblin stops), with its exit code or signal and the last 20 lines of its screen. Terminals created in a goblin are marked =agent= in =list=, and the human sees and can attach to them in Emacs. A goblin can read, type into and wait on every terminal of its own goblin, the human's included, but can close only its own; it cannot attach, detach or resize, and never reaches another goblin's terminals. Errors exit 2 and =wait= exits 1 on a timeout. The =goblins-terminals= skill tells agents when and how to use them.
 - The API is the =terminals.*= methods of the host endpoint, listed in [[file:API.org][API.org]]; the supervisors' part is documented there too.
 
-** Opening sandbox files in Emacs
-
-With =editor.emacs.enable = true;= on =mkGoblins= (see the Nix API), every
-goblin gets the tools TRAMP needs (coreutils, sed, grep, findutils, gawk) and
-=EDITOR= and =VISUAL= set to =/run/goblins/bin/goblins-editor=; a goblin's own
-=env= still wins.
-
-#+begin_src sh
-# Inside a sandbox; like emacsclient, a position applies to the next file.
-goblin editor open +12:3 notes.md /tmp/diagram.svg
-goblin editor open --no-wait /tmp/plot.png
-git commit          # opens the message in your Emacs and waits for C-x #
-#+end_src
-
-The daemon runs =emacsclient -a false= (=editor.emacs.command=, by default from
-the daemon's =PATH=) without a shell, always with =/goblins:<agent name>:/abs/path=
-names it builds itself, so a goblin cannot open another goblin's files or host
-paths. It first pins that name in Emacs to the requesting goblin of this
-daemon (=goblins-pin-host=, so goblins.el must be loaded in the Emacs that runs
-the server), whatever daemon Emacs is configured for. When Emacs has the name
-pinned to another goblin the edit fails and nothing is opened. goblins.el then
-asks you before it opens the files (=goblins-editor-approval=, default =ask=);
-until you decide the edit waits, and refused it fails. Blocking edits end when
-you are done with every file (=C-x #=), with
-emacsclient's exit status; closing the waiting command kills the client.
-Without a running Emacs server the edit fails at once. =emacsclient= finds the
-server as usual, from the daemon's environment (=EMACS_SOCKET_NAME= or
-=XDG_RUNTIME_DIR=).
-
 * Home Manager options
 
 Import =inputs.goblins.homeManagerModules.default= and set =programs.goblins.enable = true;= as in [[file:../README.org::*Home Manager][Home Manager]]. Declare at least one entry in =programs.goblins.goblins=. Each entry's name is the name you pass to =goblins run=.
@@ -923,9 +894,9 @@ When migrating, remove the configured launcher from your package list and any ma
 | =mkClaudeGoblin= | =goblins.NAME= with =kind = "claude";=                         |
 | =mkScope=        | =scopes.NAME=                                                  |
 
-Keep the other fields from the examples in this guide. You can supply =pkg= and =allowedPackages= from your own package set or flake inputs. Set =editor.emacs.enable=, =editor.emacs.command= and =worktrees.directory= directly under =programs.goblins=. The module installs the CLI from the same flake revision as the manifest generator and mount helper.
+Keep the other fields from the examples in this guide. You can supply =pkg= and =allowedPackages= from your own package set or flake inputs. Set =editor.emacs.enable=, =editor.emacs.command=, =worktrees.directory= and =secrets.file= directly under =programs.goblins=. The module installs the CLI from the same flake revision as the manifest generator and mount helper.
 
-Home Manager manages =goblins/manifest.json= under =xdg.configHome=. Keep secrets out of declarations because the manifest is stored in the Nix store. Unset =GOBLINS_MANIFEST= to let the CLI discover the managed file.
+Home Manager manages =goblins/manifest.json= under =xdg.configHome=, and =goblins/config.toml= when you set =secrets.file=. Keep secret values out of declarations because the manifest is stored in the Nix store. Unset =GOBLINS_MANIFEST= to let the CLI discover the managed file.
 
 * Manifest discovery
 
@@ -1002,7 +973,7 @@ the TRAMP tools and =EDITOR=/=VISUAL= (=goblins-editor=) to each one, scope
 variants included, and records the host editor command,
 =editor.emacs.command= (default ="emacsclient"=), in the manifest. Without it,
 =/goblins:= TRAMP still connects where the tools are present, and =editor.open=
-is refused. See [[*Opening sandbox files in Emacs][Opening sandbox files in Emacs]].
+is refused. See [[file:guides/EDITOR.org][the editor integration]].
 
 #+begin_src nix
 mkGoblins {
@@ -1067,7 +1038,7 @@ Matching declarations for the same object and mode share a mount. Goblins reject
 
 Symlinks in selected directories do not automatically grant other host files. Links into the immutable Nix store expose only their selected targets, including links inside config subdirectories. Those store outputs are rooted without mounting their entire closures. Symlinks added or retargeted to previously hidden store targets require a new session. Startup binds pin the opened object and reflect host edits. They leave the disposable =--workspace= snapshot behavior unchanged.
 
-A goblin's initial packages are, in this order: =allowedPackages= (after =mkGoblins= merges scope defaults), the sandbox client (=goblin=), =docker-client= when =docker.enable=, =bashInteractive=, and =nix= when =allowNix=. Their =bin= outputs (the default output for a package without one), with duplicates removed keeping the first, follow Goblins' own entries on =PATH=: the granted-package generation, =/run/goblins/bin=, the entry program's directory, then the initial packages in order. Where two provide the same command, the earlier wins. =bash= is on =PATH= whatever =allowedPackages= holds.
+A goblin's initial packages are, in this order: =allowedPackages= (after =mkGoblins= merges scope defaults), the sandbox client (=goblin=), =goblin-secret=, =goblin-worktree= unless =worktrees.enable= is false, =docker-client= when =docker.enable=, =bashInteractive=, and =nix= when =allowNix=. Their =bin= outputs (the default output for a package without one), with duplicates removed keeping the first, follow Goblins' own entries on =PATH=: the granted-package generation, =/run/goblins/bin=, the entry program's directory, then the initial packages in order. Where two provide the same command, the earlier wins. =bash= is on =PATH= whatever =allowedPackages= holds.
 
 =env= starts from defaults that a goblin's own =env= overrides: =PKG_CONFIG_PATH=, =SSL_CERT_FILE= and =SSL_CERT_DIR=, =TESTCONTAINERS_RYUK_CONTAINER_PRIVILEGED= (=false=), and with =allowNix= a =NIX_CONFIG=. =PKG_CONFIG_PATH= lists =lib/pkgconfig= and then =share/pkgconfig= of each initial package's development output (the default output for a package without a =dev= output), in initial-package order with duplicates removed; =pkg-config= skips the directories that do not exist. =SSL_CERT_FILE= is =cacert='s =etc/ssl/certs/ca-bundle.crt= and =SSL_CERT_DIR= its =etc/ssl/certs=; =cacert= adds nothing to =PATH=.
 
@@ -1125,7 +1096,7 @@ Host =goblins list= records and sandbox =goblin status= show each goblin's raid 
 
 * Running raid members
 
-A raid's owner runs new goblins into it with =goblin run CONFIG [--name NAME] [--cwd PATH] [-o NAME=CHOICE]...=; =-o= picks a launch option (see Launch options) and =--cwd= starts the member in a directory within the owner's transferable paths (see Git worktrees). Without it the member starts in the owner's pinned launch directory, even after a selection change. It returns at once with JSON containing the session ID, agent name and state; goblins never attach to each other's terminals, so use =goblins attach NAME= on the host. A configuration may run only the configurations in its =allowedRunTargets= list. The default is an empty list: none, not even its own configuration (list its own name for that). =mkGoblins= rejects names it does not declare, and lists over 64 names.
+A raid's owner runs new goblins into it with =goblin run CONFIG [--name NAME] [--cwd PATH] [-o NAME=CHOICE]...=; =-o= picks a launch option (see Launch options) and =--cwd= starts the member in a directory within the owner's transferable paths (see [[file:guides/WORKTREES.org][Git worktrees]]). Without it the member starts in the owner's pinned launch directory, even after a selection change. It returns at once with JSON containing the session ID, agent name and state; goblins never attach to each other's terminals, so use =goblins attach NAME= on the host. A configuration may run only the configurations in its =allowedRunTargets= list. The default is an empty list: none, not even its own configuration (list its own name for that). =mkGoblins= rejects names it does not declare, and lists over 64 names.
 
 #+begin_src nix
 mkGoblins {
@@ -1201,42 +1172,9 @@ $ goblins run claude -o model=opus -o effort=high
 
 A host launch's choices are checked against the manifest of the =goblins= you run, not the daemon's current one, in the scope the goblin joins (=--scope=, or the configuration's default). The daemon fixes the arguments when it accepts the launch, and the launch fails if that manifest file is replaced before the goblin starts, so the fixed arguments never run with another build's agent or policy. A resumed goblin runs its =resumeCommand= without options; =goblins resume= takes none.
 
-* Git worktrees
+* Features
 
-A goblin can work on its own branch in a Git worktree of its repository. See [[file:specs/WORKTREES.org][specs/WORKTREES.org]] and [[file:adr/0022-worktrees-as-a-feature.md][ADR 0022]].
-
-#+begin_src nix
-mkGoblins {
-  worktrees.directory = "$HOME/code/worktrees";   # null (default): no worktree support
-  goblins.claude = mkClaudeGoblin { };
-  goblins.shell = mkGoblin { worktrees.enable = false; /* ... */ };
-}
-#+end_src
-
-- =mkGoblins.worktrees.directory= is an absolute or =$HOME=-relative path, expanded like file grants from the daemon's environment. Null turns worktrees off.
-- =mkGoblin.worktrees.enable= defaults to true. Setting it to false omits the command and skill and disables worktree discovery for that configuration.
-
-Worktrees live at =DIRECTORY/REPO/NAME=, where =REPO= is the basename of the main checkout and =NAME= is both the directory and the branch. Two checkouts with the same basename share a folder. At launch the working directory decides:
-
-- A checkout's root (it contains a =.git= directory): the goblin also gets =DIRECTORY/REPO= read-write, created if it is missing, and =GOBLINS_WORKTREES= is set to it and =GOBLINS_CHECKOUT= to the checkout.
-- A worktree, =DIRECTORY/REPO/NAME= or below, whose =.git= file names =CHECKOUT/.git/worktrees/ID= where =gitdir= points back at the worktree: the goblin also gets the checkout and the folder, with the same two variables, and its worktree is =NAME=. A =.git= file that points elsewhere is refused, so a goblin cannot redirect the mount to another repository by editing it.
-- Anything else, including below a checkout's root: nothing changes.
-
-The folder and any additional checkout mount use ordinary explicit read-write grants. The folder and checkout must not contain each other. If detection fails, the session detail explains why. Raid members follow the same rules from the working directory they inherit, and the dev shell evaluator gets the main =.git= read-only for a flake in a worktree. A flake in any other Git linked worktree, outside the folder or with worktrees off, cannot be evaluated, because its repository lies outside the flake's tree; the launch fails, and its =detail= names that repository and suggests launching from the main checkout, or, for a worktree whose =.git= file names an absolute path, launching in it as =DIRECTORY/REPO/NAME= of a configuration's worktree folder. The folder grant exposes sibling worktrees, including those used by other raids. The daemon never runs Git on the host: goblins can write the repository's =.git=, so host-side Git there could run code a goblin planted.
-
-*Inside a goblin.*
-
-#+begin_src sh
-goblin-worktree NAME [--base REF]   # create or enter a worktree, record it, print its path
-goblin-worktree --main              # select the main checkout and print its path
-goblin run CONFIG --cwd "$GOBLINS_WORKTREES/NAME"   # start a member in a worktree
-#+end_src
-
-Run =goblin-worktree NAME= inside the repository. If =$GOBLINS_WORKTREES/NAME= is missing, the command runs =git worktree add= in the sandbox on branch =NAME= if it exists, or creates it from =--base REF= (default =HEAD=). Names match =[A-Za-z0-9][A-Za-z0-9._-]{0,99}=. The command checks that the worktree and the main checkout's Git metadata point to each other before selecting the directory. Use =goblin-worktree --main= to select the main checkout on its current branch.
-
-Both forms print the selected path. Emacs and =goblins resume= follow the selection. Your running shell stays in its original directory and keeps its dev shell, so change into the printed directory to work there. Selection grants no access. Use =git worktree list= and =git worktree remove PATH= to list and remove worktrees.
-
-Claude Code starts in the launch directory. The launcher passes each explicit directory grant once with =--add-dir=, including the worktree folder and, for a linked launch, the main checkout. Worktree environment variables alone never add directories. A Claude goblin started in a worktree of a checkout the user has trusted in Claude Code trusts that worktree automatically, so Claude Code does not ask whether to trust the folder: before Claude Code starts, the launcher records the worktree as trusted in =$CLAUDE_CONFIG_DIR/.claude.json=, as accepting the dialog would, and only when the checkout is trusted there. A worktree of an untrusted checkout still gets the dialog, and so does any worktree if Claude Code changes how it stores trust. Codex goblins already run with full filesystem access inside the sandbox.
+Each feature has a guide of its own: [[file:guides/WORKTREES.org][Git worktrees]], [[file:guides/SECRETS.org][secrets]] and [[file:guides/EDITOR.org][the editor integration]].
 
 * State, workspace and authority
 

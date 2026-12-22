@@ -176,6 +176,8 @@ struct SharedWorkspace {
 /// manifest.
 #[derive(Clone)]
 pub(crate) struct Inheritance {
+    /// This session's ID, which names its directory.
+    session: String,
     launch: Arc<Launch>,
     binds: Arc<crate::binds::Plan>,
     workspace: Arc<SharedWorkspace>,
@@ -217,6 +219,23 @@ impl Inheritance {
             docker: self.docker.load(Ordering::SeqCst),
         })
     }
+    /// A sandbox's call to the feature `name`, for its handler.
+    pub(crate) fn feature_call(
+        &self,
+        name: &str,
+        body: serde_json::Value,
+    ) -> Result<goblins_runtime::feature::Call> {
+        Ok(goblins_runtime::feature::Call {
+            session: self.session.clone(),
+            directory: self
+                .binds
+                .export_working_directory()?
+                .map(|(fd, source, _)| (fd, source)),
+            options: self.launch.features.get(name).cloned().unwrap_or_default(),
+            body,
+            cancelled: Arc::default(),
+        })
+    }
     /// The helper binary, which also supervises host commands.
     pub(crate) fn helper(&self) -> &Path {
         &self.launch.helper
@@ -243,6 +262,26 @@ impl Inheritance {
 }
 #[cfg(test)]
 impl Inheritance {
+    /// Launched in `directory` with these options for a feature.
+    pub(crate) fn with_feature(
+        mut self,
+        directory: &Path,
+        name: &str,
+        options: serde_json::Value,
+    ) -> Self {
+        Arc::make_mut(&mut self.launch)
+            .features
+            .insert(name.into(), options);
+        let mut binds = crate::binds::plan(
+            &goblins_runtime::binds::Declarations::default(),
+            &[],
+            &Cancel::default(),
+        )
+        .unwrap();
+        binds.add_working_directory(directory, &[]).unwrap();
+        self.binds = Arc::new(binds);
+        self
+    }
     /// A running session's capability without a sandbox, for controller tests.
     pub(crate) fn fixture(configuration: &str, run_targets: &[&str]) -> Self {
         Self::fixture_in(configuration, run_targets, unix::temp_directory().unwrap())
@@ -273,6 +312,7 @@ impl Inheritance {
         }))
         .unwrap();
         Self {
+            session: session_id(owner.directory()),
             launch: Arc::new(launch),
             binds: Arc::new(
                 crate::binds::plan(
@@ -291,6 +331,14 @@ impl Inheritance {
             leases: leases.into(),
         }
     }
+}
+/// The ID in a session's resources directory, `STATE/ID/resources`.
+fn session_id(resources: &Path) -> String {
+    resources
+        .parent()
+        .and_then(Path::file_name)
+        .map(|id| id.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 /// Append to a session directory's diagnostic `events.jsonl`.
 use crate::logging::log_event;
@@ -572,6 +620,7 @@ impl Session {
 
     pub(crate) fn inheritance(&self) -> Inheritance {
         Inheritance {
+            session: session_id(&self.directory),
             launch: Arc::new(self.launch.clone()),
             binds: self.binds.as_ref().unwrap().clone(),
             workspace: self.workspace.as_ref().unwrap().clone(),

@@ -1667,8 +1667,10 @@ On a raid heading, invite a goblin you choose into that raid."
     (define-key map "f" #'goblins-sidebar-grant-read-write)
     (define-key map "F" #'goblins-sidebar-grant-read-only)
     (define-key map "r" #'goblins-sidebar-revoke-path)
+    (define-key map "s" #'goblins-sidebar-grant-secret)
+    (define-key map "S" #'goblins-sidebar-revoke-secret)
     map)
-  "Host path commands for a goblin or raid.")
+  "Host path commands for a goblin or raid, and secrets for a goblin.")
 
 (defun goblins-sidebar-info ()
   "Show what the daemon knows about the goblin at point in the main window."
@@ -1901,6 +1903,9 @@ running; with a prefix argument STOP, they are stopped too."
       ("+ f" . "grant read-write access to a file or directory")
       ("+ F" . "grant read-only access to a file or directory")
       ("+ r" . "revoke an explicit path grant"))
+     ("Secrets for a goblin"
+      ("+ s" . "give it a stored or new secret, and its project if you like")
+      ("+ S" . "take back a secret granted to it"))
      ("Raids" ("r" . "create a raid around the goblin, or join one")
               ("i" . "invite the goblin to a raid; on a raid, invite into it")
               ("RET" . "on a raid: open its page")

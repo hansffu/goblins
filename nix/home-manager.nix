@@ -1,5 +1,10 @@
 { builders }:
-{ config, lib, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   inherit (lib) mkOption types;
   cfg = config.programs.goblins;
@@ -48,6 +53,17 @@ in
       default = null;
       description = "Absolute or $HOME-relative Git worktree directory. Null disables worktrees.";
     };
+    secrets.file = mkOption {
+      # A string, since a path literal would copy the file to the Nix store.
+      type = types.nullOr (types.strMatching "(/|\\$HOME/).+");
+      default = null;
+      example = "$HOME/dotfiles/goblins-secrets.toml.gpg";
+      description = ''
+        Absolute or $HOME-relative path of the GPG-encrypted secrets file,
+        written to goblins/config.toml. Null uses goblins/secrets.toml.gpg in the
+        configuration directory.
+      '';
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -56,6 +72,11 @@ in
       inherit (cfg) editor worktrees;
       scopes = lib.mapAttrs (_: builders.mkScope) cfg.scopes;
       goblins = lib.mapAttrs (_: entry: kinds.${entry.kind} (removeAttrs entry [ "kind" ])) cfg.goblins;
+    };
+    xdg.configFile."goblins/config.toml" = lib.mkIf (cfg.secrets.file != null) {
+      source = (pkgs.formats.toml { }).generate "goblins-config.toml" {
+        secrets = { inherit (cfg.secrets) file; };
+      };
     };
   };
 }

@@ -172,6 +172,7 @@ def implementation_sources():
     paths = {
         "controller": "packages/daemon/src/controller.rs",
         "gate": "libs/runtime/src/sandbox.rs",
+        "relay": "libs/supervisor/src/relay.rs",
         "raids": "packages/daemon/src/controller/raids.rs",
         "terminals": "packages/daemon/src/controller/terminals.rs",
         "ports": "packages/daemon/src/controller/ports.rs",
@@ -502,6 +503,8 @@ def implementation_methods(sources):
                dispatch_pattern_names(rust_function(sources["raids"], "sandbox_raids")) |
                method_names(rust_function(sources["terminals"], "sandbox_terminals")) |
                dispatch_pattern_names(rust_function(sources["ports"], "sandbox_ports")) |
+               # Answered by the supervisor, never the controller.
+               method_names(rust_function(sources["relay"], "tick_at")) |
                shared | {"initialize"}) - refused
     gate = rust_function(sources["gate"], "check")
     allowed = re.search(r'if\s+!matches!\(\s*method\s*,(.*?)\)\s*\{', rust_code_mask(gate), re.S)

@@ -219,6 +219,7 @@ in
         worktrees
         launchOptions
         ports
+        features
         ;
     in
     if !validName binName then
@@ -270,6 +271,8 @@ in
       )
     then
       fail "ports accepts only forward (specs [[ADDR:]HOST:]GOBLIN[/tcp], goblin port 1-65535), reverse (specs [HOST:]GOBLIN[/tcp], ports 1-65535), at most 64 together, and requests (boolean)"
+    else if !(builtins.isAttrs features && builtins.all builtins.isAttrs (builtins.attrValues features)) then
+      fail "features must map feature names to attribute sets of options"
     else if !builtins.isBool bypassPermissions then
       fail "bypassPermissions must be a boolean"
     # Only an agent has permission prompts to bypass.

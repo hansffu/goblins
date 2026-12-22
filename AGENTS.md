@@ -26,6 +26,8 @@ Keep `tests/features.toml` current when adding tests or features; `just test-fea
 
 Write documentation prose with one line per paragraph; preserve the structure of lists, tables and code blocks.
 
+Each feature has one user guide in `docs/guides/`: what it is for, how to use it from the command line and Emacs, and its reference. Update it with the feature, and link to it from other documents instead of repeating it.
+
 `docs/API.org` documents every JSON-RPC method, parameter, result, notification, error and record field. Update it in the same change as any RPC API change, and treat a missing update as a review defect.
 
 Machine-readable RPC contracts live in `libs/api/schema/`; use `docs/API.org` for behavior, ordering and ownership semantics. `just api-playground` serves the pinned upstream OpenRPC Playground locally. `just api-generate` refreshes tracked Emacs readers, whose freshness is enforced by the contract tests. Generated Rust types are built by Cargo; no generated API reference is maintained. Reuse existing shared error and content-descriptor components through `$ref`; use named schema aliases only for equivalent wire constraints, preserving distinct domain and compatibility behavior.

@@ -121,6 +121,7 @@ pub fn launch(config: &Configuration) -> Result<Launch> {
             binds: config.binds.clone(),
             allowed_devices: config.allowed_devices.clone(),
             ports: config.ports.clone(),
+            features: config.features.clone(),
         },
         cwd: None,
         handlers: config.on_attach.clone().map(|on_attach| Handlers {

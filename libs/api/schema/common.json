@@ -16496,6 +16496,34 @@
       ],
       "additionalProperties": true
     },
+    "FeaturesCallParams": {
+      "type": "object",
+      "properties": {
+        "feature": {
+          "type": "string"
+        },
+        "body": {
+          "description": "Opaque to Goblins; the feature defines it."
+        }
+      },
+      "required": [
+        "feature",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "FeaturesCallResult": {
+      "type": "object",
+      "properties": {
+        "body": {
+          "description": "Opaque to Goblins; the feature defines it."
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "additionalProperties": true
+    },
     "SandboxPortsRemoveParams": {
       "type": "object",
       "properties": {

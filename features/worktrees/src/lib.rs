@@ -198,6 +198,30 @@ fn layout(
     })
 }
 
+/// The main checkout of the linked worktree that holds a directory, given as a
+/// descriptor and the host path it was opened at: that directory, or the
+/// nearest one above it with a `.git`, must be a worktree whose checkout
+/// points back at it, as at launch. None anywhere else.
+pub fn main_checkout(directory: &File, path: &Path) -> Option<(File, PathBuf)> {
+    let mut root = directory.try_clone().ok()?;
+    for path in path.ancestors() {
+        match open_beneath(root.as_raw_fd(), ".git", libc::O_RDONLY | libc::O_NONBLOCK) {
+            Ok(git) => {
+                if path_of(root.as_raw_fd()).ok()? != path {
+                    return None;
+                }
+                let (checkout, pin) = checkout_of(path, File::from(git)).ok()?;
+                return Some((pin, checkout));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                root = File::from(open_beneath_parent(root.as_raw_fd()).ok()?);
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
 /// The directory above the directory `directory`, by the object itself.
 fn open_beneath_parent(directory: RawFd) -> std::io::Result<OwnedFd> {
     let name = CString::new("..").unwrap();

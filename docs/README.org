@@ -8,6 +8,7 @@ The [[file:../README.org][top-level README]] is for users. This directory holds 
 |------------------------------+-------------------------------------------------------------------------|
 | [[file:USAGE.org][USAGE.org]]                    | Detailed command, configuration and runtime reference, including limits |
 | [[file:API.org][API.org]]                      | JSON-RPC methods, parameters, results and records                       |
+| [[file:guides/][guides/]]                      | One user guide per feature: [[file:guides/SECRETS.org][secrets]], [[file:guides/WORKTREES.org][worktrees]] and [[file:guides/EDITOR.org][editor integration]] |
 | [[file:HOST-MESSAGING.org][HOST-MESSAGING.org]]         | Connect an external program to host conversations                       |
 | [[file:RESULTS.org][RESULTS.org]]                  | Implementation and verification results, newest first                   |
 | [[file:architecture/README.org][architecture/]]                | Components, daemon internals and main workflows, with diagrams          |
