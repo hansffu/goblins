@@ -86,6 +86,9 @@ let
       # feature name: { NAME = { ... }; }. Only the feature reads its table. It
       # is in the Nix store, so it must not hold secrets.
       features ? { },
+      # Secrets (docs/specs/SECRETS.org): { VARIABLE = "secret-name"; }, names
+      # and never values. Short for features.secrets.
+      secrets ? { },
     }@options:
     let
       worktreeOptions = {
@@ -106,10 +109,12 @@ let
         requests = true;
       }
       // ports;
+      featureOptions = if secrets == { } then features else features // { inherit secrets; };
       # In PATH order; where two provide the same command, the earlier wins.
       initialPackages =
         allowedPackages
         ++ [ client ]
+        ++ [ (import ../../features/secrets { inherit pkgs; }).package ]
         ++ lib.optional worktreeOptions.enable (import ../../features/worktrees { inherit pkgs; }).package
         ++ lib.optional dockerOptions.enable pkgs.docker-client
         # bash is on PATH whatever allowedPackages holds.
@@ -191,8 +196,8 @@ let
         launchOptions
         worktrees
         ports
-        features
         ;
+      features = featureOptions;
       docker = dockerOptions;
       hostCommands = hostCommandOptions;
     };
@@ -258,7 +263,7 @@ let
           inherit (portOptions) forward reverse requests;
         };
       }
-      // lib.optionalAttrs (features != { }) { inherit features; };
+      // lib.optionalAttrs (featureOptions != { }) { features = featureOptions; };
     };
 in
 mkGoblin

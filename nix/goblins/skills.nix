@@ -28,6 +28,9 @@ in
       ++ (if nix then [ "goblins-nix" ] else [ "goblins-packages" ])
       ++ lib.optional host "goblins-host"
     ) skill
+    // {
+      goblins-secrets = (import ../../features/secrets { inherit pkgs; }).skill;
+    }
     // lib.optionalAttrs worktrees {
       goblins-worktrees = (import ../../features/worktrees { inherit pkgs; }).skill;
     };
@@ -36,6 +39,7 @@ in
   # Every skill Goblins manages, installed or not: injectedFiles cannot take
   # one of these names.
   managed = common ++ [
+    "goblins-secrets"
     "goblins-worktrees"
     "goblins-packages"
     "goblins-devshell"

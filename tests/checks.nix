@@ -697,6 +697,37 @@ in
       goblins.shell = bash { };
       goblins.plain = bash { worktrees.enable = false; };
     };
+  # Secrets tests: the configuration maps two variables, and `plain` none.
+  secrets-goblins =
+    let
+      bash =
+        options:
+        mkGoblin (
+          {
+            pkg = pkgs.bashInteractive;
+            binName = "bash";
+            args = [
+              "--noprofile"
+              "--norc"
+              "-i"
+            ];
+            allowedPackages = [ pkgs.coreutils ];
+            allowedDomains = [ ];
+            allowedRunTargets = [ "plain" ];
+          }
+          // options
+        );
+    in
+    mkGoblins {
+      worktrees.directory = "$HOME/worktrees";
+      goblins.shell = bash {
+        secrets.CONFIGURED = "configured";
+        secrets.SHARED = "configured";
+      };
+      goblins.plain = bash { };
+    };
+  # The host command, whose unit tests its build runs.
+  secrets-host = (import ../features/secrets { inherit pkgs; }).host;
   exec-goblins = mkGoblins {
     goblins.shell = mkGoblin {
       pkg = pkgs.bashInteractive;
@@ -869,6 +900,7 @@ in
           "goblins-packages"
           "goblins-ports"
           "goblins-raids"
+          "goblins-secrets"
           "goblins-spawn"
           "goblins-terminals"
           "goblins-worktrees"
@@ -879,6 +911,7 @@ in
           "goblins-nix"
           "goblins-ports"
           "goblins-raids"
+          "goblins-secrets"
           "goblins-spawn"
           "goblins-terminals"
           "goblins-worktrees"
@@ -910,8 +943,8 @@ in
       }
       ''
           # Claude enables exactly the skills it mounts, dev shell skill included.
-          test "$(jq -c '.skillOverrides | keys' ${settings "claude"})" = '["goblins-devshell","goblins-docker","goblins-messaging","goblins-packages","goblins-ports","goblins-raids","goblins-spawn","goblins-terminals","goblins-worktrees"]'
-          test "$(jq -c '.skillOverrides | keys' ${settings "claude-nix"})" = '["goblins-docker","goblins-messaging","goblins-nix","goblins-ports","goblins-raids","goblins-spawn","goblins-terminals","goblins-worktrees"]'
+          test "$(jq -c '.skillOverrides | keys' ${settings "claude"})" = '["goblins-devshell","goblins-docker","goblins-messaging","goblins-packages","goblins-ports","goblins-raids","goblins-secrets","goblins-spawn","goblins-terminals","goblins-worktrees"]'
+          test "$(jq -c '.skillOverrides | keys' ${settings "claude-nix"})" = '["goblins-docker","goblins-messaging","goblins-nix","goblins-ports","goblins-raids","goblins-secrets","goblins-spawn","goblins-terminals","goblins-worktrees"]'
           # With Nix, no installed skill offers the package or dev shell workflows.
           if grep -nE 'request-package|devshell (refresh|diff)|flake run|no `?nix`? command' ${installed "claude-nix"} ${installed "codex-nix"}; then
             echo 'A Nix goblin skill presents a workflow it does not have' >&2
@@ -1129,7 +1162,7 @@ in
   sandbox-cli-name =
     pkgs.runCommand "goblins-sandbox-cli-name" { nativeBuildInputs = [ pkgs.gnugrep ]; }
       ''
-        files="${../features/worktrees/SKILL.md} ${../skills}/*/SKILL.md ${../nix/goblins/claude}/* ${../nix/goblins/codex}/*"
+        files="${../features/worktrees/SKILL.md} ${../features/secrets/SKILL.md} ${../skills}/*/SKILL.md ${../nix/goblins/claude}/* ${../nix/goblins/codex}/*"
         if grep -nE '(^|[^-_/.[:alnum:]])goblins (send|reply|inbox|status|run|attach|stop|raid|request-package|enable-docker|devshell|flake|editor|variable|integration|set-state|list|kill|detach|completions)\b' $files | grep -v 'on the host' \
           || grep -nE '/run/goblins/bin/goblins([^-[:alnum:]]|$)' $files; then
           echo 'In-sandbox instructions must call goblin, not goblins' >&2
@@ -1987,13 +2020,15 @@ in
       };
       client = "${import ../packages/sandbox-cli { inherit pkgs; }}";
       worktree = (import ../features/worktrees { inherit pkgs; }).package;
+      secret = (import ../features/secrets { inherit pkgs; }).package;
       expected = {
-        # allowedPackages without duplicates, the client, worktree command, Docker, bash, nix.
+        # allowedPackages without duplicates, the client, secret and worktree commands, Docker, bash, nix.
         full = [
           "${secondTool}"
           "${lib.getBin pkgs.coreutils}"
           "${splitTool.bin}"
           client
+          "${secret}"
           "${worktree}"
           "${lib.getBin pkgs.docker-client}"
           "${lib.getBin pkgs.bashInteractive}"
@@ -2006,6 +2041,7 @@ in
           "${lib.getBin pkgs.coreutils}"
           "${splitTool.bin}"
           client
+          "${secret}"
           "${worktree}"
           "${lib.getBin pkgs.docker-client}"
           "${lib.getBin pkgs.bashInteractive}"
@@ -2013,6 +2049,7 @@ in
         ];
         plain = [
           client
+          "${secret}"
           "${worktree}"
           "${lib.getBin pkgs.bashInteractive}"
         ];
@@ -2022,6 +2059,7 @@ in
         pkgs.coreutils
         splitTool
         (import ../packages/sandbox-cli { inherit pkgs; })
+        secret
         worktree
         pkgs.docker-client
         pkgs.bashInteractive
@@ -2069,7 +2107,7 @@ in
           and $g.full.env.SSL_CERT_FILE == "/own/bundle.crt"
           and $g.plain.env.SSL_CERT_FILE == env.certs + "/ca-bundle.crt"
           and $g.plain.env.SSL_CERT_DIR == env.certs
-          and ($g.plain.env.PKG_CONFIG_PATH | split(":") | length) == 6
+          and ($g.plain.env.PKG_CONFIG_PATH | split(":") | length) == 8
           and ($g.full.scopes.work.initial_roots != $g.full.initial_roots)
           and $g.full.allowed_devices == ["/dev/dri/renderD128", "/dev/net/tun"]
           and $g.full.scopes.work.allowed_devices == ["/dev/kvm", "/dev/dri/renderD128", "/dev/net/tun"]
@@ -2159,6 +2197,20 @@ in
     assert (mkGoblin (base // { features.dummy.a = 1; })).goblin.features == { dummy.a = 1; };
     assert (mkClaudeGoblin { features.dummy.a = 1; }).goblin.features == { dummy.a = 1; };
     assert (mkCodexGoblin { features.dummy.a = 1; }).goblin.features == { dummy.a = 1; };
+    # `secrets` is short for features.secrets, beside other features' options.
+    assert
+      (mkGoblin (
+        base
+        // {
+          features.dummy.a = 1;
+          secrets.A = "a";
+        }
+      )).goblin.features == {
+        dummy.a = 1;
+        secrets.A = "a";
+      };
+    assert (mkClaudeGoblin { secrets.A = "a"; }).goblin.features == { secrets.A = "a"; };
+    assert (mkCodexGoblin { secrets.A = "a"; }).goblin.features == { secrets.A = "a"; };
     assert (mkGoblin (base // { scope = "work"; })).goblin.scope == "work";
     assert (mkCodexGoblin { allowedScopes = [ "work" ]; }).goblin.allowed_scopes == [ "work" ];
     assert (mkClaudeGoblin { scope = "work"; }).goblin.scope == "work";

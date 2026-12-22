@@ -17,7 +17,14 @@ LIBRARIES = {
     "supervisor": {"runtime", "api", "jsonrpc", "init", "unix"},
     "unix": set(),
 }
-SANDBOX = {"packages/sandbox-cli", "packages/adapter-codex", "packages/adapter-claude", "features/worktrees/cli"}
+SANDBOX = {"packages/sandbox-cli", "packages/adapter-codex", "packages/adapter-claude", "features/worktrees/cli",
+           "features/secrets/cli"}
+
+# The executable that assembles the features, and the worktree check that
+# secrets uses to find a project.
+ASSEMBLY = {("packages/supervisor-bwrap", "features/worktrees"),
+            ("packages/supervisor-bwrap", "features/secrets"),
+            ("features/secrets", "features/worktrees")}
 
 
 def check_dependencies(paths, edges):
@@ -35,7 +42,7 @@ def check_dependencies(paths, edges):
                 pending.extend(edges.get(dependency, ()))
         kind, name, *_ = Path(paths[source]).parts
         for target in dependencies:
-            if (paths[source], paths[target]) == ("packages/supervisor-bwrap", "features/worktrees"):
+            if (paths[source], paths[target]) in ASSEMBLY:
                 continue
             target_kind, target_name, *_ = Path(paths[target]).parts
             if target_kind != "libs":

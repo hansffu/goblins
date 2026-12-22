@@ -5,8 +5,12 @@ import ../../nix/builders/rust.nix {
   nativeBuildInputs = [ pkgs.pkg-config ];
   buildInputs = [ ghostty-vt ];
   source = ./.;
-  testPackages = [ "goblins-worktrees" ];
+  testPackages = [
+    "goblins-secrets"
+    "goblins-worktrees"
+  ];
   libs = [
+    ../../features/secrets/src
     ../../features/worktrees/src
     ../../features/worktrees/metadata.rs
     ../../libs/supervisor

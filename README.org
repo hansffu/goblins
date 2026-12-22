@@ -191,6 +191,7 @@ To try Goblins from a checkout without configuring anything, =nix shell .#dev-go
 | =allowNix=, =hostCommands=           | Ordinary =nix= commands; approved commands on the host. See [[file:docs/USAGE.org::*Nix in a goblin][Nix in a goblin]] and [[file:docs/USAGE.org::*Host commands][Host commands]] |
 | =allowedRunTargets=                | See [[*Raids][Raids]]                                                                         |
 | =ports=                            | =forward=: host ports forwarded to the goblin while it runs; =reverse=: goblin ports that lead to the host's =127.0.0.1=; =requests = false= refuses its port requests. See [[*Ports][Ports]] |
+| =secrets=                          | Environment variables and the names of the secrets they hold. See [[*Secrets][Secrets]] |
 | =launchOptions=                    | Choices a raid owner picks when it runs this configuration, such as the model. See [[*Raids][Raids]] |
 
 Share extra directories or files at launch with =goblins run shell --ro ../reference --rw ../project=. Repeat either flag as needed. Paths are relative to the directory where the CLI runs. The working directory stays writable. Resume reopens launch grants unless you removed them with =goblins revoke NAME PATH=.
@@ -399,6 +400,17 @@ mkGoblins {
 
 A goblin launched at a repository's root gets its worktree folder read-write and =GOBLINS_WORKTREES=. Inside the goblin, =goblin-worktree NAME= creates or enters a worktree on branch =NAME= and prints its path; Emacs follows the goblin there and =goblins resume= brings it back. The daemon never runs Git on the host. See [[file:docs/USAGE.org::*Git worktrees][Git worktrees]] for the layout, the checks and =goblin run --cwd=.
 
+* Secrets
+
+Keep tokens in one GPG-encrypted file on the host and choose which goblins get them. In a project, on the host:
+
+#+begin_src sh
+goblins-secret add goblins-github --as GH_TOKEN   # asks for the value; this project's goblins may use it
+goblins-secret grant morb NPM_TOKEN=npm-publish   # or give it to one goblin until it stops
+#+end_src
+
+Inside the goblin, =goblin-secret run GH_TOKEN -- git push= sets the variable for that command only. The project's =.goblins= file holds the names, never the values, and a goblin that edits it gets nothing you have not approved. See [[file:docs/GITHUB.org][GitHub access for one repository]] and [[file:docs/USAGE.org::*Secrets][the reference]].
+
 * Raids
 
 A /raid/ is a group of goblins that can message each other; goblins outside it are not reachable, apart from the host. The host invites goblins into a raid, or a goblin creates one and owns it. The owner can run new goblins into its raid with =goblin run CONFIG=, using only the configurations its =allowedRunTargets= lists, by default none, not even its own:
@@ -472,6 +484,7 @@ goblins communications-log [--session NAME] [--follow]
 goblins scope clear NAME [--dry-run] # delete scope storage and all its Docker data
 goblins scope clear --all           # clear every stored scope, including retired ones
 goblins gc [--dry-run]              # collect abandoned temporary stores and server resources
+goblins-secret add|approve|grant|revoke|list|status|unlock ...  # secrets for goblins (see Secrets)
 #+end_src
 
 A goblin is addressed by its name, unique among running goblins, or its session ID. Names are lowercase letters, digits and hyphens. Without =--name=, the server picks a free fantasy goblin name.
@@ -494,6 +507,7 @@ goblin raid create NAME               # create a raid and own it
 goblin targets                        # the configurations it may run, and their options
 goblin run CONFIG --name NAME         # as owner: run a member into the raid
 goblin-worktree NAME                  # work in a Git worktree on its own branch (see Git worktrees)
+goblin-secret list | run VARIABLE -- COMMAND  # use a secret for one command (see Secrets)
 goblin list | stop NAME               # as owner: the members you can stop
 goblin detach                         # detach this goblin's terminal
 goblin send NAME --message TEXT       # message a raid member
@@ -592,6 +606,7 @@ See [[file:emacs/README.org][the Emacs guide]] for all keys, the workspace layou
 - A reverse exposes that host service to every process in the goblin, or in its whole scope, including an offline one. A service that does not authenticate local connections, such as many databases, dev servers and debugging ports, is then fully exposed to the goblin. Reverse only what you would let the goblin use as you.
 - A raid owner runs only the configurations its =allowedRunTargets= lists, by default none. Created members inherit transferable path grants and have their own configuration’s access, including host commands or =allowNix= when enabled.
 - Goblins stop on a server restart. Resume attempts to restore packages, Docker and the agent conversation. Resume rechecks recorded path grants and reports skipped paths. There is no domain allowlist.
+- A goblin that has a secret can read, print and send its value, and so can others in its scope. Give it credentials that can do little, such as a token for one repository.
 - At most 16 goblins run at once.
 
 * Documentation
