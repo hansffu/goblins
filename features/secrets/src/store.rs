@@ -89,7 +89,7 @@ impl Gpg<'_> {
 
 /// The encrypted file: the one `config.toml` names in `$XDG_CONFIG_HOME/goblins`,
 /// or `secrets.gpg` there. Read each time, so a change applies at once.
-pub fn path() -> Result<PathBuf, String> {
+fn path() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let directory = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -108,9 +108,7 @@ pub fn path() -> Result<PathBuf, String> {
 /// `file` in `[secrets]`, absolute or below `$HOME`. Other tables belong to
 /// whatever uses them later.
 fn configured(text: &str, home: Option<&Path>) -> Result<Option<PathBuf>, String> {
-    let document: DocumentMut = text
-        .parse()
-        .map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let document = toml(text)?;
     let Some(secrets) = document.get("secrets") else {
         return Ok(None);
     };
@@ -129,9 +127,22 @@ fn configured(text: &str, home: Option<&Path>) -> Result<Option<PathBuf>, String
     Ok(Some(path))
 }
 
+/// Parse TOML. The parser's own message quotes the line, value included.
+fn toml(text: &str) -> Result<DocumentMut, String> {
+    text.parse().map_err(|e: toml_edit::TomlError| {
+        let start = e.span().map_or(0, |span| span.start);
+        let line = text.bytes().take(start).filter(|b| *b == b'\n').count() + 1;
+        format!("it is not valid TOML at line {line}")
+    })
+}
+
 /// The decrypted file: one string per secret name.
 #[derive(Default)]
-pub struct Store(DocumentMut);
+pub struct Store {
+    /// Where it was read, so that it is written there too.
+    path: PathBuf,
+    document: DocumentMut,
+}
 
 impl Store {
     /// Empty when nothing has been stored yet.
@@ -141,50 +152,44 @@ impl Store {
             .try_exists()
             .map_err(|e| format!("{}: {e}", path.display()))?
         {
-            return Ok(Self::default());
+            return Ok(Self {
+                path,
+                document: DocumentMut::new(),
+            });
         }
         let name = path
             .to_str()
             .ok_or("the secrets file's path is not UTF-8")?;
-        gpg.run(&["--decrypt", "--", name], Vec::new())
-            .and_then(Self::parse)
-            .map_err(|e| format!("cannot decrypt {name}: {e}"))
-    }
-    // The parser's own message quotes the line, value included.
-    fn parse(text: Vec<u8>) -> Result<Self, String> {
-        let text = String::from_utf8(text).map_err(|_| "it is not UTF-8")?;
-        let document: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| {
-            let start = e.span().map_or(0, |span| span.start);
-            let line = text.bytes().take(start).filter(|b| *b == b'\n').count() + 1;
-            format!("it is not valid TOML at line {line}")
-        })?;
-        Ok(Self(document))
+        let document = gpg
+            .run(&["--decrypt", "--", name], Vec::new())
+            .and_then(|text| toml(&String::from_utf8(text).map_err(|_| "it is not UTF-8")?))
+            .map_err(|e| format!("cannot decrypt {name}: {e}"))?;
+        Ok(Self { path, document })
     }
     pub fn names(&self) -> Vec<&str> {
-        self.0
+        self.document
             .iter()
             .filter(|(_, item)| item.is_str())
             .map(|(name, _)| name)
             .collect()
     }
     pub fn get(&self, name: &str) -> Option<&str> {
-        self.0.get(name).and_then(Item::as_str)
+        self.document.get(name).and_then(Item::as_str)
     }
     /// Store a value, encrypted to the human's default key. The caller holds
     /// the feature's lock since it read the store.
     pub fn set(&mut self, gpg: &Gpg, name: &str, secret: &str) -> Result<(), String> {
-        self.0[name] = value(secret);
+        self.document[name] = value(secret);
         let encrypted = gpg
             .run(
                 &["--default-recipient-self", "--encrypt"],
-                self.0.to_string().into_bytes(),
+                self.document.to_string().into_bytes(),
             )
             .map_err(|e| format!("cannot encrypt the secrets: {e}"))?;
-        let path = path()?;
-        if let Some(directory) = path.parent() {
+        if let Some(directory) = self.path.parent() {
             fs::create_dir_all(directory).map_err(|e| format!("{}: {e}", directory.display()))?;
         }
-        replace(&path, &encrypted, 0o600)
+        replace(&self.path, &encrypted, 0o600)
     }
 }
 
@@ -194,9 +199,7 @@ mod tests {
 
     #[test]
     fn a_broken_file_is_reported_without_its_contents() {
-        let error = Store::parse(b"a = \"fine\"\nb = \"hunter2\n".to_vec())
-            .err()
-            .unwrap();
+        let error = toml("a = \"fine\"\nb = \"hunter2\n").unwrap_err();
         assert_eq!(error, "it is not valid TOML at line 2");
     }
 
