@@ -46,7 +46,16 @@ jobs:
         with:
           primary-key: ${{ steps.key.outputs.key }}
           lookup-only: true
-          # Save the rooted dev shell without what was only needed to build it.
+          save: false
+
+      # Start from the previous shell, so that only what changed is built.
+      - if: steps.cache.outputs.hit-primary-key != 'true'
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: ${{ steps.key.outputs.key }}
+          restore-prefixes-first-match: dev-shell-
+          # Save the rooted dev shell, without the previous one and without what
+          # was only needed to build it.
           gc-max-store-size-linux: 0
 
       - name: Build the development shell
