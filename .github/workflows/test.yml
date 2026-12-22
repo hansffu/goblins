@@ -17,8 +17,8 @@ permissions:
   contents: read
 
 jobs:
-  # The dev shell compiles Emacs packages and libghostty-vt, which no binary
-  # cache has. Build it once per flake.lock and flake.nix, not in every stage.
+  # The dev shell compiles Emacs packages, which no binary cache has. Build it
+  # once per flake.lock and flake.nix, not in every stage.
   dev-shell:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -36,10 +36,10 @@ jobs:
       - &nix
         uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with: &nix-settings
-          # The binary cache of the llm-agents flake input.
+          # The binary caches of the llm-agents and ghostty flake inputs.
           extra_nix_config: |
-            extra-substituters = https://cache.numtide.com
-            extra-trusted-public-keys = niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g=
+            extra-substituters = https://cache.numtide.com https://ghostty.cachix.org
+            extra-trusted-public-keys = niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g= ghostty.cachix.org-1:QB389yTa6gTyneehvqG58y0WnHjQOqgnA+wBnpWWxns=
 
       - id: cache
         uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
