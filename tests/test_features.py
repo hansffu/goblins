@@ -93,10 +93,18 @@ class FeatureTests(unittest.TestCase):
         data = load_manifest()
         steps = commands(make_plan(("full",), data), 4, data)
         workflow = (ROOT / ".github/workflows/test.yml").read_text()
-        stages = re.search(r"^ +stage: \[(.+)\]$", workflow, re.MULTILINE)[1].split(", ")
+        stages = ", ".join(re.findall(r"^ +stage: \[(.+)\]$", workflow, re.MULTILINE)).split(", ")
         self.assertCountEqual([step for stage in stages for step in select_stage(steps, stage)], steps)
         with self.assertRaisesRegex(ValueError, "no stage rsut"):
             select_stage(steps, "rsut")
+
+    def test_ci_shares_every_rust_package_between_its_jobs(self):
+        checks = (ROOT / "tests/checks.nix").read_text()
+        packages = re.findall(r"^  (rust-[a-z-]+|secrets-(?:host|sandbox)|worktrees-sandbox|docker-engine) = \(?import",
+                              checks, re.MULTILINE)
+        workflow = (ROOT / ".github/workflows/test.yml").read_text()
+        shared = " ".join(re.findall(r"^ +checks: (.+)$", workflow, re.MULTILINE)).split()
+        self.assertCountEqual(shared, packages)
 
     def test_planning_never_builds_or_creates_the_test_cache(self):
         with tempfile.TemporaryDirectory(prefix="goblins-plan-") as folder:

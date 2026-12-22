@@ -741,6 +741,11 @@ in
     };
   # The host command, whose unit tests its build runs.
   secrets-host = (import ../features/secrets { inherit pkgs; }).host;
+  # The features' sandbox commands and the pinned Docker engine, which the
+  # fixtures use; CI builds them by name to share them between its jobs.
+  secrets-sandbox = (import ../features/secrets { inherit pkgs; }).package;
+  worktrees-sandbox = (import ../features/worktrees { inherit pkgs; }).package;
+  docker-engine = import ../packages/docker { inherit pkgs; };
   exec-goblins = mkGoblins {
     goblins.shell = mkGoblin {
       pkg = pkgs.bashInteractive;
