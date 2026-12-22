@@ -3719,7 +3719,8 @@
       },
       "valid": true
     },
-    {"value": {"queued": 0, "claim": null, "head": null, "revision": 0, "audit_failed": false}, "valid": false},
+    {"value": {"queued": 0, "claim": null, "head": null, "revision": 0, "audit_failed": false, "operations": []}, "valid": false},
+    {"value": {"queued": 0, "claim": null, "head": null, "revision": 0, "audit_failed": false, "raid_audit_failed": false}, "valid": false},
     {
       "value": {
         "queued": 1,
@@ -3744,11 +3745,11 @@
       },
       "valid": true
     },
-    {"value": {"claim": null, "head": null, "revision": 0, "audit_failed": false}, "valid": false},
-    {"value": {"queued": 0, "head": null, "revision": 0, "audit_failed": false}, "valid": false},
-    {"value": {"queued": 0, "claim": null, "revision": 0, "audit_failed": false}, "valid": false},
-    {"value": {"queued": 0, "claim": null, "head": null, "audit_failed": false}, "valid": false},
-    {"value": {"queued": 0, "claim": null, "head": null, "revision": 0}, "valid": false},
+    {"value": {"claim": null, "head": null, "revision": 0, "audit_failed": false, "raid_audit_failed": false, "operations": []}, "valid": false},
+    {"value": {"queued": 0, "head": null, "revision": 0, "audit_failed": false, "raid_audit_failed": false, "operations": []}, "valid": false},
+    {"value": {"queued": 0, "claim": null, "revision": 0, "audit_failed": false, "raid_audit_failed": false, "operations": []}, "valid": false},
+    {"value": {"queued": 0, "claim": null, "head": null, "audit_failed": false, "raid_audit_failed": false, "operations": []}, "valid": false},
+    {"value": {"queued": 0, "claim": null, "head": null, "revision": 0, "raid_audit_failed": false, "operations": []}, "valid": false},
     {
       "value": {
         "queued": 1.0,
@@ -3941,24 +3942,24 @@
     "data": {"future": [true, null]}
   },
   "communications_parameter_cases": [
-    {},
-    {"after": 0, "limit": 100, "session": null},
-    [0, 100, null],
-    {"after": 18446744073709551615, "limit": 1, "session": "a"},
-    {"limit": 0},
-    {"limit": 101},
-    {"session": "absent"},
-    null,
-    [],
-    [0],
-    [0, 100],
-    [0, 100, null, 1],
-    {"after": 1.0},
-    {"after": -1},
-    {"after": 18446744073709551616},
-    {"limit": null},
-    {"session": 1},
-    {"actor": "a"}
+    {"value": {}, "valid": true},
+    {"value": {"after": 0, "limit": 100, "session": null}, "valid": true},
+    {"value": [0, 100, null], "valid": true},
+    {"value": {"after": 18446744073709551615, "limit": 1, "session": "a"}, "valid": true},
+    {"value": {"limit": 0}, "valid": false},
+    {"value": {"limit": 101}, "valid": false},
+    {"value": {"session": "absent"}, "valid": true},
+    {"value": null, "valid": false},
+    {"value": [], "valid": false},
+    {"value": [0], "valid": false},
+    {"value": [0, 100], "valid": false},
+    {"value": [0, 100, null, 1], "valid": false},
+    {"value": {"after": 1.0}, "valid": false},
+    {"value": {"after": -1}, "valid": false},
+    {"value": {"after": 18446744073709551616}, "valid": false},
+    {"value": {"limit": null}, "valid": false},
+    {"value": {"session": 1}, "valid": false},
+    {"value": {"actor": "a"}, "valid": false}
   ],
   "communications_page_cases": [
     {
