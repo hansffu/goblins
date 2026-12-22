@@ -17,7 +17,7 @@ use std::{
 /// Store secrets for goblins and decide which goblins get them.
 ///
 /// Values are read from a prompt or standard input, never from an argument,
-/// and kept encrypted to your default key in ~/.config/goblins/secrets.gpg, or
+/// and kept encrypted to your default key in ~/.config/goblins/secrets.toml.gpg, or
 /// the file that secrets.file in ~/.config/goblins/config.toml names.
 #[derive(Parser)]
 struct Args {

@@ -88,7 +88,7 @@ impl Gpg<'_> {
 }
 
 /// The encrypted file: the one `config.toml` names in `$XDG_CONFIG_HOME/goblins`,
-/// or `secrets.gpg` there. Read each time, so a change applies at once.
+/// or `secrets.toml.gpg` there. Read each time, so a change applies at once.
 fn path() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let directory = std::env::var_os("XDG_CONFIG_HOME")
@@ -100,7 +100,7 @@ fn path() -> Result<PathBuf, String> {
     let config = directory.join("config.toml");
     let path = configured(&read(&config)?, home.as_deref())
         .map_err(|e| format!("{}: {e}", config.display()))?
-        .unwrap_or_else(|| directory.join("secrets.gpg"));
+        .unwrap_or_else(|| directory.join("secrets.toml.gpg"));
     // A dotfiles link stays a link when the file behind it is replaced.
     Ok(fs::canonicalize(&path).unwrap_or(path))
 }

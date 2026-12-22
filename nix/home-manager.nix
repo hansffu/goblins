@@ -57,10 +57,10 @@ in
       # A string, since a path literal would copy the file to the Nix store.
       type = types.nullOr (types.strMatching "(/|\\$HOME/).+");
       default = null;
-      example = "$HOME/dotfiles/goblins-secrets.gpg";
+      example = "$HOME/dotfiles/goblins-secrets.toml.gpg";
       description = ''
         Absolute or $HOME-relative path of the GPG-encrypted secrets file,
-        written to goblins/config.toml. Null uses goblins/secrets.gpg in the
+        written to goblins/config.toml. Null uses goblins/secrets.toml.gpg in the
         configuration directory.
       '';
     };

@@ -187,7 +187,7 @@ class SecretsWorkflow(unittest.TestCase):
         # Unlocking for the agent is all a fetch needs.
         (self.gnupg / "gpg-agent.conf").write_text("allow-loopback-pinentry\n")
         self.run_host([self.gpg / "gpgconf", "--kill", "gpg-agent"])
-        path = self.home / ".config/goblins/secrets.gpg"
+        path = self.home / ".config/goblins/secrets.toml.gpg"
         self.run_host([self.gpg / "gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase", "sesame",
                        "--decrypt", path])
         self.host("unlock")
@@ -238,7 +238,7 @@ class SecretsWorkflow(unittest.TestCase):
         for env in ({}, {"GOBLINS_TEST_REMOTE": "1", "GOBLINS_SSH": str(ROOT / "tests/fake-ssh")}):
             with self.subTest(env=env):
                 # The second round stores the same new secret afresh.
-                (self.home / ".config/goblins/secrets.gpg").unlink(missing_ok=True)
+                (self.home / ".config/goblins/secrets.toml.gpg").unlink(missing_ok=True)
                 (self.project / ".goblins").unlink(missing_ok=True)
                 goblin = self.start()
                 emacs(goblin, **env)
