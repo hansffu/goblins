@@ -136,6 +136,14 @@ def commands(plan, jobs, data):
     return steps
 
 
+def select_stage(steps, stage):
+    """One stage of a plan, so CI can run the stages on separate machines."""
+    stages = {label.lower().replace(" ", "-"): (label, command) for label, command in steps}
+    if stage not in stages:
+        raise ValueError(f"no stage {stage} in this selection; choose from: {', '.join(stages)}")
+    return [stages[stage]]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("features", nargs="*")
@@ -145,6 +153,7 @@ def main(argv=None):
     parser.add_argument("--paths", nargs="+", default=[], help="recommend tasks for repository-relative paths")
     parser.add_argument("--changed", metavar="BASE", help="include branch/worktree/untracked changes since merge-base with BASE")
     parser.add_argument("-j", "--jobs", type=int, choices=(1, 2, 4, 8, 12), default=12)
+    parser.add_argument("--stage", help="run only this stage of the selection, e.g. rust-host or packaged-smoke")
     args = parser.parse_args(argv)
     try:
         data = load_manifest()
@@ -173,6 +182,8 @@ def main(argv=None):
         if plan.env:
             print("Environment: " + shlex.join(f"{k}={v}" for k, v in sorted(plan.env.items())), flush=True)
         steps = commands(plan, args.jobs, data)
+        if args.stage is not None:
+            steps = select_stage(steps, args.stage)
         env = {**os.environ, **plan.env}
         for label, command in steps:
             print(f"{label}: {shlex.join(command)}", flush=True)
