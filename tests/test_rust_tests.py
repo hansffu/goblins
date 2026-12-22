@@ -62,7 +62,8 @@ class RustRunnerTests(unittest.TestCase):
                 else:
                     build.assert_called_once_with("build", "--locked", "--workspace")
                     self.assertEqual(command, ["nextest", "run", "--locked", "--workspace",
-                                               "--test-threads", "16", "--retries", "0"])
+                                               "--test-threads", "16", "--retries", "0",
+                                               "--no-fail-fast"])
                 self.assertEqual(test.call_args.kwargs["env"]["GOBLINS_TEST_SUPERVISOR_EXECUTABLE"],
                                  str(self.executable))
 
