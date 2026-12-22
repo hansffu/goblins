@@ -22,18 +22,36 @@ _Avoid_: Frontend, host client
 Whoever is connected to a **Server** through a **Client**: the person who starts **Goblins**, decides their **Host requests** and answers anything else the **Server** asks.
 _Avoid_: Host, user (which also means the Unix account, and an agent's own user), operator
 
+### Core and features
+
+**Core**:
+The part of Goblins that every **Goblin** relies on and that alone decides what a **Goblin** may reach, such as its lifecycle, access checks and **Resume**. **Raids**, messaging, **Port mappings** and Docker are part of it. The rules of a particular **Feature** or **Agent integration** belong outside it.
+_Avoid_: Daemon, server (the core is more than the **Server**), platform
+
+**Feature**:
+An optional workflow built around the **Core**, such as **Worktrees** or the **Editor integration**, that belongs outside it and should be removable without changing it. A feature holds its own domain rules and asks the **Core** for access, which the **Core** checks like any other request.
+_Avoid_: Plugin, extension, module; feature (for any capability of Goblins, or for a group of tests)
+
+**Editor integration**:
+The **Feature** that connects **Goblins** to the **Human**'s editor, currently Emacs, so a **Goblin** can open files there and the editor can reach the files in a **Sandbox**. It is separate from Emacs as a **Client**.
+_Avoid_: Emacs integration, editor support
+
 ### Configurations
 
 **Configuration**:
 A named, reusable definition of a kind of **Goblin**, such as `shell`, `claude` or `codex`: its program, packages, files, environment and network policy.
 _Avoid_: Profile, template, goblin type
 
+**Manifest**:
+The installed set of **Configurations** and **Scopes** that a **Server** runs **Goblins** from.
+_Avoid_: Configuration (for the whole set), runtime
+
 **Launch option**:
 A choice a **Configuration** offers when a **Goblin** is started from it, such as an agent's model or effort, each with a fixed set of values.
 _Avoid_: Flag, argument
 
 **Agent integration**:
-What fits one agent, such as Claude Code or Codex, to the generic features every **Goblin** has. It is not part of Goblins' core, and how it works is the agent's own business.
+What fits one agent, such as Claude Code or Codex, to what the **Core** gives every **Goblin**. It is neither part of the **Core** nor a **Feature**, and how it works is the agent's own business.
 _Avoid_: Agent driver, server goblin
 
 **Run target**:
@@ -67,8 +85,12 @@ To start one **Goblin** from a **Configuration**, by the **Human** or by a **Rai
 _Avoid_: Launch (Emacs' word for starting a preset's **Goblins**), spawn
 
 **Working directory**:
-The directory a **Goblin** was **Run** in, shared with it read-write at the same path.
-_Avoid_: Workspace, project directory
+The directory a **Goblin** was **Run** in, shared with it at the same path. It is fixed for the **Goblin**'s life, separately from any **Path grant** of the same path, and writable unless a **Created member** was given it read-only.
+_Avoid_: Workspace, project directory, launch directory
+
+**Selected directory**:
+The directory a **Goblin** says it is working in now, for **Clients** to follow and **Resume** to bring back. Selecting one gives no access and leaves the **Working directory** as it was.
+_Avoid_: Current directory, working directory
 
 **Disposable copy**:
 A copy of a directory that a **Server** can give each **Goblin** in place of the **Human**'s real files, thrown away with the **Goblin**.
@@ -83,7 +105,15 @@ To connect a **Client** to one of a **Goblin**'s **Terminals**; detaching leaves
 
 **Worktree**:
 A Git worktree of a repository that a **Goblin** works in, so several **Goblins** can change one repository without overwriting each other.
-_Avoid_: Checkout (which is the main working copy)
+_Avoid_: Checkout (alone)
+
+**Main checkout**:
+The repository's original working copy, which its **Worktrees** belong to.
+_Avoid_: Checkout (alone), main worktree
+
+**Worktree folder**:
+The directory on a **Host** that holds all of one repository's managed **Worktrees**. A **Path grant** covers the whole folder, so a **Goblin** that has one can reach its siblings' **Worktrees** too.
+_Avoid_: Worktrees directory (the setting that holds every repository's folder)
 
 **History**:
 The records a **Server** keeps of the **Goblins** it has run, so they can be **Resumed**.
@@ -95,7 +125,7 @@ _Avoid_: Restore, restart, recreate (the mechanism, not what the **Human** asks 
 ### Host requests
 
 **Host request**:
-Something a **Goblin** asks of its **Host** that the **Human** decides, such as a package, Docker, a **Dev shell** refresh, a port forward or a **Host command**.
+Something a **Goblin** asks of its **Host** that the **Human** decides, such as a package, Docker, a **Dev shell** refresh, a **Forward** or a **Host command**. A **Goblin** cannot ask for a **Path grant**, a **Device grant** or a **Reverse**.
 _Avoid_: Permission request (agents have their own permission prompts), approval request
 
 **Host command**:
@@ -105,6 +135,40 @@ _Avoid_: Host exec, escape
 **Catalog**:
 The set of packages a **Goblin** can ask for by name in a **Host request**.
 _Avoid_: Catalogue, package index
+
+### Access
+
+**Path grant**:
+A **Goblin**'s access to one directory or file of its **Host**, read-write or read-only, at the same path. It is either an **Explicit grant** or a **Configuration grant**.
+_Avoid_: Grant (alone), bind, mount, share
+
+**Explicit grant**:
+A **Path grant** the **Human** can **Revoke**: one given at launch or while the **Goblin** runs, passed on to a **Created member**, or added for **Worktrees**.
+_Avoid_: Launch grant, live grant, runtime grant (for the kind; they say only when it was given)
+
+**Configuration grant**:
+A **Path grant** that comes from the **Goblin**'s **Configuration**. It cannot be **Revoked**, and a **Raid owner** does not pass it on.
+_Avoid_: Protected grant, configuration bind
+
+**Revoke**:
+To take an **Explicit grant** away from a running **Goblin**. It is for tidiness, not containment: files already open stay open, and a shared Docker engine keeps the path until it stops.
+_Avoid_: Remove, ungrant
+
+**Device grant**:
+Access to one of the **Host**'s character devices, such as `/dev/kvm`, that a **Goblin** gets from its **Configuration** or **Scope** when it starts.
+_Avoid_: Device passthrough, allowed device
+
+**Port mapping**:
+A standing link between one port on the **Host** and one in a **Goblin**'s network, which the rest of its **Scope** shares. It is either a **Forward** or a **Reverse**.
+_Avoid_: Port grant, tunnel
+
+**Forward**:
+A **Port mapping** that lets programs on the **Host** reach a server in a **Goblin**.
+_Avoid_: Port forward (for either direction), published port
+
+**Reverse**:
+A **Port mapping** that lets a **Goblin** reach a service on its **Host**'s loopback. Only the **Human**, a **Configuration** or a **Scope** makes one, since it exposes the **Host**.
+_Avoid_: Reverse forward, reverse proxy
 
 ### Raids
 
@@ -120,7 +184,7 @@ The one **Member** who may run new **Members** into the **Raid** and list and st
 _Avoid_: Parent, coordinator, leader
 
 **Created member**:
-A **Member** that its **Raid owner** ran into the **Raid** from a **Run target**. It cannot leave on its own.
+A **Member** that its **Raid owner** ran into the **Raid** from a **Run target**. It inherits its owner's **Working directory** and **Explicit grants**, or a narrower part of them, and cannot leave on its own.
 _Avoid_: Child
 
 **Invited member**:
@@ -135,15 +199,31 @@ A **Raid** whose **Raid owner** has left while **Members** remain; its **Members
 ### Messaging
 
 **Message**:
-Something one **Goblin**, or the **Human**, sends to another **Goblin**, which can reply to it.
+Something a **Goblin** or the **Human** sends to a **Goblin**, or a **Goblin** sends to the **Human**, which the recipient can reply to.
 _Avoid_: Mail, task
+
+**Host conversation**:
+A thread of **Messages** between the **Human** and one **Goblin**, started by either. It is open, **Blocking** or **Resolved**, and grants nothing.
+_Avoid_: Conversation (alone, which also gets used for an agent's session), chat, thread
+
+**Question**:
+A **Message** in a **Host conversation** that asks the other side for a decision, with context and optionally suggested answers and a recommendation. An answer is an ordinary reply.
+_Avoid_: Host request (which the **Server** carries out once approved), prompt
+
+**Blocking**:
+Said of a **Host conversation** that either side has marked as holding up work until it is dealt with. A reply does not unblock it.
+_Avoid_: Urgent, waiting
+
+**Resolved**:
+Said of a **Host conversation** that is settled. The **Human** can resolve any, a **Goblin** only those it started; a new **Message** normally reopens it.
+_Avoid_: Closed, done, archived, read
 
 **Notice**:
 Something the **Server** itself puts in a **Goblin**'s **Inbox**, such as the outcome of an approved **Host request**, a change in its **Raid** or a **Terminal**'s program exiting.
 _Avoid_: Operation, event, notification
 
 **Inbox**:
-The **Messages** and **Notices** waiting for one **Goblin**, held outside its **Sandbox**. An agent **Goblin** is always told when its inbox has something waiting; how it is told is up to its **Agent integration**.
+The **Messages** and **Notices** waiting for one **Goblin**, held outside its **Sandbox**. An agent **Goblin** is always told when its inbox has something waiting; how it is told is up to its **Agent integration**. The **Human**'s inbox is instead the **Host conversations** with unread **Messages** for them, and those not yet **Resolved** whose **Goblin** is running.
 _Avoid_: Mailbox, queue, wakeup, reminder
 
 ### Activity
