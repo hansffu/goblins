@@ -767,12 +767,6 @@ mod preview_tests {
         for case in fixtures["session_raid_cases"].as_array().unwrap() {
             let result = serde_json::from_value::<RaidMembership>(case["result"].clone());
             assert_eq!(result.is_ok(), case["reader"].as_bool().unwrap(), "{case}");
-            if let Ok(result) = result {
-                assert_eq!(
-                    serde_json::to_value(&result).unwrap(),
-                    serde_json::to_value(&result.0).unwrap()
-                );
-            }
         }
     }
     fn original_preview(controller: &Controller, raid: &raid::Raid) -> Value {

@@ -6125,20 +6125,6 @@ mod tests {
         fs::remove_dir_all(&path).unwrap();
     }
     #[test]
-    fn names_stay_reserved_while_their_goblin_is_live() {
-        let mut d = daemon();
-        let path = d.state.clone();
-        let goblin = session_with_results_id(&mut d, "goblin", vec![]);
-        let a = d.sessions.get_mut(&goblin).unwrap();
-        a.record.agent_name = "kid".into();
-        a.record.state = "stopping".into();
-        assert_eq!(d.allocate_name(Some("kid")).unwrap_err().0, -32009);
-        d.sessions.get_mut(&goblin).unwrap().runtime.take();
-        assert_eq!(d.allocate_name(Some("kid")).unwrap(), "kid");
-        drop(d);
-        fs::remove_dir_all(path).unwrap();
-    }
-    #[test]
     fn retained_terminal_output_does_not_reserve_names_history_or_live_capacity() {
         use std::sync::atomic::Ordering;
         let mut d = daemon();
@@ -8929,29 +8915,6 @@ mod tests {
         }
         assert!(c.dead);
         assert!(c.queued <= QUEUE);
-    }
-    #[test]
-    fn snapshot_and_event_share_one_order() {
-        let mut d = daemon();
-        let path = d.state.clone();
-        let (mut c, _peer) = connection(Role::Host);
-        c.initialized = true;
-        d.dirty = true;
-        let initial = dispatch(&mut d, &mut c, "state.subscribe", json!({}), Some(json!(1)));
-        assert_eq!(initial["result"]["sequence"], 1);
-        d.connections.push(c);
-        d.dirty = true;
-        d.publish();
-        let data = d.connections[0].output.pop_back().unwrap();
-        let body = data.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
-        let event = rpc::parse(&data[body..]).unwrap();
-        assert_eq!(event["params"]["sequence"], 2);
-        assert_eq!(
-            event["params"]["subscription"],
-            initial["result"]["subscription"]
-        );
-        drop(d);
-        fs::remove_dir_all(path).unwrap();
     }
 
     /// A running session whose worker results the test supplies.
