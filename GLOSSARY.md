@@ -158,6 +158,14 @@ _Avoid_: Remove, ungrant
 Access to one of the **Host**'s character devices, such as `/dev/kvm`, that a **Goblin** gets from its **Configuration** or **Scope** when it starts.
 _Avoid_: Device passthrough, allowed device
 
+**Secret**:
+A named credential the **Human** keeps encrypted on a **Host**, such as a GitHub token, that a **Goblin** given access to it can fetch while it runs.
+_Avoid_: Key, password, environment variable (which is only how a command receives one)
+
+**Project file**:
+The `.goblins` file in which a project says what its **Goblins** need, such as **Secrets**. **Goblins** can change it, so it asks for access and never gives it.
+_Avoid_: Configuration, project configuration
+
 **Port mapping**:
 A standing link between one port on the **Host** and one in a **Goblin**'s network, which the rest of its **Scope** shares. It is either a **Forward** or a **Reverse**.
 _Avoid_: Port grant, tunnel
