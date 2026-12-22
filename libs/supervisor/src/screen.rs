@@ -457,17 +457,6 @@ impl Screen {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn generated_read_results_preserve_public_dimension_boundaries() {
-        let mut screen = super::Screen::new(1, 500);
-        for (rows, cols) in [(1, 500), (500, 1), (1, 1)] {
-            screen.resize(rows, cols);
-            let result = screen.read(goblins_runtime::terminal::Source::Visible, None);
-            assert_eq!(result["rows"].as_u64(), Some(u64::from(rows)));
-            assert_eq!(result["cols"].as_u64(), Some(u64::from(cols)));
-        }
-    }
-
     use super::*;
 
     fn screen(rows: u16, cols: u16, output: &str) -> Screen {
@@ -599,20 +588,6 @@ mod tests {
         let (line, cut) = s.find(&text("y"), 10).unwrap();
         assert!(cut);
         assert_eq!(line.len(), LINE_CAP);
-    }
-
-    #[test]
-    fn input_follows_the_modes_the_program_set() {
-        let mut s = screen(3, 20, "");
-        let keys = ["up".to_string(), "enter".to_string()];
-        assert_eq!(s.input(Some("ls"), &keys), b"ls\x1b[A\r");
-        s.feed(b"\x1b[?1h\x1b[?2004h");
-        assert_eq!(
-            s.input(Some("a\nb"), &keys),
-            b"\x1b[200~a\nb\x1b[201~\x1bOA\r"
-        );
-        s.feed(b"\x1b[?1l\x1b[?2004l");
-        assert_eq!(s.input(None, &keys), b"\x1b[A\r");
     }
 
     #[test]

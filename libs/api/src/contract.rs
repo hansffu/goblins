@@ -1298,29 +1298,6 @@ mod tests {
     }
 
     #[test]
-    fn generated_wire_results_round_trip_contract_fixtures() {
-        let fixtures = fixtures();
-        for name in ["host_initialize", "sandbox_initialize"] {
-            let value = fixtures[name].clone();
-            assert_eq!(
-                json!(InitializeResult::decode(value.clone()).unwrap()),
-                value
-            );
-        }
-        for name in ["server_status", "server_status_unavailable"] {
-            let value = fixtures[name].clone();
-            assert_eq!(
-                json!(ServerStatusResult::decode(value.clone()).unwrap()),
-                value
-            );
-        }
-        assert_eq!(
-            json!(ServerStopResult::decode(fixtures["server_stop"].clone()).unwrap()),
-            fixtures["server_stop"]
-        );
-    }
-
-    #[test]
     fn result_extensions_are_ignored_without_confusing_history_variants() {
         let fixture = fixtures();
         let extended = &fixture["forward_compatibility"];

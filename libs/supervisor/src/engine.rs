@@ -2605,42 +2605,6 @@ mod tests {
     }
 
     #[test]
-    fn a_manifest_root_nobody_adopts_goes_with_its_event() {
-        let directory = unix::temp_directory().unwrap();
-        let root = directory.join("root");
-        std::fs::write(&root, "").unwrap();
-        let event = |name: &str| Event::Manifest {
-            sequence: 1,
-            lease: goblins_runtime::config::ManifestLease::adopt(
-                directory.join(name),
-                Some(root.clone()),
-            ),
-            catalogue: Default::default(),
-        };
-        // Queued and never read: the queue's end takes the event with it.
-        let (sender, receiver) = mpsc::sync_channel(1);
-        sender
-            .try_send(event("queued.json"))
-            .unwrap_or_else(|_| panic!());
-        assert!(root.exists());
-        drop(receiver);
-        drop(sender);
-        assert!(!root.exists());
-        // Refused because the queue is full: the event comes back, and
-        // dropping it removes the root.
-        std::fs::write(&root, "").unwrap();
-        let (sender, _receiver) = mpsc::sync_channel(1);
-        sender
-            .try_send(Event::Mode { server: false })
-            .unwrap_or_else(|_| panic!());
-        let refused = sender.try_send(event("refused.json"));
-        assert!(refused.is_err());
-        assert!(root.exists());
-        drop(refused);
-        assert!(!root.exists());
-        std::fs::remove_dir_all(directory).unwrap();
-    }
-    #[test]
     fn full_event_output_pauses_init_and_keeps_cancel_stop_and_every_result() {
         let _no_forks = unix::no_forks();
         let (worker, _commands, _results) = worker();

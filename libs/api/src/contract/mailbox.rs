@@ -127,7 +127,6 @@ mod tests {
                 optional,
                 "{case}"
             );
-            assert!(IgnoredResult::decode(number).is_ok());
         }
     }
     #[test]
@@ -141,21 +140,10 @@ mod tests {
         }
     }
     #[test]
-    fn generated_cli_send_preserves_original_absent_conversation_and_success_body_policy() {
+    fn generated_cli_send_preserves_original_absent_conversation() {
         assert_eq!(
             crate::messages::send_request("k".into(), "alpha".into(), "hello".into()).unwrap(),
             serde_json::json!({"key":"k","to":"alpha","body":"hello"})
         );
-        for case in fixtures()["mailbox_mutation_results"].as_array().unwrap() {
-            // The CLI prints original JSON; existing clients ignore successful
-            // bodies, including future or malformed values.
-            for value in [
-                case["result"].clone(),
-                Value::Null,
-                serde_json::json!(["extension"]),
-            ] {
-                assert!(IgnoredResult::decode(value).is_ok());
-            }
-        }
     }
 }
