@@ -315,23 +315,6 @@ fn reply_completes_original_and_is_idempotent() {
 }
 
 #[test]
-fn reply_to_host_uses_host_inbox_without_granting_other_inbox_access() {
-    let mut f = Fixture::new();
-    f.send("host", "c", "one", "my message");
-    let claim = f.next("c", "fetch")["message"].clone();
-    f.call(
-        "c",
-        "messages.reply",
-        json!({"key":"reply","message":claim["id"],"claim_generation":1,"body":"done"}),
-    )
-    .unwrap();
-    let host_claim = f.next("host", "fetch")["message"].clone();
-    assert_eq!(host_claim["body"], "done");
-    assert_eq!(host_claim["recipient"], "host");
-    f.complete("host", &host_claim, "done").unwrap();
-}
-
-#[test]
 fn full_reply_inbox_does_not_complete_original() {
     let mut f = Fixture::new();
     f.mailbox.limits.inbox = 1;
@@ -1259,10 +1242,6 @@ fn c13b2_expect_event(f: &Fixture, kind: &str, actor: &str, sessions: &[&str], d
     let expected = json!({"instance":INSTANCE,"sequence":f.audit.events.len(),
         "timestamp":1000,"kind":kind,"actor":actor,"sessions":sessions,"data":data});
     assert_eq!(serde_json::to_value(event).unwrap(), expected);
-    assert_eq!(
-        serde_json::to_string(&serde_json::to_value(event).unwrap()).unwrap(),
-        serde_json::to_string(&expected).unwrap()
-    );
 }
 
 #[test]

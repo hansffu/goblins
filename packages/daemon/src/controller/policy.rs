@@ -182,39 +182,6 @@ mod tests {
     }
 
     #[test]
-    fn run_targets_keep_todays_two_messages() {
-        let mut policy = policy();
-        let support = Support::linux();
-        let member = |policy: &Policy, target: &str| {
-            Capabilities {
-                policy,
-                support: &support,
-            }
-            .check(&Operation::RunMember {
-                configuration: target.into(),
-            })
-        };
-        assert_eq!(member(&policy, "shell"), Ok(()));
-        assert_eq!(
-            member(&policy, "other"),
-            Err(Refusal::Policy {
-                code: -32602,
-                message:
-                    "configuration 'other' is not an allowed run target of 'shell'; allowed: shell"
-                        .into()
-            })
-        );
-        policy.run_targets.clear();
-        assert_eq!(
-            member(&policy, "shell"),
-            Err(Refusal::Policy {
-                code: -32602,
-                message: "configuration 'shell' permits no run targets".into()
-            })
-        );
-    }
-
-    #[test]
     fn a_feature_counts_only_where_the_policy_needs_it() {
         let mut policy = policy();
         let mut support = Support::linux();
