@@ -9,8 +9,9 @@ import tempfile
 import time
 import unittest
 
+import test_emacs
 from build_support import fixture_app, fixture_path
-from daemon_support import RPC, Daemon
+from daemon_support import ROOT, RPC, Daemon
 from support import FLAKE, command
 
 
@@ -209,6 +210,33 @@ class SecretsWorkflow(unittest.TestCase):
         second = self.d.wait(lambda: pids()[1:2])[0]
         self.d.rpc.call("sessions.stop", {"session": goblin})
         self.d.wait(lambda: gone(second))
+
+    def test_emacs_adds_and_grants_secrets_here_and_through_ssh(self):
+        def emacs(goblin, **env):
+            result = subprocess.run([test_emacs.EMACS, test_emacs.EMACS_HOME, "--batch", "-Q", "-l", test_emacs.EMACS_INIT,
+                                     "-l", "goblins-tests", "-f", "goblins-test-secrets-live"], cwd=self.home,
+                                    env={**self.d.env, "GOBLINS_APP": str(self.d.app), "GOBLINS_TEST_STATE": str(self.d.state),
+                                         "GOBLINS_TEST_SECRETS": str(self.secret.with_name("goblins")),
+                                         "GOBLINS_TEST_AGENT": goblin, **env},
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertNotIn("sentinel-7c2e9b", result.stdout)
+
+        for env in ({}, {"GOBLINS_TEST_REMOTE": "1", "GOBLINS_SSH": str(ROOT / "tests/fake-ssh")}):
+            with self.subTest(env=env):
+                # The second round stores the same new secret afresh.
+                (self.home / ".config/goblins/secrets.gpg").unlink(missing_ok=True)
+                (self.project / ".goblins").unlink(missing_ok=True)
+                goblin = self.start()
+                emacs(goblin, **env)
+                self.assertEqual(self.fetch(goblin, "FROM_EMACS"), "sentinel-7c2e9b")
+                self.assertEqual(self.fetch(goblin, "ONLY_HERE"), "sentinel-7c2e9b")
+                self.refused(goblin, "goblin-secret run TAKEN_BACK -- echo ran", "no secret for TAKEN_BACK")
+                self.assertEqual((self.project / ".goblins").read_text(), 'version = 1\n\n[secrets]\nFROM_EMACS = "emacs"\n')
+                # Another goblin of the project has what was added to it.
+                other = self.start()
+                self.assertEqual(self.fetch(other, "FROM_EMACS"), "sentinel-7c2e9b")
+                self.refused(other, "goblin-secret run ONLY_HERE -- echo ran", "no secret for ONLY_HERE")
 
     def test_no_value_reaches_arguments_logs_history_or_state(self):
         value = "sentinel-3f9a1c"

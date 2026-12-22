@@ -11492,3 +11492,240 @@ what `history.list' answers: a list of records, or an error plist."
       (should (equal (plist-get sent :body) "How is it going?"))
       (should (eq window (selected-window)))
       (should (eq original (current-buffer))))))
+
+;; Secrets: a stand-in for goblins-secret, and prompts answered by real keys.
+(defconst goblins-test--token "sentinel-7c2e9b")
+
+(defmacro goblins-test--secrets (status &rest body)
+  "Run BODY with a stand-in goblins-secret beside `goblins-executable'.
+It has npm and goblins-github stored, prints STATUS, an object as for
+`json-serialize', and fails with the text of the file \"fail\".  (runs)
+returns and forgets its runs, each (DIRECTORY ARGUMENTS INPUT), and ROOT is
+its directory.  Also check that no run left `goblins-test--token' in Emacs."
+  (declare (indent 1))
+  `(let* ((root (file-name-as-directory (file-truename (make-temp-file "goblins-secrets" t))))
+          (goblins-executable (expand-file-name "goblins" root))
+          (process-environment
+           (cons (concat "GOBLINS_SSH="
+                         (expand-file-name "../tests/fake-ssh"
+                                           (file-name-directory (file-truename (locate-library "goblins")))))
+                 process-environment))
+          (make-process (symbol-function 'make-process))
+          commands)
+     (with-temp-file (expand-file-name "status" root) (insert (json-serialize ,status)))
+     (with-temp-file (expand-file-name "goblins-secret" root)
+       (insert "#!/bin/sh\nroot=" (shell-quote-argument root) "
+if [ -e \"$root/fail\" ]; then cat \"$root/fail\" >&2; exit 1; fi
+input=$(cat)
+printf '%s\\n%s\\n%s\\n' \"$PWD\" \"$*\" \"$input\" >> \"$root/runs\"
+case \" $* \" in
+*' list '*) echo '{\"secrets\":[\"npm\",\"goblins-github\"]}' ;;
+*' status '*) cat \"$root/status\" ;;
+*) echo \"done: $*\" ;;
+esac\n"))
+     (set-file-modes (expand-file-name "goblins-secret" root) #o755)
+     (unwind-protect
+         (cl-letf (((symbol-function 'make-process)
+                    (lambda (&rest plist)
+                      (push (plist-get plist :command) commands)
+                      (apply make-process plist))))
+           (cl-flet ((runs ()
+                       (let ((file (expand-file-name "runs" root)))
+                         (when (file-exists-p file)
+                           (prog1 (seq-partition
+                                   (with-temp-buffer
+                                     (insert-file-contents file)
+                                     (butlast (split-string (buffer-string) "\n")))
+                                   3)
+                             (delete-file file))))))
+             ,@body)
+           (should-not (goblins-test--token-in-emacs commands)))
+       (delete-directory root t))))
+
+(defun goblins-test--token-in-emacs (commands)
+  "The places in Emacs, or COMMANDS, that still have `goblins-test--token'."
+  (cl-loop
+   for (place . content) in
+   (append (list (cons 'commands commands) (cons 'command-history command-history)
+                 (cons 'minibuffer-history minibuffer-history) (cons 'kill-ring kill-ring))
+           (mapcar (lambda (buffer)
+                     (cons (buffer-name buffer)
+                           (with-current-buffer buffer
+                             (save-restriction (widen) (buffer-string)))))
+                   (buffer-list)))
+   when (string-search goblins-test--token (format "%S" content)) collect place))
+
+(defun goblins-test--type (command &rest answers)
+  "Run COMMAND, typing each of ANSWERS and RET at its prompts.
+An answer that is a character is typed alone, for `y-or-n-p'."
+  (let ((completing-read-function #'completing-read-default)
+        (map (make-sparse-keymap)))
+    (define-key map (kbd "<f9>") command)
+    ;; Keys go to the selected window's buffer.
+    (save-window-excursion
+      (let ((point (point)))
+        (switch-to-buffer (current-buffer))
+        (goto-char point))
+      (let ((emulation-mode-map-alists (list (list (cons t map)))))
+        (execute-kbd-macro
+         (vconcat [f9] (mapcan (lambda (answer)
+                                 (if (characterp answer) (list answer)
+                                   (append (string-to-list answer) (list ?\r))))
+                               answers)))))))
+
+(defconst goblins-test--secret-status
+  '(:goblin "snikk" :session "session-a" :grants (:NPM_TOKEN "npm")
+    :project (:directory "/" :error :null
+              :secrets [(:variable "API_KEY" :secret "npm" :approved t)
+                        (:variable "GH_TOKEN" :secret "goblins-github" :approved :false)])))
+
+(ert-deftest goblins-secret-add-stores-a-new-secret-for-the-project ()
+  (goblins-test--secrets goblins-test--secret-status
+    (let ((project-find-functions nil)
+          (goblins-state-directory "/tmp/goblins-test"))
+      (with-temp-buffer
+        (setq default-directory root)
+        (goblins-test--type #'goblins-secret-add "new" goblins-test--token "GH_TOKEN")
+        (should (equal (mapcar #'cdr (runs))
+                       `(("--state-dir /tmp/goblins-test list --json" "")
+                         ("--state-dir /tmp/goblins-test add new --as GH_TOKEN"
+                          ,goblins-test--token))))
+        ;; A stored one keeps its value, so nothing asks for it.
+        (goblins-test--type #'goblins-secret-add "npm" "NPM_TOKEN")
+        (should (equal (cadr (runs))
+                       (list (directory-file-name root)
+                             "--state-dir /tmp/goblins-test add npm --as NPM_TOKEN" "")))
+        ;; Nothing is stored without a value, or from inside a goblin.
+        (should-error (goblins-test--type #'goblins-secret-add "new" "") :type 'user-error)
+        (setq default-directory "/goblins:snikk:/p/")
+        (should-error (goblins-secret-add) :type 'user-error)
+        (should (equal (length (runs)) 1))))))
+
+(ert-deftest goblins-secret-unlock-says-what-to-do-when-gpg-cannot-ask ()
+  (goblins-test--secrets goblins-test--secret-status
+    (let ((goblins-state-directory "/tmp/goblins-test"))
+      (goblins-secret-unlock)
+      (should (equal (cadar (runs)) "--state-dir /tmp/goblins-test unlock"))
+      (with-temp-file (expand-file-name "fail" root)
+        (insert "goblins-secret: cannot decrypt /s.gpg: gpg: decryption failed\ngpg: No pinentry\n"))
+      (should (equal (error-message-string (should-error (goblins-secret-unlock) :type 'user-error))
+                     (concat "cannot decrypt /s.gpg: gpg: decryption failed; gpg: No pinentry (if GPG"
+                             " is locked, run goblins-secret unlock in a terminal on this machine)"))))))
+
+(ert-deftest goblins-sidebar-gives-a-goblin-a-secret-and-takes-it-back ()
+  (goblins-test--secrets goblins-test--secret-status
+    (goblins-test--raid-sidebar
+      ;; A secret is for one goblin, not for a raid.
+      (goto-char (point-min))
+      (should-error (call-interactively (key-binding (kbd "+ s"))) :type 'user-error)
+      (re-search-forward "session-a")
+      (should (eq (key-binding (kbd "+ s")) #'goblins-sidebar-grant-secret))
+      (should (eq (key-binding (kbd "+ S")) #'goblins-sidebar-revoke-secret))
+      ;; A new one for this goblin only.
+      (goblins-test--type #'goblins-sidebar-grant-secret "new" goblins-test--token "NEW" ?n)
+      (should (equal (mapcar #'cdr (runs))
+                     `(("--state-dir /tmp/goblins-test status session-a --json" "")
+                       ("--state-dir /tmp/goblins-test list --json" "")
+                       ("--state-dir /tmp/goblins-test grant session-a NEW=new"
+                        ,goblins-test--token))))
+      ;; For the project too: its directory gets the value, once.
+      (goblins-test--type #'goblins-sidebar-grant-secret "new" goblins-test--token "NEW" ?y)
+      (should (equal (cddr (runs))
+                     `(("/" "--state-dir /tmp/goblins-test add new --as NEW" ,goblins-test--token)
+                       (,(directory-file-name (expand-file-name "~/"))
+                        "--state-dir /tmp/goblins-test grant session-a NEW=new" ""))))
+      ;; What .goblins asks for has its variable filled in.
+      (goblins-test--type #'goblins-sidebar-grant-secret "goblins-github" "" ?n)
+      (should (equal (cadr (car (last (runs))))
+                     "--state-dir /tmp/goblins-test grant session-a GH_TOKEN=goblins-github"))
+      (goblins-test--type #'goblins-sidebar-revoke-secret "NPM_TOKEN")
+      (should (equal (cadr (car (last (runs))))
+                     "--state-dir /tmp/goblins-test revoke session-a NPM_TOKEN")))))
+
+(ert-deftest goblins-sidebar-secrets-put-unapproved-ones-first ()
+  (goblins-test--secrets goblins-test--secret-status
+    (let (offered)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_prompt table &rest _)
+                   (let ((metadata (completion-metadata "" table nil)))
+                     (setq offered (mapcar (completion-metadata-get metadata 'annotation-function)
+                                           (all-completions "" table)))
+                     (should (eq (completion-metadata-get metadata 'display-sort-function) #'identity))
+                     (car (all-completions "" table))))))
+        (should (equal (goblins--read-secret "/tmp/goblins-test" "Secret: "
+                                             '(("goblins-github" . "GH_TOKEN")))
+                       '("goblins-github")))
+        (should (equal offered '("  asked for in .goblins as GH_TOKEN, not approved" nil)))))))
+
+(ert-deftest goblins-sidebar-secrets-need-no-project-and-report-no-grants ()
+  (goblins-test--secrets '(:goblin "snikk" :session "session-a" :grants #s(hash-table) :project :null)
+    (goblins-test--raid-sidebar
+      (re-search-forward "session-a")
+      ;; No question about a project the goblin does not have.
+      (goblins-test--type #'goblins-sidebar-grant-secret "npm" "NPM_TOKEN")
+      (should (equal (cadr (car (last (runs))))
+                     "--state-dir /tmp/goblins-test grant session-a NPM_TOKEN=npm"))
+      (should (string-match-p "No secrets were granted to snikk"
+                              (error-message-string
+                               (should-error (goblins-sidebar-revoke-secret) :type 'user-error)))))))
+
+(ert-deftest goblins-secrets-of-a-remote-daemon-stay-on-its-machine ()
+  (goblins-test--secrets goblins-test--secret-status
+    (goblins-test--daemons
+      (let ((goblins-endpoints `(("buildbox" :host "buildbox" :state-dir "/run/goblins"
+                                  :program ,goblins-executable)))
+            (goblins-executable "/nonexistent/goblins"))
+        (goto-char (point-min))
+        (re-search-forward "bork")
+        (goblins-test--type #'goblins-sidebar-grant-secret "new" goblins-test--token "IT'S" ?y)
+        (should (equal (runs)
+                       `((,(directory-file-name (expand-file-name "~/"))
+                          "--state-dir /run/goblins status b-1 --json" "")
+                         (,(directory-file-name (expand-file-name "~/"))
+                          "--state-dir /run/goblins list --json" "")
+                         ("/" "--state-dir /run/goblins add new --as IT'S" ,goblins-test--token)
+                         (,(directory-file-name (expand-file-name "~/"))
+                          "--state-dir /run/goblins grant b-1 IT'S=new" ""))))
+        ;; Every run went through ssh, to that machine.
+        (dolist (command commands)
+          (should (equal (seq-subseq command 1 3) '("-T" "buildbox"))))
+        ;; A project there is added there; one here is refused.
+        (cl-letf (((symbol-function 'goblins--launch-directory) (lambda () default-directory)))
+          (with-temp-buffer
+            (setq default-directory "/ssh:buildbox:/")
+            (goblins-test--type #'goblins-secret-add "npm" "NPM_TOKEN")
+            (should (equal (cadr (runs))
+                           '("/" "--state-dir /run/goblins add npm --as NPM_TOKEN" "")))
+            (setq default-directory "/" goblins--directory "/ssh:buildbox:/run/goblins")
+            (should-error (goblins-secret-add) :type 'user-error)
+            (should-not (runs))
+            (with-temp-file (expand-file-name "fail" root)
+              (insert "goblins-secret: cannot decrypt /s.gpg: gpg: No pinentry"))
+            (should (string-suffix-p "run goblins-secret unlock in a terminal on buildbox)"
+                                     (error-message-string
+                                      (should-error (goblins-secret-unlock) :type 'user-error))))))))))
+
+(defun goblins-test-secrets-live ()
+  "Add and grant secrets to a real goblin; see tests/test_secrets.py."
+  (setq goblins-executable (getenv "GOBLINS_TEST_SECRETS"))
+  (let* ((state (getenv "GOBLINS_TEST_STATE"))
+         (id (getenv "GOBLINS_TEST_AGENT"))
+         (remote (getenv "GOBLINS_TEST_REMOTE"))
+         (goblins-endpoints (and remote `(("box" :host "box" :state-dir ,state
+                                           :program ,goblins-executable))))
+         (key (if remote (goblins--endpoint-key (car goblins-endpoints)) state)))
+    (goblins-test--sidebar (list (goblins-test--session id :cwd "/p"))
+      (with-current-buffer source (setq goblins--directory key))
+      (setq goblins--directory key)
+      (goblins--sidebar-render)
+      (goto-char (point-min))
+      (goto-char (text-property-any (point-min) (point-max) 'goblins-id id))
+      (goblins-secret-unlock)
+      (goblins-test--type #'goblins-sidebar-grant-secret
+                          "emacs" goblins-test--token "FROM_EMACS" ?y)
+      (goblins-test--type #'goblins-sidebar-grant-secret "emacs" "ONLY_HERE" ?n)
+      (goblins-test--type #'goblins-sidebar-grant-secret "emacs" "TAKEN_BACK" ?n)
+      (goblins-test--type #'goblins-sidebar-revoke-secret "TAKEN_BACK"))
+    (when-let* ((found (goblins-test--token-in-emacs nil)))
+      (error "The value is still in %s" found))
+    (kill-emacs 0)))

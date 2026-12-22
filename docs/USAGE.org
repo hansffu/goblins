@@ -1285,6 +1285,8 @@ goblins-secret unlock                     # decrypt once, so GPG asks for the pa
 
 =status --json= prints ={"goblin", "session", "grants": {VARIABLE: SECRET}, "project": {"directory", "secrets": [{"variable", "secret", "approved"}], "error"}}=. =project= is null for a goblin without a launch directory, and =error= is null unless =.goblins= cannot be used. =list --json= prints ={"secrets": [NAME]}=.
 
+*In Emacs.* =M-x goblins-secret-add= adds a secret to the current project, =+ s= and =+ S= in the workspace sidebar grant one to the goblin at point and take it back, and =M-x goblins-secret-unlock= unlocks GPG. They run =goblins-secret= on the server's machine; see [[file:../emacs/README.org::*Secrets][the Emacs guide]].
+
 *Inside a goblin.*
 
 #+begin_src sh
