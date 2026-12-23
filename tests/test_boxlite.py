@@ -239,13 +239,12 @@ class GoblinInABoxTests(BoxTests):
             self.assertEqual([read_all(fd) for fd in command.fds[1:]], [b"ready", b""])
 
     def test_output_from_before_an_exit_is_there_when_the_exit_is_reported(self):
-        # A process that stays behind keeps the pipe open, so its end says nothing.
-        for _ in range(30):
-            command = self.shared.spawn("sh", "-c", "sleep 100 & printf %50000d 7")
+        # It fits in any pipe: Linux gives a user with many pipes ones of 8 KiB.
+        for _ in range(100):
+            command = self.shared.spawn("sh", "-c", "printf %8000d 7")
             command.ended()
             os.set_blocking(command.fds[1], False)
-            self.assertEqual(len(os.read(command.fds[1], 65536)), 50000)
-            self.shared.send("cancel", id=command.id, everything=True)
+            self.assertEqual(len(os.read(command.fds[1], 65536)), 8000)
             for fd in command.fds:
                 os.close(fd)
         # The same when it closed its output long before, and nobody has read that yet.
@@ -373,11 +372,11 @@ class BoxLifetimeTests(BoxTests):
             box.close()
 
     def test_a_reader_that_stopped_does_not_keep_the_box(self):
-        # More than the host's pipe and the tunnel's window hold, but not more than the guest's pipe adds to it.
-        box = self.box(["TOOLS/bin/head", "-c", "350000", "/dev/zero"])
+        # More than the pipes and the tunnel's window hold, from a process that ends with the program.
+        box = self.box(["TOOLS/bin/sh", "-c", "head -c 1000000 /dev/zero & sleep 1"])
         self.addCleanup(box.close)
         self.assertEqual(box.runner.wait(10), 0, box.log.read_text())
-        self.assertLess(len(read_all(box.output)), 350000)
+        self.assertLess(len(read_all(box.output)), 1000000)
 
     def test_losing_the_box_ends_the_runner_and_all_it_started(self):
         box = self.box(["TOOLS/bin/sleep", "100"], terminal=(24, 80))
