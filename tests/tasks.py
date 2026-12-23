@@ -120,16 +120,18 @@ def make_plan(names, data):
 
 
 def commands(plan, jobs, data):
+    """The stages in order: the quick ones first, then Nix, which builds with
+    more jobs than the test fixtures do, before the stages that use its packages."""
     steps = []
     if "rust" in plan.checks:
         steps.append(("Rust", ["just", "test-rust"]))
+    for check in ("emacs", "nix"):
+        if check in plan.checks:
+            steps.append((check, ["just", "test-" + check]))
     if "rust-host" in plan.checks:
         steps.append(("Rust host", ["just", "test-rust-host"]))
     if plan.selectors is None or plan.selectors:
         steps.append(("Python", [sys.executable, "tests/run.py", "-j", str(jobs), *(plan.selectors or ())]))
-    for check in ("emacs", "nix"):
-        if check in plan.checks:
-            steps.append((check, ["just", "test-" + check]))
     if "packaged" in plan.checks:
         steps.append(("Packaged smoke", [sys.executable, "tests/run.py", "--packaged", "-j", str(jobs),
                                          *data["merge"]["packaged"]]))
@@ -158,7 +160,7 @@ def main(argv=None):
     try:
         data = load_manifest()
         if args.list:
-            print("full             Full merge gate: Rust, Rust host, all Python, ERT, Nix and packaged smoke")
+            print("full             Full merge gate: Rust, ERT, Nix, Rust host, all Python and packaged smoke")
             for name, feature in data["features"].items():
                 print(f"{name:16} {feature['description']}")
             return 0

@@ -82,7 +82,10 @@ class FeatureTests(unittest.TestCase):
         plan = make_plan(("exec", "full"), data)
         self.assertIsNone(plan.selectors)
         self.assertEqual([label for label, _ in commands(plan, 4, data)],
-                         ["Rust", "Rust host", "Python", "emacs", "nix", "Packaged smoke"])
+                         ["Rust", "emacs", "nix", "Rust host", "Python", "Packaged smoke"])
+        some = make_plan(("devshell",), data)
+        some.checks = ("rust-host", "nix")
+        self.assertEqual([label for label, _ in commands(some, 4, data)], ["nix", "Rust host", "Python"])
         self.assertNotIn("GOBLINS_TEST_CODEX", plan.env)
         self.assertNotIn("GOBLINS_TEST_CODEX", make_plan(("codex",), data).env)
         self.assertEqual(make_plan(("real-agents",), data).env["GOBLINS_TEST_CODEX"], "1")

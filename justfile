@@ -105,7 +105,8 @@ api-generate:
 api-check:
     python3 tests/api_contract.py
 
-# Runs after the test workers finish, so it may use more of the machine than
+# In a feature task or the merge gate this runs before the stages that need its
+# packages, and beside no test workers, so it may use more of the machine than
 # fixture builds do (docs/RESULTS.org).
 test-nix:
     nix flake check --max-jobs 4 --cores 4
