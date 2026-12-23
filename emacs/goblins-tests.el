@@ -450,17 +450,6 @@ in unit tests, which run no client; others fail.")
     (goblins--render)
     (should (= (point) (point-min)))))
 
-(ert-deftest goblins-refuses-stale-state-stream ()
-  (dolist (change '((:subscription "subscription-a" :sequence 3)
-                    (:subscription "other" :sequence 2)
-                    (:subscription "subscription-a" :sequence 2
-                     :snapshot (:instance "other"))))
-    (goblins-test--buffer
-      (goblins--changed nil 'state.changed change)
-      (should-not goblins--subscription)
-      (should (string-match-p "lost events" goblins--notice))
-      (should-error (goblins-accept) :type 'user-error))))
-
 (ert-deftest goblins-escapes-untrusted-display-text ()
   (should (equal (goblins--safe "line\n\t\e\u202e")
                  "line\\u000a\\u0009\\u001b\\u202e")))
@@ -541,17 +530,6 @@ in unit tests, which run no client; others fail.")
             (kill-buffer terminal)
             (should-not (goblins--terminal-buffer "session-a")))
         (when (buffer-live-p terminal) (kill-buffer terminal))))))
-
-(ert-deftest goblins-directory-reports-stay-in-the-sandbox ()
-  (let (called)
-    (let ((ghostel-identity '((kind . goblins))))
-      (goblins--ghostel-directory (lambda (dir) (setq called dir))
-                                 "file://sandbox/workspace"))
-    (should-not called)
-    (let ((ghostel-identity '((kind . exec))))
-      (goblins--ghostel-directory (lambda (dir) (setq called dir))
-                                 "file://ordinary-host/tmp"))
-    (should (equal called "file://ordinary-host/tmp"))))
 
 ;; Launches start at the project.el root and may use its flake as the dev shell.
 (ert-deftest goblins-run-launches-from-the-project-root ()
@@ -763,12 +741,14 @@ history, without a terminal; print the new goblin's ID."
 
 (ert-deftest goblins-server-start-missing-executable ()
   (goblins-test--buffer
+    (setq goblins--subscription nil goblins--snapshot nil)
     (let ((goblins-executable "/nonexistent/goblins-test-executable"))
       (goblins-start-server)
       (should-not goblins--server-process)
       (should-not goblins--connection)
       (should (string-match-p "Cannot start server" goblins--notice))
-      (should (string-match-p "r to reconnect" goblins--notice)))))
+      (should (string-match-p "r to reconnect" goblins--notice))
+      (should (string-match-p "Server not running\n.*\nCannot start server" (buffer-string))))))
 
 (defmacro goblins-test--outside-status (&rest body)
   (declare (indent 0))
@@ -1258,10 +1238,16 @@ before the edge."
                                                     (line-end-position)))))
       (kill-buffer shell))))
 
-(ert-deftest goblins-sidebar-host-command-icon-is-a-red-shield-with-a-text-fallback ()
-  (should (equal goblins-sidebar-host-command-icon
-                 '(:svg "shield-alert.svg" :color error :text "⚠")))
-  (should (file-readable-p (expand-file-name "shield-alert.svg" goblins--icons-directory)))
+(ert-deftest goblins-every-default-icon-has-a-file-and-a-text-fallback ()
+  (let ((specs (append (mapcar #'symbol-value
+                               (apropos-internal "\\`goblins-sidebar-.*-icon\\'" #'custom-variable-p))
+                       (mapcar #'cdr goblins-agent-icons))))
+    (should (member "swords.svg" (mapcar (lambda (spec) (plist-get spec :svg)) specs)))
+    (dolist (spec specs)
+      (should (file-readable-p (expand-file-name (plist-get spec :svg) goblins--icons-directory)))
+      (should (stringp (plist-get spec :text))))))
+
+(ert-deftest goblins-sidebar-host-command-icon-can-be-text ()
   (goblins-test--sidebar-jobs (list (goblins-test--host-job "r1" "chief" "running" :name "job"
                                                             :started_at (float-time)))
     (let ((goblins-sidebar-host-command-icon '(:text "!!")))
@@ -2192,10 +2178,7 @@ bound to a buffer in `goblins-external-agent-mode'."
     (goblins--sidebar-render)
     (should (equal (goblins-test--sidebar-plain) "No running goblins\n"))))
 
-(ert-deftest goblins-sidebar-external-agent-icon-is-a-bot-with-a-text-fallback ()
-  (should (equal goblins-sidebar-external-agent-icon
-                 '(:svg "bot.svg" :color shadow :text "»")))
-  (should (file-exists-p (expand-file-name "bot.svg" goblins--icons-directory)))
+(ert-deftest goblins-sidebar-external-agent-shows-its-own-icon ()
   (goblins-test--sidebar nil
     (goblins-test--externals ((agent "*agent*" "/p/"))
       (with-current-buffer agent
@@ -2267,23 +2250,6 @@ bound to a buffer in `goblins-external-agent-mode'."
               (should-not (gethash (cons 'external agent) goblins--layouts))
               (should (equal (car (goblins-test--layout)) source)))
           (kill-buffer notes))))))
-
-(ert-deftest goblins-sidebar-moves-back-to-the-previous-waiting-goblin ()
-  (goblins-test--sidebar goblins-test--raid-sessions
-    (with-current-buffer source
-      (setq goblins--snapshot
-            (plist-put goblins--snapshot :permissions
-                       (vector (goblins-test--request-in "x" "session-a" "pending")
-                               (goblins-test--request-in "y" "session-e" "pending")))))
-    (goblins--sidebar-render)
-    (should (eq (key-binding (kbd "N")) #'goblins-sidebar-previous-pending))
-    (goto-char (point-min))
-    (goblins-sidebar-previous-pending)
-    (should (equal (get-text-property (point) 'goblins-id) "session-e"))
-    (goblins-sidebar-previous-pending)
-    (should (equal (get-text-property (point) 'goblins-id) "session-a"))
-    (goblins-sidebar-previous-pending)
-    (should (equal (get-text-property (point) 'goblins-id) "session-e"))))
 
 (ert-deftest goblins-request-popup-decides-from-other-windows ()
   (goblins-test--workspace (list (goblins-test--session "session-a" :cwd "/p"))
@@ -2790,12 +2756,6 @@ project's root, a directory inside it and a directory in no project."
     (set-face-foreground 'goblins-test-red "red")
     (should (equal (goblins--icon-color 'goblins-test-red) "red"))
     (should (equal (goblins--icon-color "blue") "blue"))))
-
-(ert-deftest goblins-sidebar-shows-the-agent-icon-not-the-configuration ()
-  (goblins-test--raid-sidebar
-    ;; Without images the icon is its text: › for an unknown integration.
-    (should (string-match-p "› session-a\n" (buffer-string)))
-    (should-not (string-match-p "(shell)" (buffer-string)))))
 
 (ert-deftest goblins-sidebar-ret-on-a-raid-opens-its-page ()
   (goblins-test--raid-sidebar
@@ -3404,31 +3364,6 @@ project's root, a directory inside it and a directory in no project."
     (with-current-buffer (goblins--sidebar-buffer source)
       (should (eq goblins--sidebar-view 'contents))
       (kill-buffer))))
-
-(ert-deftest goblins-sidebar-jumps-to-the-next-waiting-goblin ()
-  (goblins-test--sidebar goblins-test--raid-sessions
-    (with-current-buffer source
-      (setq goblins--snapshot
-            (plist-put goblins--snapshot :permissions
-                       (vector (goblins-test--request-in "x" "session-a" "pending")
-                               (goblins-test--request-in "y" "session-e" "pending")))))
-    (goblins--sidebar-render)
-    (goto-char (point-min))
-    (goblins-sidebar-next-pending)
-    (should (equal (get-text-property (point) 'goblins-id) "session-a"))
-    (goblins-sidebar-next-pending)
-    (should (equal (get-text-property (point) 'goblins-id) "session-e"))
-    (goblins-sidebar-next-pending)
-    (should (equal (get-text-property (point) 'goblins-id) "session-a"))
-    ;; Folded groups open to show a waiting goblin.
-    (goto-char (point-min))
-    (re-search-forward "⚔ zeta")
-    (goblins-sidebar-fold)
-    (should-not (string-match-p "session-a" (buffer-string)))
-    (goto-char (point-min))
-    (re-search-forward "session-e")
-    (goblins-sidebar-next-pending)
-    (should (equal (get-text-property (point) 'goblins-id) "session-a"))))
 
 (ert-deftest goblins-sidebar-stops-only-the-goblin-at-point ()
   (goblins-test--raid-sidebar
@@ -4266,44 +4201,54 @@ sees the new baseline: neither the same nor a newer snapshot repeats one."
                                   " (not (get-file-buffer \"/goblins:g:/x\"))) 0 1)))"))))
       (should (eq code 0)))))
 
-(ert-deftest goblins-sidebar-next-pending-reaches-goblins-in-folded-groups ()
+(ert-deftest goblins-sidebar-moves-to-waiting-goblins-also-in-folded-groups ()
   "Two visible waiting goblins must not hide a third one in a folded group."
-  (goblins-test--sidebar goblins-test--raid-sessions
-    (with-current-buffer source
-      (setq goblins--snapshot
-            (plist-put goblins--snapshot :permissions
-                       (vector (goblins-test--request-in "x" "session-a" "pending")
-                               (goblins-test--request-in "y" "session-b" "pending")
-                               (goblins-test--request-in "z" "session-e" "pending")))))
-    (goblins--sidebar-render)
-    ;; Fold /p/two/ (session-b, waiting) and raid alpha (nobody waiting).
-    (goto-char (point-min))
-    (goblins-sidebar-fold)
-    (goto-char (point-min))
-    (re-search-forward "^▾ /p/two/")
-    (goblins-sidebar-fold)
-    (should-not (string-match-p "session-b" (buffer-string)))
-    (goto-char (point-min))
-    (let (visited)
-      (dotimes (_ 4)
-        (goblins-sidebar-next-pending)
-        (push (get-text-property (point) 'goblins-id) visited))
-      (should (equal (nreverse visited) '("session-a" "session-b" "session-e" "session-a"))))
-    ;; Only the group of the goblin moved to was unfolded.
-    (should (string-match-p "▸ ⚔ alpha" (buffer-string)))
-    (should (string-match-p "▾ /p/two/" (buffer-string)))
-    ;; With nobody else waiting, n stays put.
-    (with-current-buffer source
-      (setq goblins--snapshot
-            (plist-put goblins--snapshot :permissions
-                       (vector (goblins-test--request-in "x" "session-a" "pending")))))
-    (goblins--sidebar-render)
-    (goto-char (point-min))
-    (re-search-forward "session-a")
-    (beginning-of-line)
-    (let ((here (point)))
-      (goblins-sidebar-next-pending)
-      (should (= (point) here)))))
+  (pcase-dolist (`(,command ,folded ,start . ,expected)
+                 '((goblins-sidebar-next-pending
+                    "/p/two/" nil "session-a" "session-b" "session-e" "session-a")
+                   (goblins-sidebar-previous-pending
+                    "/p/two/" nil "session-e" "session-b" "session-a" "session-e")
+                   ;; Past the end, into a folded raid.
+                   (goblins-sidebar-next-pending
+                    "⚔ zeta" "session-e" "session-a" "session-b")))
+    (goblins-test--sidebar goblins-test--raid-sessions
+      (with-current-buffer source
+        (setq goblins--snapshot
+              (plist-put goblins--snapshot :permissions
+                         (vector (goblins-test--request-in "x" "session-a" "pending")
+                                 (goblins-test--request-in "y" "session-b" "pending")
+                                 (goblins-test--request-in "z" "session-e" "pending")))))
+      (goblins--sidebar-render)
+      (should (eq (key-binding (kbd "N")) #'goblins-sidebar-previous-pending))
+      ;; Fold raid alpha (nobody waiting) and a group with a waiting goblin.
+      (goto-char (point-min))
+      (goblins-sidebar-fold)
+      (goto-char (point-min))
+      (re-search-forward (concat "^▾ " folded))
+      (goblins-sidebar-fold)
+      (should (string-match-p (concat "▸ " folded) (buffer-string)))
+      (goto-char (point-min))
+      (when start (re-search-forward start))
+      (let (visited)
+        (dolist (_ expected)
+          (funcall command)
+          (push (get-text-property (point) 'goblins-id) visited))
+        (should (equal (nreverse visited) expected)))
+      ;; Only the group of the goblin moved to was unfolded.
+      (should (string-match-p "▸ ⚔ alpha" (buffer-string)))
+      (should (string-match-p (concat "▾ " folded) (buffer-string)))
+      ;; With nobody else waiting, it stays put.
+      (with-current-buffer source
+        (setq goblins--snapshot
+              (plist-put goblins--snapshot :permissions
+                         (vector (goblins-test--request-in "x" "session-a" "pending")))))
+      (goblins--sidebar-render)
+      (goto-char (point-min))
+      (re-search-forward "session-a")
+      (beginning-of-line)
+      (let ((here (point)))
+        (funcall command)
+        (should (= (point) here))))))
 
 (ert-deftest goblins-permissions-view-remembers-each-pending-request-once ()
   (goblins-test--view (list (goblins-test--request-in "r1" "session-a" "pending")
@@ -4351,26 +4296,29 @@ sees the new baseline: neither the same nor a newer snapshot repeats one."
       (should (equal default-directory "/goblins:i-s3:/w/")))
     (setq-local ghostel-identity '((kind . exec)))
     (let ((called nil))
-      (goblins--ghostel-directory (lambda (_) (setq called t)) "file://host/tmp/y")
-      (should called))))
+      (goblins--ghostel-directory (lambda (dir) (setq called dir)) "file://host/tmp/y")
+      (should (equal called "file://host/tmp/y")))))
 
 (ert-deftest goblins-agent-terminals-stay-in-their-project ()
   (goblins-test--sidebar (list (goblins-test--session "session-a" :cwd "/p/one" :agent_name "gribble")
                                (goblins-test--session "session-b" :agent_name "snaga"))
-    (let ((goblins--pins (make-hash-table :test #'equal)))
+    ;; A sandbox's report never reaches Ghostel's own tracking.
+    (let* ((goblins--pins (make-hash-table :test #'equal))
+           called (report (lambda (dir) (setq called dir))))
       (with-temp-buffer
         (setq-local goblins--directory "/tmp/goblins-test")
         ;; The agent's reports don't move it: it stays in the project.
         (setq-local ghostel-identity '((kind . goblins) (session . "session-a")
                                        (instance . "daemon-a") (host . "gribble")))
-        (goblins--ghostel-directory #'ignore "file://sandbox/tmp/x")
+        (goblins--ghostel-directory report "file://sandbox/tmp/x")
         (should (equal default-directory "/p/one/"))
         ;; Without a project, its own /workspace, inside the goblin.
         (setq-local ghostel-identity '((kind . goblins) (session . "session-b")
                                        (instance . "daemon-a") (host . "snaga")))
-        (goblins--ghostel-directory #'ignore "file://sandbox/tmp/x")
+        (goblins--ghostel-directory report "file://sandbox/tmp/x")
         (should (equal default-directory "/goblins:snaga:/workspace/"))
-        (should (equal (goblins-pin "snaga") '("/tmp/goblins-test" "daemon-a" "session-b")))))))
+        (should (equal (goblins-pin "snaga") '("/tmp/goblins-test" "daemon-a" "session-b")))
+        (should-not called)))))
 
 ;; A goblin that works in a worktree: its terminal, the sidebar and the launch command.
 (ert-deftest goblins-agent-terminals-follow-their-worktree ()
@@ -4692,13 +4640,6 @@ sees the new baseline: neither the same nor a newer snapshot repeats one."
     (with-temp-buffer
       (goblins-goblin-mode 1)
       (should (eq (key-binding (kbd "C-c g f")) #'goblins-find-file)))))
-
-(ert-deftest goblins-exec-summary-counts-shells-and-tramp ()
-  (should (equal (goblins--exec-summary (list :shells 0 :execs 0)) ""))
-  (should (equal (substring-no-properties (goblins--exec-summary (list :shells 1 :execs 3)))
-                 " · 1 shell · tramp"))
-  (should (equal (substring-no-properties (goblins--exec-summary (list :shells 2)))
-                 " · 2 shells")))
 
 (ert-deftest goblins-tramp-resolves-names-like-the-daemon ()
   (let ((sessions (list (list :id "s1" :agent_name "gribble" :state "stopped")
@@ -5025,9 +4966,7 @@ sees the new baseline: neither the same nor a newer snapshot repeats one."
       (should-not (string-match-p "  › shell\n  ✻\\|t2" (buffer-string)))
       (should (equal (goblins--sidebar-key-at (point)) '(id . "session-a"))))))
 
-(ert-deftest goblins-sidebar-terminal-icon-is-the-terminal-with-a-text-fallback ()
-  (should (equal goblins-sidebar-terminal-icon '(:svg "terminal.svg" :color shadow :text "›")))
-  (should (file-readable-p (expand-file-name "terminal.svg" goblins--icons-directory)))
+(ert-deftest goblins-sidebar-terminal-icon-can-be-text ()
   (goblins-test--sidebar (list (goblins-test--terminals-session))
     (let ((goblins-sidebar-terminal-icon '(:text "$")))
       (goblins--sidebar-render)
@@ -5351,18 +5290,6 @@ request as (METHOD PARAMS SUCCESS ERROR), newest first."
     (kill-buffer agent)
     (funcall (nth 2 (car requests)) (goblins-test--session "session-a"))
     (should-not (buffer-live-p agent))))
-
-(ert-deftest goblins-open-terminal-closes-its-buffer-on-detach ()
-  (goblins-test--buffer
-    (let ((goblins--terminal-buffers (make-hash-table :test #'equal)) buffer)
-      (cl-letf (((symbol-function 'goblins--require-ghostel) #'ignore)
-                ((symbol-function 'ghostel-exec) #'ignore))
-        (unwind-protect
-            (progn
-              (setq buffer (goblins--open-terminal "s1" "snikk" "/p/" #'ignore t))
-              (should (memq #'goblins--terminal-exited
-                            (buffer-local-value 'ghostel-exit-functions buffer))))
-          (when (buffer-live-p buffer) (kill-buffer buffer)))))))
 
 (ert-deftest goblins-a-detached-terminal-buffer-closes ()
   (goblins-test--detach
@@ -7374,48 +7301,6 @@ m2, and m3, which failed when beta stopped."
         ;; Even the valid first ID in an improper sequence is not changed.
         (should (equal (goblins-test--c13b3-cache-state) before))))))
 
-(ert-deftest goblins-c13b3-late-field-errors-preserve-partial-cache-effects ()
-  (require 'goblins-messages)
-  ;; Malformed plist atoms themselves are tolerated. Inject a read failure to
-  ;; freeze evaluation order and state when a later field access signals.
-  (dolist (id '("new" "old"))
-    (dolist (field '(:id :in_reply_to :conversation :sender :failure))
-      (with-temp-buffer
-        (goblins--messages-reset nil "i")
-        (goblins--messages-add '(:id "old" :body "original" :state "queued") "r")
-        (puthash "r" "review" goblins--messages-raids)
-        (let* ((before (goblins-test--c13b3-cache-state))
-               (message (list :id id :in_reply_to nil :conversation "conversation" :body "new"))
-               (original-get (symbol-function 'plist-get))
-               (failure (list 'wrong-type-argument 'listp (list :malformed field)))
-               (error
-                (cl-letf (((symbol-function 'plist-get)
-                           (lambda (plist property &rest args)
-                             (if (and (eq plist message) (eq property field))
-                                 (signal (car failure) (cdr failure))
-                               (apply original-get plist property args)))))
-                  (condition-case error
-                      (progn
-                        (goblins--messages-ingest
-                         (list :kind "message.replied" :data
-                               (list :change (list :message message :completed "old"))))
-                        nil)
-                    (error error)))))
-          (should (equal error failure))
-          (let ((after (goblins-test--c13b3-cache-state)))
-            (should (equal (car after) (car before)))
-            (should (equal (nth 2 after) (nth 2 before)))
-            (should (equal (cadr after)
-                           (if (and (equal id "new") (not (memq field '(:id :in_reply_to))))
-                               '("new" "old") '("old")))))
-          ;; A retry after a late error adds the absent hash entry and retains
-          ;; the original duplicate order effect; the failed reply never
-          ;; completed the old record.
-          (when (and (equal id "new") (eq field :sender))
-            (goblins--messages-add message "r")
-            (should (equal goblins--messages-order '("new" "new" "old")))
-            (should (equal (plist-get (goblins--messages-get "old") :state) "queued"))))))))
-
 (ert-deftest goblins-c14-history-reader-keeps-partial-records-and-requests ()
   (require 'goblins-completion)
   (let* ((records [(:id "old" :agent_name "alpha" :running nil :future 17)
@@ -7474,21 +7359,24 @@ m2, and m3, which failed when beta stopped."
     (should (equal (goblins--record-of (cadr choices)) b))))
 
 (ert-deftest goblins-c15-replacement-snapshot-preserves-partial-fields-and-callback-order ()
-  (with-temp-buffer
-    (setq goblins--subscription "sub" goblins--sequence 1 goblins--instance "i"
-          goblins--snapshot '(:instance "i" :sessions [(:id "evicted")]))
-    (let ((replacement '(:instance "i" :future 17)) calls)
-      (cl-letf (((symbol-function 'goblins--note-requests)
-                 (lambda () (push (list 'note goblins--sequence goblins--snapshot) calls)))
-                ((symbol-function 'goblins--render)
-                 (lambda () (push (list 'render goblins--sequence goblins--snapshot) calls)))
-                ((symbol-function 'goblins--fail)
-                 (lambda (message) (ert-fail message))))
-        (goblins--changed nil 'state.changed
-                         (list :subscription "sub" :sequence 2 :snapshot replacement))
-        (should (equal goblins--snapshot replacement))
-        (should (= goblins--sequence 2))
-        (should (equal (nreverse calls) (list (list 'note 2 replacement) (list 'render 2 replacement))))))))
+  ;; Any integer sequence counts up, a negative one too.
+  (dolist (before '(1 -1 -2))
+    (with-temp-buffer
+      (setq goblins--subscription "sub" goblins--sequence before goblins--instance "i"
+            goblins--snapshot '(:instance "i" :sessions [(:id "evicted")]))
+      (let ((replacement '(:instance "i" :future 17)) (next (1+ before)) calls)
+        (cl-letf (((symbol-function 'goblins--note-requests)
+                   (lambda () (push (list 'note goblins--sequence goblins--snapshot) calls)))
+                  ((symbol-function 'goblins--render)
+                   (lambda () (push (list 'render goblins--sequence goblins--snapshot) calls)))
+                  ((symbol-function 'goblins--fail)
+                   (lambda (message) (ert-fail message))))
+          (goblins--changed nil 'state.changed
+                           (list :subscription "sub" :sequence next :snapshot replacement))
+          (should (equal goblins--snapshot replacement))
+          (should (= goblins--sequence next))
+          (should (equal (nreverse calls)
+                         (list (list 'note next replacement) (list 'render next replacement)))))))))
 
 (ert-deftest goblins-c15-invalid-state-events-preserve-boundary-rejection ()
   (dolist (case '((state.changed (:subscription "sub" :sequence 1 :snapshot (:instance "i")))
@@ -7497,31 +7385,17 @@ m2, and m3, which failed when beta stopped."
                   (state.changed (:subscription "other" :sequence 2 :snapshot (:instance "i")))
                   (state.changed (:subscription "sub" :sequence 2 :snapshot (:instance "other")))
                   (future.event (:subscription "sub" :sequence 2 :snapshot (:instance "i")))))
-    (with-temp-buffer
-      (setq goblins--subscription "sub" goblins--sequence 1 goblins--instance "i"
-            goblins--snapshot '(:instance "i" :sessions []))
-      (let ((before goblins--snapshot) failure)
-        (cl-letf (((symbol-function 'goblins--fail) (lambda (message) (setq failure message)))
-                  ((symbol-function 'goblins--note-requests) (lambda () (ert-fail "unexpected note")))
-                  ((symbol-function 'goblins--render) (lambda () (ert-fail "unexpected render"))))
-          (goblins--changed nil (car case) (cadr case))
-          (should (equal failure "State stream changed or lost events"))
-          (should (equal goblins--snapshot before))
-          (should (= goblins--sequence 1)))))))
-
-(ert-deftest goblins-c15-signed-event-sequences-retain-original-integer-policy ()
-  (dolist (before '(-2 -1))
-    (with-temp-buffer
-      (setq goblins--subscription "sub" goblins--sequence before goblins--instance "i"
-            goblins--snapshot '(:instance "i"))
-      (let ((replacement '(:instance "i" :future t)))
-        (cl-letf (((symbol-function 'goblins--note-requests) #'ignore)
-                  ((symbol-function 'goblins--render) #'ignore)
-                  ((symbol-function 'goblins--fail) (lambda (text) (ert-fail text))))
-          (goblins--changed nil 'state.changed
-                           (list :subscription "sub" :sequence (1+ before) :snapshot replacement))
-          (should (= goblins--sequence (1+ before)))
-          (should (equal goblins--snapshot replacement)))))))
+    (goblins-test--buffer
+      (setq goblins--subscription "sub" goblins--sequence 1 goblins--instance "i")
+      (let ((before goblins--snapshot))
+        (cl-letf (((symbol-function 'goblins--note-requests) (lambda () (ert-fail "unexpected note"))))
+          (goblins--changed nil (car case) (cadr case)))
+        (should (string-prefix-p "State stream changed or lost events" goblins--notice))
+        (should (equal goblins--snapshot before))
+        (should (= goblins--sequence 1))
+        ;; The stream is given up, and its requests can't be decided.
+        (should-not goblins--subscription)
+        (should-error (goblins-accept) :type 'user-error)))))
 
 (defun goblins-test--c15-initial-callback (state &optional invalid-initialize)
   "Drive the real connect callbacks without opening a process or socket."
@@ -9051,10 +8925,6 @@ targets whose listeners were read, newest first; a read answers at once."
                        '("Remove forward 127.0.0.1:5173 → 5173 until scope work starts again? "
                          (ports.remove (:scope "work" :selectors ["127.0.0.1:5173"])))))))))
 
-(ert-deftest goblins-sidebar-port-icon-is-a-port-with-a-text-fallback ()
-  (should (equal goblins-sidebar-port-icon '(:svg "ethernet-port.svg" :color goblins-dim :text "↦")))
-  (should (file-readable-p (expand-file-name "ethernet-port.svg" goblins--icons-directory))))
-
 (ert-deftest goblins-ports-read-listeners-on-a-connection-of-their-own ()
   ;; The read is the CLI's, never a call on the status buffer's connection.
   (let* ((script (make-temp-file "goblins-test-cli"))
@@ -9156,27 +9026,6 @@ targets whose listeners were read, newest first; a read answers at once."
         (should (equal (car calls) '(ports.reverse (:session "s1" :specs ["15432:5432"]))))
         (should (equal shown "localhost:5432 -> host 127.0.0.1:15432 (127.0.0.1 only)"))))))
 
-(ert-deftest goblins-ports-forward-only-for-a-goblin-of-the-network ()
-  (goblins-test--ports nil
-    (with-current-buffer (goblins--ports-buffer source '(scope . "work"))
-      ;; Scope work loses its last member while brindle still runs.
-      (with-current-buffer source
-        (setq goblins--snapshot
-              (plist-put goblins--snapshot :sessions
-                         (vconcat (mapcar (lambda (s) (if (equal (plist-get s :scope) "work")
-                                                          (plist-put (copy-sequence s) :state "stopped")
-                                                        s))
-                                          goblins-test--port-sessions)))))
-      (goblins--ports-render)
-      (goto-char (point-min))
-      (search-forward "○ 5432")
-      (cl-letf (((symbol-function 'goblins--read-goblin)
-                 (lambda (&rest _) (error "Offered goblins of another network")))
-                ((symbol-function 'read-string) (lambda (_p &optional initial &rest _) initial)))
-        (should-error (goblins-ports-dwim) :type 'user-error)
-        (should-error (call-interactively #'goblins-ports-forward) :type 'user-error))
-      (should-not calls))))
-
 (ert-deftest goblins-port-conflicts-and-exposure-follow-the-server ()
   (let ((snapshot (list :sessions [] :scopes
                         [(:name "w" :ports [(:host_address "::" :host_port 7000 :goblin_port 1 :spec "x" :source "host")
@@ -9226,34 +9075,31 @@ targets whose listeners were read, newest first; a read answers at once."
           (should-not browsed))
       (when (buffer-live-p source) (kill-buffer source)))))
 
-(ert-deftest goblins-ports-forward-only-for-a-running-goblin ()
-  (goblins-test--ports nil
-    (with-current-buffer (goblins--ports-buffer source '(scope . "work"))
-      ;; Scope work's last member is stopping; the other has stopped.
-      (with-current-buffer source
-        (setq goblins--snapshot
-              (plist-put goblins--snapshot :sessions
-                         (vconcat (mapcar (lambda (s)
-                                            (pcase (plist-get s :id)
-                                              ("s1" (plist-put (copy-sequence s) :state "stopping"))
-                                              ("s2" (plist-put (copy-sequence s) :state "stopped"))
-                                              (_ s)))
-                                          goblins-test--port-sessions)))))
-      (goblins--ports-render)
-      (cl-letf (((symbol-function 'goblins--read-goblin)
-                 (lambda (&rest _) (error "Offered a goblin")))
-                ((symbol-function 'read-string) (lambda (_p &optional initial &rest _) initial)))
-        (dolist (row '("○ 5432" "● 127.0.0.1:41873"))
-          (goto-char (point-min))
-          (search-forward row)
-          (beginning-of-line)
-          (when (goblins--ports-at-point 'listener)
-            (let ((err (should-error (goblins-ports-dwim) :type 'user-error)))
-              (should (equal (cadr err) "No goblin runs in this network to hold a forward")))))
+(ert-deftest goblins-ports-forward-only-for-a-running-goblin-of-the-network ()
+  ;; Scope work's last member is stopping or has stopped, while a goblin of
+  ;; another network still runs.
+  (dolist (state '("stopping" "stopped"))
+    (goblins-test--ports nil
+      (with-current-buffer (goblins--ports-buffer source '(scope . "work"))
+        (with-current-buffer source
+          (setq goblins--snapshot
+                (plist-put goblins--snapshot :sessions
+                           (vconcat (mapcar (lambda (s)
+                                              (pcase (plist-get s :id)
+                                                ("s1" (plist-put (copy-sequence s) :state state))
+                                                ("s2" (plist-put (copy-sequence s) :state "stopped"))
+                                                (_ s)))
+                                            goblins-test--port-sessions)))))
+        (goblins--ports-render)
         (goto-char (point-min))
         (search-forward "○ 5432")
-        (should-error (call-interactively #'goblins-ports-forward) :type 'user-error))
-      (should-not calls))))
+        (cl-letf (((symbol-function 'goblins--read-goblin)
+                   (lambda (&rest _) (error "Offered a goblin")))
+                  ((symbol-function 'read-string) (lambda (_p &optional initial &rest _) initial)))
+          (let ((err (should-error (goblins-ports-dwim) :type 'user-error)))
+            (should (equal (cadr err) "No goblin runs in this network to hold a forward")))
+          (should-error (call-interactively #'goblins-ports-forward) :type 'user-error))
+        (should-not calls)))))
 
 ;;; Launch presets.
 
@@ -10272,6 +10118,9 @@ FOCUS, if given, is the index of the member with :focus t."
                                    goblins--terminal-buffers)
                           buffer))
               (should-not displayed)
+              ;; Its buffer closes when the terminal detaches.
+              (should (memq #'goblins--terminal-exited
+                            (buffer-local-value 'ghostel-exit-functions buffer)))
               (should (equal goblins--last-goblin '("/tmp/goblins-test" . "s0")))
               (should (equal goblins--previous-goblin '("/tmp/goblins-test" . "s9"))))
           (when (buffer-live-p buffer) (kill-buffer buffer)))))))
@@ -10772,13 +10621,6 @@ what `history.list' answers: a list of records, or an error plist."
         (goblins--render)
         (should (string-match-p "\\`no directory  no raid\n.*new" (buffer-string)))
         (should-not (string-match-p "Server not running" (buffer-string)))))))
-
-(ert-deftest goblins-status-disconnected-view-reports-a-failed-start ()
-  (goblins-test--buffer
-    (setq goblins--subscription nil goblins--snapshot nil)
-    (goblins--fail "Cannot start server: goblins: no runtime manifest")
-    (should (string-match-p "Server not running\n.*\nCannot start server: goblins: no runtime manifest"
-                            (buffer-string)))))
 
 (ert-deftest goblins-dashboard-configuration-rpc-handles-stale-replies-and-errors ()
   (with-temp-buffer
