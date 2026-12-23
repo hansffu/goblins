@@ -11542,8 +11542,11 @@ esac\n"))
            (should-not (goblins-test--token-in-emacs commands)))
        (delete-directory root t))))
 
+(defconst goblins-test--file load-file-name "This file, as loaded.")
+
 (defun goblins-test--token-in-emacs (commands)
-  "The places in Emacs, or COMMANDS, that still have `goblins-test--token'."
+  "The places in Emacs, or COMMANDS, that still have `goblins-test--token'.
+Not the buffer visiting this file, which ERT opens after a failed test."
   (cl-loop
    for (place . content) in
    (append (list (cons 'commands commands) (cons 'command-history command-history)
@@ -11552,7 +11555,8 @@ esac\n"))
                      (cons (buffer-name buffer)
                            (with-current-buffer buffer
                              (save-restriction (widen) (buffer-string)))))
-                   (buffer-list)))
+                   (remq (and goblins-test--file (find-buffer-visiting goblins-test--file))
+                         (buffer-list))))
    when (string-search goblins-test--token (format "%S" content)) collect place))
 
 (defun goblins-test--type (command &rest answers)
