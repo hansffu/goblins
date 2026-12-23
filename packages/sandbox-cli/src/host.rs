@@ -328,30 +328,28 @@ pub fn command(command: HostCommand) -> Result<i32, String> {
 mod tests {
     use super::*;
     #[test]
-    fn job_status_binding_retains_old_terminal_and_exit_classification() {
-        for wire in [
-            json!({"status":"pending"}),
-            json!({"status":"running"}),
-            json!({"status":"finished","code":0}),
-            json!({"status":"cancelled","code":143}),
-            json!({"status":"failed","code":127}),
-            json!({"status":"finished","code":0.0}),
-            json!({"status":"finished","code":4294967296i64}),
-            json!({"status":7,"code":0}),
-            Value::Null,
-            json!([]),
+    fn a_status_says_whether_the_job_ended_and_becomes_an_exit_code() {
+        for (wire, ended, code) in [
+            (json!({"status":"pending"}), false, NOT_RUN),
+            (json!({"status":"running"}), false, NOT_RUN),
+            (json!({"status":"finished","code":0}), true, 0),
+            (json!({"status":"finished","code":3}), true, 3),
+            (json!({"status":"cancelled","code":143}), true, 143),
+            (json!({"status":"failed","code":127}), true, 127),
+            (json!({"status":"failed","message":"supervisor"}), true, NOT_RUN),
+            (json!({"status":"denied"}), true, NOT_RUN),
+            (json!({"status":"withdrawn"}), true, NOT_RUN),
+            // Codes that are no 32-bit integer, and replies that are no status.
+            (json!({"status":"finished","code":0.0}), true, NOT_RUN),
+            (json!({"status":"finished","code":4294967296i64}), true, 0),
+            (json!({"status":7,"code":0}), true, NOT_RUN),
+            (Value::Null, true, NOT_RUN),
+            (json!([]), true, NOT_RUN),
         ] {
-            let old_terminal = !matches!(wire["status"].as_str(), Some("pending" | "running"));
-            let old_code = match wire["status"].as_str() {
-                Some("finished" | "cancelled" | "failed") => {
-                    wire["code"].as_i64().map(|n| n as i32).unwrap_or(NOT_RUN)
-                }
-                _ => NOT_RUN,
-            };
             let reply =
                 contract::decode_reply::<contract::sandbox::HostStatus>(wire.clone()).unwrap();
-            assert_eq!(terminal(&reply), old_terminal, "{wire}");
-            assert_eq!(exit_code(&reply), old_code, "{wire}");
+            assert_eq!(terminal(&reply), ended, "{wire}");
+            assert_eq!(exit_code(&reply), code, "{wire}");
         }
     }
 
@@ -507,29 +505,5 @@ mod tests {
                 }
             )
         );
-    }
-
-    #[test]
-    fn outcomes_become_exit_codes() {
-        for (result, code) in [
-            (json!({"status":"finished","code":0}), 0),
-            (json!({"status":"finished","code":3}), 3),
-            (json!({"status":"cancelled","code":143}), 143),
-            (json!({"status":"failed","code":127}), 127),
-            (json!({"status":"failed","message":"supervisor"}), NOT_RUN),
-            (json!({"status":"denied"}), NOT_RUN),
-            (json!({"status":"withdrawn"}), NOT_RUN),
-        ] {
-            assert_eq!(
-                exit_code(
-                    &contract::decode_reply::<contract::sandbox::PermissionsRequest>(
-                        result.clone()
-                    )
-                    .unwrap()
-                ),
-                code,
-                "{result}"
-            );
-        }
     }
 }

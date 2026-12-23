@@ -284,10 +284,6 @@ pub(super) fn decode_preview_wire(
         build_required: p.build_required,
     })
 }
-#[cfg(test)]
-pub(super) fn decode_preview(value: Value) -> io::Result<Result<crate::catalog::Preview, String>> {
-    Ok(decode_preview_wire(serde_json::from_value(value)?))
-}
 enum Target {
     Startup(SupervisorStart),
     StartCommand,
