@@ -1,6 +1,6 @@
 #+title: BoxLite as a per-goblin runtime
 
-Status: agreed design, nothing built, 2026-12-23. This is the spec for [[https://github.com/hansffu/goblins/issues/5][issue #5]]. The [[file:BOXLITE-PLAN.org][implementation plan]] splits it into steps. Step 1 can still end the work: BoxLite's host jail and the combined share are unproven.
+Status: agreed design, step 1 done, no product code yet, 2026-12-23. This is the spec for [[https://github.com/hansffu/goblins/issues/5][issue #5]]. The [[file:BOXLITE-PLAN.org][implementation plan]] splits it into steps. Step 1 showed that BoxLite's host jail and the combined share work, but BoxLite applies its seccomp filter only to a box without a network, which this design cannot use. That is accepted for the first version.
 
 * Goal
 
@@ -16,6 +16,7 @@ The first milestone is developing Goblins inside such a box. Its image has Nix, 
 - *Shared storage.* A box gets full read and write access. File locks do not cross the VM boundary; that risk is accepted, because the first version will not be used for Gradle. An issue about it is opened after the merge.
 - *Images.* The image is configurable, but must meet a small documented contract. A default built with Nix ships with Goblins.
 - *BoxLite.* Its prebuilt release is used, pinned by hash. Building it from source can come later.
+- *Seccomp.* The first version runs without BoxLite's seccomp filter, which BoxLite leaves out when a box has a network. Goblins does not promise protection against an actively malicious agent.
 
 * Architecture
 
@@ -38,17 +39,18 @@ daemon                                     small changes
 
 =goblins-vm-runner= is the only program that links BoxLite, with its own Cargo lock. It takes the place of the mount helper and bwrap:
 
-- It enters a private mount namespace before starting any threads and builds one tree from the pinned grants, so read-only is enforced on the host. A writable folder is never exposed a second time without its read-only exceptions.
-- It starts the VM with BoxLite's jail on. If the jail fails, the launch fails; it never retries without it.
+- It enters a private mount namespace before starting any threads and builds one tree from the pinned grants, so read-only is enforced on the host. It gives up its capabilities before it starts BoxLite. Its =/tmp= is private too, because BoxLite puts socket links in =/tmp/bl-UID=. A writable folder is never exposed a second time without its read-only exceptions.
+- It starts the VM with BoxLite's jail on. If the jail fails, the launch fails; it never retries without it. BoxLite itself only logs a warning and starts without the jail when it finds no =bwrap= at all, so the runner checks for =bwrap= first.
 - It speaks today's =goblins-init= protocol to the supervisor, so exec and the terminal broker keep their file descriptors. Each terminal gets a small session leader on the host PTY that receives =SIGWINCH= and passes on resizes and forced repaints.
+- It always sets =allow_net= to everything except =192.168.127.0/24=, as the CIDR blocks that remain when that network is taken out of =0.0.0.0/0=. BoxLite otherwise forwards =192.168.127.254= (=host.boxlite.internal=) to the host's =127.0.0.1=, and a goblin must not reach host loopback services ([[file:../adr/0023-port-forwarding.md][ADR 0023]]). The internet, DNS and the tunnel still work.
 - It never runs, resolves or changes directory to anything the goblin named. Arguments, environment and directory are data for the guest.
-- Each box has its own BoxLite home on disk, not on tmpfs, because BoxLite locks a home to one process. It is removed on stop. The runner's exit alone does not prove that the VM is gone, so cleanup checks that before releasing leases.
+- Each box has its own BoxLite home on disk, not on tmpfs, because BoxLite locks a home to one process. It is removed on stop. The runner's exit alone does not prove that the VM is gone, so cleanup checks that before releasing leases. Cleanup also removes the empty cgroup that BoxLite leaves in =user@UID.service/boxlite/=.
 
 ** Guest agent
 
 A small program in the guest sets up mounts, Nix, devices and the user as root, then starts the existing =goblins-init=, which runs the agent as the user's own UID. It relays terminals, commands and =request.sock= to the runner over one tunnel.
 
-- The protocol is framed and bounded, with an explicit end for each stream. It carries no BoxLite types, file descriptors or host paths.
+- The protocol is framed and bounded, with an explicit end for each stream. It carries no BoxLite types, file descriptors or host paths. Neither side half-closes the tunnel, since exchanges that did so failed every time in step 1. The guest agent listens on the box's network address, because the tunnel does not reach the guest's loopback interface.
 - VM setup is separate from relaying.
 - =request.sock= in the guest gets one host connection per guest connection. Identity comes from the session's own listener on the host, as today. Nothing the guest says about its identity is trusted.
 
@@ -56,7 +58,7 @@ A small program in the guest sets up mounts, Nix, devices and the user as root, 
 
 BoxLite's default VM engine failed to boot with three shared folders, so a box uses two: the combined tree of grants, and a read-only set of Nix store paths.
 
-The guest has its own Nix database and daemon, and a writable store layer on the box's disk above the shared paths. Every shared store path must be registered in the guest's database, including those from the image. It never uses the host's Nix daemon, so [[file:../adr/0011-nix-in-a-goblin.md][ADR 0011]] still holds.
+The runner mounts each store path into the second folder, so the box sees only those. The guest has its own Nix database and daemon, and a writable store on the box's disk, into which the guest agent bind-mounts each shared path. An overlay above the shared folder does not work: virtiofs shows each host mount as an automount, and overlayfs refuses those with =EREMOTE=. Every shared store path must be registered in the guest's database, including those from the image. It never uses the host's Nix daemon, so [[file:../adr/0011-nix-in-a-goblin.md][ADR 0011]] still holds.
 
 ** Daemon
 
@@ -68,7 +70,7 @@ A member that the owner creates, on either runtime, gets what today's =Handoff= 
 
 * What was tested
 
-BoxLite 0.17.4 under real KVM, with its host jail and seccomp filter *off*, because a goblin cannot create user namespaces.
+BoxLite 0.17.4 under real KVM, with its host jail and seccomp filter *off*, because a goblin cannot create user namespaces. Step 1 then ran on the host with the jail on; its results are in the [[file:BOXLITE-PLAN.org][plan]].
 
 | Check | Result |
 |---|---|
@@ -82,7 +84,7 @@ BoxLite 0.17.4 under real KVM, with its host jail and seccomp filter *off*, beca
 | Binary data over =network().tunnel()= | 8 MiB intact with a slow reader; closing right after writing lost data once |
 | File locks on a shared folder, host and guest, both directions | Not seen by the other side |
 
-Not tested: the host jail, many folders combined into one share, two boxes at once with the jail on, and agents in a box.
+Not tested: agents in a box, and building Goblins or running its tests with the jail on.
 
 * What to watch out for
 
@@ -93,6 +95,7 @@ Not tested: the host jail, many folders combined into one share, two boxes at on
 - BoxLite keeps an unpacked copy and an ext4 copy of the image in each home. Keep the image small.
 - Set the box's user to the goblin's UID and GID. With the default root user, the goblin's user cannot write to shared folders. Root commands for setup still work.
 - A Unix socket on a shared folder is visible in the guest but cannot be connected to.
+- BoxLite 0.17.4 leaves out its seccomp filter when a box has a network, because its network code runs in the VM's process. It only logs a warning. The tunnel needs the network, so the VM's process has the jail's namespaces, no effective capabilities and =no_new_privs=, but no syscall filter.
 - The tunnel needs outbound networking, which is why offline mode is refused. An empty =allow_net= means open, not closed.
 - =/dev/net/tun= must be created in the guest, which needs a privileged box. The VM and the jail are the boundary, not the container in the guest.
 - A store path that is visible but not registered makes Nix fail when it tries to replace it. This is why a live host store cannot be shared.
