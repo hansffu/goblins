@@ -1,0 +1,461 @@
+//! Runs one goblin in a box, in the place that the mount helper and Bubblewrap
+//! have for others. It speaks goblins-init's protocol to the supervisor and
+//! relays it, with the descriptors' contents, to the agent in the guest.
+//!
+//! Its input ends when the goblin must stop, it writes READY to its output once
+//! the goblin runs, and its exit code is that of the goblin's program.
+use crate::{Error, share, terminal, vm};
+use boxlite::{BoxCommand, BoxliteRuntime, LiteBox, NetworkSpec};
+use futures::StreamExt;
+use goblins_init::{Command, Event};
+use goblins_tunnel::{FromGuest, OnDrop, Size, Start, ToGuest, Tunnel, send_init};
+use goblins_unix as unix;
+use serde::Deserialize;
+use std::{
+    collections::HashMap,
+    fs::{self, File},
+    io::{self, Read, Write},
+    os::{
+        fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd},
+        unix::net::UnixStream,
+    },
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use tokio::sync::oneshot;
+
+/// Where the guest agent listens until the runner has connected.
+const PORT: u16 = 41000;
+/// Connections to request.sock at a time. The guest agent opens at most half.
+const CONNECTIONS: usize = 128;
+/// How long the rest of the output may take once the program has ended.
+const DRAIN: Duration = Duration::from_secs(5);
+/// How long an orderly stop may take. The VM ends with the runner in any case.
+const STOP: Duration = Duration::from_millis(1500);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    image: PathBuf,
+    /// A folder for this box alone, on a disk rather than a tmpfs and not in
+    /// /tmp. The caller removes it.
+    pub directory: PathBuf,
+    cpus: u32,
+    memory_mib: u32,
+    disk_gb: u64,
+
+    /// What the goblin sees of the host, by its path in the guest.
+    pub grants: Vec<Grant>,
+    pub store_paths: Vec<PathBuf>,
+    /// What `nix-store --dump-db` says about the store paths.
+    pub registration: PathBuf,
+
+    /// Descriptors: goblins-init's socket, and the program's input and output.
+    control: RawFd,
+    input: RawFd,
+    output: RawFd,
+    request_socket: PathBuf,
+
+    /// Packages among the store paths: the agent for the guest, and the client
+    /// that goes to /run/goblins/bin.
+    guest_agent: PathBuf,
+    client: PathBuf,
+
+    argv: Vec<String>,
+    cwd: String,
+    env: Vec<(String, String)>,
+    home: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Grant {
+    /// A descriptor that pins the file or folder.
+    pub fd: RawFd,
+    pub destination: PathBuf,
+    pub writable: bool,
+}
+
+/// Everything from the supervisor that the relay uses.
+struct Host {
+    control: OwnedFd,
+    input: OwnedFd,
+    output: OwnedFd,
+    request_socket: OwnedFd,
+}
+
+/// A program's streams, ready to be relayed once the guest knows of them.
+struct Attached {
+    /// The input's first.
+    channels: Vec<u32>,
+    /// The size of its PTY, and the changes that follow.
+    terminal: Option<(Size, terminal::Sizes)>,
+}
+
+struct Relay {
+    tunnel: Arc<Tunnel>,
+    control: OwnedFd,
+    request_socket: OwnedFd,
+    /// The channels of each exec that has not exited, its input first.
+    execs: Mutex<HashMap<u64, Vec<u32>>>,
+    /// The threads that will still report how an exec ended.
+    exits: Mutex<Vec<thread::JoinHandle<()>>>,
+    next_channel: AtomicU32,
+    connections: Arc<()>,
+}
+
+impl Relay {
+    fn channel(&self) -> u32 {
+        // The guest agent chooses odd ones.
+        self.next_channel.fetch_add(2, Ordering::Relaxed)
+    }
+
+    /// Prepare to relay a program's PTY, or its input and outputs. Its output
+    /// can arrive from here on; `begin` starts the rest.
+    fn attach(&self, tty: bool, input: OwnedFd, outputs: Vec<OwnedFd>) -> io::Result<Attached> {
+        let channel = self.channel();
+        let mut channels = vec![channel];
+        let mut terminal = None;
+        let mut leader = None;
+        if tty {
+            let (process, mut sizes) = terminal::follow(&input)?;
+            terminal = Some((sizes.next()?, sizes));
+            leader = Some(process);
+        }
+        for output in outputs {
+            let channel = self.channel();
+            self.tunnel.receive(channel, output, leader.take());
+            channels.push(channel);
+        }
+        self.tunnel.prepare(channel, input, ())?;
+        Ok(Attached { channels, terminal })
+    }
+
+    /// Send the input and the changes in size, after the message that tells
+    /// the guest of the channels.
+    fn begin(&self, attached: Attached) {
+        let input = attached.channels[0];
+        self.tunnel.open(input);
+        if let Some((_, mut sizes)) = attached.terminal {
+            let tunnel = self.tunnel.clone();
+            thread::spawn(move || {
+                while let Ok(size) = sizes.next() {
+                    if tunnel.message(&ToGuest::Resize { input, size }).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    }
+
+    /// Pass on one command of the supervisor.
+    fn command(&self, command: Command, mut fds: Vec<OwnedFd>) -> io::Result<()> {
+        let mut attached = None;
+        if let Command::Spawn { id, tty, .. } = command {
+            let result = if fds.len() == if tty { 1 } else { 3 } {
+                let input = fds.remove(0);
+                let outputs = if tty { vec![input.try_clone()?] } else { fds };
+                self.attach(tty, input, outputs)
+            } else {
+                Err(io::Error::other("wrong number of descriptors"))
+            };
+            match result {
+                Ok(streams) => {
+                    let channels = streams.channels.clone();
+                    self.execs.lock().unwrap().insert(id, channels);
+                    attached = Some(streams);
+                }
+                Err(error) => {
+                    return self.event(&Event::Failed {
+                        id,
+                        code: 126,
+                        message: format!("cannot relay the command's streams: {error}"),
+                    });
+                }
+            }
+        }
+        let streams = attached.as_ref();
+        self.tunnel.message(&ToGuest::Init {
+            command,
+            terminal: streams.and_then(|s| s.terminal.as_ref().map(|t| t.0)),
+            channels: streams.map(|s| s.channels.clone()).unwrap_or_default(),
+        })?;
+        if let Some(attached) = attached {
+            self.begin(attached);
+        }
+        Ok(())
+    }
+
+    fn event(&self, event: &Event) -> io::Result<()> {
+        send_init(self.control.as_raw_fd(), &serde_json::to_vec(event)?, &[])
+    }
+
+    /// Pass on an event, an exit only after the output from before it.
+    fn guest_event(self: &Arc<Self>, event: Event, written: Vec<(u32, u64)>) -> io::Result<()> {
+        let (Event::Exited { id, .. } | Event::Failed { id, .. }) = event else {
+            return self.event(&event);
+        };
+        let channels = self.execs.lock().unwrap().remove(&id).unwrap_or_default();
+        if matches!(event, Event::Failed { .. }) {
+            // The guest may not have opened them.
+            channels
+                .iter()
+                .skip(1)
+                .for_each(|&output| self.tunnel.stop_receiving(output));
+        }
+        let relay = self.clone();
+        let exit = thread::spawn(move || {
+            for (channel, bytes) in written {
+                relay.tunnel.wait_written(channel, bytes, None);
+            }
+            let _ = relay.event(&event);
+            // Hangs up a terminal in the guest, so not before its output is here.
+            channels
+                .iter()
+                .take(1)
+                .for_each(|&input| relay.tunnel.stop_sending(input));
+        });
+        let mut exits = self.exits.lock().unwrap();
+        exits.retain(|exit| !exit.is_finished());
+        exits.push(exit);
+        Ok(())
+    }
+
+    /// Give a connection in the guest one of its own to the host's socket.
+    fn connect(self: &Arc<Self>, from_guest: u32, to_guest: u32) -> io::Result<()> {
+        let permit = self.connections.clone();
+        if Arc::strong_count(&permit) > CONNECTIONS {
+            return Err(io::Error::other("the guest opened too many connections"));
+        }
+        let path = format!("/proc/self/fd/{}", self.request_socket.as_raw_fd());
+        // A socket without a peer looks to the guest like one that was closed.
+        let socket =
+            UnixStream::connect(path).or_else(|_| UnixStream::pair().map(|pair| pair.0))?;
+        let socket = Arc::new(OwnedFd::from(socket));
+        self.tunnel.receive(from_guest, socket.clone(), {
+            let socket = socket.clone();
+            OnDrop(move || {
+                unsafe { libc::shutdown(socket.as_raw_fd(), libc::SHUT_WR) };
+            })
+        });
+        self.tunnel.send(to_guest, socket, permit)
+    }
+}
+
+impl Relay {
+    /// Wait for what is left to be read once the program has ended.
+    fn drain(&self, output: u32) {
+        let deadline = Instant::now() + DRAIN;
+        self.tunnel.wait_written(output, u64::MAX, Some(deadline));
+        let mut exits = self.exits.lock().unwrap();
+        while Instant::now() < deadline && !exits.is_empty() {
+            thread::sleep(Duration::from_millis(2));
+            exits.retain(|exit| !exit.is_finished());
+        }
+    }
+}
+
+/// Relay until the program has ended, and return its exit code.
+fn relay(stream: OwnedFd, host: Host, mut start: Start, ready: File) -> Result<i32, Error> {
+    let tunnel = Tunnel::new(&stream)?;
+    let relay = Arc::new(Relay {
+        tunnel: tunnel.clone(),
+        control: host.control,
+        request_socket: host.request_socket,
+        execs: Mutex::default(),
+        exits: Mutex::default(),
+        next_channel: AtomicU32::new(2),
+        connections: Arc::new(()),
+    });
+    let tty = unsafe { libc::isatty(host.input.as_raw_fd()) } == 1;
+    let attached = relay.attach(tty, host.input, vec![host.output])?;
+    let output = attached.channels[1];
+    (start.input, start.output) = (attached.channels[0], output);
+    start.terminal = attached.terminal.as_ref().map(|t| t.0);
+    tunnel.message(&ToGuest::Start(start))?;
+    relay.begin(attached);
+
+    let mut ready = Some(ready);
+    let mut code = None;
+    let error = tunnel.run(stream, |message| {
+        match message {
+            FromGuest::Ready => {
+                let Some(mut ready) = ready.take() else {
+                    return Err(io::Error::other("the guest was ready twice"));
+                };
+                ready.write_all(b"READY\n")?;
+                let relay = relay.clone();
+                thread::spawn(move || {
+                    let mut buffer = vec![0; goblins_init::MAX_MESSAGE];
+                    let control = relay.control.as_raw_fd();
+                    while let Ok((n @ 1.., fds)) = goblins_init::receive(control, &mut buffer, 0) {
+                        if let Ok(command) = serde_json::from_slice(&buffer[..n]) {
+                            let _ = relay.command(command, fds);
+                        }
+                    }
+                });
+            }
+            FromGuest::Init { event, written } => relay.guest_event(event, written)?,
+            FromGuest::Connect {
+                from_guest,
+                to_guest,
+            } => relay.connect(from_guest, to_guest)?,
+            FromGuest::Ended { code: ended } => {
+                code = Some(ended);
+                // The rest of the output may still be on its way.
+                let relay = relay.clone();
+                thread::spawn(move || {
+                    relay.drain(output);
+                    relay.tunnel.close();
+                });
+            }
+        }
+        Ok(())
+    });
+    code.ok_or_else(|| format!("lost the connection to the box: {error}").into())
+}
+
+async fn check(vm: &LiteBox, command: BoxCommand, problem: &str) -> Result<(), Error> {
+    match vm::run(vm, command).await? {
+        0 => Ok(()),
+        _ => Err(problem.into()),
+    }
+}
+
+/// Start the box and everything in it. Returns the exit code of the program.
+async fn boot(
+    runtime: &BoxliteRuntime,
+    config: Config,
+    host: Host,
+    ready: File,
+    jail: bool,
+) -> Result<i32, Error> {
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    let mut options = vm::options(&config.image, jail);
+    options.cpus = Some(config.cpus.into());
+    options.memory_mib = Some(config.memory_mib);
+    options.disk_size_gb = Some(config.disk_gb);
+    options.user = Some(format!("{uid}:{gid}"));
+    options.network = NetworkSpec::Enabled {
+        allow_net: vm::everything_but_the_host(),
+    };
+    options.volumes = vec![
+        vm::folder(&config.directory.join("files"), "/.goblins/files", false),
+        vm::folder(&config.directory.join("store"), "/.goblins/store", true),
+    ];
+    let vm = vm::start(runtime, options).await?;
+
+    let client = config.client.to_string_lossy().into_owned();
+    let mut arguments = vec![
+        "-c".into(),
+        include_str!("setup.sh").into(),
+        "goblins-setup".into(),
+        uid.to_string(),
+        gid.to_string(),
+        config.home,
+        client,
+    ];
+    for path in share::outermost(&config.grants) {
+        arguments.push(path.to_str().ok_or("a grant's path is not UTF-8")?.into());
+    }
+    let setup = BoxCommand::new("/bin/sh").args(arguments);
+    check(&vm, setup, "the box could not be set up; see above").await?;
+
+    let agent = config.guest_agent.join("bin/goblins-guest-agent");
+    let agent = BoxCommand::new(agent.to_string_lossy()).arg(PORT.to_string());
+    let mut agent = vm.exec(agent.user("0:0")).await?;
+    if let Some(mut errors) = agent.stderr() {
+        tokio::spawn(async move {
+            while let Some(text) = errors.next().await {
+                eprint!("{text}");
+            }
+        });
+    }
+    let mut output = agent.stdout().ok_or("the guest agent has no output")?;
+    output.next().await.ok_or("the guest agent did not start")?;
+    let address = ([127, 0, 0, 1], PORT).into();
+    let stream = vm
+        .network()
+        .tunnel(address, Default::default())
+        .await?
+        .connect()
+        .await?;
+    let stream = stream.into_fd()?;
+    let flags = unsafe { libc::fcntl(stream.as_raw_fd(), libc::F_GETFL) };
+    unix::cvt(unsafe {
+        libc::fcntl(stream.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK)
+    })?;
+
+    let start = Start {
+        uid,
+        gid,
+        init: "/run/goblins/bin/goblins-init".into(),
+        argv: config.argv,
+        cwd: config.cwd,
+        env: config.env,
+        terminal: None,
+        input: 0,
+        output: 0,
+    };
+    let (ended, end) = oneshot::channel();
+    thread::spawn(move || ended.send(relay(stream, host, start, ready)));
+    end.await?
+}
+
+/// Take over a descriptor that the supervisor passed by number.
+fn passed(fd: RawFd) -> io::Result<OwnedFd> {
+    unix::cvt(unsafe { libc::fcntl(fd, libc::F_GETFD) })?;
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Run the goblin that the configuration file describes, and exit as it did.
+/// Call this before the process has a second thread.
+pub fn run(config: &str, jail: bool) -> Result<i32, Error> {
+    let text = fs::read(config).map_err(|error| format!("{config}: {error}"))?;
+    let config: Config = serde_json::from_slice(&text)?;
+    // Nothing that BoxLite starts gets any of these.
+    unix::cvt(unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 4u32) } as i32)?;
+    let mut lifetime = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+    let ready = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+    unix::cvt(unsafe { libc::dup2(File::open("/dev/null")?.as_raw_fd(), 0) })?;
+    unix::cvt(unsafe { libc::dup2(2, 1) })?;
+    let host = Host {
+        control: passed(config.control)?,
+        input: passed(config.input)?,
+        output: passed(config.output)?,
+        // Its folder may be in /tmp, which the namespace replaces.
+        request_socket: share::open(&config.request_socket)?,
+    };
+
+    crate::image::check_layout(&config.image)?;
+    let [home, files, store] = ["home", "files", "store"].map(|name| config.directory.join(name));
+    for folder in [&home, &files, &store] {
+        fs::create_dir_all(folder)?;
+    }
+    if jail {
+        vm::check_jail()?;
+        share::build(&config, &files, &store)?;
+    } else {
+        share::register(&config, &store)?;
+    }
+
+    let (stopped, stop) = oneshot::channel();
+    thread::spawn(move || {
+        let _ = lifetime.read(&mut [0]);
+        let _ = stopped.send(());
+    });
+    tokio::runtime::Runtime::new()?.block_on(async {
+        let runtime = vm::runtime(home)?;
+        let result = tokio::select! {
+            result = boot(&runtime, config, host, ready, jail) => result,
+            _ = stop => Err("stopped".into()),
+        };
+        let _ = tokio::time::timeout(STOP, runtime.shutdown(Some(1))).await;
+        result
+    })
+}

@@ -1,15 +1,26 @@
-"""BoxLite's runner and the default image: a box boots offline, and an image that breaks the contract is refused.
+"""BoxLite's runner and the default image: boxes boot offline, images that break the contract are refused, and a
+goblin in a box works like the supervisor expects.
 
-Run on a host with /dev/kvm and user namespaces, which BoxLite's jail needs.
+Run on a host with /dev/kvm and user namespaces, which BoxLite's jail needs. In a goblin, GoblinInABoxTests can run
+with GOBLINS_TEST_BOX_WITHOUT_JAIL=1; see box_support.py.
 """
+from contextlib import suppress
+import hashlib
+import json
 import os
 from pathlib import Path
+import random
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 
+from box_support import TIMEOUT, WITHOUT_JAIL, Box, alive, read_all, read_until, repaint, set_size
 from build_support import cache_directory, fixture_path
 from support import FLAKE
 
@@ -30,13 +41,19 @@ def check(name):
     return fixture_path(f"{FLAKE}#checks.x86_64-linux.{name}")
 
 
+def require_boxes():
+    if not os.access("/dev/kvm", os.R_OK | os.W_OK):
+        raise unittest.SkipTest("needs access to /dev/kvm")
+    if not WITHOUT_JAIL and subprocess.run([*OFFLINE, "true"], capture_output=True).returncode:
+        raise unittest.SkipTest("needs user namespaces")
+
+
 class BoxImageTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if not os.access("/dev/kvm", os.R_OK | os.W_OK):
-            raise unittest.SkipTest("needs access to /dev/kvm")
-        if subprocess.run([*OFFLINE, "true"], capture_output=True).returncode:
-            raise unittest.SkipTest("needs user namespaces")
+        if WITHOUT_JAIL:
+            raise unittest.SkipTest("needs BoxLite's jail")
+        require_boxes()
 
     def run_box(self, image, *command):
         cache_directory().mkdir(parents=True, exist_ok=True)
@@ -67,3 +84,407 @@ class BoxImageTests(unittest.TestCase):
             result = self.run_box(folder, "true")
         self.assertEqual(result.returncode, 1)
         self.assertIn("It must be an OCI layout directory with one image for linux/amd64", result.stderr)
+
+
+# Reports its terminal's size at the start and for each SIGWINCH, and echoes lines.
+TERMINAL = r"""
+import os, signal, sys
+def report(*_):
+    size = os.get_terminal_size()
+    os.write(1, f"size {size.lines}x{size.columns}\n".encode())
+signal.signal(signal.SIGWINCH, report)
+assert all(map(os.isatty, range(3))) and open("/dev/tty") and open(os.ttyname(0))
+report()
+for line in sys.stdin:
+    if line.startswith("exit"):
+        sys.stdout.write("x" * 100_000 + "last words")
+        sys.exit(int(line.split()[1]))
+    print("got", line, end="", flush=True)
+"""
+
+# Sends stdin back on both outputs, one of them inverted.
+COPY = """
+import sys, threading
+data = sys.stdin.buffer.read()
+other = threading.Thread(target=lambda: sys.stderr.buffer.write(bytes(b ^ 255 for b in data)))
+other.start()
+sys.stdout.buffer.write(data)
+other.join()
+"""
+
+# Connects to request.sock many times at once. Each sends its own data and expects the answer to it.
+REQUESTS = """
+import socket, sys, threading
+failed = []
+def request(number):
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.connect("/run/goblins/request.sock")
+            s.sendall(b"%d:" % number * 20000)
+            s.shutdown(socket.SHUT_WR)
+            data = b"".join(iter(lambda: s.recv(65536), b""))
+            assert data == b"answer to %d" % number, data[:100]
+    except Exception as error:
+        failed.append(repr(error))
+threads = [threading.Thread(target=request, args=(n,)) for n in range(int(sys.argv[1]))]
+[t.start() for t in threads]
+[t.join() for t in threads]
+sys.exit("; ".join(failed) or None)
+"""
+
+# Prints whether this address answers, by TCP with a banner or by UDP.
+REACH = """
+import socket, sys
+host, port = sys.argv[1], int(sys.argv[2])
+try:
+    with socket.create_connection((host, port), 5) as s:
+        s.settimeout(3)
+        print("tcp", port == 443 or s.recv(100) == b"host", end=" ")
+except OSError:
+    print("tcp False", end=" ")
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+    s.settimeout(2)
+    try:
+        s.sendto(b"hello", (host, port))
+        s.recv(100)
+        print("udp True")
+    except OSError:
+        print("udp False")
+"""
+
+
+class BoxTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        require_boxes()
+
+    @classmethod
+    def box(cls, argv, **options):
+        return Box(check("vm-runner") / "bin/goblins-vm-runner", check("box-goblin"), check("box-image").resolve(),
+                   argv, **options)
+
+
+class GoblinInABoxTests(BoxTests):
+    """What one box can show: these share it, and its own program runs all the while."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.shared = cls.box(["TOOLS/bin/python3", "-c", TERMINAL], terminal=(24, 80))
+        cls.addClassCleanup(cls.shared.close)
+
+    def test_a_terminal_follows_resizes_and_repaints(self):
+        command = self.shared.spawn("python3", "-c", TERMINAL, terminal=(30, 100))
+        for master, size in (self.shared.master, "24x80"), (command.fds[0], "30x100"):
+            with self.subTest(size=size):
+                read_until(master, f"size {size}\r\n")
+                set_size(master, 50, 132)
+                read_until(master, "size 50x132\r\n")
+                repaint(master)
+                read_until(master, "size 50x132\r\n")
+                os.write(master, b"typed\n")
+                self.assertIn("typed\r\n", read_until(master, "got typed\r\n"))
+        os.write(command.fds[0], b"exit 4\n")
+        os.set_blocking(command.fds[0], True)
+        output = read_all(command.fds[0])
+        self.assertTrue(output.endswith(b"x" * 100_000 + b"last words"), output[-100:])
+        self.assertEqual(command.ended()["params"], {"id": command.id, "code": 4, "signal": None})
+
+    def test_closing_a_terminal_hangs_up_its_command(self):
+        command = self.shared.spawn("cat", terminal=(24, 80))
+        self.shared.event(command.id, ("spawned",))
+        os.close(command.fds[0])
+        self.assertEqual(command.ended()["params"]["signal"], signal.SIGHUP)
+
+    def test_exit_codes_signals_and_failed_starts_are_exact(self):
+        for script, code, number in ("exit 0", 0, None), ("exit 137", 137, None), ("kill -TERM $$", None, 15), \
+                                    ("kill -KILL $$", None, 9):
+            with self.subTest(script=script):
+                ended, _, _ = self.shared.run("sh", "-c", script)
+                self.assertEqual((ended["code"], ended["signal"]), (code, number))
+        for argv, cwd, code, message in (["missing"], None, 127, "missing: command not found"), \
+                                        (["/workspace"], None, 126, "Permission denied"), \
+                                        (["true"], "/missing", 126, "cannot change directory"):
+            with self.subTest(argv=argv, cwd=cwd):
+                command = self.shared.spawn(*argv, cwd=cwd)
+                event = command.ended()
+                self.assertEqual((event["method"], event["params"]["code"]), ("failed", code))
+                self.assertIn(message, event["params"]["message"])
+                # Its descriptors are closed too.
+                self.assertEqual([read_all(fd) for fd in command.fds[1:]], [b"", b""])
+                os.close(command.fds[0])
+
+    def test_signals_and_cancellation_reach_a_command(self):
+        for method, options, number in ("signal", {"signal": 2}, 2), ("cancel", {}, signal.SIGHUP):
+            with self.subTest(method=method):
+                command = self.shared.spawn("sleep", "100")
+                self.shared.event(command.id, ("spawned",))
+                self.shared.send(method, id=command.id, **options)
+                self.assertEqual(command.ended()["params"]["signal"], number)
+                for fd in command.fds:
+                    os.close(fd)
+
+    def test_binary_output_and_errors_stay_apart_and_intact(self):
+        data = random.Random(4).randbytes(5_000_000)
+        ended, output, errors = self.shared.run("python3", "-c", COPY, data=data)
+        self.assertEqual(ended["code"], 0, errors[:1000])
+        self.assertEqual([hashlib.sha256(d).hexdigest() for d in (output, bytes(b ^ 255 for b in errors))],
+                         [hashlib.sha256(data).hexdigest()] * 2)
+
+    def test_input_that_is_ready_and_closed_before_the_start_arrives(self):
+        for _ in range(300):
+            command = self.shared.spawn("cat", data=b"ready")
+            os.close(command.fds[0])
+            self.assertEqual(command.ended()["params"]["code"], 0)
+            self.assertEqual([read_all(fd) for fd in command.fds[1:]], [b"ready", b""])
+
+    def test_output_from_before_an_exit_is_there_when_the_exit_is_reported(self):
+        # A process that ignores the hangup keeps the pipe open, so its end says nothing. The output fits in any
+        # pipe: Linux gives a user with many pipes ones of 8 KiB.
+        for _ in range(100):
+            command = self.shared.spawn("sh", "-c", "trap '' HUP; sleep 100 & printf %8000d 7")
+            command.ended()
+            os.set_blocking(command.fds[1], False)
+            self.assertEqual(len(os.read(command.fds[1], 65536)), 8000)
+            self.assertRaises(BlockingIOError, os.read, command.fds[1], 1)
+            self.shared.send("cancel", id=command.id, everything=True)
+            for fd in command.fds:
+                os.close(fd)
+        # The same when it closed its output long before, and nobody has read that yet.
+        command = self.shared.spawn("sh", "-c", "head -c 131072 /dev/zero; exec >&- 2>&-; sleep 0.2")
+        self.assertRaises(AssertionError, command.ended, 1)
+        self.assertEqual(len(read_all(command.fds[1])), 131072)
+        self.assertEqual(command.ended()["params"]["code"], 0)
+        for fd in command.fds[0], command.fds[2]:
+            os.close(fd)
+
+    def test_each_connection_to_the_request_socket_gets_one_on_the_host(self):
+        count, limit, seen, early = 150, 64, [], []
+
+        def answer(connection):
+            with connection:
+                data = b"".join(iter(lambda: connection.recv(65536), b""))
+                number = data.partition(b":")[0]
+                seen.append(int(number) if data == number + b":" + (number + b":") * 19999 else data[:100])
+                connection.sendall(b"answer to " + number)
+
+        def serve():
+            # Connections that wait for their answer count too, also after the client's end of data.
+            waiting = [self.shared.requests.accept()[0] for _ in range(limit)]
+            self.shared.requests.settimeout(1)
+            with suppress(TimeoutError):
+                waiting.append(self.shared.requests.accept()[0])
+                early.append("a connection above the limit")
+            self.shared.requests.settimeout(TIMEOUT)
+            for number in range(count):
+                connection = waiting[number] if number < len(waiting) else self.shared.requests.accept()[0]
+                threading.Thread(target=answer, args=(connection,)).start()
+
+        self.shared.requests.settimeout(TIMEOUT)
+        server = threading.Thread(target=serve)
+        server.start()
+        self.shared.python(REQUESTS, str(count))
+        server.join()
+        self.assertEqual((sorted(seen), early), (list(range(count)), []))
+
+    def test_a_slow_reader_stops_the_writer_and_nothing_else(self):
+        def memory():
+            guest = self.shared.python("import pathlib\nfor p in pathlib.Path('/proc').glob('[0-9]*/status'):\n"
+                                       " t = p.read_text()\n if t.startswith('Name:\\tgoblins-guest-a'):"
+                                       " print(t.partition('VmRSS:')[2].split()[0])")
+            host = Path(f"/proc/{self.shared.runner.pid}/status").read_text().partition("VmRSS:")[2].split()[0]
+            return int(guest) // 1024, int(host) // 1024
+
+        before = memory()
+        writers = [self.shared.spawn("sh", "-c", "head -c 100000000 /dev/zero; echo end >&2") for _ in range(4)]
+        time.sleep(2)
+        after = memory()  # which also shows that other commands still work
+        for name, old, new in zip(("guest agent", "runner"), before, after):
+            self.assertLess(new - old, 20, f"{name}: {old} MiB, then {new} MiB")
+        for writer in writers:
+            os.set_blocking(writer.fds[2], False)
+            self.assertRaises(BlockingIOError, os.read, writer.fds[2], 100)
+            os.set_blocking(writer.fds[2], True)
+            self.assertEqual(len(read_all(writer.fds[1])), 100_000_000)
+            self.assertEqual(writer.ended()["params"]["code"], 0)
+
+    def test_the_hosts_loopback_is_out_of_reach_but_not_the_internet(self):
+        with socket.create_server(("127.0.0.1", 0)) as tcp, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+            port = tcp.getsockname()[1]
+            udp.bind(("127.0.0.1", port))
+
+            def serve_tcp():
+                while True:
+                    try:
+                        connection = tcp.accept()[0]
+                    except OSError:
+                        return
+                    with connection:
+                        connection.sendall(b"host")
+
+            def serve_udp():
+                while True:
+                    try:
+                        udp.sendto(b"host", udp.recvfrom(100)[1])
+                    except OSError:
+                        return
+
+            for server in serve_tcp, serve_udp:
+                threading.Thread(target=server, daemon=True).start()
+            with socket.create_connection(("127.0.0.1", port), 5) as connection:
+                self.assertEqual(connection.recv(100), b"host")
+            for host in "192.168.127.254", "host.boxlite.internal", "192.168.127.1":
+                with self.subTest(host=host):
+                    self.assertEqual(self.shared.python(REACH, host, str(port)), "tcp False udp False\n")
+        try:
+            socket.create_connection(("1.1.1.1", 443), 5).close()
+        except OSError:
+            self.skipTest("the host cannot reach the internet, so only the loopback was checked")
+        self.assertIn("tcp True", self.shared.python(REACH, "1.1.1.1", "443"))
+        self.assertIn("tcp True", self.shared.python(REACH, "example.com", "443"))
+
+    def test_the_box_has_its_own_nix_with_the_shared_paths(self):
+        expression = ('derivation { name = "built"; system = "x86_64-linux"; builder = "/bin/sh";'
+                      ' args = [ "-c" "echo $$ > $out" ]; }')
+        ended, output, errors = self.shared.run("nix-build", "--no-out-link", "-E", expression)
+        self.assertEqual(ended["code"], 0, errors.decode())
+        self.assertRegex(output, rb"^/nix/store/.*-built\n$")
+        ended, output, errors = self.shared.run("nix-store", "--verify-path", str(self.shared.tools))
+        self.assertEqual(ended["code"], 0, errors.decode())
+
+
+class BoxLifetimeTests(BoxTests):
+    def assert_gone(self, processes):
+        end = time.monotonic() + 5
+        while (left := alive(processes)) and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertEqual(left, [])
+
+    def test_the_program_ends_the_box_with_its_exit_code_after_all_output(self):
+        box = self.box(["TOOLS/bin/sh", "-c", "head -c 3000000 /dev/zero; read line; exit $line"])
+        try:
+            processes = box.processes()
+            exec_left = box.spawn("sleep", "100")
+            box.event(exec_left.id, ("spawned",))
+            os.write(box.input, b"42\n")
+            self.assertEqual(len(read_all(box.output)), 3_000_000)
+            self.assertEqual(box.runner.wait(10), 42)
+            self.assertEqual(exec_left.ended()["params"]["signal"], signal.SIGHUP)
+            self.assert_gone(processes)
+        finally:
+            box.close()
+
+    def test_a_reader_that_stopped_does_not_keep_the_box(self):
+        # More than the pipes and the tunnel's window hold, from a process that ends with the program.
+        box = self.box(["TOOLS/bin/sh", "-c", "head -c 1000000 /dev/zero & sleep 1"])
+        self.addCleanup(box.close)
+        self.assertEqual(box.runner.wait(10), 0, box.log.read_text())
+        self.assertLess(len(read_all(box.output)), 1000000)
+
+    def test_losing_the_box_ends_the_runner_and_all_it_started(self):
+        box = self.box(["TOOLS/bin/sleep", "100"], terminal=(24, 80))
+        try:
+            command = box.spawn("cat", terminal=(24, 80))
+            box.event(command.id, ("spawned",))
+            processes = box.processes()
+            [machine] = [pid for pid, (_, name) in processes.items()
+                         if os.readlink(f"/proc/{pid}/exe").endswith("boxlite-shim")
+                         and len(os.listdir(f"/proc/{pid}/task")) > 1]
+            os.kill(machine, signal.SIGKILL)
+            self.assertEqual(box.runner.wait(10), 1)
+            self.assertIn("lost the connection to the box", box.log.read_text())
+            self.assert_gone(processes)
+            # Both terminals end for the supervisor too.
+            self.assertEqual([read_all(box.master), read_all(command.fds[0])], [b"", b""])
+        finally:
+            box.close()
+
+    def test_stopping_or_killing_the_runner_leaves_nothing_running(self):
+        for end in "stop", "kill", "stop while starting":
+            with self.subTest(end=end):
+                box = self.box(["TOOLS/bin/sleep", "100"], terminal=(24, 80), start=end != "stop while starting")
+                try:
+                    if end == "stop while starting":
+                        time.sleep(1)
+                    processes = box.processes()
+                    if end == "kill":
+                        box.runner.kill()
+                        box.runner.wait()
+                    else:
+                        started = time.monotonic()
+                        self.assertEqual(box.stop(), 1)
+                        # The supervisor kills the runner after two seconds.
+                        self.assertLess(time.monotonic() - started, 2)
+                    self.assert_gone(processes)
+                finally:
+                    box.close()
+
+
+@unittest.skipIf(WITHOUT_JAIL, "needs the shared files' mount namespace")
+class BoxFilesTests(BoxTests):
+    def test_grants_nest_and_read_only_ones_hold_against_the_goblin(self):
+        with tempfile.TemporaryDirectory() as folder:  # in /tmp, which the runner replaces with its own
+            source = Path(folder, "source")
+            for name in "project/locked/open", "project/plain", "reference/out":
+                (source / name).mkdir(parents=True)
+                (source / name / "kept").write_text(name)
+            (source / "file").write_text("one file")
+            box = self.box(["TOOLS/bin/sleep", "1000"], grants=[
+                (source / "project/locked/open", "/home/agent/code/project/locked/open", True),
+                (source / "project", "/home/agent/code/project", True),
+                (source / "project/locked", "/home/agent/code/project/locked", False),
+                (source / "reference", "/srv/reference", False),
+                (source / "reference/out", "/srv/reference/out", True),
+                (source / "file", "/etc/one file", False),
+            ])
+            try:
+                result = json.loads(box.python("""
+import json, os
+result = {}
+for folder in ("/workspace", "/home/agent", "/home/agent/code", "/home/agent/code/project",
+               "/home/agent/code/project/plain", "/home/agent/code/project/locked",
+               "/home/agent/code/project/locked/open", "/srv/reference", "/srv/reference/out"):
+    try:
+        open(folder + "/new", "w").write("from the box")
+        result[folder] = True
+    except OSError:
+        result[folder] = False
+try:
+    open("/etc/one file", "a")
+except OSError:
+    result["file"] = open("/etc/one file").read()
+result["kept"] = open("/home/agent/code/project/locked/open/kept").read()
+print(json.dumps(result))
+"""))
+                self.assertEqual(result, {
+                    "/workspace": True, "/home/agent": True, "/home/agent/code": True,
+                    "/home/agent/code/project": True, "/home/agent/code/project/plain": True,
+                    "/home/agent/code/project/locked": False, "/home/agent/code/project/locked/open": True,
+                    "/srv/reference": False, "/srv/reference/out": True,
+                    "file": "one file", "kept": "project/locked/open"})
+                new = sorted(str(p.relative_to(source)) for p in source.rglob("new"))
+                self.assertEqual(new, ["project/locked/open/new", "project/new", "project/plain/new",
+                                       "reference/out/new"])
+                for path in box.workspace / "new", source / "project/new":
+                    self.assertEqual((path.read_text(), path.stat().st_uid, path.stat().st_gid),
+                                     ("from the box", os.getuid(), os.getgid()))
+            finally:
+                box.close()
+
+    def test_the_jail_is_on_and_the_runner_keeps_no_capabilities(self):
+        box = self.box(["TOOLS/bin/sleep", "1000"])
+        try:
+            machines = 0
+            for pid, (_, name) in box.processes().items():
+                status = dict(line.split(":\t", 1) for line in Path(f"/proc/{pid}/status").read_text().splitlines()
+                              if ":\t" in line)
+                if pid == box.runner.pid or int(status["Threads"]) > 1:
+                    self.assertEqual((int(status["CapEff"], 16), status["NoNewPrivs"]), (0, "1"), name)
+                if pid != box.runner.pid and int(status["Threads"]) > 1:
+                    machines += 1
+                    for kind in "user", "mnt", "pid", "ipc", "uts":
+                        ours, theirs = (os.readlink(f"/proc/{p}/ns/{kind}") for p in (box.runner.pid, pid))
+                        self.assertNotEqual(ours, theirs, kind)
+            self.assertEqual(machines, 1)
+        finally:
+            box.close()

@@ -12,11 +12,11 @@ In the image:
 
 | Needed | Why |
 |---|---|
-| =/bin/sh=, and in =/bin=: =cat=, =chmod=, =chown=, =mkdir=, =mknod=, =mount= and =sleep= | Goblins sets up the box with them, as root |
+| =/bin/sh=, and in =/bin=: =cat=, =chmod=, =chown=, =cp=, =ln=, =mkdir=, =mknod=, =mount= and =sleep= | Goblins sets up the box with them, as root |
 | =/bin/nix=, =/bin/nix-daemon= and =/bin/nix-store= | The box has its own Nix, never the host's |
 | Every path in =/nix/store= registered in the image's Nix database | Nix fails when it has to replace a path it does not know |
 | A group =nixbld= with members, which are users in =/etc/passwd= | Nix builds as these users |
-| =/etc/passwd= and =/etc/group= as regular files, not links | Goblins adds the goblin's user to them |
+| =/etc/passwd= and =/etc/group= as regular files, not links | Goblins adds the goblin's user, =agent=, to them |
 
 The image's entrypoint, command and user are not used. Its environment is. For Bubblewrap goblins in the box, also include =bwrap=.
 
@@ -56,7 +56,7 @@ result-runner/bin/goblins-vm-runner result-image ~/box-home /bin/sh -c 'nix --ve
 chmod -R u+w ~/box-home && rm -r ~/box-home
 #+end_src
 
-The second argument is an empty directory for this box alone, on a disk rather than a tmpfs. The box has no network yet. Inside a goblin, add =--without-jail= as the first argument, because BoxLite's jail needs namespaces that a goblin cannot create.
+The second argument is an empty directory for this box alone, on a disk rather than a tmpfs. A box that is started this way has no network, and none of what Goblins sets up for a goblin: no user, files or Nix daemon. Inside a goblin, add =--without-jail= as the first argument, because BoxLite's jail needs namespaces that a goblin cannot create.
 
 * Licences
 

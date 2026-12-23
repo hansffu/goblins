@@ -6,7 +6,7 @@ missing() {
   failed=1
 }
 
-for tool in cat chmod chown mkdir mknod mount sleep nix nix-daemon nix-store; do
+for tool in cat chmod chown cp ln mkdir mknod mount sleep nix nix-daemon nix-store; do
   [ -x "/bin/$tool" ] || missing "/bin/$tool is missing"
 done
 # Links into the Nix store would make adding the goblin's user change the store.

@@ -27,7 +27,7 @@ EXCLUSIVE_CLASSES = {
     "test_scopes.ScopeSlowTier",
 }
 CLASS_GROUPED_MODULES = {
-    "test_devshell", "test_docker", "test_emacs", "test_exec", "test_history",
+    "test_boxlite", "test_devshell", "test_docker", "test_emacs", "test_exec", "test_history",
     "test_operation_notices", "test_raids", "test_run_targets",
 }
 

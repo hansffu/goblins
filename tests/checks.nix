@@ -624,6 +624,8 @@ in
   rust-api = import ../libs/api { inherit pkgs; };
   rust-jsonrpc = import ../libs/jsonrpc { inherit pkgs; };
   rust-init = import ../libs/init { inherit pkgs; };
+  rust-tunnel = import ../libs/tunnel { inherit pkgs; };
+  rust-guest-agent = import ../packages/guest-agent { inherit pkgs; };
   rust-daemon = import ../packages/daemon { inherit pkgs ghostty-vt; };
   rust-mount-helper = import ../packages/mount-helper { inherit pkgs; };
   rust-sandbox-cli = import ../packages/sandbox-cli { inherit pkgs; };
@@ -763,6 +765,33 @@ in
   };
   vm-runner = vmRunner;
   box-image = vmRunner.image;
+  # What a goblin in a box runs, as the runner's configuration names it, and the
+  # store paths it needs with their registration.
+  box-goblin =
+    let
+      agent = import ../packages/guest-agent { inherit pkgs; };
+      client = import ../packages/sandbox-cli { inherit pkgs; };
+      tools = pkgs.buildEnv {
+        name = "goblins-box-test-tools";
+        paths = [
+          pkgs.bashInteractive
+          pkgs.coreutils
+          pkgs.nix
+          pkgs.python3
+        ];
+        pathsToLink = [ "/bin" ];
+      };
+    in
+    pkgs.linkFarm "goblins-box-goblin" {
+      inherit agent client tools;
+      closure = pkgs.closureInfo {
+        rootPaths = [
+          agent
+          client
+          tools
+        ];
+      };
+    };
   # Breaks the image contract: a missing tool, a passwd file that is a link and
   # a store path that the image's Nix database does not know.
   broken-box-image = vmRunner.makeImage {
