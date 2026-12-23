@@ -1,261 +1,57 @@
 name: Tests
 
-# Each push gets a result for its last commit, which a pull request from this
-# repository shows too.
 on:
   push:
-    # Documentation-only changes are exempt from the merge gate (AGENTS.md).
-    paths-ignore:
-      - "docs/**"
-      - README.org
-      - emacs/README.org
-      - AGENTS.md
-      - CLAUDE.md
+    branches: ['**']
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# Queue master from the start so a quick docs release cannot overtake a build.
+concurrency:
+  group: tests-${{ github.ref == 'refs/heads/master' && 'master' || github.run_id }}
+  queue: max
+
 jobs:
-  # The dev shell compiles Emacs packages, which only our own binary cache may
-  # have. Build it once per flake.lock and flake.nix, not in every stage.
-  dev-shell:
+  changes:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
     outputs:
-      cache-key: ${{ steps.key.outputs.key }}
+      docs: ${{ steps.diff.outputs.docs }}
     steps:
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - id: diff
+        if: github.event_name == 'push'
+        run: python3 .github/release.py docs "$GITHUB_REF" >> "$GITHUB_OUTPUT"
 
-      - id: key
-        run: echo "key=dev-shell-${{ hashFiles('flake.nix', 'flake.lock') }}" >> "$GITHUB_OUTPUT"
+  checks:
+    needs: changes
+    if: needs.changes.outputs.docs != 'true'
+    uses: ./.github/workflows/checks.yml
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
-      - &nix
-        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-        with: &nix-settings
-          # The binary caches of the llm-agents and ghostty flake inputs, and the
-          # one the publish job fills.
-          extra_nix_config: |
-            extra-substituters = https://cache.numtide.com https://ghostty.cachix.org https://hansffu.cachix.org
-            extra-trusted-public-keys = niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g= ghostty.cachix.org-1:QB389yTa6gTyneehvqG58y0WnHjQOqgnA+wBnpWWxns= hansffu.cachix.org-1:M0CtL9sGk1tYPiuCvfum1LDzg9gMrOobtqv3zoCiet0=
-
-      - id: cache
-        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
-        with:
-          primary-key: ${{ steps.key.outputs.key }}
-          lookup-only: true
-          save: false
-
-      # Start from the previous shell, so that only what changed is built.
-      - if: steps.cache.outputs.hit-primary-key != 'true'
-        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
-        with:
-          primary-key: ${{ steps.key.outputs.key }}
-          restore-prefixes-first-match: dev-shell-
-          # Save the rooted dev shell, without the previous one and without what
-          # was only needed to build it.
-          gc-max-store-size-linux: 0
-
-      - name: Build the development shell
-        if: steps.cache.outputs.hit-primary-key != 'true'
-        run: nix develop --profile "$HOME/dev-shell" --command true
-
-  # Goblins' own packages, which most stages need and no binary cache has until
-  # a master run publishes them. The stages build whatever this does not
-  # deliver, so it only saves them time.
-  packages:
-    needs: dev-shell
-    name: packages (${{ matrix.group }})
+  release:
+    needs: [changes, checks]
+    if: >-
+      !cancelled() && github.event_name == 'push' && !github.event.deleted &&
+      github.repository == 'hansffu/goblins' && github.ref == 'refs/heads/master' &&
+      needs.changes.result == 'success' &&
+      (needs.checks.result == 'success' ||
+       (needs.changes.outputs.docs == 'true' && needs.checks.result == 'skipped'))
+    permissions:
+      contents: write
+      pull-requests: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        # Flake checks; test_features.py checks that no Rust package is missing.
-        include:
-          - group: sandbox
-            checks: rust-sandbox-cli rust-mount-helper secrets-sandbox worktrees-sandbox
-          - group: daemon
-            checks: rust-supervisor-bwrap rust-daemon
-          - group: adapters
-            checks: rust-adapter-claude rust-adapter-codex secrets-host docker-engine
-          - group: boxes
-            checks: vm-runner box-image
-          - group: libraries
-            checks: rust-supervisor rust-init rust-runtime rust-api rust-unix rust-jsonrpc rust-tunnel rust-guest-agent
     steps:
-      - *checkout
-
-      # A Nix binary cache. One from older sources still has what is unchanged.
-      - id: cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: /tmp/nix-packages
-          key: nix-packages-${{ matrix.group }}-${{ hashFiles('.github/workflows/test.yml', 'flake.*', 'Cargo.*', 'nix/**', 'packages/**', 'libs/**', 'features/**') }}
-          restore-keys: nix-packages-${{ matrix.group }}-
-
-      - if: steps.cache.outputs.cache-hit != 'true'
-        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-        with: *nix-settings
-
-      - if: steps.cache.outputs.cache-hit != 'true'
-        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
-        with: &restore-dev-shell
-          primary-key: ${{ needs.dev-shell.outputs.cache-key }}
-          save: false
-
-      - name: Build and export the packages
-        if: steps.cache.outputs.cache-hit != 'true'
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Tag the tested revision and publish generated notes
         env:
-          CHECKS: ${{ matrix.checks }}
-        run: |
-          mkdir -p /tmp/nix-packages
-          outputs=$(xargs printf '.#checks.x86_64-linux.%s\n' <<< "$CHECKS" |
-            xargs nix build --no-link --print-out-paths --print-build-logs \
-              --max-jobs 2 --option extra-substituters "file:///tmp/nix-packages?trusted=true")
-          # Export afresh, so that the cache holds only current packages.
-          rm -r /tmp/nix-packages
-          xargs nix copy --to "file:///tmp/nix-packages?compression=zstd" <<< "$outputs"
-          # What a public cache has signed can be fetched from there.
-          grep -l '^Sig: ' /tmp/nix-packages/*.narinfo | while read -r info; do
-            rm "/tmp/nix-packages/$(sed -n 's/^URL: //p' "$info")" "$info"
-          done
-          du -sh /tmp/nix-packages
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: nix-packages-${{ matrix.group }}
-          path: /tmp/nix-packages
-          retention-days: 1
-          compression-level: 0
-
-  # The stages of `just test-merge` are the jobs below; test_features.py checks
-  # the lists. These need none of the packages.
-  test-merge:
-    needs: dev-shell
-    name: ${{ matrix.stage }}
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        stage: [rust, emacs]
-    timeout-minutes: 120
-    env:
-      # Otherwise install-nix-action picks a longer directory, which the sidebar
-      # tests see shortened.
-      TMPDIR: /tmp
-    steps: &stage-steps
-      - *checkout
-
-      # The sandbox tests need what a desktop host has: user namespaces, which
-      # Ubuntu's AppArmor restricts, and subordinate IDs.
-      - name: Allow user namespaces
-        run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          sudo apt-get update -q
-          sudo apt-get install -qy uidmap
-          grep "^$USER:" /etc/subuid /etc/subgid
-
-      - *nix
-
-      - &shell
-        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
-        with: *restore-dev-shell
-
-      - &download
-        name: Download the packages
-        if: env.PACKAGES
-        continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: nix-packages-*
-          merge-multiple: true
-          path: /tmp/nix-packages
-
-      - &import
-        name: Import the packages
-        if: env.PACKAGES
-        continue-on-error: true
-        run: |
-          sed -n 's/^StorePath: //p' /tmp/nix-packages/*.narinfo |
-            xargs nix-store --realise --keep-going \
-              --option extra-substituters "file:///tmp/nix-packages?trusted=true"
-
-      - name: Run the stage
-        run: nix develop --command just test-merge -j 4 --stage ${{ matrix.stage }}
-
-      - name: Upload test logs
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: test-logs-${{ matrix.stage }}
-          path: target/test-fixtures/last-run/*.log
-          if-no-files-found: ignore
-
-  test-merge-packages:
-    needs: [dev-shell, packages]
-    # A failure above must not skip a stage: a skipped job counts as passed.
-    if: ${{ !cancelled() }}
-    name: ${{ matrix.stage }}
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        stage: [rust-host, python, nix, packaged-smoke]
-    timeout-minutes: 120
-    env:
-      TMPDIR: /tmp
-      PACKAGES: true
-    steps: *stage-steps
-
-  # Upload what an installation would compile to hansffu.cachix.org (README.org),
-  # and the development shell's Emacs, which has packages no other cache has. Not
-  # the whole shell: that holds 480 MB of Ghostty's build dependencies.
-  # A dependency that failed or was skipped skips this job.
-  publish:
-    needs: [dev-shell, packages, test-merge, test-merge-packages]
-    if: github.repository == 'hansffu/goblins' && github.ref == 'refs/heads/master'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    env:
-      PACKAGES: true
-    steps:
-      - *checkout
-      - *nix
-      - *shell
-      - *download
-      - *import
-
-      - name: Build what was not imported
-        id: build
-        env:
-          # Beside the goblins package; test_features.py checks that none is missing.
-          INSTALLED: rust-sandbox-cli rust-mount-helper secrets-sandbox worktrees-sandbox rust-adapter-claude rust-adapter-codex docker-engine rust-guest-agent
-        run: |
-          read -ra installed <<< "$INSTALLED"
-          paths=$(nix build --no-link --print-out-paths --print-build-logs \
-            .#goblins "${installed[@]/#/.#checks.x86_64-linux.}")
-          emacs=$(nix develop --command printenv GOBLINS_TEST_EMACS)
-          cachix=$(nix build --no-link --print-out-paths '.#cachix^bin')
-          {
-            echo "paths=${paths//$'\n'/ } ${emacs%/bin/emacs}"
-            echo "cachix=$cachix/bin/cachix"
-          } >> "$GITHUB_OUTPUT"
-
-      # The only step that sees the token. It uploads the closures, without what
-      # cache.nixos.org has.
-      - name: Push to the binary cache
-        env:
-          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
-          CACHIX: ${{ steps.build.outputs.cachix }}
-          PATHS: ${{ steps.build.outputs.paths }}
-        run: |
-          if [ -z "$CACHIX_AUTH_TOKEN" ]; then
-            echo "::error::The repository secret CACHIX_AUTH_TOKEN is missing. Create a token with write access to the hansffu cache on cachix.org."
-            exit 1
-          fi
-          read -ra paths <<< "$PATHS"
-          "$CACHIX" push hansffu "${paths[@]}"
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/release.py publish
