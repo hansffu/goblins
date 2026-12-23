@@ -40,6 +40,10 @@ impl Storage {
     /// Remove everything once the virtual machine is gone, which the end of
     /// the runner alone does not show.
     pub fn remove(self) -> Result<()> {
+        // It ends by itself without its runner, unless it hangs.
+        if let Some(id) = id(&self.path) {
+            let _ = fs::write(cgroup(&id).join("cgroup.kill"), "1");
+        }
         let deadline = Instant::now() + END;
         while !ended(&self.path) {
             if Instant::now() >= deadline {

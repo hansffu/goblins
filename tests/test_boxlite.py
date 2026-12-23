@@ -594,6 +594,10 @@ class BoxGoblinTests(unittest.TestCase):
             [directory] = self.boxes.iterdir()
             processes, cgroup = self.processes(directory), self.cgroup(directory)
             self.assertGreater(len(processes), 1)
+            # A machine that hangs does not end by itself.
+            [machine] = [pid for pid in map(int, (cgroup / "cgroup.procs").read_text().split())
+                         if len(os.listdir(f"/proc/{pid}/task")) > 1]
+            os.kill(machine, signal.SIGSTOP)
             d.cli("stop", session)
             d.wait(lambda: d.get(session)["state"] == "stopped")
             d.wait(lambda: not directory.exists())

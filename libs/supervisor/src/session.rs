@@ -452,8 +452,8 @@ pub struct Session {
     /// the layout is read from and the one mounted.
     pinned_cwd: Option<(File, PathBuf)>,
 }
-/// A workspace snapshot may neither contain nor lie in Goblins' Docker and
-/// scope storage, however its path reaches them.
+/// A workspace snapshot may neither contain nor lie in Goblins' Docker, scope
+/// and box storage, however its path reaches them.
 fn snapshot_source(source: &Path, storage: &[PathBuf]) -> Result<()> {
     let resolved = fs::canonicalize(source)?;
     if storage
@@ -539,6 +539,7 @@ impl Session {
                 &[
                     crate::docker::storage_root(false)?,
                     crate::scope_storage::root(false)?,
+                    crate::boxes::root(false)?,
                 ],
             )?;
             snapshot::snapshot(

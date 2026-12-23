@@ -203,7 +203,7 @@ Done when:
 - =Support::boxlite()= is empty. Step 7 adds =exec= and =attach-clients= there, and takes =onAttach= out of =unsupportedInBox= in =nix/internal/validate.nix=. Steps 8 and 9 take =integration=, =scope= and =allowedScopes= out of it.
 - A launch in a scope or with a dev shell fails, also when it comes from the raid's owner. Step 9 must leave those out and report them instead.
 - After a crash of the supervisor the box's directory stays until =goblins gc=, like other leftovers.
-- The supervisor waits up to 120 s for =READY=, and up to 5 s after the runner's end for the VM to be gone. If the VM is still there, it leaves the directory to =goblins gc= and logs =box-not-removed=.
+- The supervisor waits up to 120 s for =READY=, and up to 5 s after the runner's end for the VM to be gone, after killing what is left in its cgroup. If the VM is still there, it leaves the directory to =goblins gc= and logs =box-not-removed=.
 - With a daemon started with =--workspace=, =/workspace= is a disposable copy in a box too.
 
 ** 6. Milestone: develop Goblins in a box
