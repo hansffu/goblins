@@ -12,7 +12,7 @@ from unittest.mock import patch
 from contextlib import redirect_stdout
 
 from run import unique_suite
-from tasks import ROOT, cases, changed_paths, check_manifest, commands, load_manifest, load_suite, make_plan, recommend, select_stage
+from tasks import PACKAGES, ROOT, cases, changed_paths, check_manifest, commands, load_manifest, load_suite, make_plan, recommend, select_stage
 
 
 class FeatureTests(unittest.TestCase):
@@ -91,6 +91,20 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(make_plan(("real-agents",), data).env["GOBLINS_TEST_CODEX"], "1")
         with self.assertRaisesRegex(ValueError, "Unknown features"):
             make_plan(("exce",), data)
+
+    def test_the_shared_packages_are_built_before_the_fixtures_unless_nix_does(self):
+        data = load_manifest()
+        labels = lambda *names: [label for label, _ in commands(make_plan(names, data), 4, data)]
+        self.assertEqual(labels("ports"), ["Rust", "Packages", "Rust host", "Python"])
+        self.assertEqual(labels("infrastructure", "exec"), ["Rust", "Packages", "Python"])
+        for names in (("full",), ("codex", "exec"), ("infrastructure",), ("docs",)):
+            with self.subTest(names=names):
+                self.assertNotIn("Packages", labels(*names))
+        # A stage run alone leaves them out: CI hands them over.
+        steps = commands(make_plan(("ports",), data), 4, data)
+        self.assertEqual([label for label, _ in select_stage(steps, "python")], ["Python"])
+        workflow = (ROOT / ".github/workflows/test.yml").read_text()
+        self.assertIn("- group: sandbox\n            checks: " + " ".join(PACKAGES) + "\n", workflow)
 
     def test_ci_runs_every_stage_of_the_merge_gate(self):
         data = load_manifest()
