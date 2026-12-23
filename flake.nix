@@ -51,6 +51,8 @@
         };
         scopes = demoScopes;
       };
+      # Links BoxLite. Nothing an ordinary installation holds refers to it.
+      vmRunner = import ./packages/vm-runner { inherit pkgs; };
       dockerShell = import ./nix/demo-goblins/shell.nix {
         inherit pkgs;
         inherit (goblinsLib.builders) mkGoblin;
@@ -163,6 +165,8 @@
         # host CLI ahead of the sandbox's own `goblin`.
         dev-goblins = devGoblins;
         openrpc-playground = import ./nix/openrpc-playground.nix { inherit pkgs; };
+        vm-runner = vmRunner;
+        box-image = vmRunner.image;
       }
       // import ./tests/fixtures.nix {
         inherit pkgs;
@@ -176,6 +180,7 @@
           ghostty-vt
           devShell
           devGoblins
+          vmRunner
           ;
         demo = testGoblins;
         agents = llm-agents.packages.${system};

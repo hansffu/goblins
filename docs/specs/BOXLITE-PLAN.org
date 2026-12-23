@@ -1,6 +1,6 @@
 #+title: BoxLite runtime: implementation plan
 
-Status: steps 1 and 2 done, 2026-12-23; step 3 is next. Read the [[file:BOXLITE.org][spec]] first. Progress is tracked by the checkboxes in the draft pull request for branch =boxlite=.
+Status: steps 1 to 3 done, 2026-12-23; step 4 is next. Read the [[file:BOXLITE.org][spec]] first. Progress is tracked by the checkboxes in the draft pull request for branch =boxlite=.
 
 * How to work
 
@@ -100,6 +100,37 @@ Done when:
 - The image contract is written down, and an image that breaks it fails with a clear message.
 - Licence notices are included.
 - Ordinary installations do not pull in BoxLite.
+
+*Result, 2026-12-23:* all six hold.
+
+| Done when | Shown by |
+|---|---|
+| Runtime | =packages/vm-runner/runtime.nix= patches the pinned 0.17.4 release and wraps =mke2fs= for more inodes. |
+| Runner | =packages/vm-runner= is a Cargo workspace of its own. =goblins-vm-runner IMAGE HOME COMMAND= boots a box, checks the image, runs one command as root and removes the box. |
+| Default image | =nix build .#box-image=. =test_boxlite= boots it with the jail on, in a network namespace with no network. |
+| Contract | [[file:../guides/BOX-IMAGES.org][The image guide]]. The layout is checked on the host before the box boots, and common mistakes in the rest in the box. An image with three faults is refused with a line for each. |
+| Licences | [[file:../../packages/vm-runner/NOTICE.md][NOTICE.md]] and the licence texts are in the runtime's =share/doc=. |
+| Ordinary installations | The check =installation-without-boxlite= looks for BoxLite, the runner and the image in the closures of =goblins= and =dev-goblins=. |
+
+*Image and start time:* the image is a 75 MB gzip layer, 207 MB unpacked, with 82 store paths. A box starts in 2.6 to 2.7 s with the jail on, on the host, and in 2.6 to 3.0 s without it, in a goblin. Nearly all of that is spent unpacking the image. The VM itself boots in about 0.15 s.
+
+| Image form, jail off | Start | Image in the host's store | Written to the box's home |
+|---|---|---|---|
+| gzip layer (used) | 2.6–3.0 s | 75 MB | 684 MB |
+| Uncompressed layer | 2.0 s | 206 MB | 684 MB |
+| Ready-made ext4 base | 0.2 s | 225 MB | 29 MB |
+
+*Decided:* no ready-made base for now, since it depends on BoxLite's internal cache and 3 s is acceptable. Step 6 can revisit it. It worked, with the jail off, as a file or link in the home named =images/disk-images/sha256-DIGEST-r536870912.ext4=, where =DIGEST= is the SHA-256 of the layers' digests written one after the other, each with its =sha256:= prefix. =mke2fs -d= makes it straight from the layer's tar file. BoxLite unpacks the image as usual when the name does not match.
+
+*For later steps:*
+
+- The crate needs =BOXLITE_DEPS_STUB=1= when it is built, or it downloads the runtime. Without its default features it links none of BoxLite's native parts.
+- The runner's box has no network. Step 4 must turn it on for the tunnel, with =allow_net=, and check for =bwrap= before it starts the VM.
+- =--without-jail= is for trying things inside a goblin. The supervisor must never pass it.
+- The image contract asks for the tools that the guest's setup in =prototypes/boxlite/guest.sh= used. Change it with the guest agent.
+- The box's disk is a sparse 10 GB with 2.4 million inodes. Step 5 makes the size a setting.
+- As an ordinary user in the image, a build through the guest's daemon ran in the Nix sandbox, and nested Bubblewrap worked, once =/dev/net/tun= and the user had been added.
+- GitHub's runners need access to =/dev/kvm= before =test_boxlite= can run there; until then it is skipped.
 
 ** 4. Runner and guest agent
 

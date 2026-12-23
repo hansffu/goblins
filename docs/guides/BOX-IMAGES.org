@@ -1,0 +1,63 @@
+#+title: Images for BoxLite boxes
+
+A box is a goblin in its own virtual machine, run by BoxLite. It boots from an image that holds a small Linux system. Goblins comes with a default image, and you can use your own if it meets the contract below.
+
+Boxes are being built: goblins cannot use them yet. The design is in [[file:../specs/BOXLITE.org][specs/BOXLITE.org]].
+
+* The contract
+
+An image is a local directory in the OCI image layout, with exactly one image, for =linux/amd64=. A multi-platform image, a plain root filesystem and a =docker save= archive do not work. Layers are plain or gzip-compressed tar files.
+
+In the image:
+
+| Needed | Why |
+|---|---|
+| =/bin/sh=, and in =/bin=: =cat=, =chmod=, =chown=, =mkdir=, =mknod=, =mount= and =sleep= | Goblins sets up the box with them, as root |
+| =/bin/nix=, =/bin/nix-daemon= and =/bin/nix-store= | The box has its own Nix, never the host's |
+| Every path in =/nix/store= registered in the image's Nix database | Nix fails when it has to replace a path it does not know |
+| A group =nixbld= with members, which are users in =/etc/passwd= | Nix builds as these users |
+| =/etc/passwd= and =/etc/group= as regular files, not links | Goblins adds the goblin's user to them |
+
+The image's entrypoint, command and user are not used. Its environment is. For Bubblewrap goblins in the box, also include =bwrap=.
+
+Goblins checks the layout before the box boots, and looks for the common mistakes in the rest right after. It checks that =nixbld= has members, but not that they are in =/etc/passwd=; Nix reports that when it builds. An image that fails a check is refused with one line for each problem:
+
+#+begin_example
+image contract: /bin/mount is missing
+image contract: /etc/passwd must be a regular file
+goblins-vm-runner: the image does not meet the image contract; see above
+#+end_example
+
+If =/bin/sh= or =sleep= is missing, the box does not start at all, and the error says that this may be why.
+
+Keep the image small. BoxLite unpacks it for every new box, which takes most of the start time and uses disk space for several copies.
+
+* The default image
+
+[[file:../../packages/vm-runner/image.nix][packages/vm-runner/image.nix]] builds it with Nix. It holds Bash, coreutils, =mount= and the rest of util-linux, Nix, Bubblewrap and CA certificates.
+
+* Make your own
+
+=dockerTools= makes the archive, with =includeNixDB= for the Nix database, and =skopeo= turns it into an OCI layout. The default image does the same:
+
+#+begin_src sh
+skopeo copy docker-archive:my-image.tar oci:my-image:latest
+#+end_src
+
+* Try an image
+
+On the host, from a Goblins checkout:
+
+#+begin_src sh
+nix build .#vm-runner -o result-runner
+nix build .#box-image -o result-image
+mkdir ~/box-home
+result-runner/bin/goblins-vm-runner result-image ~/box-home /bin/sh -c 'nix --version'
+chmod -R u+w ~/box-home && rm -r ~/box-home
+#+end_src
+
+The second argument is an empty directory for this box alone, on a disk rather than a tmpfs. The box has no network yet. Inside a goblin, add =--without-jail= as the first argument, because BoxLite's jail needs namespaces that a goblin cannot create.
+
+* Licences
+
+BoxLite's runtime has parts under the GPL and LGPL, such as the guest's Linux kernel. The notices, licence texts and places to get the source are in =share/doc/boxlite-runtime= of the =boxlite-runtime= package, and listed in [[file:../../packages/vm-runner/NOTICE.md][NOTICE.md]].
