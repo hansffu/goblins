@@ -1,6 +1,6 @@
 #+title: BoxLite as a per-goblin runtime
 
-Status: agreed design, steps 1 and 2 done, no BoxLite code in the product yet, 2026-12-23. This is the spec for [[https://github.com/hansffu/goblins/issues/5][issue #5]]. The [[file:BOXLITE-PLAN.org][implementation plan]] splits it into steps. Step 1 showed that BoxLite's host jail and the combined share work, but BoxLite applies its seccomp filter only to a box without a network, which this design cannot use. That is accepted for the first version.
+Status: agreed design, steps 1 to 3 done, 2026-12-23. BoxLite is packaged, but no goblin uses it yet. This is the spec for [[https://github.com/hansffu/goblins/issues/5][issue #5]]. The [[file:BOXLITE-PLAN.org][implementation plan]] splits it into steps. Step 1 showed that BoxLite's host jail and the combined share work, but BoxLite applies its seccomp filter only to a box without a network, which this design cannot use. That is accepted for the first version.
 
 * Goal
 
@@ -14,7 +14,7 @@ The first milestone is developing Goblins inside such a box. Its image has Nix, 
 - *Docker.* Docker in the box comes later. Bubblewrap must work there. Other features may be missing as long as the general workflow works, since the merge gate runs in GitHub Actions.
 - *Scopes.* In a scope, a box gets the scope's defaults (environment, packages and files) and its storage, but not its network, processes or Docker engine. The launch says what was left out. A member is not refused because its raid owner has a scope, Docker or a dev shell.
 - *Shared storage.* A box gets full read and write access. File locks do not cross the VM boundary; that risk is accepted, because the first version will not be used for Gradle. An issue about it is opened after the merge.
-- *Images.* The image is configurable, but must meet a small documented contract. A default built with Nix ships with Goblins.
+- *Images.* The image is configurable, but must meet a small documented contract, in [[file:../guides/BOX-IMAGES.org][the image guide]]. A default built with Nix ships with Goblins.
 - *BoxLite.* Its prebuilt release is used, pinned by hash. Building it from source can come later.
 - *Seccomp.* The first version runs without BoxLite's seccomp filter, which BoxLite leaves out when a box has a network. Goblins does not promise protection against an actively malicious agent.
 
@@ -91,8 +91,9 @@ Not tested: agents in a box, and building Goblins or running its tests with the 
 - The release archive's =bwrap=, =debugfs= and =mke2fs= need their interpreter patched for NixOS. =BOXLITE_RUNTIME_DIR= points BoxLite at the result.
 - =boxlite-runtime-v0.17.4-linux-x64-gnu.tar.gz= has SHA-256 =bf668de7d3465e178b52ec30b585ea69c7f70426fb1923ef3f901cd22273825c=.
 - =rootfs_path= takes a local OCI layout directory with one platform, not a plain root filesystem or a =docker save= archive.
-- An image with a Nix store can run out of inodes. =mke2fs -i 4096= fixed it.
-- BoxLite keeps an unpacked copy and an ext4 copy of the image in each home. Keep the image small.
+- An image with a Nix store can run out of inodes. =mke2fs -i 4096= fixed it, so the packaged runtime wraps =mke2fs= to add it.
+- BoxLite unpacks the image for every home, and leaves two unpacked copies and an ext4 copy there: 684 MB for the default image. Keep the image small. The unpacked store folders are read-only, so cleanup must make them writable before it can delete the home.
+- Layers must be plain or gzip-compressed. BoxLite does not read zstd.
 - Set the box's user to the goblin's UID and GID. With the default root user, the goblin's user cannot write to shared folders. Root commands for setup still work.
 - A Unix socket on a shared folder is visible in the guest but cannot be connected to.
 - BoxLite 0.17.4 leaves out its seccomp filter when a box has a network, because its network code runs in the VM's process. It only logs a warning. The tunnel needs the network, so the VM's process has the jail's namespaces, no effective capabilities and =no_new_privs=, but no syscall filter.
@@ -100,7 +101,7 @@ Not tested: agents in a box, and building Goblins or running its tests with the 
 - =/dev/net/tun= must be created in the guest, which needs a privileged box. The VM and the jail are the boundary, not the container in the guest.
 - A store path that is visible but not registered makes Nix fail when it tries to replace it. This is why a live host store cannot be shared.
 - The standard guest kernel has no packet filtering. BoxLite's separate Docker kernel is untested.
-- The runtime is Apache-2.0, but the guest kernel is GPL-2.0, libkrunfw LGPL-2.1, and the bundled =bwrap= and e2fsprogs have their own licences. Ship the notices and meet the source obligations.
+- The runtime is Apache-2.0, but the guest kernel is GPL-2.0, libkrunfw LGPL-2.1, and the bundled =bwrap= and e2fsprogs have their own licences. The package has the notices, the licence texts and where to get the source. Users' Nix fetches the runtime from BoxLite's release, so Goblins does not publish it; only CI's short-lived build artifacts hold it, with the notices. Putting it in Goblins' binary cache would change that.
 
 * Rejected
 
