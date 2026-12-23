@@ -215,9 +215,12 @@ mod tests {
         let mut d = Delivery::default();
         for n in 0..=REMINDERS {
             d.begin(format!("r{n}"), 0);
-            d.reconcile(&[], &items(&format!("r{n}")), true);
+            // However its turn ended.
+            let status = ["completed", "failed", "interrupted"][n % 3];
+            let turn = json!({"turn":{"status":status,"items":items(&format!("r{n}"))}});
+            d.reconcile(&[], &turn, true);
+            assert!(d.pending.is_none(), "{status}");
         }
-        assert!(d.pending.is_none());
         assert!(d.reminded(&format!("r{REMINDERS}")) && d.reminded("r1"));
         assert!(!d.reminded("r0") && !d.reminded("human"));
     }

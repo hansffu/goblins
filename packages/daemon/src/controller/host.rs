@@ -999,14 +999,30 @@ mod tests {
                 "name":"unit tests","command":"echo 'a b' $'line\\nnext'","directory":"/work/dir",
                 "environment":["A='a b'","B=$'x\\ny'"],"time_limit":"30 s"})
         );
-        for command in [
-            spec(&["/usr/bin/true"], "/work", &[]),
-            spec(&["/bin/a\nb"], "/work/x\ny", &[]),
+        // Unnamed, without a limit or environment; no value can start a line.
+        for (argv, cwd, name, command, directory) in [
+            ("/usr/bin/true", "/work", "true", "/usr/bin/true", "/work"),
+            (
+                "/bin/a\nb",
+                "/work/x\ny",
+                "$'a\\nb'",
+                "$'/bin/a\\nb'",
+                "$'/work/x\\ny'",
+            ),
         ] {
-            let produced = command.preview();
-            assert!(produced["name"].is_string());
-            assert_eq!(produced["time_limit"], "none");
-            assert_eq!(produced.as_object().unwrap().len(), 7);
+            let produced = spec(&[argv], cwd, &[]).preview();
+            let description = produced["description"].as_str().unwrap();
+            assert_eq!(
+                description.split_once('\n').unwrap().1,
+                format!(
+                    "Name: {name}\nCommand: {command}\nDirectory: {directory}\nTime limit: none"
+                )
+            );
+            assert_eq!(
+                produced,
+                json!({"kind":"host-command","description":description,"name":name,
+                    "command":command,"directory":directory,"environment":[],"time_limit":"none"})
+            );
         }
     }
 

@@ -482,6 +482,12 @@ mod tests {
         assert_eq!(read["cols"], 20);
         assert_eq!(read["alternate_screen"], false);
         assert!(read.get("truncated").is_none());
+        // It has the size it was given, down to one row or column.
+        for (rows, cols) in [(1, 500), (500, 1), (1, 1)] {
+            s.resize(rows, cols);
+            let read = s.read(Source::Visible, None);
+            assert_eq!((&read["rows"], &read["cols"]), (&json!(rows), &json!(cols)));
+        }
     }
 
     #[test]
@@ -600,6 +606,9 @@ mod tests {
         // In a bracketed paste newlines stay, and text cannot end the paste.
         s.feed(b"\x1b[?2004h");
         assert_eq!(s.input(text, &[]), b"\x1b[200~a\tb\nc [201~d e\x1b[201~");
+        // Until the program turns it off again.
+        s.feed(b"\x1b[?2004l");
+        assert_eq!(s.input(text, &[]), b"a\tb\rc [201~d e");
     }
 
     fn keys(s: &Screen, names: &[&str]) -> Vec<u8> {
