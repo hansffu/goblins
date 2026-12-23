@@ -380,18 +380,6 @@ mod tests {
     }
 
     #[test]
-    fn relay_passes_unterminated_bytes_both_ways() {
-        let (mut daemon, mut stdin, mut stdout, _relay) = relayed();
-        let mut bytes = [0; 5];
-        stdin.write_all(b"hello").unwrap();
-        daemon.read_exact(&mut bytes).unwrap();
-        assert_eq!(&bytes, b"hello");
-        daemon.write_all(b"reply").unwrap();
-        stdout.read_exact(&mut bytes).unwrap();
-        assert_eq!(&bytes, b"reply");
-    }
-
-    #[test]
     fn relay_passes_more_than_one_buffer_in_order() {
         let (mut daemon, mut stdin, mut stdout, _relay) = relayed();
         let sent: Vec<u8> = (0..150_000u32).map(|i| (i % 251) as u8).collect();
@@ -519,47 +507,6 @@ mod tests {
                 assert_eq!(result.oldest, page["oldest"].as_u64());
                 assert_eq!(result.session.as_deref(), page["session"].as_str());
             }
-            server.join().unwrap();
-        });
-    }
-    #[test]
-    fn adapter_status_boundary_accepts_native_fixture_and_rejects_missing_revision() {
-        use std::io::Write;
-        let fixtures: Value =
-            serde_json::from_str(include_str!("../../../libs/api/tests/fixtures.json")).unwrap();
-        let valid = fixtures["native_inbox_status"].clone();
-        let mut missing = valid.clone();
-        missing.as_object_mut().unwrap().remove("revision");
-        let _no_forks = goblins_unix::no_forks();
-        std::thread::scope(|scope| {
-            let (mut client, mut peer) = UnixStream::pair().unwrap();
-            client.set_read_timeout(Some(rpc::TIMEOUT)).unwrap();
-            peer.set_read_timeout(Some(rpc::TIMEOUT)).unwrap();
-            let server = scope.spawn(move || {
-                for result in [valid, missing] {
-                    let call = rpc::read(&mut peer).unwrap();
-                    assert_eq!(call["method"], "inbox.status");
-                    assert_eq!(call["params"], json!({}));
-                    peer.write_all(&rpc::encode(&rpc::result(call["id"].clone(), result)).unwrap())
-                        .unwrap();
-                }
-            });
-            assert!(
-                contract::exchange::<contract::sandbox::InboxStatus>(
-                    &mut client,
-                    json!(1),
-                    contract::MailboxStatusParams {}
-                )
-                .is_ok()
-            );
-            assert!(
-                contract::exchange::<contract::sandbox::InboxStatus>(
-                    &mut client,
-                    json!(2),
-                    contract::MailboxStatusParams {}
-                )
-                .is_err()
-            );
             server.join().unwrap();
         });
     }

@@ -732,8 +732,14 @@ mod preview_tests {
         let created = d
             .sandbox_raids("a", "raids.create", json!(["crew"]))
             .unwrap();
-        let old = serde_json::to_value(original_record(&d, d.raids.get("crew").unwrap())).unwrap();
-        assert_eq!(created, old);
+        let id = d.raids.get("crew").unwrap().id.clone();
+        assert_eq!(
+            created,
+            json!({"id":id,"name":"crew","owner":"a","former_owner":null,"paused":false,
+                "generation":0,"members":[{"id":"a","agent_name":"a","name":"shell",
+                    "role":null,"state":"running","agent_state":"unknown",
+                    "activity_problem":null,"owner":true,"created_by":null,"options":{}}]})
+        );
         let before = d.sessions["a"].record.raid.clone();
         assert_eq!(
             d.sandbox_raids("a", "raids.set_role", json!(["Bad Role"]))
@@ -769,50 +775,7 @@ mod preview_tests {
             assert_eq!(result.is_ok(), case["reader"].as_bool().unwrap(), "{case}");
         }
     }
-    fn original_preview(controller: &Controller, raid: &raid::Raid) -> Value {
-        let mut members: Vec<_> = raid.members.iter().collect();
-        members.sort_by_key(|(_, m)| m.joined);
-        let former = raid.paused.as_ref().map(|p| p.former_owner.as_str());
-        json!({"raid":raid.id,"name":raid.name,"generation":raid.generation,
-            "former_owner":former.map(|id| json!({"id":id,"agent_name":controller.path_of(id)})),
-            "members":members.into_iter().filter_map(|(id, m)| {
-                let record = &controller.sessions.get(id)?.record;
-                Some(json!({"id":id,"agent_name":record.agent_name,
-                    "name":record.name,"role":m.role,"state":record.state,
-                    "created":m.created_by.is_some()}))
-            }).collect::<Vec<_>>()})
-    }
 
-    fn original_record(controller: &Controller, raid: &raid::Raid) -> RaidRecord {
-        let mut members: Vec<_> = raid.members.iter().collect();
-        members.sort_by_key(|(_, m)| m.joined);
-        RaidRecord {
-            id: raid.id.clone(),
-            name: raid.name.clone(),
-            owner: raid.owner.clone(),
-            former_owner: raid.paused.as_ref().map(|p| p.former_owner.clone()),
-            paused: raid.paused.is_some(),
-            generation: raid.generation,
-            members: members
-                .into_iter()
-                .filter_map(|(id, member)| {
-                    let record = &controller.sessions.get(id)?.record;
-                    Some(RaidMemberRecord {
-                        id: id.clone(),
-                        agent_name: record.agent_name.clone(),
-                        name: record.name.clone(),
-                        role: member.role.clone(),
-                        state: record.state.clone(),
-                        agent_state: record.agent_state,
-                        activity_problem: record.activity_problem.clone(),
-                        owner: raid.owner.as_ref() == Some(id),
-                        created_by: member.created_by.clone(),
-                        options: record.options.clone(),
-                    })
-                })
-                .collect(),
-        }
-    }
     #[test]
     fn raid_record_producer_matches_original_fields_order_nulls_and_private_exclusion() {
         let _no_forks = goblins_unix::no_forks();
@@ -873,46 +836,23 @@ mod preview_tests {
             });
             raid.generation = u64::from(paused);
             let produced = json!(contract::RaidRecord::from(&controller.raid_record(&raid)));
-            assert_eq!(produced, json!(original_record(&controller, &raid)));
+            // Members in the order they joined, without one that has no
+            // session, and nothing private.
             assert_eq!(
-                produced["members"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|m| m["id"].as_str().unwrap())
-                    .collect::<Vec<_>>(),
-                ["z", "a"]
+                produced,
+                json!({"id":"raid-fixed","name":"crew",
+                    "owner":if paused { Value::Null } else { json!("a") },
+                    "former_owner":if paused { json!("a") } else { Value::Null },
+                    "paused":paused,"generation":u64::from(paused),"members":[
+                        {"id":"z","agent_name":"z","name":"shell","role":"reviewer",
+                            "state":"running","agent_state":"unknown",
+                            "activity_problem":{"code":"reporter-silent","message":"quiet"},
+                            "owner":false,"created_by":"a","options":{}},
+                        {"id":"a","agent_name":"alpha","name":"shell","role":null,
+                            "state":"running","agent_state":"waiting-input",
+                            "activity_problem":null,"owner":!paused,"created_by":null,
+                            "options":{"model":"fast"}}]})
             );
-            assert!(produced["members"][1]["role"].is_null());
-            assert!(produced["members"][1]["created_by"].is_null());
-            assert_eq!(produced["members"][1]["options"], json!({"model":"fast"}));
-            // Each member's published activity, for `goblin raid members`.
-            assert_eq!(produced["members"][1]["agent_state"], "waiting-input");
-            assert!(produced["members"][1]["activity_problem"].is_null());
-            assert_eq!(produced["members"][0]["agent_state"], "unknown");
-            assert_eq!(
-                produced["members"][0]["activity_problem"],
-                json!({"code":"reporter-silent","message":"quiet"})
-            );
-            assert_eq!(
-                produced["owner"],
-                if paused { Value::Null } else { json!("a") }
-            );
-            assert_eq!(
-                produced["former_owner"],
-                if paused { json!("a") } else { Value::Null }
-            );
-            assert!(
-                !serde_json::to_string(&produced)
-                    .unwrap()
-                    .contains("/host/private/")
-            );
-            for member in produced["members"].as_array().unwrap() {
-                assert_eq!(member.as_object().unwrap().len(), 10);
-                for key in ["configuration", "terminal", "identity", "detail"] {
-                    assert!(member.get(key).is_none());
-                }
-            }
         }
         drop(controller);
         std::fs::remove_dir_all(path).unwrap();
@@ -969,7 +909,6 @@ mod preview_tests {
                 reason: Reason::Left,
             });
             let produced = controller.raid_prompt_preview(&raid);
-            assert_eq!(produced, original_preview(&controller, &raid));
             let former =
                 former.map(|id| json!({"id":id,"agent_name":if id=="a" {"alpha"} else {id}}));
             assert_eq!(
