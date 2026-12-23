@@ -123,6 +123,28 @@ class FeatureTests(unittest.TestCase):
         shared = " ".join(re.findall(r"^ +checks: (.+)$", workflow, re.MULTILINE)).split()
         self.assertCountEqual(shared, packages)
 
+    def test_ci_publishes_every_package_an_installation_compiles(self):
+        checks = (ROOT / "tests/checks.nix").read_text()
+        packages = set(re.findall(r"^  ([a-z-]+) = \(?import \.\./(?:packages|features)/", checks, re.MULTILINE))
+        # The goblins package holds these; a new package belongs here or in the list.
+        inside = {"rust-daemon", "rust-supervisor-bwrap", "secrets-host"}
+        self.assertLessEqual(inside, packages)
+        workflow = (ROOT / ".github/workflows/test.yml").read_text()
+        published = re.search(r"^ +INSTALLED: (.+)$", workflow, re.MULTILINE)[1].split()
+        self.assertCountEqual(published, packages - inside)
+
+    def test_only_the_push_step_of_a_tested_master_sees_the_cache_token(self):
+        workflow = (ROOT / ".github/workflows/test.yml").read_text()
+        jobs = re.split(r"^  (?=[a-z-]+:$)", workflow.split("\njobs:\n")[1], flags=re.MULTILINE)[1:]
+        names = [job.split(":")[0] for job in jobs]
+        self.assertEqual(names[-1], "publish")
+        publish = jobs[-1]
+        self.assertIn(f"    needs: [{', '.join(names[:-1])}]\n", publish)
+        # No status function, so a dependency that did not succeed skips the job.
+        self.assertIn("    if: github.repository == 'hansffu/goblins' && github.ref == 'refs/heads/master'\n", publish)
+        self.assertEqual(workflow.count("secrets."), 1)
+        self.assertIn("secrets.CACHIX_AUTH_TOKEN", publish.split("- name: ")[-1])
+
     def test_planning_never_builds_or_creates_the_test_cache(self):
         with tempfile.TemporaryDirectory(prefix="goblins-plan-") as folder:
             cache = Path(folder) / "cache"
