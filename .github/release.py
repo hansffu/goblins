@@ -12,7 +12,19 @@ def output(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
-def docs_only(before):
+def latest_tag():
+    tags = output("git", "tag", "--sort=-version:refname").splitlines()
+    return next((tag for tag in tags if re.fullmatch(r"v\d+\.\d+\.\d+", tag)), None)
+
+
+def docs_only(ref):
+    # Include unreleased code even when the last push changed only docs.
+    if ref == "refs/heads/master":
+        before = latest_tag()
+        if not before:
+            return False
+    else:
+        before = output("git", "merge-base", "origin/master", "HEAD")
     patterns = tomllib.loads(Path("tests/features.toml").read_text())["routing"]["docs"]
     paths = subprocess.check_output(
         ["git", "diff", "--no-renames", "--name-only", "-z", before, "HEAD"]
@@ -35,8 +47,7 @@ def minor(sha):
 
 def publish():
     sha = output("git", "rev-parse", "HEAD")
-    tags = output("git", "tag", "--sort=-version:refname").splitlines()
-    latest = next((tag for tag in tags if re.fullmatch(r"v\d+\.\d+\.\d+", tag)), None)
+    latest = latest_tag()
     if latest:
         if output("git", "rev-parse", latest + "^{commit}") == sha:
             # A successful rerun is a no-op. A tag without a release needs repair.
@@ -62,4 +73,4 @@ if __name__ == "__main__":
     elif len(sys.argv) == 3 and sys.argv[1] == "docs":
         print(f"docs={str(docs_only(sys.argv[2])).lower()}")
     else:
-        raise SystemExit("Expected publish or docs BEFORE")
+        raise SystemExit("Expected publish or docs REF")

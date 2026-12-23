@@ -25,13 +25,7 @@ jobs:
           fetch-depth: 0
       - id: diff
         if: github.event_name == 'push'
-        env:
-          BEFORE: ${{ github.event.before }}
-        run: |
-          # New branches and unavailable old tips get the full gate.
-          if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            python3 .github/release.py docs "$BEFORE" >> "$GITHUB_OUTPUT"
-          fi
+        run: python3 .github/release.py docs "$GITHUB_REF" >> "$GITHUB_OUTPUT"
 
   checks:
     needs: changes

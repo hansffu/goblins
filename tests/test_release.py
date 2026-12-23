@@ -22,6 +22,7 @@ class Releases(unittest.TestCase):
         self.git("config", "core.hooksPath", "/dev/null")
         (self.root / "tests").mkdir()
         (self.root / "tests/features.toml").write_bytes((ROOT / "tests/features.toml").read_bytes())
+        (self.root / "source.py").touch()
         self.git("add", ".")
         self.git("commit", "-m", "Initial")
         gh = self.root / "gh"
@@ -85,10 +86,24 @@ if sys.argv[1] == 'api':
         self.assertEqual(len((self.root / "calls").read_text().splitlines()), 1)
 
     def test_docs_exemption_checks_both_sides_of_rename(self):
+        self.git("tag", "v0.1.0")
+        self.git("update-ref", "refs/remotes/origin/master", "HEAD")
         (self.root / "README.org").touch()
         self.git("add", "README.org")
         self.git("commit", "-m", "Docs")
-        self.assertEqual(self.run_script("docs", "HEAD^"), "docs=true")
-        self.git("mv", "tests/features.toml", "AGENTS.md")
+        for ref in ("refs/heads/master", "refs/heads/topic"):
+            self.assertEqual(self.run_script("docs", ref), "docs=true")
+        self.git("mv", "source.py", "AGENTS.md")
         self.git("commit", "-m", "Move")
-        self.assertEqual(self.run_script("docs", "HEAD^"), "docs=false")
+        self.assertEqual(self.run_script("docs", "refs/heads/master"), "docs=false")
+
+    def test_docs_followup_does_not_hide_untested_code(self):
+        self.git("tag", "v0.1.0")
+        self.git("update-ref", "refs/remotes/origin/master", "HEAD")
+        (self.root / "source.py").write_text("broken")
+        self.git("commit", "-am", "Code")
+        (self.root / "README.org").touch()
+        self.git("add", "README.org")
+        self.git("commit", "-m", "Docs")
+        for ref in ("refs/heads/master", "refs/heads/topic"):
+            self.assertEqual(self.run_script("docs", ref), "docs=false")
