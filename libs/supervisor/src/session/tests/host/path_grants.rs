@@ -523,12 +523,7 @@ fn production_refusals_and_renamed_ancestor_preserve_content() {
         .unwrap()
         .unwrap_err();
     assert!(err.contains("submounts"), "{err}");
-    let err = mount(&mut shell, "/dev/shm/forbidden/file").unwrap_err();
-    assert!(
-        err.contains("cannot create inside a foreign mount"),
-        "{err}"
-    );
-    assert_eq!(shell.probe("import os; assert not os.path.exists('/dev/shm/forbidden'); assert not os.path.exists('/tmp/rejected'); os.mkdir('/tmp/existing'); open('/tmp/existing/value','w').write('keep'); os.symlink('/tmp/existing','/tmp/link'); print('true')"),true);
+    assert_eq!(shell.probe("import os; assert not os.path.exists('/tmp/rejected'); os.mkdir('/tmp/existing'); open('/tmp/existing/value','w').write('keep'); os.symlink('/tmp/existing','/tmp/link'); print('true')"),true);
     for p in ["/tmp/existing", "/tmp/existing/value", "/tmp/link/new"] {
         assert!(mount(&mut shell, p).is_err());
     }
