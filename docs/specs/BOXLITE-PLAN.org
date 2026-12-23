@@ -1,6 +1,6 @@
 #+title: BoxLite runtime: implementation plan
 
-Status: step 1 done, 2026-12-23, with one decision open: the missing seccomp filter. Read the [[file:BOXLITE.org][spec]] first. Progress is tracked by the checkboxes in the draft pull request for branch =boxlite=.
+Status: step 1 done, 2026-12-23; step 2 is next. Read the [[file:BOXLITE.org][spec]] first. Progress is tracked by the checkboxes in the draft pull request for branch =boxlite=.
 
 * How to work
 
@@ -42,7 +42,7 @@ Stop and go back to the user if the jail or the shares fail.
 
 *The jail:* the VM's process has its own user, mount, PID, IPC and UTS namespaces, no effective capabilities and =no_new_privs=. It cannot see the grants' original folders, =~/.ssh=, =/etc/passwd= or the host's system. It shares the host's network namespace.
 
-*Open, for the user to decide:* BoxLite 0.17.4 leaves its seccomp filter out when a box has a network, and the tunnel needs the network. The filter does work on NixOS: a third box without a network had it on every thread, and passed the share checks.
+*Decided by the user:* the first version runs without BoxLite's seccomp filter. BoxLite 0.17.4 leaves its seccomp filter out when a box has a network, and the tunnel needs the network. The filter does work on NixOS: a third box without a network had it on every thread, and passed the share checks.
 
 *Host loopback:* a box with an open network reached the test server on the host's =127.0.0.1=, so the runner must set =allow_net=. BoxLite's source forwards every port the same way; the test used one. This was tested with =network.py= in a goblin with the jail off, where the goblin's own network stood in for the host's, and with a test server that listened on =127.0.0.1= only. The checks from the guest ran as the goblin's user and as root, except the raw packets, which need root.
 
@@ -101,6 +101,7 @@ Done when:
 - =request.sock= gives one host connection per guest connection.
 - A slow reader cannot use unlimited memory.
 - Losing the tunnel ends the box and everything it owned.
+- With the jail on, the box cannot reach the host's loopback, while the internet and the tunnel work.
 
 ** 5. A shell goblin in a box
 
