@@ -354,6 +354,13 @@ mod tests {
                 output("last\n", "t1 exited with code 7\n", 0),
             ),
             (
+                &["wait", "t1", "--exit"],
+                "wait",
+                json!({"terminal":"t1","exit":true}),
+                json!({"status":"timeout"}),
+                output("", "timed out waiting for t1\n", 1),
+            ),
+            (
                 &["wait", "t1", "--match", "done"],
                 "wait",
                 json!({"terminal":"t1","match":"done"}),
@@ -434,25 +441,5 @@ mod tests {
             sent(&["create", "--cwd", "/abs"], "/work/here").1,
             json!({"env":[],"cwd":"/abs"})
         );
-    }
-
-    #[test]
-    fn a_wait_exits_0_on_a_match_or_an_exit_and_1_on_a_timeout() {
-        let report = |terminal: &str, wire: &Value| {
-            super::report(
-                terminal,
-                &contract::TerminalWaitReply::decode(wire.clone()).unwrap(),
-            )
-            .code
-        };
-        assert_eq!(report("t1", &json!({"status":"matched","line":"done"})), 0);
-        assert_eq!(
-            report(
-                "t1",
-                &json!({"status":"exited","code":3,"signal":null,"text":""})
-            ),
-            0
-        );
-        assert_eq!(report("t1", &json!({"status":"timeout"})), 1);
     }
 }

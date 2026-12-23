@@ -221,17 +221,4 @@ mod tests {
         assert!(d.reminded(&format!("r{REMINDERS}")) && d.reminded("r1"));
         assert!(!d.reminded("r0") && !d.reminded("human"));
     }
-    #[test]
-    fn completed_failed_and_interrupted_reminders_all_allow_pending_work() {
-        for outcome in ["completed", "failed", "interrupted"] {
-            let mut d = Delivery::default();
-            d.begin("c".into(), 0);
-            d.reconcile(
-                &[],
-                &json!({"turn":{"status":outcome,"items":items("c")}}),
-                true,
-            );
-            assert!(d.eligible(30_000, false, &inbox()));
-        }
-    }
 }

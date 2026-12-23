@@ -112,23 +112,15 @@ fn a_server_only_on_ipv6_loopback_is_reached() {
 }
 
 #[test]
-fn with_no_server_the_accepted_connection_is_closed_at_once() {
-    let mut forwards = forwarder();
-    let (id, endpoint) = forwards
-        .forward(&spec(&format!("0:{}", free_port())))
-        .unwrap();
-    ended(&mut client(endpoint));
-    assert_eq!(forwards.connections(Some(id)).unwrap(), 0);
-}
-
-#[test]
 fn a_server_started_after_the_forward_is_reached() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let goblin = listener.local_addr().unwrap().port();
     drop(listener);
     let mut forwards = forwarder();
-    let (_, endpoint) = forwards.forward(&spec(&format!("0:{goblin}"))).unwrap();
+    let (id, endpoint) = forwards.forward(&spec(&format!("0:{goblin}"))).unwrap();
+    // Until then a connection is accepted and closed at once.
     ended(&mut client(endpoint));
+    assert_eq!(forwards.connections(Some(id)).unwrap(), 0);
     let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, goblin)) else {
         return; // Taken meanwhile.
     };
@@ -154,20 +146,6 @@ fn removal_cuts_live_connections_and_frees_the_endpoint() {
         .unwrap();
     assert_eq!(again, endpoint);
     assert!(forwards.remove(id).is_err());
-}
-
-#[test]
-fn a_taken_host_endpoint_fails_and_names_it() {
-    let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let port = taken.local_addr().unwrap().port();
-    let error = forwarder()
-        .bind(&spec(&format!("{port}:3000")))
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains(&format!("cannot bind host 127.0.0.1:{port}")),
-        "{error}"
-    );
 }
 
 #[test]
@@ -475,7 +453,10 @@ fn a_holder_binds_listens_commits_and_removes_in_the_daemons_order() {
     ) else {
         panic!("bound a taken endpoint");
     };
-    assert!(error.contains(&format!("127.0.0.1:{taken}")), "{error}");
+    assert!(
+        error.contains(&format!("cannot bind host 127.0.0.1:{taken}")),
+        "{error}"
+    );
     assert!(holder.call(10, Call::Listen).unwrap().is_err());
 }
 

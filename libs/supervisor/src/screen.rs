@@ -733,10 +733,7 @@ mod tests {
         // the same line.
         assert_eq!(frontend.recent(100), source.recent(100));
         assert_eq!(frontend.recent(100), ["x", "y   Z", "ABCDE"]);
-    }
-
-    #[test]
-    fn the_redraw_keeps_a_pending_wrap_after_a_wide_character() {
+        // After a wide character.
         let mut source = screen(3, 5, "abc界");
         let mut frontend = Screen::new(3, 5);
         frontend.feed(&source.redraw());

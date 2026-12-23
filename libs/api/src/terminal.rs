@@ -499,6 +499,10 @@ mod tests {
                 json!({"state":"stopped","terminal_complete":true,"terminal_interrupted":false}),
                 "payload exit status unknown",
             ),
+            (
+                json!({"state":"stopped","terminal_complete":false,"terminal_interrupted":true,"terminal_detached":false,"exit_code":0}),
+                "terminal output incomplete",
+            ),
         ] {
             let error = wait_outcome(
                 "s",
@@ -526,22 +530,6 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.to_string(), "terminal completion interrupted");
-    }
-    #[test]
-    fn c4_interrupted_terminal_completion_remains_an_error() {
-        let result = wait_outcome(
-            "s",
-            |_, _| {
-                Ok(completion_record(
-                    json!({"state":"stopped","terminal_complete":false,"terminal_interrupted":true,"terminal_detached":false,"exit_code":0}),
-                ))
-            },
-            &AtomicBool::new(false),
-        );
-        assert_eq!(
-            result.unwrap_err().to_string(),
-            "terminal output incomplete"
-        );
     }
     #[test]
     fn c4_terminal_eof_waits_for_delayed_completion_state() {
