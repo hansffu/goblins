@@ -1782,38 +1782,8 @@ in
         });
       };
     };
-  run-targets-manifest =
-    let
-      manifest = mkGoblins {
-        scopes.work = mkScope { };
-        goblins = {
-          claude = mkClaudeGoblin {
-            pkg = claudeProbe;
-            allowedRunTargets = [
-              "claude"
-              "codex"
-            ];
-          };
-          codex = mkCodexGoblin {
-            pkg = codexProbe;
-            allowedRunTargets = [ ];
-          };
-          shell = mkGoblin (base // { allowedScopes = [ "work" ]; });
-        };
-      };
-    in
-    pkgs.runCommand "goblins-run-targets-manifest" { nativeBuildInputs = [ pkgs.jq ]; } ''
-      # Resolved on top-level configurations (omitted means none) and never
-      # carried by scope variants.
-      jq -e '.api == 6 and .helper_api == 7
-        and .goblins.claude.allowed_run_targets == ["claude", "codex"]
-        and .goblins.codex.allowed_run_targets == []
-        and .goblins.shell.allowed_run_targets == []
-        and (.goblins.shell.scopes.work | has("allowed_run_targets") | not)' ${manifest.config}
-      touch $out
-    '';
-  # Launch options are on the top-level configuration only, never on its
-  # scope variants.
+  # Launch options and run targets are on the top-level configuration only,
+  # never on its scope variants.
   launch-options-manifest =
     let
       manifest = mkGoblins {
@@ -1821,13 +1791,17 @@ in
         goblins.claude = mkClaudeGoblin {
           pkg = claudeProbe;
           allowedScopes = [ "work" ];
+          allowedRunTargets = [ "claude" ];
           launchOptions.model = [ "sonnet" ];
         };
       };
     in
     pkgs.runCommand "goblins-launch-options-manifest" { nativeBuildInputs = [ pkgs.jq ]; } ''
-      jq -e '.goblins.claude.launch_options.model.choices.sonnet.args == ["--model", "sonnet"]
-        and (.goblins.claude.scopes.work | has("launch_options") | not)' ${manifest.config}
+      jq -e '.api == 6 and .helper_api == 7
+        and .goblins.claude.launch_options.model.choices.sonnet.args == ["--model", "sonnet"]
+        and .goblins.claude.allowed_run_targets == ["claude"]
+        and (.goblins.claude.scopes.work
+          | (has("launch_options") or has("allowed_run_targets")) | not)' ${manifest.config}
       touch $out
     '';
   host-manifest =

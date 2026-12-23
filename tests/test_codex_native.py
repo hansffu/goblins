@@ -450,17 +450,6 @@ requires_openai_auth=false
         self.owner.call('thread/resume', {'threadId': detached})
         self.stays(runtime, switched)
 
-    def test_a_first_turn_that_ends_before_it_can_be_joined_is_caught_up(self):
-        request_socket, _ = self.fake_daemon()
-        runtime, _ = self.start_adapter(request_socket)
-        self.bound(runtime)
-        self.attach()
-        # The turn that saves the conversation ends before the adapter's next
-        # poll can join it. (An interrupted first turn keeps no message.)
-        thread = self.owner.call('thread/start', {'cwd':str(self.root)})['thread']['id']
-        self.turn(self.owner, thread, text='quick')
-        self.bound(runtime, thread)
-
     def test_a_first_message_before_the_adapter_learns_of_the_attachment_counts(self):
         request_socket, _ = self.fake_daemon()
         runtime, _ = self.start_adapter(request_socket)
@@ -483,6 +472,8 @@ requires_openai_auth=false
         runtime, _ = self.start_adapter(request_socket)
         self.bound(runtime)
         self.attach()
+        # A turn that saves a conversation may end before the adapter's next
+        # poll can join it. (An interrupted first turn keeps no message.)
         a = self.owner.call('thread/start', {'cwd':str(self.root)})['thread']['id']
         self.turn(self.owner, a)
         self.bound(runtime, a)

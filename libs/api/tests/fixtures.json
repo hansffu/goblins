@@ -4395,7 +4395,41 @@
       "result": {"removed": ["r"], "failed": [{"id": "other", "reason": "blocked"}], "dry_run": false},
       "valid": true
     },
-    {"method": "history.prune", "result": {"removed": [1], "failed": [], "dry_run": false}, "valid": false}
+    {"method": "history.prune", "result": {"removed": [1], "failed": [], "dry_run": false}, "valid": false},
+    {
+      "method": "history.list",
+      "result": {
+        "directory": "/history",
+        "records": [
+          {
+            "version": 4,
+            "grants": [],
+            "id": "new-record",
+            "configuration": "shell",
+            "agent_name": "fixture",
+            "cwd": null,
+            "scope": null,
+            "dev_shell": null,
+            "docker_enabled": false,
+            "packages": {
+              "approved": [],
+              "denied": [],
+              "auto_approve": []
+            },
+            "variables": {},
+            "sessions": [],
+            "skipped": [],
+            "selected_directory": null,
+            "created": 1,
+            "updated": 1,
+            "stopped": null,
+            "running": false
+          }
+        ],
+        "truncated": false
+      },
+      "valid": true
+    }
   ],
   "state_parameter_cases": [
     {"method": "state.subscribe", "params": {}, "valid": true},
