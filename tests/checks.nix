@@ -9,6 +9,8 @@
   devShell,
   # The dev-goblins package: the demo goblins with a Docker shell.
   devGoblins,
+  # The BoxLite runner, with its default image.
+  vmRunner,
 }:
 let
   inherit (goblinsLib.builders)
@@ -759,6 +761,36 @@ in
       allowedDomains = [ ];
     };
   };
+  vm-runner = vmRunner;
+  box-image = vmRunner.image;
+  # Breaks the image contract: a missing tool, a passwd file that is a link and
+  # a store path that the image's Nix database does not know.
+  broken-box-image = vmRunner.makeImage {
+    extraCommands = ''
+      chmod u+w bin nix/store
+      rm bin/mount
+      mv etc/passwd etc/real-passwd
+      ln -s real-passwd etc/passwd
+      mkdir nix/store/00000000000000000000000000000000-unregistered
+    '';
+  };
+  # BoxLite and the default image stay out of installations that do not use them.
+  installation-without-boxlite =
+    let
+      closure = pkgs.closureInfo {
+        rootPaths = [
+          goblinsLib.builders.host
+          devGoblins
+        ];
+      };
+    in
+    pkgs.runCommand "goblins-installation-without-boxlite" { } ''
+      if grep -E 'boxlite|goblins-vm-runner|goblins-box' ${closure}/store-paths; then
+        echo "an ordinary installation holds the paths above" >&2
+        exit 1
+      fi
+      touch $out
+    '';
   audit-goblins = auditGoblins;
   # An independent realised output and the jq it references: the isolation
   # audit expects both hidden.

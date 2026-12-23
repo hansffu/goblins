@@ -53,6 +53,7 @@ Both host and sandbox expose a command named =goblins=, but they execute differe
 | =goblins-jsonrpc= | JSON-RPC values, envelopes and bounded framing | [[file:../../libs/jsonrpc/src/lib.rs][jsonrpc/lib.rs]] |
 | =goblins-init= | Private init transport and compatibility re-exports of shared wire data | [[file:../../libs/init/src/lib.rs][init/lib.rs]] |
 | =goblins-mount-helper=  | Namespace setup and live mount operations                           | [[file:../../packages/mount-helper/src/main.rs][src/main.rs]]            |
+| =goblins-vm-runner= | Boots a BoxLite box from an image; the only program that links BoxLite, with its own lock file. Not used by goblins yet | [[file:../../packages/vm-runner/][packages/vm-runner/]] |
 | Emacs frontend        | Status/approval buffer, terminal integration and TRAMP access       | [[file:../../emacs/][emacs/]]                 |
 | Agent launchers/hooks | Sandbox-only Codex and Claude configuration and integration         | [[file:../../nix/goblins/][nix/goblins/]]           |
 | =goblins-codex=         | Codex adapter: owns the goblin's conversation, follows the attached terminal, delivers reminders | [[file:../../packages/adapter-codex/src/][packages/adapter-codex/src/]]      |

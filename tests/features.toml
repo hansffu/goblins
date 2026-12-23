@@ -156,6 +156,12 @@ fixtures = false  # none of its tests starts a goblin
 checks = []
 paths = ["tests/api_schema.py", "tests/api_playground.py", "nix/openrpc-playground.nix"]
 
+[features.boxlite]
+description = "BoxLite's runner, its patched runtime, the default image and the image contract; needs /dev/kvm and user namespaces"
+python = ["test_boxlite"]
+checks = ["nix"]
+paths = ["packages/vm-runner/*"]
+
 [features.packaging]
 description = "All Nix checks and packaged server/exec/root smoke tests"
 python = []

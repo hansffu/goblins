@@ -115,9 +115,9 @@ class FeatureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no stage rsut"):
             select_stage(steps, "rsut")
 
-    def test_ci_shares_every_rust_package_between_its_jobs(self):
+    def test_ci_shares_every_compiled_package_between_its_jobs(self):
         checks = (ROOT / "tests/checks.nix").read_text()
-        packages = re.findall(r"^  (rust-[a-z-]+|secrets-(?:host|sandbox)|worktrees-sandbox|docker-engine) = \(?import",
+        packages = re.findall(r"^  (rust-[a-z-]+|secrets-(?:host|sandbox)|worktrees-sandbox|docker-engine|vm-runner|box-image) = (?:\(?import|vmRunner)",
                               checks, re.MULTILINE)
         workflow = (ROOT / ".github/workflows/test.yml").read_text()
         shared = " ".join(re.findall(r"^ +checks: (.+)$", workflow, re.MULTILINE)).split()

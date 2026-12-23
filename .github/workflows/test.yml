@@ -82,6 +82,8 @@ jobs:
             checks: rust-supervisor-bwrap rust-daemon
           - group: adapters
             checks: rust-adapter-claude rust-adapter-codex secrets-host docker-engine
+          - group: boxes
+            checks: vm-runner box-image
           - group: libraries
             checks: rust-supervisor rust-init rust-runtime rust-api rust-unix rust-jsonrpc
     steps:
