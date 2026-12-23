@@ -856,6 +856,10 @@ impl Session {
         }
         Ok(())
     }
+    /// What the runtime `start` launches with can do.
+    pub(crate) fn support(&self) -> goblins_runtime::policy::Support {
+        goblins_runtime::policy::Support::linux()
+    }
     pub fn start(&mut self, terminal: Option<OwnedFd>) -> Result<()> {
         let etc = crate::sandbox_etc::launch_mounts(&self.launch)?;
         let private = self.private_paths()?;

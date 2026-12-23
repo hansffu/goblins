@@ -309,13 +309,13 @@ fn all_descriptor_free_events_preserve_private_and_public_data() {
             policy: Box::new(policy),
             support: crate::policy::Support::linux(),
             dev_shell: Some(summary.clone()),
-            identity: crate::Identity {
+            identity: Some(crate::Identity {
                 pid: 42,
                 helper_userns: 1,
                 mount_owner: 2,
                 source_mountns: 3,
                 mountns: 4,
-            },
+            }),
             recreated: Some(Box::new(crate::Recreated {
                 selected_directory: None,
                 packages: vec![("hello".into(), "/output".into())],
@@ -5043,13 +5043,13 @@ fn c17d3b_started(rich: bool) -> Message {
             generation: u32::MAX,
             lock: json!({"$fd":999}),
         }),
-        identity: crate::Identity {
+        identity: Some(crate::Identity {
             pid: if rich { u32::MAX } else { 0 },
             helper_userns: if rich { u64::MAX } else { 0 },
             mount_owner: 0,
             source_mountns: 0,
             mountns: 0,
-        },
+        }),
         recreated: rich.then(|| {
             Box::new(crate::Recreated {
                 selected_directory: None,
@@ -5152,6 +5152,12 @@ fn c17d3b_started_exact_minimal_rich_channel_frames_and_required_nullable_roots(
         expected["selected_directory"] = json!({"path":"relative","label":null});
         expected
     });
+    // A runtime without Linux namespaces has no identity to report.
+    let mut frame = c16a_frame(c17d3b_started(false));
+    frame.value["params"]["identity"] = json!(null);
+    let expected = frame.value.clone();
+    let received = Decoder::default().receive(frame).unwrap().unwrap();
+    assert_eq!(c16a_frame(received.message).value, expected);
     // Opaque lock markers above cross Channel as data. An unknown plain-JSON
     // policy field is accepted by typed Value decoding but still scanned by framing.
     let mut frame = c16a_frame(c17d3b_started(false));
@@ -5211,7 +5217,11 @@ fn c17d3b_started_nested_and_opaque_errors_keep_original_extraction_order() {
             err::<crate::policy::Support>(json!(["future"])),
         ),
         ("dev_shell", json!({}), err::<String>(json!({}))),
-        ("identity", json!({}), err::<crate::Identity>(json!({}))),
+        (
+            "identity",
+            json!({}),
+            err::<Option<crate::Identity>>(json!({})),
+        ),
         (
             "recreated",
             json!({}),

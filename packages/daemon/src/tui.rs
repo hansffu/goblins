@@ -2036,6 +2036,15 @@ mod tests {
         }
     }
     #[test]
+    fn a_running_goblin_without_an_identity_keeps_its_row() {
+        let mut snapshot = raid_snapshot();
+        snapshot.sessions[1].state = "running".into();
+        snapshot.sessions[1].identity = None;
+        let screen = draw(&mut View::new(), &snapshot);
+        let (_, row) = locate(&screen, "other (shell)");
+        assert!(screen[row as usize].contains("running"));
+    }
+    #[test]
     fn enter_opens_the_selected_row_and_backspace_left_right_keep_the_list() {
         let mut host = Host::start();
         let snapshot = raid_snapshot();

@@ -32,7 +32,10 @@
          (fixtures (with-temp-buffer
                      (insert-file-contents file)
                      (json-parse-buffer :object-type 'plist :null-object nil))))
-    (let ((record (plist-get fixtures :host_session)))
+    ;; A runtime without Linux namespaces reports a null identity.
+    (dolist (record (list (plist-get fixtures :host_session)
+                          (plist-put (copy-sequence (plist-get fixtures :host_session))
+                                     :identity nil)))
       (with-temp-buffer
         (goblins--insert-agent-fields record)
         (should (string-match-p "Session:.*session-id" (buffer-string)))
