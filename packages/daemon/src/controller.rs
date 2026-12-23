@@ -561,6 +561,7 @@ struct Active {
     /// What the configuration allows and the sandbox implementation can do,
     /// known once started and fixed for the goblin's life.
     policy: Option<Box<Policy>>,
+    /// Empty until started.
     support: Support,
     /// Its sandbox once started, so an end is an exit and not a failed launch.
     started: bool,
@@ -2647,7 +2648,7 @@ impl Controller {
                 inherited_cwd: None,
                 exporting: owner.as_ref().map(|o| o.id.clone()),
                 policy: None,
-                support: Support::linux(),
+                support: Support(BTreeSet::new()),
                 started: false,
                 dev_shell: None,
                 init: false,
@@ -3498,10 +3499,11 @@ impl Controller {
                         ]
                     } else {
                         match &c.role {
-                            Role::Sandbox(id) => self.sessions.get(id).map_or_else(
-                                || Support::linux().sandbox_features(),
-                                |a| a.support.sandbox_features(),
-                            ),
+                            Role::Sandbox(id) => self
+                                .sessions
+                                .get(id)
+                                .map(|a| a.support.sandbox_features())
+                                .unwrap_or_default(),
                             Role::Host => vec![],
                         }
                     })

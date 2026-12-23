@@ -9,7 +9,6 @@ use goblins_protocol::Reply;
 use goblins_runtime::Command;
 use goblins_runtime::Event;
 use goblins_runtime::Handoff;
-use goblins_runtime::policy::Support;
 use goblins_unix as unix;
 use std::{
     os::{
@@ -351,7 +350,7 @@ impl Worker {
                 }
                 // A configuration that needs what this sandbox implementation
                 // cannot do fails before anything starts.
-                let support = Support::linux();
+                let support = session.support();
                 if let Some(feature) = support.lacks(&session.policy(), session.docker_at_start()) {
                     return Err(format!(
                         "this sandbox does not support {}, which the configuration needs",
