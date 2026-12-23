@@ -239,12 +239,15 @@ class GoblinInABoxTests(BoxTests):
             self.assertEqual([read_all(fd) for fd in command.fds[1:]], [b"ready", b""])
 
     def test_output_from_before_an_exit_is_there_when_the_exit_is_reported(self):
-        # It fits in any pipe: Linux gives a user with many pipes ones of 8 KiB.
+        # A process that ignores the hangup keeps the pipe open, so its end says nothing. The output fits in any
+        # pipe: Linux gives a user with many pipes ones of 8 KiB.
         for _ in range(100):
-            command = self.shared.spawn("sh", "-c", "printf %8000d 7")
+            command = self.shared.spawn("sh", "-c", "trap '' HUP; sleep 100 & printf %8000d 7")
             command.ended()
             os.set_blocking(command.fds[1], False)
             self.assertEqual(len(os.read(command.fds[1], 65536)), 8000)
+            self.assertRaises(BlockingIOError, os.read, command.fds[1], 1)
+            self.shared.send("cancel", id=command.id, everything=True)
             for fd in command.fds:
                 os.close(fd)
         # The same when it closed its output long before, and nobody has read that yet.
