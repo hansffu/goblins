@@ -143,7 +143,7 @@ class PortsWorkflow(unittest.TestCase):
         with socket.socket() as s:
             s.bind(("127.0.0.1", port))
 
-    def test_configured_host_and_approved_forwards_reach_an_offline_goblin(self):
+    def test_forwards_and_host_reverses_of_an_offline_goblin(self):
         launch = self.d.start("shop", agent_name="shop")
         session = launch["session"]
         with step("a configured forward reaches a server on the goblin's 127.0.0.1"):
@@ -180,6 +180,66 @@ class PortsWorkflow(unittest.TestCase):
             self.assertEqual(self.fetch(int(granted["message"].rsplit(":", 1)[1])), 200)
             sources = sorted(m["source"] for m in self.d.get(session)["ports"])
             self.assertEqual(sources, ["approved", "configuration"])
+            approved = "127.0.0.1:" + granted["message"].rsplit(":", 1)[1]
+            self.d.cli("port", "remove", "shop", approved)
+            self.assertEqual([m["spec"] for m in self.list("shop")["mappings"]], ["0:8000"])
+
+        host_server(self, 18441, "runtime-reverse")
+        with step("a host reverse is reached at once on 127.0.0.1 and ::1"):
+            made = self.d.cli("port", "reverse", "shop", "18441:15433").stdout
+            self.assertIn("localhost:15433 -> host 127.0.0.1:18441", made)
+            self.assertIn("can now reach this host service", made)
+            got = self.probe("shop", 15433)
+            self.assertEqual((got["127.0.0.1"], got["[::1]"]), ("runtime-reverse", "runtime-reverse"))
+
+        with step("a goblin port a reverse or a goblin's server holds is refused, naming it; nothing of the batch is made"):
+            # Goblin port 8000 is the target of the configured forward.
+            self.serve("shop", 8100)
+            self.d.wait(lambda: self.fetch_in("shop", 8100, check=False).startswith("<!DOCTYPE"))
+            taken = self.d.cli("port", "reverse", "shop", "18442:15434", "18442:8100", check=False)
+            self.assertNotEqual(taken.returncode, 0)
+            self.assertIn("127.0.0.1:8100", taken.stderr)
+            held = self.d.cli("port", "reverse", "shop", "18442:15433", check=False)
+            self.assertIn("goblin port 15433 in the network of goblin shop is the listening port of reverse 18441:15433",
+                          held.stderr)
+            self.assertEqual(sorted(m["spec"] for m in self.list("shop")["mappings"]), ["0:8000", "18441:15433"])
+
+        with step("list --port shows a reverse by its host port on 127.0.0.1 only; free and the goblin leave it alone"):
+            for endpoint, specs in (("18441", ["18441:15433"]), ("127.0.0.1:18441", ["18441:15433"]),
+                                    ("127.0.0.2:18441", [])):
+                self.assertEqual([m["spec"] for m in self.list("--port", endpoint)["mappings"]], specs)
+            freed = self.d.cli("port", "free", "18441", check=False)
+            self.assertIn("is not held by Goblins", freed.stderr)
+            inside = self.d.cli("exec", "shop", "--", "goblin", "port", "remove", "15433", check=False)
+            self.assertIn("no port mapping matches 15433", inside.stderr)
+
+        with step("a bare port both directions match removes nothing; --reverse removes the reverse and its connection"):
+            self.d.cli("port", "forward", "shop", "15433:8000")
+            both = self.d.cli("port", "remove", "shop", "15433", check=False)
+            self.assertIn("matches several mappings", both.stderr)
+            self.assertIn("--reverse 15433", both.stderr)
+            self.assertEqual(len(self.list("shop")["mappings"]), 3)
+            # A goblin program holding a connection through the reverse; the
+            # host server waits for its request meanwhile.
+            holder = subprocess.Popen(
+                [str(self.app), "--state-dir", str(self.d.state), "exec", "shop", "--", "python3", "-c", HOLD, "15433"],
+                env=self.d.env, stdout=subprocess.PIPE, text=True)
+            self.addCleanup(holder.kill)
+            self.assertEqual(holder.stdout.readline().strip(), "connected")
+            removed = self.d.cli("port", "remove", "shop", "--reverse", "15433").stdout
+            self.assertIn("removed localhost:15433 -> host 127.0.0.1:18441", removed)
+            self.assertEqual(holder.communicate(timeout=20)[0].strip(), "closed")
+            self.assertEqual(sorted(m["spec"] for m in self.list("shop")["mappings"]), ["0:8000", "15433:8000"])
+
+        with step("resume does not make runtime reverses again"):
+            self.d.cli("port", "reverse", "shop", "18441:15435")
+            self.d.cli("stop", "shop")
+            self.d.wait(lambda: self.d.get(session)["state"] == "stopped")
+            self.d.wait_record_released(self.d.record(session)["id"])
+            resumed = self.d.rpc.call("sessions.start", {"key": "resume-shop", "recreate": session,
+                                                         "configuration": str(self.d.manifest), "rows": 24, "cols": 100})
+            self.d.wait(lambda: self.d.get(resumed["session"])["state"] == "running", timeout=60)
+            self.assertEqual([m["spec"] for m in self.d.get(resumed["session"])["ports"]], ["0:8000"])
 
     def test_scope_mappings_outlive_the_member_that_started_the_scope(self):
         host_server(self, 18432, "scope-reverse")
@@ -266,64 +326,6 @@ class PortsWorkflow(unittest.TestCase):
             self.assertEqual([m["spec"] for m in self.d.get(resumed["session"])["ports"]], ["18431:5432"])
             self.assertEqual(self.fetch_in(self.d.get(resumed["session"])["agent_name"], 5432), "reverse-ok")
 
-    def test_host_reverses_are_made_selected_and_removed_at_runtime(self):
-        host_server(self, 18441, "runtime-reverse")
-        session = self.d.start("shop", agent_name="shop")["session"]
-        with step("a host reverse is reached at once on 127.0.0.1 and ::1"):
-            made = self.d.cli("port", "reverse", "shop", "18441:15433").stdout
-            self.assertIn("localhost:15433 -> host 127.0.0.1:18441", made)
-            self.assertIn("can now reach this host service", made)
-            got = self.probe("shop", 15433)
-            self.assertEqual((got["127.0.0.1"], got["[::1]"]), ("runtime-reverse", "runtime-reverse"))
-
-        with step("a goblin port a reverse or a goblin's server holds is refused, naming it; nothing of the batch is made"):
-            # Goblin port 8000 is the target of the configured forward.
-            self.serve("shop", 8100)
-            self.d.wait(lambda: self.fetch_in("shop", 8100, check=False).startswith("<!DOCTYPE"))
-            taken = self.d.cli("port", "reverse", "shop", "18442:15434", "18442:8100", check=False)
-            self.assertNotEqual(taken.returncode, 0)
-            self.assertIn("127.0.0.1:8100", taken.stderr)
-            held = self.d.cli("port", "reverse", "shop", "18442:15433", check=False)
-            self.assertIn("goblin port 15433 in the network of goblin shop is the listening port of reverse 18441:15433",
-                          held.stderr)
-            self.assertEqual(sorted(m["spec"] for m in self.list("shop")["mappings"]), ["0:8000", "18441:15433"])
-
-        with step("list --port shows a reverse by its host port on 127.0.0.1 only; free and the goblin leave it alone"):
-            for endpoint, specs in (("18441", ["18441:15433"]), ("127.0.0.1:18441", ["18441:15433"]),
-                                    ("127.0.0.2:18441", [])):
-                self.assertEqual([m["spec"] for m in self.list("--port", endpoint)["mappings"]], specs)
-            freed = self.d.cli("port", "free", "18441", check=False)
-            self.assertIn("is not held by Goblins", freed.stderr)
-            inside = self.d.cli("exec", "shop", "--", "goblin", "port", "remove", "15433", check=False)
-            self.assertIn("no port mapping matches 15433", inside.stderr)
-
-        with step("a bare port both directions match removes nothing; --reverse removes the reverse and its connection"):
-            self.d.cli("port", "forward", "shop", "15433:8000")
-            both = self.d.cli("port", "remove", "shop", "15433", check=False)
-            self.assertIn("matches several mappings", both.stderr)
-            self.assertIn("--reverse 15433", both.stderr)
-            self.assertEqual(len(self.list("shop")["mappings"]), 3)
-            # A goblin program holding a connection through the reverse; the
-            # host server waits for its request meanwhile.
-            holder = subprocess.Popen(
-                [str(self.app), "--state-dir", str(self.d.state), "exec", "shop", "--", "python3", "-c", HOLD, "15433"],
-                env=self.d.env, stdout=subprocess.PIPE, text=True)
-            self.addCleanup(holder.kill)
-            self.assertEqual(holder.stdout.readline().strip(), "connected")
-            removed = self.d.cli("port", "remove", "shop", "--reverse", "15433").stdout
-            self.assertIn("removed localhost:15433 -> host 127.0.0.1:18441", removed)
-            self.assertEqual(holder.communicate(timeout=20)[0].strip(), "closed")
-            self.assertEqual(sorted(m["spec"] for m in self.list("shop")["mappings"]), ["0:8000", "15433:8000"])
-
-        with step("resume does not make runtime reverses again"):
-            self.d.cli("port", "reverse", "shop", "18441:15435")
-            self.d.cli("stop", "shop")
-            self.d.wait(lambda: self.d.get(session)["state"] == "stopped")
-            self.d.wait_record_released(self.d.record(session)["id"])
-            resumed = self.d.rpc.call("sessions.start", {"key": "resume-shop", "recreate": session,
-                                                         "configuration": str(self.d.manifest), "rows": 24, "cols": 100})
-            self.d.wait(lambda: self.d.get(resumed["session"])["state"] == "running", timeout=60)
-            self.assertEqual([m["spec"] for m in self.d.get(resumed["session"])["ports"]], ["0:8000"])
 
 
 if __name__ == "__main__":

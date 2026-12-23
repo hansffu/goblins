@@ -54,11 +54,6 @@ class ServerAgentWorkflow(unittest.TestCase):
         path.write_text(json.dumps(config))
         return str(path)
 
-    def client(self, **options):
-        """A client that reports its conversation and size, then waits."""
-        return self.manifest(f"echo CLIENT={{session_id}},$(stty size | tr ' ' x); exec sleep {self.marker}1",
-                             **options)
-
     def set_variables(self, session, **values):
         peer = RPC(self.d.state / session / "resources/request.sock")
         try:
@@ -149,6 +144,20 @@ class ServerAgentWorkflow(unittest.TestCase):
             record = d.wait(lambda: (r if (r := d.get(session))["terminal_detached"] else None))
             self.assertEqual(record["state"], "running")
 
+        with step("a snapshot attachment to a client has an empty snapshot"):
+            peer = self.hello(session, rows=30, cols=120, replay="snapshot")
+            reply, _ = self.handshake(peer)
+            self.assertTrue(reply["result"]["attached"])
+            # The client's terminal has no screen: length 0, then its raw output.
+            received = b""
+            while b"CLIENT=c819,30x120" not in received:
+                chunk = peer.recv(4096)
+                self.assertTrue(chunk, received)
+                received += chunk
+            self.assertTrue(received.startswith(b"\0\0\0\0CLIENT=c819,30x120"), received)
+            d.cli("detach", session)
+            d.wait(lambda: d.get(session)["terminal_detached"])
+
         with step("stopping the goblin ends its client"):
             d.wait(lambda: d.record(session) and d.record(session)["variables"].get("session_id"))
             cli = self.attach(session)
@@ -175,21 +184,6 @@ class ServerAgentWorkflow(unittest.TestCase):
             reply, _ = self.handshake(peer)
             self.assertTrue(reply["result"]["attached"])
             self.assertIn(b"CLIENT=c819", peer.recv(4096))
-
-    def test_a_snapshot_attachment_to_a_client_has_an_empty_snapshot(self):
-        d = self.d
-        session = d.start(manifest=self.client())["session"]
-        self.set_variables(session, session_id="c819")
-        peer = self.hello(session, rows=30, cols=120, replay="snapshot")
-        reply, _ = self.handshake(peer)
-        self.assertTrue(reply["result"]["attached"])
-        # The client's terminal has no screen: length 0, then its raw output.
-        received = b""
-        while b"CLIENT=c819,30x120" not in received:
-            chunk = peer.recv(4096)
-            self.assertTrue(chunk, received)
-            received += chunk
-        self.assertTrue(received.startswith(b"\0\0\0\0CLIENT=c819,30x120"), received)
 
     def test_detach_runs_on_detach_and_ends_a_stubborn_client(self):
         d, marker = self.d, self.marker
