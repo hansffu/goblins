@@ -41,6 +41,10 @@ pub fn options(image: &Path, jail: bool) -> BoxOptions {
     } else {
         SecurityOptions::disabled()
     };
+    // The VM's process keeps a descriptor for every shared file in the guest's
+    // cache, and a dev shell alone has more than BoxLite's 65536. BoxLite lowers
+    // this to the host's hard limit.
+    advanced.security.resource_limits.max_open_files = Some(1 << 20);
     // For the guest's mounts and devices. The VM is the boundary.
     advanced.privileged = true;
     BoxOptions {
