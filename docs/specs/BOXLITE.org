@@ -1,6 +1,6 @@
 #+title: BoxLite as a per-goblin runtime
 
-Status: agreed design, steps 1 to 5 done, 2026-12-23. =runtime = "boxlite"= runs a goblin with a program in its terminal. This is the spec for [[https://github.com/hansffu/goblins/issues/5][issue #5]]. The [[file:BOXLITE-PLAN.org][implementation plan]] splits it into steps. Step 1 showed that BoxLite's host jail and the combined share work, but BoxLite applies its seccomp filter only to a box without a network, which this design cannot use. That is accepted for the first version.
+Status: agreed design, steps 1 to 6 done, 2026-12-23. =runtime = "boxlite"= runs a goblin with a program in its terminal, and Goblins can be developed in such a box. This is the spec for [[https://github.com/hansffu/goblins/issues/5][issue #5]]. The [[file:BOXLITE-PLAN.org][implementation plan]] splits it into steps. Step 1 showed that BoxLite's host jail and the combined share work, but BoxLite applies its seccomp filter only to a box without a network, which this design cannot use. That is accepted for the first version.
 
 * Goal
 
@@ -86,7 +86,7 @@ BoxLite 0.17.4 under real KVM, with its host jail and seccomp filter *off*, beca
 | Binary data over =network().tunnel()= | 8 MiB intact with a slow reader; closing right after writing lost data once |
 | File locks on a shared folder, host and guest, both directions | Not seen by the other side |
 
-Not tested: agents in a box, and building Goblins or running its tests with the jail on.
+Step 6 repeated the build and those tests with the jail on; see the plan. Not tested: agents in a box.
 
 * What to watch out for
 
@@ -97,6 +97,7 @@ Not tested: agents in a box, and building Goblins or running its tests with the 
 - BoxLite unpacks the image for every home, and leaves two unpacked copies and an ext4 copy there: 684 MB for the default image. Keep the image small. The unpacked store folders are read-only, so cleanup must make them writable before it can delete the home.
 - Layers must be plain or gzip-compressed. BoxLite does not read zstd.
 - Set the box's user to the goblin's UID and GID. With the default root user, the goblin's user cannot write to shared folders. Root commands for setup still work.
+- The VM's process keeps a descriptor open for every shared file in the guest's cache. BoxLite's jail allows 65536, fewer than a dev shell has files, so the runner raises the limit to the host's hard one. Beyond it the guest gets "Too many open files".
 - A Unix socket on a shared folder is visible in the guest but cannot be connected to.
 - BoxLite 0.17.4 leaves out its seccomp filter when a box has a network, because its network code runs in the VM's process. It only logs a warning. The tunnel needs the network, so the VM's process has the jail's namespaces, no effective capabilities and =no_new_privs=, but no syscall filter.
 - The tunnel needs outbound networking, which is why offline mode is refused. An empty =allow_net= means open, not closed.
