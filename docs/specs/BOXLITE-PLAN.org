@@ -33,21 +33,21 @@ Stop and go back to the user if the jail or the shares fail.
 
 | Done when | Shown by |
 |---|---|
-| Combined share | One share with a writable folder, a read-only folder in it, a writable one in that, and a read-only folder with a writable one in it. Root in the guest made 49 attempts to change the read-only ones, including remounting the share and mounting it again from its virtiofs tag. All failed, and the host's files were unchanged. |
-| File ownership | Files and folders the goblin's user creates have the host user's UID and GID. So do root's. |
+| Combined share | One share with a writable folder, a read-only folder in it, a writable one in that, and a read-only folder with a writable one in it. Root in the guest made 49 attempts to change the read-only ones, including remounting the share and mounting it again from its virtiofs tag. None was reported as successful, and the host's files were unchanged. The second mount from the tag did succeed, but writing through it was refused. |
+| File ownership | Files and folders the goblin's user creates have the host user's UID and GID. So does the one file checked that root created. |
 | Nix | The second share held a fixed closure of 101 store paths, each mounted on its own. =nix-store --verify --check-contents= passes, and the goblin's user builds through the guest's daemon with the Nix sandbox on. |
 | Bubblewrap | =bwrap --unshare-all= runs as the goblin's user, and keeps the share's read-only folders read-only. |
 | Tunnel | 16 MiB of random bytes arrive intact to the guest, from it, from it with a slow reader, and both ways at once. |
 | Two boxes, =kill -9= | Both boxes did all of the above at the same time. After =kill -9= of one runner its VM and jail were gone within 0.2 s, no process or mount named its directory, and its lock was free. The other box still worked 12 s later. |
 
-*The jail:* the VM's process has its own user, mount, PID, IPC and UTS namespaces, no capabilities and =no_new_privs=. It cannot see the grants' original folders, =~/.ssh=, =/etc/passwd= or the host's system. It shares the host's network namespace.
+*The jail:* the VM's process has its own user, mount, PID, IPC and UTS namespaces, no effective capabilities and =no_new_privs=. It cannot see the grants' original folders, =~/.ssh=, =/etc/passwd= or the host's system. It shares the host's network namespace.
 
 *Open, for the user to decide:* BoxLite 0.17.4 leaves its seccomp filter out when a box has a network, and the tunnel needs the network. The filter does work on NixOS: a third box without a network had it on every thread, and passed the share checks.
 
 *Learned, and corrected in the spec:*
 
 - The first run failed in the guest's Nix setup, because an overlay cannot sit above store paths that are separate mounts on the host. Bind mounts in the guest replaced it.
-- Closing the write side of the tunnel lost data in 80 of 80 attempts. When the guest closed right after its last write, nothing was lost in 80 attempts, though the earlier experiments saw that once. The protocol needs explicit lengths and ends.
+- When the host closed its write side after sending 300 kB, the exchange failed in 80 of 80 attempts: the guest's answer was missing or invalid. The check does not show whether the guest got all the data. When the guest closed right after its last write, nothing was lost in 80 attempts, though the earlier experiments saw that once. The protocol needs explicit lengths and ends.
 - The tunnel reaches a server on the box's network address, not one that listens only on the guest's loopback interface.
 - BoxLite leaves an empty cgroup behind for every box, also after a normal stop.
 - BoxLite's code starts the VM without the jail if it finds no =bwrap= at all. This was read in the source, not reproduced.

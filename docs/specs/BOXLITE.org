@@ -48,7 +48,7 @@ daemon                                     small changes
 
 A small program in the guest sets up mounts, Nix, devices and the user as root, then starts the existing =goblins-init=, which runs the agent as the user's own UID. It relays terminals, commands and =request.sock= to the runner over one tunnel.
 
-- The protocol is framed and bounded, with an explicit end for each stream. It carries no BoxLite types, file descriptors or host paths. Neither side half-closes the tunnel, since that ends both directions and loses data. The guest agent listens on the box's network address, because the tunnel does not reach the guest's loopback interface.
+- The protocol is framed and bounded, with an explicit end for each stream. It carries no BoxLite types, file descriptors or host paths. Neither side half-closes the tunnel, since exchanges that did so failed every time in step 1. The guest agent listens on the box's network address, because the tunnel does not reach the guest's loopback interface.
 - VM setup is separate from relaying.
 - =request.sock= in the guest gets one host connection per guest connection. Identity comes from the session's own listener on the host, as today. Nothing the guest says about its identity is trusted.
 
@@ -93,7 +93,7 @@ Not tested: agents in a box, and building Goblins or running its tests with the 
 - BoxLite keeps an unpacked copy and an ext4 copy of the image in each home. Keep the image small.
 - Set the box's user to the goblin's UID and GID. With the default root user, the goblin's user cannot write to shared folders. Root commands for setup still work.
 - A Unix socket on a shared folder is visible in the guest but cannot be connected to.
-- BoxLite 0.17.4 leaves out its seccomp filter when a box has a network, because its network code runs in the VM's process. It only logs a warning. The tunnel needs the network, so the VM's process has the jail's namespaces, no capabilities and =no_new_privs=, but no syscall filter.
+- BoxLite 0.17.4 leaves out its seccomp filter when a box has a network, because its network code runs in the VM's process. It only logs a warning. The tunnel needs the network, so the VM's process has the jail's namespaces, no effective capabilities and =no_new_privs=, but no syscall filter.
 - The tunnel needs outbound networking, which is why offline mode is refused. An empty =allow_net= means open, not closed.
 - =/dev/net/tun= must be created in the guest, which needs a privileged box. The VM and the jail are the boundary, not the container in the guest.
 - A store path that is visible but not registered makes Nix fail when it tries to replace it. This is why a live host store cannot be shared.
