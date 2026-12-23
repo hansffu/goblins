@@ -1245,7 +1245,12 @@ before the edge."
     (should (member "swords.svg" (mapcar (lambda (spec) (plist-get spec :svg)) specs)))
     (dolist (spec specs)
       (should (file-readable-p (expand-file-name (plist-get spec :svg) goblins--icons-directory)))
-      (should (stringp (plist-get spec :text))))))
+      (should (stringp (plist-get spec :text)))))
+  ;; A host command must look like a warning (docs/specs/HOST-JOB-VISIBILITY.org),
+  ;; and your own terminals are dim (docs/specs/SANDBOX-TERMINALS.org).
+  (should (equal (default-value 'goblins-sidebar-host-command-icon)
+                 '(:svg "shield-alert.svg" :color error :text "⚠")))
+  (should (eq (plist-get (default-value 'goblins-sidebar-terminal-icon) :color) 'shadow)))
 
 (ert-deftest goblins-sidebar-host-command-icon-can-be-text ()
   (goblins-test--sidebar-jobs (list (goblins-test--host-job "r1" "chief" "running" :name "job"

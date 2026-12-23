@@ -145,16 +145,16 @@ class ServerAgentWorkflow(unittest.TestCase):
             self.assertEqual(record["state"], "running")
 
         with step("a snapshot attachment to a client has an empty snapshot"):
-            peer = self.hello(session, rows=30, cols=120, replay="snapshot")
+            peer = self.hello(session, rows=31, cols=121, replay="snapshot")
             reply, _ = self.handshake(peer)
             self.assertTrue(reply["result"]["attached"])
             # The client's terminal has no screen: length 0, then its raw output.
             received = b""
-            while b"CLIENT=c819,30x120" not in received:
+            while b"CLIENT=c819,31x121" not in received:
                 chunk = peer.recv(4096)
                 self.assertTrue(chunk, received)
                 received += chunk
-            self.assertTrue(received.startswith(b"\0\0\0\0CLIENT=c819,30x120"), received)
+            self.assertTrue(received.startswith(b"\0\0\0\0CLIENT=c819,31x121"), received)
             d.cli("detach", session)
             # A frontend closes when its stream ends; until then the next attach waits.
             while peer.recv(4096):
