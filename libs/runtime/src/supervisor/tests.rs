@@ -3845,35 +3845,31 @@ fn c17c_preview_private_mapping_preserves_public_skip_and_original_wire_forms() 
     let cases: [(Value, Result<Value, &str>); 16] = [
         (
             json!({"Ok":{"output_path":"relative","in_store":false,"download":null,"build_required":true}}),
-            Ok(json!(["relative",false,null,true])),
+            Ok(json!(["relative", false, null, true])),
         ),
         (
             json!({"Ok":{"in_store":true,"build_required":false}}),
-            Ok(json!([null,true,null,false])),
+            Ok(json!([null, true, null, false])),
         ),
         (
             json!({"Ok":{"output_path":null,"in_store":false,"download":"arbitrary","build_required":true}}),
-            Ok(json!([null,false,"arbitrary",true])),
+            Ok(json!([null, false, "arbitrary", true])),
         ),
         (
             json!({"Ok":[null,true,null,false]}),
-            Ok(json!([null,true,null,false])),
+            Ok(json!([null, true, null, false])),
         ),
-        (
-            json!({"Err":"failed\n雪"}),
-            Ok(json!("failed\n雪")),
-        ),
+        (json!({"Err":"failed\n雪"}), Ok(json!("failed\n雪"))),
         (
             json!({"Err":null}),
             Err("invalid type: null, expected a string"),
         ),
-        (
-            json!({"Ok":{}}),
-            Err("missing field `in_store`"),
-        ),
+        (json!({"Ok":{}}), Err("missing field `in_store`")),
         (
             json!({"Ok":{"in_store":true,"build_required":false,"extra":0}}),
-            Err("unknown field `extra`, expected one of `output_path`, `in_store`, `download`, `build_required`"),
+            Err(
+                "unknown field `extra`, expected one of `output_path`, `in_store`, `download`, `build_required`",
+            ),
         ),
         (
             json!({"Ok":{"in_store":null,"build_required":false}}),

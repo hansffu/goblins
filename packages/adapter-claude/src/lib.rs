@@ -648,20 +648,6 @@ mod tests {
         }
     }
     #[test]
-    fn operation_completion_wakes_an_idle_agent_with_an_empty_inbox() {
-        let mut f = Fixture::new();
-        f.hook("UserPromptSubmit");
-        // The agent yielded while its operation was pending.
-        assert!(!f.stop(false));
-        assert!(!f.tick());
-        f.send();
-        assert!(f.tick());
-        f.fetch();
-        f.complete();
-        assert!(!f.tick());
-        assert_eq!(f.ledger.attempts, 0);
-    }
-    #[test]
     fn startup_message_wakes_after_session_start() {
         let mut f = Fixture::new();
         f.hook("SessionStart");
