@@ -139,12 +139,7 @@ class CodexConfigTests(unittest.TestCase):
             custom_terminal.expect("codex-probe>")
 
     @real_codex
-    def test_custom_directory_and_codex_on_path(self):
-        custom = self.home / "custom codex"
-        custom.mkdir()
-        terminal = self.terminal("custom")
-        terminal.expect("CODEX_DIR=" + re.escape(str(custom)), timeout=60)
-        terminal.expect("codex-probe>")
+    def test_codex_on_path(self):
         config = self.original + b'[mcp_servers.missing_fixture]\ncommand = "/missing/goblins-test-mcp"\n'
         (self.codex / "config.toml").write_bytes(config)
         native = self.d.start("native", agent_name="native")["session"]

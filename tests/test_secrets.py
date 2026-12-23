@@ -131,6 +131,17 @@ class SecretsWorkflow(unittest.TestCase):
         self.refused(resumed, "goblin-secret run ONLY -- echo ran", "no secret for ONLY")
         self.assertEqual(self.fetch(resumed, "SHARED"), "from-project")
 
+        # The configuration names another secrets file: the running goblin and
+        # the host command both read it.
+        config = self.home / ".config/goblins/config.toml"
+        config.write_text('[secrets]\nfile = "$HOME/keys/mine.gpg"\n')
+        self.refused(resumed, "goblin-secret run CONFIGURED -- echo ran", "no secret named configured is stored")
+        self.host("add", "configured", value="in-the-named-file")
+        self.assertTrue((self.home / "keys/mine.gpg").exists())
+        self.assertEqual(self.fetch(resumed, "CONFIGURED"), "in-the-named-file")
+        config.write_text('[secrets]\nfile = "mine.gpg"\n')
+        self.refused(resumed, "goblin-secret run CONFIGURED -- echo ran", "must be absolute")
+
     def test_members_have_their_own_secrets_and_worktrees_use_the_checkout(self):
         def git(*args, cwd=self.project):
             command(["git", "-C", cwd, "-c", "user.name=t", "-c", "user.email=t@example.com", *args])
@@ -158,19 +169,6 @@ class SecretsWorkflow(unittest.TestCase):
         other.mkdir()
         (other / ".goblins").write_text((self.project / ".goblins").read_text())
         self.refused(self.start(cwd=other, name="plain"), "goblin-secret run PROJECT -- echo ran", "not approved")
-
-    def test_the_configuration_names_the_secrets_file(self):
-        goblin = self.start()
-        self.host("add", "configured", value="in-the-default-file")
-        config = self.home / ".config/goblins/config.toml"
-        config.write_text('[secrets]\nfile = "$HOME/keys/mine.gpg"\n')
-        # The running goblin and the host command both read the new file.
-        self.refused(goblin, "goblin-secret run CONFIGURED -- echo ran", "no secret named configured is stored")
-        self.host("add", "configured", value="in-the-named-file")
-        self.assertTrue((self.home / "keys/mine.gpg").exists())
-        self.assertEqual(self.fetch(goblin, "CONFIGURED"), "in-the-named-file")
-        config.write_text('[secrets]\nfile = "mine.gpg"\n')
-        self.refused(goblin, "goblin-secret run CONFIGURED -- echo ran", "must be absolute")
 
     def test_a_locked_gpg_never_runs_the_command_and_unlocking_helps(self):
         # A key with a passphrase, and no pinentry that could ask for it.

@@ -272,8 +272,8 @@ fn a_trusted_placeholder_replaced_by_a_symlink_is_not_mounted_through() {
 
 #[test]
 #[ignore = "needs user namespaces and the host store; run with `just test-rust-host`"]
-fn the_mount_helper_keeps_only_the_capabilities_it_mounts_with() {
-    let shell = Shell::start(|_| ());
+fn an_unscoped_offline_goblin_runs_in_a_held_network_and_its_helper_keeps_two_capabilities() {
+    let mut shell = Shell::start(|_| ());
     let pid = shell.session.helper_pid().unwrap();
     let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
     let effective = status
@@ -284,12 +284,6 @@ fn the_mount_helper_keeps_only_the_capabilities_it_mounts_with() {
     // CAP_SYS_ADMIN (21) to mount and CAP_SYS_CHROOT (18) to enter the
     // sandbox root.
     assert_eq!(effective, (1 << 21) | (1 << 18));
-}
-
-#[test]
-#[ignore = "needs user namespaces and the host store; run with `just test-rust-host`"]
-fn an_unscoped_offline_goblin_runs_in_a_network_the_supervisor_holds() {
-    let mut shell = Shell::start(|_| ());
     let network = shell.session.network.as_ref().expect("a held network");
     let keeper = network.pid();
     let held = network.net.metadata().unwrap().ino();
