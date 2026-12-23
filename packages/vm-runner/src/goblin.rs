@@ -89,6 +89,14 @@ struct Host {
     request_socket: OwnedFd,
 }
 
+/// A program's streams, ready to be relayed once the guest knows of them.
+struct Attached {
+    /// The input's first.
+    channels: Vec<u32>,
+    /// The size of its PTY, and the changes that follow.
+    terminal: Option<(Size, terminal::Sizes)>,
+}
+
 struct Relay {
     tunnel: Arc<Tunnel>,
     control: OwnedFd,
@@ -107,69 +115,60 @@ impl Relay {
         self.next_channel.fetch_add(2, Ordering::Relaxed)
     }
 
-    /// Relay a program's PTY, or its input and outputs. Returns the channels,
-    /// and the size of the PTY.
-    fn attach(
-        &self,
-        tty: bool,
-        input: OwnedFd,
-        outputs: Vec<OwnedFd>,
-    ) -> io::Result<(Vec<u32>, Option<Size>)> {
+    /// Prepare to relay a program's PTY, or its input and outputs. Its output
+    /// can arrive from here on; `begin` starts the rest.
+    fn attach(&self, tty: bool, input: OwnedFd, outputs: Vec<OwnedFd>) -> io::Result<Attached> {
         let channel = self.channel();
         let mut channels = vec![channel];
-        let mut size = None;
+        let mut terminal = None;
         let mut leader = None;
         if tty {
             let (process, mut sizes) = terminal::follow(&input)?;
-            size = Some(sizes.next()?);
+            terminal = Some((sizes.next()?, sizes));
             leader = Some(process);
-            let tunnel = self.tunnel.clone();
-            thread::spawn(move || {
-                while let Ok(size) = sizes.next() {
-                    let resize = ToGuest::Resize {
-                        input: channel,
-                        size,
-                    };
-                    if tunnel.message(&resize).is_err() {
-                        break;
-                    }
-                }
-            });
         }
         for output in outputs {
             let channel = self.channel();
             self.tunnel.receive(channel, output, leader.take());
             channels.push(channel);
         }
-        self.tunnel.send(channel, input, ())?;
-        Ok((channels, size))
+        self.tunnel.prepare(channel, input, ())?;
+        Ok(Attached { channels, terminal })
+    }
+
+    /// Send the input and the changes in size, after the message that tells
+    /// the guest of the channels.
+    fn begin(&self, attached: Attached) {
+        let input = attached.channels[0];
+        self.tunnel.open(input);
+        if let Some((_, mut sizes)) = attached.terminal {
+            let tunnel = self.tunnel.clone();
+            thread::spawn(move || {
+                while let Ok(size) = sizes.next() {
+                    if tunnel.message(&ToGuest::Resize { input, size }).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
     }
 
     /// Pass on one command of the supervisor.
     fn command(&self, command: Command, mut fds: Vec<OwnedFd>) -> io::Result<()> {
-        let mut message = ToGuest::Init {
-            command,
-            terminal: None,
-            channels: vec![],
-        };
-        if let ToGuest::Init {
-            command: Command::Spawn { id, tty, .. },
-            terminal,
-            channels,
-        } = &mut message
-        {
-            let id = *id;
-            let attached = if fds.len() == if *tty { 1 } else { 3 } {
+        let mut attached = None;
+        if let Command::Spawn { id, tty, .. } = command {
+            let result = if fds.len() == if tty { 1 } else { 3 } {
                 let input = fds.remove(0);
-                let outputs = if *tty { vec![input.try_clone()?] } else { fds };
-                self.attach(*tty, input, outputs)
+                let outputs = if tty { vec![input.try_clone()?] } else { fds };
+                self.attach(tty, input, outputs)
             } else {
                 Err(io::Error::other("wrong number of descriptors"))
             };
-            match attached {
-                Ok(attached) => {
-                    (*channels, *terminal) = attached;
-                    self.execs.lock().unwrap().insert(id, channels.clone());
+            match result {
+                Ok(streams) => {
+                    let channels = streams.channels.clone();
+                    self.execs.lock().unwrap().insert(id, channels);
+                    attached = Some(streams);
                 }
                 Err(error) => {
                     return self.event(&Event::Failed {
@@ -180,7 +179,16 @@ impl Relay {
                 }
             }
         }
-        self.tunnel.message(&message)
+        let streams = attached.as_ref();
+        self.tunnel.message(&ToGuest::Init {
+            command,
+            terminal: streams.and_then(|s| s.terminal.as_ref().map(|t| t.0)),
+            channels: streams.map(|s| s.channels.clone()).unwrap_or_default(),
+        })?;
+        if let Some(attached) = attached {
+            self.begin(attached);
+        }
+        Ok(())
     }
 
     fn event(&self, event: &Event) -> io::Result<()> {
@@ -265,10 +273,12 @@ fn relay(stream: OwnedFd, host: Host, mut start: Start, ready: File) -> Result<i
         connections: Arc::new(()),
     });
     let tty = unsafe { libc::isatty(host.input.as_raw_fd()) } == 1;
-    let (channels, size) = relay.attach(tty, host.input, vec![host.output])?;
-    let output = channels[1];
-    (start.input, start.output, start.terminal) = (channels[0], output, size);
+    let attached = relay.attach(tty, host.input, vec![host.output])?;
+    let output = attached.channels[1];
+    (start.input, start.output) = (attached.channels[0], output);
+    start.terminal = attached.terminal.as_ref().map(|t| t.0);
     tunnel.message(&ToGuest::Start(start))?;
+    relay.begin(attached);
 
     let mut ready = Some(ready);
     let mut code = None;
@@ -297,9 +307,12 @@ fn relay(stream: OwnedFd, host: Host, mut start: Start, ready: File) -> Result<i
             } => relay.connect(from_guest, to_guest)?,
             FromGuest::Ended { code: ended } => {
                 code = Some(ended);
-                relay.drain(output);
-                // Nothing more follows, so reading can end here.
-                return Err(io::ErrorKind::UnexpectedEof.into());
+                // The rest of the output may still be on its way.
+                let relay = relay.clone();
+                thread::spawn(move || {
+                    relay.drain(output);
+                    relay.tunnel.close();
+                });
             }
         }
         Ok(())

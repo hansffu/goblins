@@ -77,7 +77,7 @@ pub enum FromGuest {
     },
     /// Something connected to request.sock.
     Connect { from_guest: u32, to_guest: u32 },
-    /// goblins-init ended with this exit code, and all output was sent.
+    /// goblins-init ended with this exit code. Output may still follow.
     Ended { code: i32 },
 }
 
@@ -167,6 +167,19 @@ impl Tunnel {
         source: impl AsFd + Send + Sync + 'static,
         keep: impl Send + 'static,
     ) -> io::Result<()> {
+        self.prepare(channel, source, keep)?;
+        self.open(channel);
+        Ok(())
+    }
+
+    /// Like `send`, but nothing is sent before `open`. The other side drops
+    /// what comes before the message that tells it of the channel.
+    pub fn prepare(
+        self: &Arc<Self>,
+        channel: u32,
+        source: impl AsFd + Send + Sync + 'static,
+        keep: impl Send + 'static,
+    ) -> io::Result<()> {
         let source = Arc::new(Source {
             fd: Box::new(source),
             read: Mutex::new(0),
@@ -174,7 +187,7 @@ impl Tunnel {
         let (woken, wake) = unix::pipe()?;
         let sender = Sender {
             source: source.clone(),
-            credit: WINDOW,
+            credit: 0,
             stopped: false,
             wake: wake.into(),
         };
@@ -190,6 +203,13 @@ impl Tunnel {
             drop(keep);
         });
         Ok(())
+    }
+
+    pub fn open(&self, channel: u32) {
+        if let Some(sender) = self.channels().senders.get_mut(&channel) {
+            sender.credit = WINDOW;
+        }
+        self.changed.notify_all();
     }
 
     fn copy_out(&self, channel: u32, source: &Source, woken: &OwnedFd) -> io::Result<()> {
@@ -238,13 +258,21 @@ impl Tunnel {
         self.changed.notify_all();
     }
 
-    /// All that was written to a channel's source so far, sent or not.
-    pub fn written_to_source(&self, channel: u32) -> Option<u64> {
-        let source = self.channels().senders.get(&channel)?.source.clone();
+    /// All that was written to a channel's source so far, sent or not, or the
+    /// maximum once it has ended: its receiver then waits for the end.
+    pub fn written_to_source(&self, channel: u32) -> u64 {
+        let Some(source) = self
+            .channels()
+            .senders
+            .get(&channel)
+            .map(|s| s.source.clone())
+        else {
+            return u64::MAX;
+        };
         let read = source.read.lock().unwrap();
         let mut waiting: libc::c_int = 0;
         unsafe { libc::ioctl(source.fd.as_fd().as_raw_fd(), libc::FIONREAD, &mut waiting) };
-        Some(*read + waiting as u64)
+        *read + waiting as u64
     }
 
     /// Write what arrives on `channel` to `sink`, from a thread of its own.
@@ -306,22 +334,11 @@ impl Tunnel {
     /// Wait until the first `bytes` of a channel were written to its sink, or
     /// never will be. False if that took longer than until `deadline`.
     pub fn wait_written(&self, channel: u32, bytes: u64, deadline: Option<Instant>) -> bool {
-        self.wait(deadline, |channels| {
-            channels
-                .receivers
-                .get(&channel)
-                .is_none_or(|receiver| receiver.written >= bytes)
-        })
-    }
-
-    /// Wait until everything from a channel's source was sent.
-    pub fn wait_sent(&self, channel: u32) {
-        self.wait(None, |channels| !channels.senders.contains_key(&channel));
-    }
-
-    fn wait(&self, deadline: Option<Instant>, done: impl Fn(&Channels) -> bool) -> bool {
         let mut channels = self.channels();
-        while !done(&channels) && !channels.closed {
+        while !channels.closed
+            && let Some(receiver) = channels.receivers.get(&channel)
+            && receiver.written < bytes
+        {
             channels = match deadline {
                 None => self.changed.wait(channels).unwrap(),
                 Some(deadline) => {
@@ -334,6 +351,11 @@ impl Tunnel {
             };
         }
         true
+    }
+
+    /// End the tunnel, which `run` reports on both sides.
+    pub fn close(&self) {
+        unsafe { libc::shutdown(self.writer.lock().unwrap().as_raw_fd(), libc::SHUT_RDWR) };
     }
 
     /// Handle what the other side sends until the tunnel is lost, and return
@@ -513,10 +535,6 @@ mod tests {
         (first, second, end)
     }
 
-    fn written(tunnel: &Tunnel, channel: u32) -> u64 {
-        tunnel.written_to_source(channel).unwrap()
-    }
-
     #[test]
     fn a_slow_reader_stops_its_sender_but_no_other_channel() {
         let (from, to, _end) = tunnels();
@@ -555,7 +573,7 @@ mod tests {
         to.receive(1, sink, ());
         from.send(1, source, ()).unwrap();
         input.write_all(b"x").unwrap();
-        from.wait_sent(1);
+        assert_eq!(input.read(&mut [0]).unwrap(), 0);
         assert_eq!(
             input.write_all(b"y").unwrap_err().kind(),
             io::ErrorKind::BrokenPipe
@@ -571,11 +589,41 @@ mod tests {
         // More than the sockets hold, so that some of it waits at each stage.
         input.write_all(&vec![7; 100_000]).unwrap();
         from.send(1, source, ()).unwrap();
-        assert_eq!(written(&from, 1), 100_000);
+        assert_eq!(from.written_to_source(1), 100_000);
         assert!(to.wait_written(1, 100_000, None));
         let soon = Instant::now() + Duration::from_millis(50);
         assert!(!to.wait_written(1, 100_001, Some(soon)));
-        output.read_exact(&mut vec![0; 100_000]).unwrap();
+        // The same once the source has ended, though its sender is gone.
+        input.write_all(&vec![7; 100_000]).unwrap();
+        drop(input);
+        while from.channels().senders.contains_key(&1) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(from.written_to_source(1), u64::MAX);
+        output.read_exact(&mut vec![0; 200_000]).unwrap();
+        assert!(to.wait_written(1, u64::MAX, None));
+    }
+
+    #[test]
+    fn a_prepared_channel_sends_nothing_before_it_is_opened() {
+        let (stream, mut other) = UnixStream::pair().unwrap();
+        let tunnel = Tunnel::new(&stream.into()).unwrap();
+        let (source, mut input) = UnixStream::pair().unwrap();
+        input.write_all(b"ready").unwrap();
+        drop(input);
+        tunnel.prepare(1, source, ()).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        tunnel.message(&()).unwrap();
+        tunnel.open(1);
+        let mut kinds = vec![];
+        for _ in 0..3 {
+            let mut header = [0; 9];
+            other.read_exact(&mut header).unwrap();
+            kinds.push(header[0]);
+            let length = u32::from_le_bytes(header[5..].try_into().unwrap());
+            other.read_exact(&mut vec![0; length as usize]).unwrap();
+        }
+        assert_eq!(kinds, [MESSAGE, DATA, END]);
     }
 
     #[test]
@@ -599,7 +647,7 @@ mod tests {
         let (mut output, sink) = UnixStream::pair().unwrap();
         to.receive(1, sink, ());
         from.send(1, source, ()).unwrap();
-        unsafe { libc::shutdown(from.writer.lock().unwrap().as_raw_fd(), libc::SHUT_RDWR) };
+        from.close();
         end.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(output.read(&mut [0]).unwrap(), 0);
         assert_eq!(input.read(&mut [0]).unwrap(), 0);

@@ -4,6 +4,7 @@ goblin in a box works like the supervisor expects.
 Run on a host with /dev/kvm and user namespaces, which BoxLite's jail needs. In a goblin, GoblinInABoxTests can run
 with GOBLINS_TEST_BOX_WITHOUT_JAIL=1; see box_support.py.
 """
+from contextlib import suppress
 import hashlib
 import json
 import os
@@ -184,10 +185,10 @@ class GoblinInABoxTests(BoxTests):
                 os.write(master, b"typed\n")
                 self.assertIn("typed\r\n", read_until(master, "got typed\r\n"))
         os.write(command.fds[0], b"exit 4\n")
-        self.assertEqual(command.ended()["params"], {"id": command.id, "code": 4, "signal": None})
         os.set_blocking(command.fds[0], True)
         output = read_all(command.fds[0])
         self.assertTrue(output.endswith(b"x" * 100_000 + b"last words"), output[-100:])
+        self.assertEqual(command.ended()["params"], {"id": command.id, "code": 4, "signal": None})
 
     def test_closing_a_terminal_hangs_up_its_command(self):
         command = self.shared.spawn("cat", terminal=(24, 80))
@@ -230,6 +231,13 @@ class GoblinInABoxTests(BoxTests):
         self.assertEqual([hashlib.sha256(d).hexdigest() for d in (output, bytes(b ^ 255 for b in errors))],
                          [hashlib.sha256(data).hexdigest()] * 2)
 
+    def test_input_that_is_ready_and_closed_before_the_start_arrives(self):
+        for _ in range(300):
+            command = self.shared.spawn("cat", data=b"ready")
+            os.close(command.fds[0])
+            self.assertEqual(command.ended()["params"]["code"], 0)
+            self.assertEqual([read_all(fd) for fd in command.fds[1:]], [b"ready", b""])
+
     def test_output_from_before_an_exit_is_there_when_the_exit_is_reported(self):
         # A process that stays behind keeps the pipe open, so its end says nothing.
         for _ in range(30):
@@ -240,9 +248,16 @@ class GoblinInABoxTests(BoxTests):
             self.shared.send("cancel", id=command.id, everything=True)
             for fd in command.fds:
                 os.close(fd)
+        # The same when it closed its output long before, and nobody has read that yet.
+        command = self.shared.spawn("sh", "-c", "head -c 131072 /dev/zero; exec >&- 2>&-; sleep 0.2")
+        self.assertRaises(AssertionError, command.ended, 1)
+        self.assertEqual(len(read_all(command.fds[1])), 131072)
+        self.assertEqual(command.ended()["params"]["code"], 0)
+        for fd in command.fds[0], command.fds[2]:
+            os.close(fd)
 
     def test_each_connection_to_the_request_socket_gets_one_on_the_host(self):
-        count, seen = 100, []
+        count, limit, seen, early = 150, 64, [], []
 
         def answer(connection):
             with connection:
@@ -252,15 +267,23 @@ class GoblinInABoxTests(BoxTests):
                 connection.sendall(b"answer to " + number)
 
         def serve():
-            for _ in range(count):
-                threading.Thread(target=answer, args=(self.shared.requests.accept()[0],)).start()
+            # Connections that wait for their answer count too, also after the client's end of data.
+            waiting = [self.shared.requests.accept()[0] for _ in range(limit)]
+            self.shared.requests.settimeout(1)
+            with suppress(TimeoutError):
+                waiting.append(self.shared.requests.accept()[0])
+                early.append("a connection above the limit")
+            self.shared.requests.settimeout(TIMEOUT)
+            for number in range(count):
+                connection = waiting[number] if number < len(waiting) else self.shared.requests.accept()[0]
+                threading.Thread(target=answer, args=(connection,)).start()
 
         self.shared.requests.settimeout(TIMEOUT)
         server = threading.Thread(target=serve)
         server.start()
         self.shared.python(REQUESTS, str(count))
         server.join()
-        self.assertEqual(sorted(seen), list(range(count)))
+        self.assertEqual((sorted(seen), early), (list(range(count)), []))
 
     def test_a_slow_reader_stops_the_writer_and_nothing_else(self):
         def memory():
@@ -348,6 +371,13 @@ class BoxLifetimeTests(BoxTests):
             self.assert_gone(processes)
         finally:
             box.close()
+
+    def test_a_reader_that_stopped_does_not_keep_the_box(self):
+        # More than the host's pipe and the tunnel's window hold, but not more than the guest's pipe adds to it.
+        box = self.box(["TOOLS/bin/head", "-c", "350000", "/dev/zero"])
+        self.addCleanup(box.close)
+        self.assertEqual(box.runner.wait(10), 0, box.log.read_text())
+        self.assertLess(len(read_all(box.output)), 350000)
 
     def test_losing_the_box_ends_the_runner_and_all_it_started(self):
         box = self.box(["TOOLS/bin/sleep", "100"], terminal=(24, 80))

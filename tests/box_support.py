@@ -152,8 +152,8 @@ class Box:
         message = json.dumps({"method": method, "params": params}).encode()
         socket.send_fds(self.control, [message], fds)
 
-    def spawn(self, *argv, terminal=None, cwd=None, env=()):
-        """Starts a command with pipes, or a terminal of this size."""
+    def spawn(self, *argv, terminal=None, cwd=None, env=(), data=b""):
+        """Starts a command with pipes, or a terminal of this size. The data is in its input before it starts."""
         number = next(self.numbers)
         if terminal:
             master, slave = os.openpty()
@@ -162,6 +162,7 @@ class Box:
         else:
             (stdin, w0), (r1, stdout), (r2, stderr) = os.pipe(), os.pipe(), os.pipe()
             ours, theirs = [w0, r1, r2], [stdin, stdout, stderr]
+            os.write(w0, data)
         self.send("spawn", theirs, id=number, argv=list(argv), cwd=cwd, env=list(env), tty=bool(terminal))
         for fd in theirs:
             os.close(fd)

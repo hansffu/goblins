@@ -158,7 +158,7 @@ fn events(tunnel: &Tunnel, init: &OwnedFd, outputs: &Mutex<HashMap<u64, Vec<u32>
         let mut written = vec![];
         if let Event::Exited { id, .. } | Event::Failed { id, .. } = event {
             for channel in outputs.lock().unwrap().remove(&id).unwrap_or_default() {
-                written.extend(tunnel.written_to_source(channel).map(|n| (channel, n)));
+                written.push((channel, tunnel.written_to_source(channel)));
             }
         }
         let _ = tunnel.message(&FromGuest::Init { event, written });
@@ -213,22 +213,24 @@ fn accept(tunnel: &Arc<Tunnel>, listener: &UnixListener) -> io::Result<()> {
         let (stream, _) = listener.accept()?;
         let socket = Arc::new(OwnedFd::from(stream));
         let (from_guest, to_guest) = (channel, channel + 2);
-        tunnel.receive(to_guest, socket.clone(), {
+        // Dropped once both directions are over.
+        let open = open.clone();
+        let permit = Arc::new(OnDrop(move || {
+            *open.0.lock().unwrap() -= 1;
+            open.1.notify_all();
+        }));
+        let hang_up = {
             let socket = socket.clone();
             OnDrop(move || {
                 unsafe { libc::shutdown(socket.as_raw_fd(), libc::SHUT_WR) };
             })
-        });
+        };
+        tunnel.receive(to_guest, socket.clone(), (hang_up, permit.clone()));
         tunnel.message(&FromGuest::Connect {
             from_guest,
             to_guest,
         })?;
-        let open = open.clone();
-        let done = OnDrop(move || {
-            *open.0.lock().unwrap() -= 1;
-            open.1.notify_all();
-        });
-        tunnel.send(from_guest, socket, done)?;
+        tunnel.send(from_guest, socket, permit)?;
     }
     Ok(())
 }
@@ -256,7 +258,7 @@ fn run(port: &str) -> Result<(), Box<dyn std::error::Error>> {
         fs::set_permissions(REQUEST_SOCKET, fs::Permissions::from_mode(0o600))?;
         std::os::unix::fs::chown(REQUEST_SOCKET, Some(goblin.uid), Some(goblin.gid))?;
         let owner = (goblin.uid, goblin.gid);
-        let (input, output) = (goblin.input, goblin.output);
+        let input = goblin.input;
         let (init, peer) = goblins_init::pair()?;
         let (mut child, stdio) = start(&tunnel, goblin, peer)?;
         let outputs = Arc::default();
@@ -275,7 +277,6 @@ fn run(port: &str) -> Result<(), Box<dyn std::error::Error>> {
             events(&tunnel, &init, &outputs);
             // goblins-init exits with the program's code, as a shell reports it.
             let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(1);
-            tunnel.wait_sent(output);
             let _ = tunnel.message(&FromGuest::Ended { code });
         });
         Ok(())
