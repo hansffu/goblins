@@ -78,9 +78,8 @@ pub fn everything_but_the_host() -> Vec<String> {
 }
 
 /// Boot a box and check that its image meets the contract.
-pub async fn start(runtime: &BoxliteRuntime, options: BoxOptions) -> Result<LiteBox, Error> {
+pub async fn start(vm: LiteBox) -> Result<LiteBox, Error> {
     let started = Instant::now();
-    let vm = runtime.create(options, None).await?;
     vm.start().await.map_err(|error| {
         format!(
             "the box did not start, which an image without /bin/sh or sleep also causes: {error}"

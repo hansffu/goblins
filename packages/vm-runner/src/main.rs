@@ -34,7 +34,7 @@ fn try_image(image: &str, home: &str, command: &[String], jail: bool) -> Result<
         options.disk_size_gb = Some(10);
         options.network = NetworkSpec::Disabled;
         let result = async {
-            let vm = vm::start(&runtime, options).await?;
+            let vm = vm::start(runtime.create(options, None).await?).await?;
             vm::run(&vm, BoxCommand::new(&command[0]).args(&command[1..])).await
         }
         .await;
