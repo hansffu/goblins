@@ -20,7 +20,7 @@ In the image:
 
 The image's entrypoint, command and user are not used. Its environment is. For Bubblewrap goblins in the box, also include =bwrap=.
 
-Goblins checks the layout before the box boots, and the rest right after. An image that breaks the contract is refused with one line for each problem:
+Goblins checks the layout before the box boots, and looks for the common mistakes in the rest right after. It checks that =nixbld= has members, but not that they are in =/etc/passwd=; Nix reports that when it builds. An image that fails a check is refused with one line for each problem:
 
 #+begin_example
 image contract: /bin/mount is missing

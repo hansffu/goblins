@@ -101,7 +101,7 @@ Not tested: agents in a box, and building Goblins or running its tests with the 
 - =/dev/net/tun= must be created in the guest, which needs a privileged box. The VM and the jail are the boundary, not the container in the guest.
 - A store path that is visible but not registered makes Nix fail when it tries to replace it. This is why a live host store cannot be shared.
 - The standard guest kernel has no packet filtering. BoxLite's separate Docker kernel is untested.
-- The runtime is Apache-2.0, but the guest kernel is GPL-2.0, libkrunfw LGPL-2.1, and the bundled =bwrap= and e2fsprogs have their own licences. The package has the notices, the licence texts and where to get the source. Users' Nix fetches the runtime from BoxLite's release, so Goblins does not publish it; only CI's short-lived build artifacts hold it, with the notices. Putting it in Goblins' binary cache would change that.
+- The runtime is Apache-2.0, but the guest kernel is GPL-2.0, libkrunfw LGPL-2.1, and the bundled =bwrap= and e2fsprogs have their own licences. The package has the notices, the licence texts and where to get the source. Users' Nix fetches the runtime from BoxLite's release, and the publish job leaves it out of Goblins' binary cache. CI keeps it, with its notices, in the Actions cache and in build artifacts.
 
 * Rejected
 

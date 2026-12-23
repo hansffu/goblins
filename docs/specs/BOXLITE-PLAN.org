@@ -108,7 +108,7 @@ Done when:
 | Runtime | =packages/vm-runner/runtime.nix= patches the pinned 0.17.4 release and wraps =mke2fs= for more inodes. |
 | Runner | =packages/vm-runner= is a Cargo workspace of its own. =goblins-vm-runner IMAGE HOME COMMAND= boots a box, checks the image, runs one command as root and removes the box. |
 | Default image | =nix build .#box-image=. =test_boxlite= boots it with the jail on, in a network namespace with no network. |
-| Contract | [[file:../guides/BOX-IMAGES.org][The image guide]]. The layout is checked on the host before the box boots, and the rest in the box. An image with three faults is refused with a line for each. |
+| Contract | [[file:../guides/BOX-IMAGES.org][The image guide]]. The layout is checked on the host before the box boots, and common mistakes in the rest in the box. An image with three faults is refused with a line for each. |
 | Licences | [[file:../../packages/vm-runner/NOTICE.md][NOTICE.md]] and the licence texts are in the runtime's =share/doc=. |
 | Ordinary installations | The check =installation-without-boxlite= looks for BoxLite, the runner and the image in the closures of =goblins= and =dev-goblins=. |
 
