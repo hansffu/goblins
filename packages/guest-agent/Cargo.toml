@@ -1,0 +1,12 @@
+[package]
+name = "goblins-guest-agent"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+goblins-init = { path = "../../libs/init" }
+goblins-tunnel = { path = "../../libs/tunnel" }
+goblins-unix = { path = "../../libs/unix" }
+serde_json = "1"
+libc = "0.2"
