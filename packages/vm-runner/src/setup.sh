@@ -1,0 +1,57 @@
+# Sets up a goblin's box, as root: Nix with the shared store paths, the goblin's
+# user and its files. Arguments: UID, GID, home, the package with Goblins' client,
+# then each path to mount from the shared files.
+set -eu
+uid=$1 gid=$2 home=$3 client=$4
+shift 4
+
+# Each path gets its own mount. An overlay above them does not work: virtiofs
+# shows each as an automount, and overlayfs refuses to enter those.
+for path in /.goblins/store/*; do
+  target=/nix/store/${path##*/}
+  if [ -L "$path" ]; then
+    [ -L "$target" ] || cp -P "$path" "$target"
+  elif [ ! -e "$target" ]; then
+    if [ -d "$path" ]; then mkdir "$target"; else : > "$target"; fi
+    mount --bind "$path" "$target"
+  fi
+done
+nix-store --load-db < /.goblins/store/.registration
+
+mkdir -p /dev/net /run/goblins /var/log
+[ -e /dev/net/tun ] || mknod /dev/net/tun c 10 200
+chmod 666 /dev/net/tun
+ln -s "$client/bin" /run/goblins/bin
+
+echo "agent:x:$uid:$gid::$home:/bin/sh" >> /etc/passwd
+echo "agent:x:$gid:" >> /etc/group
+
+# Like mkdir -p, but what is new in the home belongs to the goblin's user.
+make() {
+  if [ -d "${1:-/}" ]; then return; fi
+  make "${1%/*}"
+  mkdir "$1"
+  case $1/ in "$home"/*) chown "$uid:$gid" "$1" ;; esac
+}
+make "$home"
+for path; do
+  if [ -d "/.goblins/files$path" ]; then
+    make "$path"
+  else
+    make "${path%/*}"
+    [ -e "$path" ] || : > "$path"
+  fi
+  mount --bind "/.goblins/files$path" "$path"
+done
+
+nix-daemon < /dev/null > /var/log/nix-daemon.log 2>&1 &
+tries=0
+until [ -S /nix/var/nix/daemon-socket/socket ]; do
+  tries=$((tries + 1))
+  if [ $tries = 100 ]; then
+    echo "the box's Nix daemon did not start" >&2
+    cat /var/log/nix-daemon.log >&2
+    exit 1
+  fi
+  sleep 0.05
+done

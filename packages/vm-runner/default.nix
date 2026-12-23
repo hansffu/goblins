@@ -9,13 +9,19 @@ pkgs.rustPlatform.buildRustPackage {
   pname = "goblins-vm-runner";
   version = "0.1.0";
   src = pkgs.lib.fileset.toSource {
-    root = ./.;
+    root = ../..;
     fileset = pkgs.lib.fileset.unions [
       ./Cargo.toml
       ./Cargo.lock
       ./src
+      ../../libs/api
+      ../../libs/init
+      ../../libs/jsonrpc
+      ../../libs/tunnel
+      ../../libs/unix
     ];
   };
+  sourceRoot = "source/packages/vm-runner";
   cargoLock.lockFile = ./Cargo.lock;
   nativeBuildInputs = [
     pkgs.makeWrapper

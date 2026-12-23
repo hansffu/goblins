@@ -1,136 +1,76 @@
-//! Boots one BoxLite box from an image in an OCI layout directory. This is the
-//! only program that links BoxLite. So far it runs one command in the box and
-//! removes the box again; docs/specs/BOXLITE-PLAN.org says what comes next.
+//! Runs a goblin in a BoxLite box, or one command in a box to try an image.
+//! This is the only program that links BoxLite. docs/specs/BOXLITE.org
+//! describes its place.
 
+mod goblin;
 mod image;
+mod share;
+mod terminal;
+mod vm;
 
-use boxlite::{
-    AdvancedBoxOptions, BoxCommand, BoxOptions, BoxliteOptions, BoxliteRuntime, LiteBox,
-    NetworkSpec, RootfsSpec, SecurityOptions,
-};
-use futures::StreamExt;
-use std::error::Error;
-use std::path::PathBuf;
+use boxlite::{BoxCommand, NetworkSpec};
 use std::process::ExitCode;
-use std::time::Instant;
+
+type Error = Box<dyn std::error::Error + Send + Sync>;
 
 const USAGE: &str = "usage: goblins-vm-runner [--without-jail] IMAGE HOME COMMAND [ARGUMENT...]
+       goblins-vm-runner [--without-jail] --goblin CONFIGURATION
 
 Boots IMAGE, an OCI layout directory, and runs COMMAND in it as root.
 HOME is a directory for this box alone, on a disk rather than a tmpfs.
---without-jail is for trying an image inside a goblin, which cannot create
-the namespaces that BoxLite's jail needs.";
+--goblin is for the supervisor: it runs the goblin that the file describes.
+--without-jail is for trying things inside a goblin, which cannot create
+the namespaces that BoxLite's jail and the shared files need.";
 
-struct Arguments {
-    jail: bool,
-    image: PathBuf,
-    home: PathBuf,
-    command: Vec<String>,
-}
-
-fn arguments(mut given: Vec<String>) -> Option<Arguments> {
-    let jail = given.first().is_none_or(|first| first != "--without-jail");
-    if !jail {
-        given.remove(0);
+/// Try an image: run one command in it.
+fn try_image(image: &str, home: &str, command: &[String], jail: bool) -> Result<i32, Error> {
+    image::check_layout(image.as_ref())?;
+    if jail {
+        vm::check_jail()?;
     }
-    if given.len() < 3 {
-        return None;
-    }
-    let command = given.split_off(2);
-    Some(Arguments {
-        jail,
-        image: given.remove(0).into(),
-        home: given.remove(0).into(),
-        command,
+    tokio::runtime::Runtime::new()?.block_on(async {
+        let runtime = vm::runtime(home.into())?;
+        let mut options = vm::options(image.as_ref(), jail);
+        options.disk_size_gb = Some(10);
+        options.network = NetworkSpec::Disabled;
+        let result = async {
+            let vm = vm::start(&runtime, options).await?;
+            vm::run(&vm, BoxCommand::new(&command[0]).args(&command[1..])).await
+        }
+        .await;
+        // Also stops and removes the box.
+        let stopped = runtime.shutdown(None).await;
+        let code = result?;
+        stopped?;
+        Ok(code)
     })
 }
 
-/// Runs a command as root and passes on its output. Returns its exit code.
-async fn run(vm: &LiteBox, command: BoxCommand) -> Result<i32, Box<dyn Error>> {
-    let mut execution = vm.exec(command.user("0:0")).await?;
-    let (stdout, stderr) = (execution.stdout(), execution.stderr());
-    let copy_out = async {
-        if let Some(mut stream) = stdout {
-            while let Some(text) = stream.next().await {
-                print!("{text}");
-            }
-        }
-    };
-    let copy_err = async {
-        if let Some(mut stream) = stderr {
-            while let Some(text) = stream.next().await {
-                eprint!("{text}");
-            }
-        }
-    };
-    tokio::join!(copy_out, copy_err);
-    Ok(execution.wait().await?.exit_code)
-}
-
-async fn boot(arguments: Arguments) -> Result<i32, Box<dyn Error>> {
-    image::check_layout(&arguments.image)?;
-    let started = Instant::now();
-    let runtime = BoxliteRuntime::new(BoxliteOptions {
-        home_dir: arguments.home,
-        ..Default::default()
-    })?;
-    let mut advanced = AdvancedBoxOptions::default();
-    advanced.security = if arguments.jail {
-        SecurityOptions::enabled()
-    } else {
-        SecurityOptions::disabled()
-    };
-    // For the guest's mounts and devices. The VM is the boundary.
-    advanced.privileged = true;
-    let options = BoxOptions {
-        rootfs: RootfsSpec::RootfsPath(arguments.image.to_string_lossy().into_owned()),
-        // The image's own command does not matter; this one keeps the box up.
-        entrypoint: Some(
-            ["/bin/sh", "-c", "exec sleep infinity"]
-                .map(String::from)
-                .into(),
-        ),
-        // Sparse; the guest grows the image to fill it.
-        disk_size_gb: Some(10),
-        // Nothing here needs the network yet. The tunnel to the guest agent will.
-        network: NetworkSpec::Disabled,
-        advanced,
-        ..Default::default()
-    };
-    let vm = runtime.create(options, None).await?;
-    let result = async {
-        vm.start().await.map_err(|error| {
-            format!("the box did not start, which an image without /bin/sh or sleep also causes: {error}")
-        })?;
-        eprintln!("goblins-vm-runner: started in {:.1} s", started.elapsed().as_secs_f32());
-        let check = BoxCommand::new("/bin/sh").args(["-c", image::GUEST_CHECK]);
-        if run(&vm, check).await? != 0 {
-            return Err("the image does not meet the image contract; see above".into());
-        }
-        let mut command = arguments.command.into_iter();
-        let program = command.next().expect("arguments() requires a command");
-        run(&vm, BoxCommand::new(program).args(command)).await
-    }
-    .await;
-    // Stopping also removes the box.
-    let stopped = vm.stop().await;
-    runtime.shutdown(None).await?;
-    let code = result?;
-    stopped?;
-    Ok(code)
-}
-
 fn main() -> ExitCode {
-    let Some(arguments) = arguments(std::env::args().skip(1).collect()) else {
-        eprintln!("{USAGE}");
-        return ExitCode::from(2);
+    let mut arguments: Vec<_> = std::env::args().skip(1).collect();
+    let jail = arguments
+        .first()
+        .is_none_or(|first| first != "--without-jail");
+    if !jail {
+        arguments.remove(0);
+    }
+    let result = match arguments.as_slice() {
+        [leader] if leader == terminal::ARGUMENT => {
+            terminal::lead().map(|()| 0).map_err(Into::into)
+        }
+        [flag, configuration] if flag == "--goblin" => goblin::run(configuration, jail),
+        [image, home, command @ ..] if !command.is_empty() => try_image(image, home, command, jail),
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
     };
-    let runtime = tokio::runtime::Runtime::new().expect("start the async runtime");
-    match runtime.block_on(boot(arguments)) {
-        Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+    // Exit without waiting for threads that still relay.
+    std::process::exit(match result {
+        Ok(code) => code,
         Err(error) => {
             eprintln!("goblins-vm-runner: {error}");
-            ExitCode::FAILURE
+            1
         }
-    }
+    })
 }
