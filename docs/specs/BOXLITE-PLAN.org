@@ -1,6 +1,6 @@
 #+title: BoxLite runtime: implementation plan
 
-Status: step 1 done, 2026-12-23; step 2 is next. Read the [[file:BOXLITE.org][spec]] first. Progress is tracked by the checkboxes in the draft pull request for branch =boxlite=.
+Status: steps 1 and 2 done, 2026-12-23; step 3 is next. Read the [[file:BOXLITE.org][spec]] first. Progress is tracked by the checkboxes in the draft pull request for branch =boxlite=.
 
 * How to work
 
@@ -75,6 +75,18 @@ Done when:
 - The daemon uses its own started flag to tell a failed launch from a goblin that exited.
 - Supported features come from the runtime in use.
 - The command line and Emacs accept a running goblin without =identity=.
+
+*Result, 2026-12-23:* all four hold, and nothing changes for Bubblewrap goblins.
+
+- =identity= in =Event.Started= is required but may be null. =sessions.list= and the snapshot already allowed null, because a goblin that is starting has none.
+- The daemon's flag is =started= in its =Active= record, set by =Started= and never cleared. It decides whether a raid member left because it failed to start or because it stopped, and whether the terminal is marked as interrupted. It lives only in memory, as do the session records; history does not store =identity=.
+- =Session::support= in the supervisor is the one place that says what the runtime can do. Step 5 makes it depend on the runtime. The daemon assumes no features until =Started= brings them.
+- The command line and Emacs needed no change, only tests. Emacs never reads =identity=, =goblins list= prints null, and the terminal UI leaves the process ID column empty.
+
+*For later steps:*
+
+- The supervisor uses =identity= only to find which process holds a listening port. Without it the supervisor refuses the scan, and =goblins port list= for that goblin fails with "cannot read the listening sockets". =Support= without =port-forwards= refuses only the goblin's own port requests: the host's port commands do not look at =Support=. Step 5 should refuse them for a box with a clear message.
+- =Session::exit_watch= and =Session::alive= watch the process that =Session::start= launched, so the runner can take the mount helper's place there.
 
 ** 3. Package BoxLite and the default image
 

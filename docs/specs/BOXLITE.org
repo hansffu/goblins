@@ -1,6 +1,6 @@
 #+title: BoxLite as a per-goblin runtime
 
-Status: agreed design, step 1 done, no product code yet, 2026-12-23. This is the spec for [[https://github.com/hansffu/goblins/issues/5][issue #5]]. The [[file:BOXLITE-PLAN.org][implementation plan]] splits it into steps. Step 1 showed that BoxLite's host jail and the combined share work, but BoxLite applies its seccomp filter only to a box without a network, which this design cannot use. That is accepted for the first version.
+Status: agreed design, steps 1 and 2 done, no BoxLite code in the product yet, 2026-12-23. This is the spec for [[https://github.com/hansffu/goblins/issues/5][issue #5]]. The [[file:BOXLITE-PLAN.org][implementation plan]] splits it into steps. Step 1 showed that BoxLite's host jail and the combined share work, but BoxLite applies its seccomp filter only to a box without a network, which this design cannot use. That is accepted for the first version.
 
 * Goal
 
@@ -33,7 +33,7 @@ daemon                                     small changes
 
 =Session::start= in =libs/supervisor/src/session.rs= chooses the launch path from the configuration. There is no second supervisor: terminals, logs, the relay, leases and agent handling are not about Bubblewrap, and would have to be duplicated. The runner's process is what the supervisor watches for exit.
 
-=Support= comes from the runtime in use instead of the fixed =Support::linux()=. The first version supports terminals, exec and attach clients. It refuses Docker, dev shells, ports, host commands, live path grants, extra devices, =allowNix= and offline mode. The exception is what a raid owner or scope would pass on, which is left out and reported. Devices need care here: =mkGoblin= merges a scope's =allowedDevices= into the goblin's own, so a goblin's own nonempty list is refused before that merge, and the scope's devices are left out. Until step 9 a box refuses to join a scope at all.
+=Support= comes from the runtime in use, through =Session::support=, which today always answers =Support::linux()=. The first version supports terminals, exec and attach clients. It refuses Docker, dev shells, ports, host commands, live path grants, extra devices, =allowNix= and offline mode. The exception is what a raid owner or scope would pass on, which is left out and reported. Devices need care here: =mkGoblin= merges a scope's =allowedDevices= into the goblin's own, so a goblin's own nonempty list is refused before that merge, and the scope's devices are left out. Until step 9 a box refuses to join a scope at all.
 
 ** Runner
 
@@ -62,7 +62,7 @@ The runner mounts each store path into the second folder, so the box sees only t
 
 ** Daemon
 
-The supervisor already sends =Started= when a sandbox is up. Its =identity= holds a process ID and Linux namespace IDs, and the daemon also uses its presence to mean "this goblin once started". =identity= becomes optional and the daemon keeps its own started flag. The IDs are never invented. A box sends =Started= only when its guest agent reports that mounts, Nix and =request.sock= are ready.
+The supervisor sends =Started= when a sandbox is up. Its =identity= holds a process ID and Linux namespace IDs, and is null for a runtime that has none. The daemon keeps its own started flag, so a missing =identity= does not mean that the launch failed. The IDs are never invented. A box sends =Started= only when its guest agent reports that mounts, Nix and =request.sock= are ready.
 
 ** Raids
 
