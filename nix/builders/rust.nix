@@ -69,7 +69,11 @@ pkgs.rustPlatform.buildRustPackage {
     "-p"
     package
   ];
+  # A process for each test: a lock that a test drops is still held while another
+  # test in the same process starts a program.
+  useNextest = true;
   cargoTestFlags = [
+    "--no-tests=pass"
     "-p"
     package
   ]
