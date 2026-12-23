@@ -62,8 +62,11 @@ impl Storage {
 }
 
 /// The ID that BoxLite gave the box, which the runner notes before it starts.
+/// On a full disk the file may be empty, which would name every box's cgroup.
 fn id(directory: &Path) -> Option<String> {
-    fs::read_to_string(directory.join("box-id")).ok()
+    fs::read_to_string(directory.join("box-id"))
+        .ok()
+        .filter(|id| !id.is_empty())
 }
 /// Where BoxLite puts the box's processes, if the user has a systemd manager.
 fn cgroup(id: &str) -> PathBuf {
@@ -111,6 +114,8 @@ mod tests {
     fn a_box_has_ended_when_the_recorded_process_is_gone() {
         let directory = unix::temp_directory().unwrap();
         assert!(ended(&directory), "it never started");
+        fs::write(directory.join("box-id"), "").unwrap();
+        assert_eq!(id(&directory), None);
         fs::write(directory.join("box-id"), "test-box").unwrap();
         assert!(ended(&directory), "its machine never started");
         let home = directory.join("home/boxes/test-box");
