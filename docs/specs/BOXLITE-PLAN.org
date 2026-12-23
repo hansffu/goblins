@@ -1,6 +1,6 @@
 #+title: BoxLite runtime: implementation plan
 
-Status: step 1 not started, 2026-12-23. Read the [[file:BOXLITE.org][spec]] first. Progress is tracked by the checkboxes in the draft pull request for branch =boxlite=.
+Status: step 1 done, 2026-12-23, with one decision open: the missing seccomp filter. Read the [[file:BOXLITE.org][spec]] first. Progress is tracked by the checkboxes in the draft pull request for branch =boxlite=.
 
 * How to work
 
@@ -28,6 +28,31 @@ Done when, with BoxLite's jail on and as a normal user:
 - Two boxes run at once, and =kill -9= of the runner leaves no VM, mounts or locks behind.
 
 Stop and go back to the user if the jail or the shares fail.
+
+*Result, 2026-12-23:* everything on the list works with the jail on. The code and how to run it are in [[file:../../prototypes/boxlite/README.md][prototypes/boxlite]]. It ran on the NixOS host, kernel 7.3.10, as UID 1000, with two boxes at once.
+
+| Done when | Shown by |
+|---|---|
+| Combined share | One share with a writable folder, a read-only folder in it, a writable one in that, and a read-only folder with a writable one in it. Root in the guest made 49 attempts to change the read-only ones, including remounting the share and mounting it again from its virtiofs tag. All failed, and the host's files were unchanged. |
+| File ownership | Files and folders the goblin's user creates have the host user's UID and GID. So do root's. |
+| Nix | The second share held a fixed closure of 101 store paths, each mounted on its own. =nix-store --verify --check-contents= passes, and the goblin's user builds through the guest's daemon with the Nix sandbox on. |
+| Bubblewrap | =bwrap --unshare-all= runs as the goblin's user, and keeps the share's read-only folders read-only. |
+| Tunnel | 16 MiB of random bytes arrive intact to the guest, from it, from it with a slow reader, and both ways at once. |
+| Two boxes, =kill -9= | Both boxes did all of the above at the same time. After =kill -9= of one runner its VM and jail were gone within 0.2 s, no process or mount named its directory, and its lock was free. The other box still worked 12 s later. |
+
+*The jail:* the VM's process has its own user, mount, PID, IPC and UTS namespaces, no capabilities and =no_new_privs=. It cannot see the grants' original folders, =~/.ssh=, =/etc/passwd= or the host's system. It shares the host's network namespace.
+
+*Open, for the user to decide:* BoxLite 0.17.4 leaves its seccomp filter out when a box has a network, and the tunnel needs the network. The filter does work on NixOS: a third box without a network had it on every thread, and passed the share checks.
+
+*Learned, and corrected in the spec:*
+
+- The first run failed in the guest's Nix setup, because an overlay cannot sit above store paths that are separate mounts on the host. Bind mounts in the guest replaced it.
+- Closing the write side of the tunnel lost data in 80 of 80 attempts. When the guest closed right after its last write, nothing was lost in 80 attempts, though the earlier experiments saw that once. The protocol needs explicit lengths and ends.
+- The tunnel reaches a server on the box's network address, not one that listens only on the guest's loopback interface.
+- BoxLite leaves an empty cgroup behind for every box, also after a normal stop.
+- BoxLite's code starts the VM without the jail if it finds no =bwrap= at all. This was read in the source, not reproduced.
+
+*Not shown:* more than 101 store paths in the share (the development shell has 467), grants from different filesystems, and building Goblins with the jail on.
 
 ** 2. Let a goblin start without Linux namespaces
 
