@@ -156,6 +156,10 @@ class ServerAgentWorkflow(unittest.TestCase):
                 received += chunk
             self.assertTrue(received.startswith(b"\0\0\0\0CLIENT=c819,31x121"), received)
             d.cli("detach", session)
+            # A frontend closes when its stream ends; until then the next attach waits.
+            while peer.recv(4096):
+                pass
+            peer.close()
             d.wait(lambda: d.get(session)["terminal_detached"])
 
         with step("stopping the goblin ends its client"):
