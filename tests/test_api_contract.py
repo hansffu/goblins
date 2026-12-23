@@ -405,17 +405,6 @@ class ContractTests(unittest.TestCase):
             bad=copy.deepcopy(fixtures[key]);bad["state"]="running"
             with self.assertRaises(ValidationError): reply(endpoint,"sessions.start",bad)
 
-    def test_history_list_accepts_a_new_record_without_variables(self):
-        # Record::new starts with BTreeMap::new(); the public projection copies it.
-        record = dict(version=4, grants=[], id="new-record", configuration="shell", agent_name="fixture",
-                      cwd=None, scope=None, dev_shell=None, docker_enabled=False,
-                      packages=dict(approved=[], denied=[], auto_approve=[]), variables={},
-                      sessions=[], skipped=[], selected_directory=None, created=1, updated=1,
-                      stopped=None, running=False)
-        contract.schema_validator({"$ref":"common.json#/definitions/HistoryRecord"}).validate(record)
-        self.assertTrue(contract.validate_reply("host", "history.list", dict(jsonrpc="2.0", id=1,
-            result=dict(directory="/history", records=[record], truncated=False))))
-
     def test_history_producer_results_are_precise(self):
         result_cases = contract.read("fixtures.json")["history_result_cases"]
         current = next(copy.deepcopy(case["result"]) for case in result_cases
@@ -513,10 +502,8 @@ class ContractTests(unittest.TestCase):
     def test_communications_parameters_and_payload_pairs(self):
         fixtures=contract.read("fixtures.json")
         entry=contract.method("host","communications.list")
-        for value in fixtures["communications_parameter_cases"]:
-            structural=contract.schema_validator(entry["x-positional-schema"] if isinstance(value,list) else entry["x-params-schema"]).is_valid(value)
-            valid=structural and (not isinstance(value,dict) or 1<=value.get("limit",100)<=100)
-            self.assertEqual(accepts(lambda: contract.validate_params("host","communications.list",value)),valid,str(value))
+        for case in fixtures["communications_parameter_cases"]:
+            self.assertEqual(accepts(lambda: contract.validate_params("host","communications.list",case["value"])),case["valid"],str(case))
         self.assertTrue(contract.validate_params("host","communications.list",dict(after=0,limit=100)))
         page=dict(events=[fixtures["communications_event"]],cursor=1,latest=1,oldest=1,session=None)
         self.assertTrue(contract.validate_reply("host","communications.list",dict(jsonrpc="2.0",id=1,result=page)))

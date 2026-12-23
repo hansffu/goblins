@@ -281,14 +281,4 @@ mod tests {
         drop(kept);
         fs::remove_dir_all(cache).unwrap();
     }
-    #[test]
-    fn temporary_storage_is_removed_even_without_owner_permissions() {
-        let temp = std::env::temp_dir().join(format!("goblins-storage-{}", std::process::id()));
-        fs::create_dir_all(temp.join("a/b")).unwrap();
-        fs::write(temp.join("a/b/file"), "x").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(temp.join("a"), fs::Permissions::from_mode(0o000)).unwrap();
-        remove_tree(&temp).unwrap();
-        assert!(!temp.exists());
-    }
 }

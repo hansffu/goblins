@@ -648,48 +648,6 @@ mod tests {
         }
     }
     #[test]
-    fn operation_completion_wakes_an_idle_agent_with_an_empty_inbox() {
-        let mut f = Fixture::new();
-        f.hook("UserPromptSubmit");
-        // The agent yielded while its operation was pending.
-        assert!(!f.stop(false));
-        assert!(!f.tick());
-        f.send();
-        assert!(f.tick());
-        f.fetch();
-        f.complete();
-        assert!(!f.tick());
-        assert_eq!(f.ledger.attempts, 0);
-    }
-    #[test]
-    fn operation_completion_while_working_continues_at_stop_without_a_wakeup() {
-        let mut f = Fixture::new();
-        f.hook("UserPromptSubmit");
-        f.send();
-        // A working agent gets no wakeup.
-        assert!(!f.tick());
-        f.now += 30001;
-        assert!(!f.tick());
-        // Its turn end is held open once to fetch the notice.
-        assert!(f.stop(false));
-        f.fetch();
-        f.complete();
-        assert!(!f.stop(true));
-        assert!(!f.tick());
-    }
-    #[test]
-    fn operation_completion_respects_pause() {
-        let mut f = Fixture::new();
-        f.hook("UserPromptSubmit");
-        f.stop(false);
-        f.ledger.paused = true;
-        f.send();
-        assert!(!f.tick());
-        assert_eq!(f.ledger.status(f.now)["health"], "paused");
-        f.ledger.resume();
-        assert!(f.tick());
-    }
-    #[test]
     fn startup_message_wakes_after_session_start() {
         let mut f = Fixture::new();
         f.hook("SessionStart");

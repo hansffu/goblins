@@ -457,17 +457,6 @@ impl Screen {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn generated_read_results_preserve_public_dimension_boundaries() {
-        let mut screen = super::Screen::new(1, 500);
-        for (rows, cols) in [(1, 500), (500, 1), (1, 1)] {
-            screen.resize(rows, cols);
-            let result = screen.read(goblins_runtime::terminal::Source::Visible, None);
-            assert_eq!(result["rows"].as_u64(), Some(u64::from(rows)));
-            assert_eq!(result["cols"].as_u64(), Some(u64::from(cols)));
-        }
-    }
-
     use super::*;
 
     fn screen(rows: u16, cols: u16, output: &str) -> Screen {
@@ -493,6 +482,12 @@ mod tests {
         assert_eq!(read["cols"], 20);
         assert_eq!(read["alternate_screen"], false);
         assert!(read.get("truncated").is_none());
+        // It has the size it was given, down to one row or column.
+        for (rows, cols) in [(1, 500), (500, 1), (1, 1)] {
+            s.resize(rows, cols);
+            let read = s.read(Source::Visible, None);
+            assert_eq!((&read["rows"], &read["cols"]), (&json!(rows), &json!(cols)));
+        }
     }
 
     #[test]
@@ -602,20 +597,6 @@ mod tests {
     }
 
     #[test]
-    fn input_follows_the_modes_the_program_set() {
-        let mut s = screen(3, 20, "");
-        let keys = ["up".to_string(), "enter".to_string()];
-        assert_eq!(s.input(Some("ls"), &keys), b"ls\x1b[A\r");
-        s.feed(b"\x1b[?1h\x1b[?2004h");
-        assert_eq!(
-            s.input(Some("a\nb"), &keys),
-            b"\x1b[200~a\nb\x1b[201~\x1bOA\r"
-        );
-        s.feed(b"\x1b[?1l\x1b[?2004l");
-        assert_eq!(s.input(None, &keys), b"\x1b[A\r");
-    }
-
-    #[test]
     fn text_is_encoded_as_ghostty_pastes_it() {
         let mut s = screen(3, 20, "");
         let text = Some("a\tb\nc\x1b[201~d\x03e");
@@ -625,6 +606,9 @@ mod tests {
         // In a bracketed paste newlines stay, and text cannot end the paste.
         s.feed(b"\x1b[?2004h");
         assert_eq!(s.input(text, &[]), b"\x1b[200~a\tb\nc [201~d e\x1b[201~");
+        // Until the program turns it off again.
+        s.feed(b"\x1b[?2004l");
+        assert_eq!(s.input(text, &[]), b"a\tb\rc [201~d e");
     }
 
     fn keys(s: &Screen, names: &[&str]) -> Vec<u8> {
@@ -758,10 +742,7 @@ mod tests {
         // the same line.
         assert_eq!(frontend.recent(100), source.recent(100));
         assert_eq!(frontend.recent(100), ["x", "y   Z", "ABCDE"]);
-    }
-
-    #[test]
-    fn the_redraw_keeps_a_pending_wrap_after_a_wide_character() {
+        // After a wide character.
         let mut source = screen(3, 5, "abc界");
         let mut frontend = Screen::new(3, 5);
         frontend.feed(&source.redraw());

@@ -764,6 +764,8 @@ fn manifest_adoption_survives_lost_ack_and_rejected_generation_cleans_the_correc
     for receiver_first in [false, true] {
         let root = unix::temp_directory().unwrap();
         let mut prepared = Encoder::default().prepare(manifest(&root)).unwrap();
+        // Nothing can have adopted a frame that is not sent yet.
+        assert!(prepared.adopted(prepared.transfer()).is_err());
         // An opaque string: a structured value with a "$fd" key would be
         // taken for a descriptor reference by the channel.
         assert!(prepared.frames.front().unwrap().value["params"]["catalogue"].is_string());
@@ -942,39 +944,6 @@ fn a_handoff_keeps_the_published_dev_shell_generation_and_pinned_directories() {
 }
 
 #[test]
-fn malformed_handoff_counts_and_capabilities_do_not_acquire_unrelated_resources() {
-    let _no_forks = unix::no_forks();
-    for fault in 0..4 {
-        let root = unix::temp_directory().unwrap();
-        let unrelated = root.join("unrelated");
-        unix::private_directory(&unrelated).unwrap();
-        fs::write(unrelated.join("keep"), "unrelated").unwrap();
-        let mut prepared = Encoder::default()
-            .prepare(Message::Command(Command::Start(Box::new(handoff(
-                &root, 1,
-            )))))
-            .unwrap();
-        let mut frame = prepared.frames.pop_front().unwrap();
-        let header = &mut frame.value["params"]["handoff"];
-        match fault {
-            0 => header["count"] = json!(0),
-            1 => header["more"] = json!(true),
-            2 => header["transfer"] = json!(0),
-            3 => header["leases"][0]["directory"] = json!(unrelated),
-            _ => unreachable!(),
-        }
-        assert!(Decoder::default().receive(frame).is_err());
-        drop(prepared);
-        assert!(!root.join("r0").exists());
-        assert_eq!(
-            fs::read_to_string(unrelated.join("keep")).unwrap(),
-            "unrelated"
-        );
-        fs::remove_dir_all(root).unwrap();
-    }
-}
-
-#[test]
 fn strict_envelopes_and_logical_byte_budget_fail_closed() {
     for fault in 0..4 {
         let mut prepared = Encoder::default()
@@ -991,14 +960,13 @@ fn strict_envelopes_and_logical_byte_budget_fail_closed() {
         assert!(Decoder::default().receive(frame).is_err());
     }
     let oversized = "x".repeat(channel::MAX_BODY);
-    assert!(
-        Encoder::default()
-            .prepare(Message::Command(Command::SandboxSend {
-                connection: 1,
-                message: json!(oversized)
-            }))
-            .is_err()
-    );
+    let Err(error) = Encoder::default().prepare(Message::Command(Command::SandboxSend {
+        connection: 1,
+        message: json!(oversized),
+    })) else {
+        panic!("encoded an oversized message");
+    };
+    assert_eq!(error.to_string(), "control message too large");
     let mut frame = Encoder::default()
         .prepare(Message::Command(Command::Stop))
         .unwrap()
@@ -1006,32 +974,7 @@ fn strict_envelopes_and_logical_byte_budget_fail_closed() {
         .pop_front()
         .unwrap();
     frame.value["params"]["oversized"] = json!(oversized);
-    assert!(Decoder::default().receive(frame).is_err());
-}
-
-#[test]
-fn manifest_ownership_rejects_a_wrong_lock_and_unrooted_manifests_need_no_descriptor() {
-    let _no_forks = unix::no_forks();
-    let root = unix::temp_directory().unwrap();
-    let mut prepared = Encoder::default().prepare(manifest(&root)).unwrap();
-    assert!(prepared.adopted(prepared.transfer()).is_err());
-    let mut frame = prepared.frames.pop_front().unwrap();
-    frame.fds[0] = fs::File::open("/dev/null").unwrap().into();
-    assert!(Decoder::default().receive(frame).is_err());
-    drop(prepared);
-    assert!(!root.join("gc-root").exists());
-    let mut prepared = Encoder::default()
-        .prepare(Message::Event(Event::Manifest {
-            sequence: 10,
-            lease: ManifestLease::adopt(root.join("manifest.json"), None),
-            catalogue: Default::default(),
-        }))
-        .unwrap();
-    assert!(prepared.frames.front().unwrap().fds.is_empty());
-    let received = decode(&mut prepared, &mut Decoder::default());
-    prepared.adopted(received.adopted.unwrap()).unwrap();
-    drop(received);
-    fs::remove_dir_all(root).unwrap();
+    c16a_error(frame, "control message too large");
 }
 
 #[test]
@@ -1104,7 +1047,8 @@ fn assert_owned_gone(root: &Path, rooted: bool) {
 fn sender_first_typed_rejection_or_abandonment_closes_channel_then_cleans_original_ownership() {
     let _no_forks = unix::no_forks();
     for rooted in [false, true] {
-        for fault in 0..6 {
+        // The last two are faults of a handoff only.
+        for fault in 0..if rooted { 6 } else { 8 } {
             let root = unix::temp_directory().unwrap();
             let unrelated = root.join("unrelated");
             unix::private_directory(&unrelated).unwrap();
@@ -1128,6 +1072,8 @@ fn sender_first_typed_rejection_or_abandonment_closes_channel_then_cleans_origin
                     let index = frame.fds.len() - 1;
                     frame.fds[index] = fs::File::open(unrelated.join("keep")).unwrap().into();
                 }
+                6 => frame.value["params"]["handoff"]["more"] = json!(true),
+                7 => frame.value["params"]["handoff"]["transfer"] = json!(0),
                 _ => unreachable!(),
             }
             let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -1439,50 +1385,6 @@ fn maintenance_rejects_bad_version_mode_fields_and_nonwritable_output_capabiliti
     let mut frame = prepared.frames.pop_front().unwrap();
     frame.fds.push(fs::File::open("/dev/null").unwrap().into());
     assert!(Decoder::default().receive(frame).is_err());
-}
-
-#[test]
-fn startup_payload_limit_is_required_nullable_and_strict() {
-    for limit in [None, Some(128)] {
-        let Message::SupervisorStart(mut start) = startup(host(), None) else {
-            unreachable!()
-        };
-        start.payload_nofile = limit;
-        roundtrip(Message::SupervisorStart(start));
-    }
-    for value in [
-        json!(0),
-        json!(u64::MAX),
-        json!(-1),
-        json!(1.5),
-        json!("128"),
-        json!(true),
-        json!([]),
-    ] {
-        let mut prepared = Encoder::default().prepare(startup(host(), None)).unwrap();
-        let mut frame = prepared.frames.pop_front().unwrap();
-        frame.value["params"]["payload_nofile"] = value;
-        assert!(Decoder::default().receive(frame).is_err());
-    }
-    let mut prepared = Encoder::default().prepare(startup(host(), None)).unwrap();
-    let mut frame = prepared.frames.pop_front().unwrap();
-    frame.value["params"]
-        .as_object_mut()
-        .unwrap()
-        .remove("payload_nofile");
-    assert!(Decoder::default().receive(frame).is_err());
-    for limit in [0, u64::MAX] {
-        let Message::SupervisorStart(mut start) = startup(host(), None) else {
-            unreachable!()
-        };
-        start.payload_nofile = Some(limit);
-        assert!(
-            Encoder::default()
-                .prepare(Message::SupervisorStart(start))
-                .is_err()
-
-        );
-    }
 }
 
 fn c16a_frame(message: Message) -> Frame {
@@ -1919,10 +1821,32 @@ fn c16a2_bootstrap_scalar_types_ranges_and_error_precedence() {
             "invalid payload descriptor limit".into(),
         ),
     ];
-    for (field, value, expected) in cases {
+    let wrong_limits = [json!(-1), json!("128"), json!(true), json!([])]
+        .map(|value| ("payload_nofile", value.clone(), error::<Option<u64>>(value)));
+    for (field, value, expected) in cases.into_iter().chain(wrong_limits) {
         let mut frame = c16a_frame(startup(host(), None));
         frame.value["params"][field] = value;
         c16a_error(frame, &expected);
+    }
+    for (limit, accepted) in [
+        (None, true),
+        (Some(128), true),
+        (Some(0), false),
+        (Some(u64::MAX), false),
+    ] {
+        let Message::SupervisorStart(mut start) = startup(host(), None) else {
+            unreachable!()
+        };
+        start.payload_nofile = limit;
+        if accepted {
+            roundtrip(Message::SupervisorStart(start));
+        } else {
+            assert!(
+                Encoder::default()
+                    .prepare(Message::SupervisorStart(start))
+                    .is_err()
+            );
+        }
     }
     // Dimension decoding precedes detached decoding; unknown fields precede
     // semantic dimensions/payload validation, exactly as in the original reader.
@@ -3916,53 +3840,93 @@ fn c17c_preview_private_mapping_preserves_public_skip_and_original_wire_forms() 
         encode_preview(&Ok(preview)),
         json!({"Ok":{"output_path":"relative/../output","in_store":false,"download":"not a size","build_required":true}})
     );
-    for input in [
-        json!({"Ok":{"output_path":"relative","in_store":false,"download":null,"build_required":true}}),
-        json!({"Ok":{"in_store":true,"build_required":false}}),
-        json!({"Ok":{"output_path":null,"in_store":false,"download":"arbitrary","build_required":true}}),
-        json!({"Ok":[null,true,null,false]}),
-        json!({"Err":"failed\n雪"}),
-        json!({"Err":null}),
-        json!({"Ok":{}}),
-        json!({"Ok":{"in_store":true,"build_required":false,"extra":0}}),
-        json!({"Ok":{"in_store":null,"build_required":false}}),
-        json!({"Ok":{"in_store":true,"build_required":false,"output_path":[]}}),
-        json!({"Ok":{"in_store":true,"build_required":false,"download":0}}),
-        json!({"Ok":[null,true,null]}),
-        json!({"Ok":[null,true,null,false,0]}),
-        json!({"Other":null}),
-        json!({"Ok":null}),
-        json!({"Ok":{},"Err":"e"}),
-    ] {
-        let old=serde_json::from_value::<Result<contract::WirePreview,String>>(input.clone())
-            .map(|result|result.map(|p|json!({"output_path":p.output_path,"in_store":p.in_store,"download":p.download,"build_required":p.build_required})))
-            .map_err(|error|error.to_string());
-        let actual=decode_preview(input.clone())
-            .map(|result|result.map(|p|json!({"output_path":p.output_path,"in_store":p.in_store,"download":p.download,"build_required":p.build_required})))
-            .map_err(|error|error.to_string());
-        assert_eq!(actual, old, "preview {input}");
+    // What each result decodes to: output path, in store, download and build
+    // required, the text of a failure, or the error.
+    let cases: [(Value, Result<Value, &str>); 16] = [
+        (
+            json!({"Ok":{"output_path":"relative","in_store":false,"download":null,"build_required":true}}),
+            Ok(json!(["relative", false, null, true])),
+        ),
+        (
+            json!({"Ok":{"in_store":true,"build_required":false}}),
+            Ok(json!([null, true, null, false])),
+        ),
+        (
+            json!({"Ok":{"output_path":null,"in_store":false,"download":"arbitrary","build_required":true}}),
+            Ok(json!([null, false, "arbitrary", true])),
+        ),
+        (
+            json!({"Ok":[null,true,null,false]}),
+            Ok(json!([null, true, null, false])),
+        ),
+        (json!({"Err":"failed\n雪"}), Ok(json!("failed\n雪"))),
+        (
+            json!({"Err":null}),
+            Err("invalid type: null, expected a string"),
+        ),
+        (json!({"Ok":{}}), Err("missing field `in_store`")),
+        (
+            json!({"Ok":{"in_store":true,"build_required":false,"extra":0}}),
+            Err(
+                "unknown field `extra`, expected one of `output_path`, `in_store`, `download`, `build_required`",
+            ),
+        ),
+        (
+            json!({"Ok":{"in_store":null,"build_required":false}}),
+            Err("invalid type: null, expected a boolean"),
+        ),
+        (
+            json!({"Ok":{"in_store":true,"build_required":false,"output_path":[]}}),
+            Err("invalid type: sequence, expected path string"),
+        ),
+        (
+            json!({"Ok":{"in_store":true,"build_required":false,"download":0}}),
+            Err("invalid type: integer `0`, expected a string"),
+        ),
+        (
+            json!({"Ok":[null,true,null]}),
+            Err("invalid length 3, expected struct WirePreview with 4 elements"),
+        ),
+        (
+            json!({"Ok":[null,true,null,false,0]}),
+            Err("invalid length 5, expected fewer elements in array"),
+        ),
+        (
+            json!({"Other":null}),
+            Err("unknown variant `Other`, expected `Ok` or `Err`"),
+        ),
+        (
+            json!({"Ok":null}),
+            Err("invalid type: null, expected struct WirePreview"),
+        ),
+        (
+            json!({"Ok":{},"Err":"e"}),
+            Err("invalid value: map, expected map with a single key"),
+        ),
+    ];
+    for (input, expected) in cases {
         let mut frame = c16a_frame(Message::Event(Event::Preview {
             approval: 0,
             result: Err("seed".into()),
         }));
-        frame.value["params"]["result"] = input;
-        if let Err(expected) = old {
-            frame.value["params"]["extra"] = json!(true);
-            c16a_error(frame, &expected);
-        } else {
-            let received = Decoder::default().receive(frame).unwrap().unwrap();
-            assert!(received.adopted.is_none());
-            if let Message::Event(Event::Preview { result: Ok(p), .. }) = received.message {
-                assert_eq!(
-                    serde_json::to_value(&p).unwrap().as_object().unwrap().len(),
-                    3
-                );
-                assert!(
-                    serde_json::to_value(&p)
-                        .unwrap()
-                        .get("output_path")
-                        .is_none()
-                );
+        frame.value["params"]["result"] = input.clone();
+        match expected {
+            Err(expected) => {
+                // The result is decoded before unknown fields are refused.
+                frame.value["params"]["extra"] = json!(true);
+                c16a_error(frame, expected);
+            }
+            Ok(expected) => {
+                let received = Decoder::default().receive(frame).unwrap().unwrap();
+                assert!(received.adopted.is_none());
+                let Message::Event(Event::Preview { result, .. }) = received.message else {
+                    panic!("preview {input}");
+                };
+                let decoded = match result {
+                    Ok(p) => json!([p.output_path, p.in_store, p.download, p.build_required]),
+                    Err(text) => json!(text),
+                };
+                assert_eq!(decoded, expected, "{input}");
             }
         }
     }
@@ -4461,28 +4425,73 @@ fn c17d1_host_job_plain_fields_nested_errors_and_extraction_precedence() {
 }
 #[test]
 fn c17d1_host_outcome_plain_nested_compatibility_and_independent_flags() {
-    for value in [
-        json!({"Ok":{"cancelled":false,"timed_out":false,"truncated":false}}),
-        json!({"Ok":{"exit_code":null,"signal":null,"spawn_error":null,"cancelled":true,"timed_out":true,"truncated":true,"future":{"$fd":0}}}),
-        json!({"Ok":[i32::MAX,i32::MIN,"{\"$fd\":0}",true,true,true]}),
-        json!({"Err":"failed"}),
-        json!({"Ok":{"cancelled":false,"timed_out":false}}),
-        json!({"Ok":{"cancelled":false,"timed_out":null,"truncated":false}}),
-        json!({"Ok":{"signal":-2147483649_i64,"cancelled":false,"timed_out":false,"truncated":false}}),
-        json!({"Ok":{},"Err":"failed"}),
-        json!({}),
-        json!(null),
+    let outcome = |exit_code: Value, signal: Value, error: Value, flags: [bool; 3]| {
+        let [cancelled, timed_out, truncated] = flags;
+        json!({"Ok":{"exit_code":exit_code,"signal":signal,"spawn_error":error,"cancelled":cancelled,"timed_out":timed_out,"truncated":truncated}})
+    };
+    let flags = |flags| outcome(json!(null), json!(null), json!(null), flags);
+    for (value, expected) in [
+        (
+            json!({"Ok":{"cancelled":false,"timed_out":false,"truncated":false}}),
+            Ok(flags([false, false, false])),
+        ),
+        (
+            json!({"Ok":{"cancelled":true,"timed_out":false,"truncated":false}}),
+            Ok(flags([true, false, false])),
+        ),
+        (
+            json!({"Ok":{"cancelled":false,"timed_out":true,"truncated":false}}),
+            Ok(flags([false, true, false])),
+        ),
+        (
+            json!({"Ok":{"cancelled":false,"timed_out":false,"truncated":true}}),
+            Ok(flags([false, false, true])),
+        ),
+        (
+            json!({"Ok":{"exit_code":null,"signal":null,"spawn_error":null,"cancelled":true,"timed_out":true,"truncated":true,"future":{"$fd":0}}}),
+            Ok(flags([true, true, true])),
+        ),
+        (
+            json!({"Ok":[i32::MAX,i32::MIN,"{\"$fd\":0}",true,true,true]}),
+            Ok(outcome(
+                json!(i32::MAX),
+                json!(i32::MIN),
+                json!("{\"$fd\":0}"),
+                [true, true, true],
+            )),
+        ),
+        (json!({"Err":"failed"}), Ok(json!({"Err":"failed"}))),
+        (
+            json!({"Ok":{"cancelled":false,"timed_out":false}}),
+            Err("missing field `truncated`"),
+        ),
+        (
+            json!({"Ok":{"cancelled":false,"timed_out":null,"truncated":false}}),
+            Err("invalid type: null, expected a boolean"),
+        ),
+        (
+            json!({"Ok":{"signal":-2147483649_i64,"cancelled":false,"timed_out":false,"truncated":false}}),
+            Err("invalid value: integer `-2147483649`, expected i32"),
+        ),
+        (
+            json!({"Ok":{},"Err":"failed"}),
+            Err("invalid value: map, expected map with a single key"),
+        ),
+        (
+            json!({}),
+            Err("invalid value: map, expected map with a single key"),
+        ),
+        (
+            json!(null),
+            Err("invalid type: null, expected string or map"),
+        ),
     ] {
-        let old =
-            serde_json::from_value::<Result<HostOutcome, String>>(value.clone())
-                .map(|v| serde_json::to_value(v).unwrap())
-                .map_err(|e| e.to_string());
         let frame = Frame {
             value: json!({"jsonrpc":"2.0","method":"Event.HostJobFinished","params":{"request":"r","outcome":value}}),
             fds: vec![],
         };
-        match old {
-            Err(expected) => c16a_error(frame, &expected),
+        match expected {
+            Err(expected) => c16a_error(frame, expected),
             Ok(expected) => {
                 let received = Decoder::default().receive(frame).unwrap().unwrap();
                 assert!(received.adopted.is_none());
@@ -5326,27 +5335,11 @@ fn c17d3b_started_non_utf8_paths_remain_fallible_at_original_fields() {
 }
 
 #[test]
-fn started_policy_retains_separate_domain_validation() {
-    let Message::Event(Event::Started { policy, .. }) = c17d3b_started(true) else {
-        unreachable!()
-    };
-    let handlers = policy.handlers.as_ref().unwrap();
-    assert!(
-        crate::config::Handlers::check(&handlers.on_attach, handlers.on_detach.as_ref()).is_err()
-    );
-}
-
-#[test]
-fn support_orders_and_deduplicates_features() {
-    let support: crate::policy::Support =
-        serde_json::from_value(json!(["docker", "exec", "live-packages", "docker"])).unwrap();
-    assert_eq!(
-        serde_json::to_value(&support).unwrap(),
-        json!(["live-packages", "exec", "docker"])
-    );
+fn linux_supports_every_feature_in_this_order() {
+    let support = crate::policy::Support::linux();
     assert!(support.has(crate::policy::Feature::Exec));
     assert_eq!(
-        serde_json::to_value(crate::policy::Support::linux()).unwrap(),
+        serde_json::to_value(&support).unwrap(),
         json!([
             "live-packages",
             "dev-shells",

@@ -215,23 +215,10 @@ mod tests {
         let mut d = Delivery::default();
         for n in 0..=REMINDERS {
             d.begin(format!("r{n}"), 0);
-            d.reconcile(&[], &items(&format!("r{n}")), true);
+            d.reconcile(&[], &json!([items(&format!("r{n}"))]), true);
+            assert!(d.pending.is_none());
         }
-        assert!(d.pending.is_none());
         assert!(d.reminded(&format!("r{REMINDERS}")) && d.reminded("r1"));
         assert!(!d.reminded("r0") && !d.reminded("human"));
-    }
-    #[test]
-    fn completed_failed_and_interrupted_reminders_all_allow_pending_work() {
-        for outcome in ["completed", "failed", "interrupted"] {
-            let mut d = Delivery::default();
-            d.begin("c".into(), 0);
-            d.reconcile(
-                &[],
-                &json!({"turn":{"status":outcome,"items":items("c")}}),
-                true,
-            );
-            assert!(d.eligible(30_000, false, &inbox()));
-        }
     }
 }

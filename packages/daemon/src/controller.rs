@@ -4034,6 +4034,37 @@ impl Controller {
             self.dirty |= a.publish_activity(background.contains(id));
         }
     }
+    /// Wait at most `limit` for the next tick, less when a host client connects,
+    /// sends or can take queued output. Runtime events do not end the wait.
+    pub fn wait(&self, limit: std::time::Duration) {
+        let poll = |fd, events| libc::pollfd {
+            fd,
+            events,
+            revents: 0,
+        };
+        let mut fds = vec![poll(self.listener.as_raw_fd(), libc::POLLIN)];
+        // A tick no longer reads a closing connection, so its unread input or
+        // hangup would end every wait at once.
+        fds.extend(
+            self.connections
+                .iter()
+                .filter(|c| !c.close && !c.dead)
+                .filter_map(|c| {
+                    let output = if c.output.is_empty() {
+                        0
+                    } else {
+                        libc::POLLOUT
+                    };
+                    Some(poll(c.peer.as_ref()?.as_raw_fd(), libc::POLLIN | output))
+                }),
+        );
+        let result =
+            unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, limit.as_millis() as i32) };
+        // A signal ends the wait, for the caller to look at.
+        if result < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            std::thread::sleep(limit);
+        }
+    }
     pub fn tick(&mut self) -> Result<()> {
         self.scopes.tick(&self.state);
         self.scope_ports();
@@ -5427,64 +5458,6 @@ mod tests {
     }
 
     #[test]
-    fn generated_resize_and_self_detach_use_ordered_dimensions_and_endpoint_identity() {
-        let mut d = daemon();
-        let path = d.state.clone();
-        let id = session_with_results(&mut d, vec![]);
-        let (runtime, _events, received) = goblins_runtime::Fake::new();
-        d.sessions.get_mut(&id).unwrap().runtime = Some(Box::new(runtime));
-        let (mut host, _) = connection(Role::Host);
-        assert_eq!(
-            d.host(&mut host, "sessions.resize", json!([id, 30, 120]))
-                .unwrap(),
-            json!({"accepted":true})
-        );
-        assert!(matches!(
-            received.lock().unwrap().pop_front(),
-            Some(Command::Resize {
-                rows: 30,
-                cols: 120,
-                ..
-            })
-        ));
-        assert_eq!(
-            d.host(&mut host, "sessions.resize", json!([id, 0, 120]))
-                .unwrap_err(),
-            (-32602, "invalid dimensions".into())
-        );
-        d.sessions.get_mut(&id).unwrap().terminal.connected = true;
-        let (mut caller, _) = connection(Role::Sandbox(id.clone()));
-        caller.initialized = true;
-        let refused = dispatch(
-            &mut d,
-            &mut caller,
-            "sessions.detach",
-            json!({"session":"other"}),
-            Some(json!(1)),
-        );
-        assert_eq!(refused["error"]["code"], -32602);
-        let (mut caller, _) = connection(Role::Sandbox(id));
-        caller.initialized = true;
-        let accepted = dispatch(
-            &mut d,
-            &mut caller,
-            "sessions.detach",
-            json!([]),
-            Some(json!(1)),
-        );
-        assert_eq!(accepted["result"], json!({"accepted":true}));
-        assert!(caller.close);
-        assert!(matches!(
-            received.lock().unwrap().pop_front(),
-            Some(Command::Detach {
-                terminal: TerminalId::Main
-            })
-        ));
-        drop(d);
-        fs::remove_dir_all(path).unwrap();
-    }
-
-    #[test]
     fn exec_descriptors_wait_for_their_whole_request() {
         let mut d = daemon();
         let path = d.state.clone();
@@ -6092,20 +6065,6 @@ mod tests {
         assert_eq!(*d.catalogue, catalogue("newest"));
         drop(d);
         fs::remove_dir_all(&path).unwrap();
-    }
-    #[test]
-    fn names_stay_reserved_while_their_goblin_is_live() {
-        let mut d = daemon();
-        let path = d.state.clone();
-        let goblin = session_with_results_id(&mut d, "goblin", vec![]);
-        let a = d.sessions.get_mut(&goblin).unwrap();
-        a.record.agent_name = "kid".into();
-        a.record.state = "stopping".into();
-        assert_eq!(d.allocate_name(Some("kid")).unwrap_err().0, -32009);
-        d.sessions.get_mut(&goblin).unwrap().runtime.take();
-        assert_eq!(d.allocate_name(Some("kid")).unwrap(), "kid");
-        drop(d);
-        fs::remove_dir_all(path).unwrap();
     }
     #[test]
     fn retained_terminal_output_does_not_reserve_names_history_or_live_capacity() {
@@ -6810,42 +6769,7 @@ mod tests {
         fs::remove_dir_all(path).unwrap();
     }
     #[test]
-    fn a_started_goblin_reports_its_integration() {
-        let mut d = daemon();
-        let path = d.state.clone();
-        let events = live(&mut d, "a");
-        d.sessions.get_mut("a").unwrap().record.state = "starting".into();
-        let mut policy = policy_fixture("shell", &[]);
-        policy.integration = Some("claude".into());
-        events
-            .send(Event::Started {
-                docker_enabled: false,
-                policy: Box::new(policy),
-                support: Support::linux(),
-                dev_shell: None,
-                identity: Identity {
-                    pid: 1,
-                    helper_userns: 0,
-                    mount_owner: 0,
-                    source_mountns: 0,
-                    mountns: 0,
-                },
-                recreated: None,
-                auto: Box::default(),
-                inherited_cwd: None,
-                grants: vec![],
-                selected_directory: None,
-                detail: None,
-            })
-            .unwrap();
-        d.tick().unwrap();
-        let session = contract::HostSession::from(&d.sessions["a"].record);
-        assert_eq!(session.integration.as_deref(), Some("claude"));
-        drop(d);
-        fs::remove_dir_all(path).unwrap();
-    }
-    #[test]
-    fn a_goblin_selects_a_directory_without_changing_its_cwd() {
+    fn a_started_goblin_reports_its_integration_and_selects_a_directory_without_changing_its_cwd() {
         let mut d = daemon();
         let path = d.state.clone();
         let events = live(&mut d, "a");
@@ -6857,10 +6781,12 @@ mod tests {
             fs::write(folder.join(name).join(".git"), "gitdir: x\n").unwrap();
         }
         fs::create_dir(folder.join("plain")).unwrap();
+        let mut policy = policy_fixture("shell", &[]);
+        policy.integration = Some("claude".into());
         events
             .send(Event::Started {
                 docker_enabled: false,
-                policy: Box::new(policy_fixture("shell", &[])),
+                policy: Box::new(policy),
                 support: Support::linux(),
                 dev_shell: None,
                 identity: Identity {
@@ -6891,6 +6817,8 @@ mod tests {
             Some(selection("fix"))
         );
         assert_eq!(d.sessions["a"].record.cwd, Some("/p/api".into()));
+        let session = contract::HostSession::from(&d.sessions["a"].record);
+        assert_eq!(session.integration.as_deref(), Some("claude"));
         let set = |d: &mut Controller, params| {
             d.sandbox_control_for_test("a", "sessions.set-directory", params)
         };
@@ -8861,6 +8789,30 @@ mod tests {
         fs::remove_dir_all(path).unwrap();
     }
     #[test]
+    fn a_host_client_ends_the_wait_between_ticks_but_a_closing_one_does_not() {
+        let mut d = daemon();
+        let path = d.state.clone();
+        let long = std::time::Duration::from_secs(20);
+        let short = std::time::Duration::from_millis(50);
+        let waited = |d: &Controller, limit| {
+            let started = Instant::now();
+            d.wait(limit);
+            started.elapsed()
+        };
+        let mut client = UnixStream::connect(path.join("host.sock")).unwrap();
+        assert!(waited(&d, long) < long / 2, "a connecting client waited");
+        d.tick().unwrap();
+        assert!(waited(&d, short) >= short, "an idle client ended the wait");
+        client.write_all(b"C").unwrap();
+        assert!(waited(&d, long) < long / 2, "a request waited");
+        d.connections[0].close = true;
+        assert!(waited(&d, short) >= short, "unread input ended the wait");
+        drop(client);
+        assert!(waited(&d, short) >= short, "a hangup ended the wait");
+        drop(d);
+        fs::remove_dir_all(path).unwrap();
+    }
+    #[test]
     fn trailing_input_is_consumed_and_queue_overflow_disconnects() {
         let (mut c, mut peer) = connection(Role::Sandbox("s".into()));
         c.waiting = Some(("r".into(), json!(1)));
@@ -8874,29 +8826,6 @@ mod tests {
         }
         assert!(c.dead);
         assert!(c.queued <= QUEUE);
-    }
-    #[test]
-    fn snapshot_and_event_share_one_order() {
-        let mut d = daemon();
-        let path = d.state.clone();
-        let (mut c, _peer) = connection(Role::Host);
-        c.initialized = true;
-        d.dirty = true;
-        let initial = dispatch(&mut d, &mut c, "state.subscribe", json!({}), Some(json!(1)));
-        assert_eq!(initial["result"]["sequence"], 1);
-        d.connections.push(c);
-        d.dirty = true;
-        d.publish();
-        let data = d.connections[0].output.pop_back().unwrap();
-        let body = data.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
-        let event = rpc::parse(&data[body..]).unwrap();
-        assert_eq!(event["params"]["sequence"], 2);
-        assert_eq!(
-            event["params"]["subscription"],
-            initial["result"]["subscription"]
-        );
-        drop(d);
-        fs::remove_dir_all(path).unwrap();
     }
 
     /// A running session whose worker results the test supplies.

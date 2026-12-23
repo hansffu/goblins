@@ -154,13 +154,23 @@ impl Network {
                 return Err("invalid pasta namespace readiness".into());
             }
             // The command sees PID 1 in its own PID namespace. Obtain the host
-            // PID from our still-owned child, never from agent input.
+            // PID from our still-owned child, never from agent input. Pasta's
+            // timer also clones a brief helper, which may be gone by now.
             let children = fs::read_to_string(format!("/proc/{0}/task/{0}/children", child.id()))?;
-            let ids: Vec<_> = children.split_whitespace().collect();
-            if ids.len() != 1 || child.try_wait()?.is_some() {
-                return Err("pasta namespace keeper exited".into());
+            let keeper = children.split_whitespace().find(|pid| {
+                fs::read_to_string(format!("/proc/{pid}/status"))
+                    .is_ok_and(|status| starts_pid_namespace(&status))
+            });
+            if let Some(status) = child.try_wait()? {
+                return Err(format!("pasta exited ({status})").into());
             }
-            let pid: u32 = ids[0].parse()?;
+            let Some(pid) = keeper else {
+                return Err(format!(
+                    "no namespace keeper among pasta's children: [{}]",
+                    children.trim()
+                )
+                .into());
+            };
             let user = File::open(format!("/proc/{pid}/ns/user"))?;
             let net = File::open(format!("/proc/{pid}/ns/net"))?;
             if child.try_wait()?.is_some() {
@@ -271,6 +281,16 @@ impl Drop for Network {
     }
 }
 
+/// Whether a process is PID 1 of a PID namespace below ours, from its
+/// `/proc/PID/status`.
+fn starts_pid_namespace(status: &str) -> bool {
+    let pids = status.lines().find_map(|l| l.strip_prefix("NSpid:"));
+    pids.is_some_and(|pids| {
+        let mut pids = pids.split_whitespace();
+        pids.next_back() == Some("1") && pids.next().is_some()
+    })
+}
+
 /// Write a whole `/proc/self` file after fork, without allocating.
 fn write_own(path: &std::ffi::CStr, bytes: &[u8]) -> std::io::Result<()> {
     let fd = unix::cvt(unsafe { libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC) })?;
@@ -301,4 +321,15 @@ fn loopback_up() -> std::io::Result<()> {
     })();
     unsafe { libc::close(socket) };
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_keeper_is_pid_1_of_its_own_namespace_unlike_pastas_helper() {
+        assert!(starts_pid_namespace("Name:\tbash\nNSpid:\t4242\t1\n"));
+        assert!(!starts_pid_namespace("Name:\tpasta\nNSpid:\t4243\n"));
+    }
 }

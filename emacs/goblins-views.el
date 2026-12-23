@@ -557,15 +557,6 @@ Outside the workspace, `goblins-display-agent-function' shows it."
     (funcall goblins-display-agent-function buffer))
   buffer)
 
-(defun goblins--exec-summary (session)
-  "SESSION's live shells and commands, like \" · 1 shell · tramp\", or \"\"."
-  (let ((shells (or (plist-get session :shells) 0))
-        (execs (or (plist-get session :execs) 0)))
-    (propertize
-     (concat (if (> shells 0) (format " · %d shell%s" shells (if (= shells 1) "" "s")) "")
-             (if (> execs 0) " · tramp" ""))
-     'face 'goblins-dim)))
-
 (defun goblins--enter-goblin (source id &optional attach)
   "Show goblin ID of SOURCE's server in the workspace: its agent terminal,
 attached if ATTACH and needed, and its saved windows.  Without a terminal

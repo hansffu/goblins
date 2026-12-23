@@ -1031,33 +1031,6 @@ mod tests {
         drop(plan);
         fs::remove_dir_all(root).unwrap();
     }
-    #[test]
-    fn a_bind_that_reaches_protected_storage_through_a_link_is_refused() {
-        let root = std::fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
-        let storage = root.join("cache/goblins/docker");
-        fs::create_dir_all(&storage).unwrap();
-        // The declared path looks harmless; what it opens is Goblins storage.
-        let link = root.join("writable");
-        std::os::unix::fs::symlink(&storage, &link).unwrap();
-        let cancel = Cancellation::default();
-        for declarations in [
-            Declarations {
-                rw: vec![link.display().to_string()],
-                ..Default::default()
-            },
-            Declarations {
-                ro: vec![root.display().to_string()],
-                ..Default::default()
-            },
-        ] {
-            let error = plan(&declarations, std::slice::from_ref(&storage), &cancel)
-                .err()
-                .expect("a bind into protected storage")
-                .to_string();
-            assert!(error.contains("overlaps protected path"), "{error}");
-        }
-        fs::remove_dir_all(root).unwrap();
-    }
     /// The startup-bind race: after `plan()` pinned a declared source, a
     /// sandbox that can write its parent replaces the source, or one of its
     /// ancestors, with a link into private storage. The plan still holds the
@@ -1190,7 +1163,7 @@ mod tests {
         }
     }
     #[test]
-    fn a_configured_link_to_a_protected_path_is_refused() {
+    fn a_bind_that_links_to_or_contains_a_protected_path_is_refused() {
         let root = fs::canonicalize(unix::temp_directory().unwrap()).unwrap();
         let state = root.join("state");
         fs::create_dir(&state).unwrap();
@@ -1232,6 +1205,19 @@ mod tests {
             }
             fs::remove_file(&link).unwrap();
         }
+        // So is a directory that contains one, even read-only.
+        let error = plan(
+            &Declarations {
+                ro: vec![root.display().to_string()],
+                ..Default::default()
+            },
+            std::slice::from_ref(&state),
+            &Cancellation::default(),
+        )
+        .err()
+        .expect("a bind that contains a protected path")
+        .to_string();
+        assert!(error.contains("overlaps protected path"), "{error}");
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

@@ -93,6 +93,29 @@ class RunnerTests(unittest.TestCase):
             for name in ("DockerOnDemandWorkflow", "DockerSharedScopeWorkflow"):
                 (self.directory / name).unlink()
 
+    def test_a_resolved_fixture_does_not_wait_for_another_build(self):
+        nix = self.directory / "nix"
+        nix.write_text('#!/bin/sh\necho "$PROBE_OUTPUT"\n')
+        nix.chmod(0o755)
+        self.env["PATH"] = str(self.directory) + os.pathsep + self.env["PATH"]
+        self.env["PROBE_OUTPUT"] = str(self.directory / "output")
+        # The second lookup runs while another process holds the build lock.
+        self.module("probe_fixture", "import subprocess,sys\n"
+                    "from build_support import cache_directory, fixture_path\n"
+                    "first = fixture_path('flake#app')\n"
+                    "fixture_path.cache_clear()\n"
+                    "lock = str(cache_directory() / 'fixture-build.lock')\n"
+                    "holder = subprocess.Popen([sys.executable, '-c', 'import fcntl,sys,time; "
+                    "lock = open(sys.argv[1]); fcntl.flock(lock, fcntl.LOCK_EX); "
+                    "print(flush=True); time.sleep(10)', lock], stdout=subprocess.PIPE)\n"
+                    "self.addCleanup(holder.communicate)\n"
+                    "self.addCleanup(holder.kill)\n"
+                    "holder.stdout.readline()\n"
+                    "started = time.monotonic()\n"
+                    "self.assertEqual(fixture_path('flake#app'), first)\n"
+                    "self.assertLess(time.monotonic() - started, 5, 'waited for the build lock')")
+        self.run_runner("--jobs", "2", "probe_fixture")
+
     def test_parallel_runs_record_and_merge_timings(self):
         self.module("probe_a", "self.assertTrue(True)")
         self.module("probe_b", "self.assertTrue(True)")

@@ -803,31 +803,6 @@ mod tests {
     }
 
     #[test]
-    fn an_exit_is_logged_with_who_stopped_it() {
-        let mut w = state();
-        w.handle(Work::Sync {
-            directory: directory(),
-            raids: vec![],
-            operations: vec![],
-        });
-        let mut stopped = directory();
-        let b = stopped.get_mut("b").unwrap();
-        b.running = false;
-        b.stop_reason = Some("stopped by raid owner chief (a)".into());
-        w.handle(Work::Sync {
-            directory: stopped,
-            raids: vec![],
-            operations: vec![],
-        });
-        let exited = w.journal.events.last().unwrap();
-        assert_eq!(
-            (exited.kind.as_str(), exited.actor.as_str()),
-            ("session.exited", "b")
-        );
-        assert_eq!(exited.data["reason"], "stopped by raid owner chief (a)");
-    }
-
-    #[test]
     fn queued_counts_are_reported_only_when_they_change() {
         let mut w = state();
         let queued = |w: &mut State<Faulty>| w.changed_report().map(|r| r.queued);

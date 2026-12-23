@@ -481,6 +481,7 @@ fn an_approved_port_request_is_granted_with_the_endpoint_it_got() {
         d.sessions["a"].record.ports[0].source,
         contract::PortSource::Approved
     );
+    assert_eq!(outcomes(&d, &id), (1, vec!["ready".to_string()]));
 }
 
 #[test]
@@ -908,31 +909,6 @@ fn outcomes(d: &Controller, id: &str) -> (usize, Vec<String>) {
         })
         .collect();
     (decided, completed)
-}
-
-#[test]
-fn an_approval_is_decided_once_and_ends_once() {
-    let _no_forks = unix::no_forks();
-    let mut d = daemon();
-    let (_events, received) = goblin(&mut d, "a");
-    let (id, requester) = ask_port(&mut d, "3000");
-    d.connections.push(requester);
-    let decider = decide(&mut d, &id, true, None);
-    d.connections.push(decider);
-    let (request, _) = ports_call(&received);
-    answer(
-        &mut d,
-        "a",
-        request,
-        Ok(Reply::Bound {
-            mappings: vec![bound("3000", 3000, 3000)],
-        }),
-    );
-    let _ = ports_call(&received);
-    answer(&mut d, "a", request, Ok(Reply::Listening));
-    let _ = ports_call(&received);
-    answer(&mut d, "a", request, Ok(Reply::Committed));
-    assert_eq!(outcomes(&d, &id), (1, vec!["ready".to_string()]));
 }
 
 #[test]

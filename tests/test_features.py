@@ -3,6 +3,7 @@ from collections import Counter
 from io import StringIO
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -11,7 +12,7 @@ from unittest.mock import patch
 from contextlib import redirect_stdout
 
 from run import unique_suite
-from tasks import ROOT, cases, changed_paths, check_manifest, commands, load_manifest, load_suite, make_plan, recommend
+from tasks import PACKAGES, ROOT, cases, changed_paths, check_manifest, commands, load_manifest, load_suite, make_plan, recommend, select_stage
 
 
 class FeatureTests(unittest.TestCase):
@@ -81,12 +82,68 @@ class FeatureTests(unittest.TestCase):
         plan = make_plan(("exec", "full"), data)
         self.assertIsNone(plan.selectors)
         self.assertEqual([label for label, _ in commands(plan, 4, data)],
-                         ["Rust", "Rust host", "Python", "emacs", "nix", "Packaged smoke"])
+                         ["Rust", "emacs", "nix", "Rust host", "Python", "Packaged smoke"])
+        some = make_plan(("devshell",), data)
+        some.checks = ("rust-host", "nix")
+        self.assertEqual([label for label, _ in commands(some, 4, data)], ["nix", "Rust host", "Python"])
         self.assertNotIn("GOBLINS_TEST_CODEX", plan.env)
         self.assertNotIn("GOBLINS_TEST_CODEX", make_plan(("codex",), data).env)
         self.assertEqual(make_plan(("real-agents",), data).env["GOBLINS_TEST_CODEX"], "1")
         with self.assertRaisesRegex(ValueError, "Unknown features"):
             make_plan(("exce",), data)
+
+    def test_the_shared_packages_are_built_before_the_fixtures_unless_nix_does(self):
+        data = load_manifest()
+        labels = lambda *names: [label for label, _ in commands(make_plan(names, data), 4, data)]
+        self.assertEqual(labels("ports"), ["Rust", "Packages", "Rust host", "Python"])
+        self.assertEqual(labels("infrastructure", "exec"), ["Rust", "Packages", "Python"])
+        for names in (("full",), ("codex", "exec"), ("infrastructure",), ("docs",), ("infrastructure", "docs")):
+            with self.subTest(names=names):
+                self.assertNotIn("Packages", labels(*names))
+        # A stage run alone leaves them out: CI hands them over.
+        steps = commands(make_plan(("ports",), data), 4, data)
+        self.assertEqual([label for label, _ in select_stage(steps, "python")], ["Python"])
+        workflow = (ROOT / ".github/workflows/test.yml").read_text()
+        self.assertIn("- group: sandbox\n            checks: " + " ".join(PACKAGES) + "\n", workflow)
+
+    def test_ci_runs_every_stage_of_the_merge_gate(self):
+        data = load_manifest()
+        steps = commands(make_plan(("full",), data), 4, data)
+        workflow = (ROOT / ".github/workflows/test.yml").read_text()
+        stages = ", ".join(re.findall(r"^ +stage: \[(.+)\]$", workflow, re.MULTILINE)).split(", ")
+        self.assertCountEqual([step for stage in stages for step in select_stage(steps, stage)], steps)
+        with self.assertRaisesRegex(ValueError, "no stage rsut"):
+            select_stage(steps, "rsut")
+
+    def test_ci_shares_every_rust_package_between_its_jobs(self):
+        checks = (ROOT / "tests/checks.nix").read_text()
+        packages = re.findall(r"^  (rust-[a-z-]+|secrets-(?:host|sandbox)|worktrees-sandbox|docker-engine) = \(?import",
+                              checks, re.MULTILINE)
+        workflow = (ROOT / ".github/workflows/test.yml").read_text()
+        shared = " ".join(re.findall(r"^ +checks: (.+)$", workflow, re.MULTILINE)).split()
+        self.assertCountEqual(shared, packages)
+
+    def test_ci_publishes_every_package_an_installation_compiles(self):
+        checks = (ROOT / "tests/checks.nix").read_text()
+        packages = set(re.findall(r"^  ([a-z-]+) = \(?import \.\./(?:packages|features)/", checks, re.MULTILINE))
+        # The goblins package holds these; a new package belongs here or in the list.
+        inside = {"rust-daemon", "rust-supervisor-bwrap", "secrets-host"}
+        self.assertLessEqual(inside, packages)
+        workflow = (ROOT / ".github/workflows/test.yml").read_text()
+        published = re.search(r"^ +INSTALLED: (.+)$", workflow, re.MULTILINE)[1].split()
+        self.assertCountEqual(published, packages - inside)
+
+    def test_only_the_push_step_of_a_tested_master_sees_the_cache_token(self):
+        workflow = (ROOT / ".github/workflows/test.yml").read_text()
+        jobs = re.split(r"^  (?=[a-z-]+:$)", workflow.split("\njobs:\n")[1], flags=re.MULTILINE)[1:]
+        names = [job.split(":")[0] for job in jobs]
+        self.assertEqual(names[-1], "publish")
+        publish = jobs[-1]
+        self.assertIn(f"    needs: [{', '.join(names[:-1])}]\n", publish)
+        # No status function, so a dependency that did not succeed skips the job.
+        self.assertIn("    if: github.repository == 'hansffu/goblins' && github.ref == 'refs/heads/master'\n", publish)
+        self.assertEqual(workflow.count("secrets."), 1)
+        self.assertIn("secrets.CACHIX_AUTH_TOKEN", publish.split("- name: ")[-1])
 
     def test_planning_never_builds_or_creates_the_test_cache(self):
         with tempfile.TemporaryDirectory(prefix="goblins-plan-") as folder:

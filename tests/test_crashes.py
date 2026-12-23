@@ -64,15 +64,17 @@ class CrashWorkflows(HostCommandFixture):
                                 pending.append(child)
                 except (FileNotFoundError, ProcessLookupError):
                     pass  # A stopped owner's terminal supervisor may already be reaped.
-            identities, names = {}, {}
+            identities, names, parents = {}, {}, {}
             for pid in descendants:
                 try:
-                    start = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+                    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
                     name = Path(f"/proc/{pid}/comm").read_text().strip()
                 except (FileNotFoundError, ProcessLookupError):
                     continue
-                identities[pid], names[pid] = start, name
-            self.assertEqual(sum(n.startswith(("pasta", "passt")) for n in names.values()), len(payloads), names)
+                identities[pid], names[pid], parents[pid] = fields[19], name, fields[1]
+            # One network each. Pasta briefly clones helpers of the same name.
+            networks = {pid for pid, name in names.items() if name.startswith(("pasta", "passt"))}
+            self.assertEqual(sum(parents[pid] not in networks for pid in networks), len(payloads), names)
             self.assertTrue(any(n.startswith("goblins-mount") for n in names.values()), names)
             audit = next(d.state.glob("communications-*.jsonl"))
 

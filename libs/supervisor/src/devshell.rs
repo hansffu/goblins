@@ -1725,19 +1725,6 @@ mod tests {
     }
 
     #[test]
-    fn changed_lock_paths_name_the_difference() {
-        let mut out = Vec::new();
-        changed_paths(
-            &json!({"nodes":{"nixpkgs":{"locked":{"rev":"a","narHash":"x"}}}}),
-            &json!({"nodes":{"nixpkgs":{"locked":{"rev":"b","narHash":"x"}}}}),
-            "",
-            &mut out,
-            5,
-        );
-        assert_eq!(out, vec!["nodes.nixpkgs.locked.rev"]);
-    }
-
-    #[test]
     fn app_programs_must_name_a_store_output_directly() {
         let hello = "/nix/store/vzs2086bj7hmzjvkn5ggc3d8zs4ss6v8-hello-2.12.3";
         assert_eq!(

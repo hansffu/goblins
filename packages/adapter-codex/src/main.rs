@@ -1102,15 +1102,18 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let endpoint = root.join("server.sock");
         let listener = UnixListener::bind(&endpoint).unwrap();
+        // Built up front: encoding it takes a debug build much of the call's
+        // deadline, which should cover only the transfer and its reading.
+        let result = json!({"padding":"x".repeat((64 << 20) + 1)}).to_string();
         let remote = std::thread::spawn(move || {
             let (peer, _) = listener.accept().unwrap();
             let mut ws = tungstenite::accept(peer).unwrap();
             let request: Value =
                 serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
-            ws.send(Message::text(
-                json!({"id":request["id"],"result":{"padding":"x".repeat((64 << 20) + 1)}})
-                    .to_string(),
-            ))
+            ws.send(Message::text(format!(
+                r#"{{"id":{},"result":{result}}}"#,
+                request["id"]
+            )))
             .unwrap();
             let initialized: Value =
                 serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();

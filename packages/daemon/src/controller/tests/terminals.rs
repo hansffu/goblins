@@ -151,6 +151,8 @@ fn creation_refuses_bad_names_sizes_programs_and_a_seventeenth_terminal() {
         json!({"session":"a","cwd":"relative"}),
         json!({"session":"a","env":[["1BAD","x"]]}),
         json!({"session":"a","unknown":1}),
+        // Only a goblin's own agent can ask for an exit notice.
+        json!({"session":"a","notify":true}),
     ] {
         assert_eq!(refused(&mut d, params)["code"], -32602);
     }
@@ -767,15 +769,6 @@ fn a_goblin_reads_sends_and_waits_on_all_of_its_terminals() {
     ));
     let bad = sandbox_ask(&mut d, "terminals.wait", json!({"terminal":"human"}));
     assert_eq!(bad["error"]["code"], -32602, "{bad}");
-}
-
-#[test]
-fn only_a_goblins_own_agent_can_ask_for_an_exit_notice() {
-    let _no_forks = unix::no_forks();
-    let (mut d, _events, received) = goblin();
-    let reply = ask(&mut d, "terminals.create", json!({"session":"a","notify":true}));
-    assert_eq!(reply["error"]["code"], -32602, "{reply}");
-    assert!(received.lock().unwrap().is_empty());
 }
 
 /// Create an agent terminal that asked for a notice; returns the request

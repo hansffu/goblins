@@ -286,52 +286,6 @@ fn duplicate_send_survives_name_reuse_and_changed_body_conflicts() {
 }
 
 #[test]
-fn reply_completes_original_and_is_idempotent() {
-    let mut f = Fixture::new();
-    let original = f.send("p", "c", "one", "50");
-    let claim = f.next("c", "fetch")["message"].clone();
-    let params =
-        json!({"key":"reply","message":claim["id"],"claim_generation":1,"body":"too high"});
-    let reply = f.call("c", "messages.reply", params.clone()).unwrap();
-    assert_eq!(reply["completed"], original["id"]);
-    assert_eq!(reply["reply"]["in_reply_to"], original["id"]);
-    assert_eq!(reply["reply"]["conversation"], original["conversation"]);
-    assert_eq!(f.mailbox.status("c")["claim"], Value::Null);
-    assert_eq!(f.mailbox.status("p")["queued"], 1);
-    assert_eq!(f.call("c", "messages.reply", params).unwrap(), reply);
-    assert_eq!(f.mailbox.status("p")["queued"], 1);
-    assert_eq!(
-        f.audit
-            .events
-            .iter()
-            .filter(|e| e.kind == "message.replied")
-            .count(),
-        1
-    );
-    assert_eq!(
-        f.complete("p", &claim, "wrong-recipient").unwrap_err(),
-        absent()
-    );
-}
-
-#[test]
-fn reply_to_host_uses_host_inbox_without_granting_other_inbox_access() {
-    let mut f = Fixture::new();
-    f.send("host", "c", "one", "my message");
-    let claim = f.next("c", "fetch")["message"].clone();
-    f.call(
-        "c",
-        "messages.reply",
-        json!({"key":"reply","message":claim["id"],"claim_generation":1,"body":"done"}),
-    )
-    .unwrap();
-    let host_claim = f.next("host", "fetch")["message"].clone();
-    assert_eq!(host_claim["body"], "done");
-    assert_eq!(host_claim["recipient"], "host");
-    f.complete("host", &host_claim, "done").unwrap();
-}
-
-#[test]
 fn full_reply_inbox_does_not_complete_original() {
     let mut f = Fixture::new();
     f.mailbox.limits.inbox = 1;
@@ -1045,106 +999,18 @@ fn other_events_leave_queued_messages_room_to_be_fetched_and_completed() {
 }
 
 #[test]
-fn generated_mutation_result_producers_match_original_wire_expressions() {
-    fn check(f: &Fixture, actor: &str, method: &str, params: Value) {
-        let command = Mutation::parse(method, params).unwrap();
-        let change = f
-            .mailbox
-            .prepare(actor, &command, &f.directory, 123, 456)
-            .unwrap();
-        let old = match command {
-            Mutation::Read(_) | Mutation::Status(_) => {
-                unreachable!("new operations have no legacy wire shape")
-            }
-            Mutation::Send(_) => json!(change.messages[0]),
-            Mutation::Next(_) => match change.messages.first() {
-                Some(message) => {
-                    json!({"message":message,"claim_generation":message.claim_generation})
-                }
-                None => json!({"message":null,"claim_generation":null}),
-            },
-            Mutation::Reply(_) => {
-                json!({"reply":change.messages[1],"completed":change.messages[0].id})
-            }
-            Mutation::Complete(_) => {
-                json!({"message":change.messages[0].id,"state":change.messages[0].state})
-            }
-            Mutation::Requeue(_) => {
-                json!({"message":change.messages[0].id,"claim_generation":change.messages[0].claim_generation})
-            }
-        };
-        if method == "inbox.next" && !change.messages.is_empty() {
-            assert_eq!(change.result["message"]["state"], "claimed");
-            assert_eq!(
-                change.result["message"]["claim_generation"],
-                change.result["claim_generation"]
-            );
-            assert!(change.result["claim_generation"].as_u64().unwrap() > 0);
-        }
-        assert_eq!(change.result, old, "{method}");
-    }
+fn a_claim_reports_its_generation_up_to_the_largest() {
     let mut f = Fixture::new();
-    check(&f, "c", "inbox.next", json!({"key":"empty"}));
-    check(
-        &f,
-        "host",
-        "messages.send",
-        json!({"key":"send","to":"scout","body":"hello"}),
-    );
-    let message = f.mailbox.new_message(
-        "host",
-        "c",
-        "hello",
-        "conversation".into(),
-        None,
-        &f.directory,
-        123,
-        456,
-    );
-    assert_eq!(
-        json!(message),
-        json!({"id":format!("{INSTANCE}-m123"),"conversation":"conversation","sender":"host","recipient":"c","sender_name":"host","recipient_name":"scout","in_reply_to":null,"body":"hello","created_sequence":123,"created_at":456,"state":"queued","claim_generation":0,"failure":null})
-    );
     f.send("host", "scout", "one", "hello");
-    check(&f, "c", "inbox.next", json!({"key":"fetch"}));
-    let claim = f.next("c", "fetch")["message"].clone();
-    for (method, params) in [
-        (
-            "messages.reply",
-            json!({"key":"reply","message":claim["id"],"claim_generation":claim["claim_generation"],"body":"answer"}),
-        ),
-        (
-            "inbox.complete",
-            json!({"key":"done","message":claim["id"],"claim_generation":claim["claim_generation"]}),
-        ),
-        (
-            "inbox.requeue",
-            json!({"key":"retry","message":claim["id"],"claim_generation":claim["claim_generation"],"reason":"later"}),
-        ),
-    ] {
-        check(&f, "c", method, params);
-    }
-    f.call("c","inbox.requeue",json!({"key":"requeue","message":claim["id"],"claim_generation":claim["claim_generation"],"reason":"later"})).unwrap();
-    check(&f, "c", "inbox.next", json!({"key":"fetch-again"}));
-    f.mailbox
-        .messages
-        .iter_mut()
-        .find(|m| m.id == claim["id"].as_str().unwrap())
-        .unwrap()
-        .claim_generation = u64::MAX;
-    check(&f, "c", "inbox.next", json!({"key":"fetch-maximum"}));
+    f.next("c", "fetch");
+    f.mailbox.messages[0].claim_generation = u64::MAX;
+    let claim = f.next("c", "fetch-maximum");
+    assert_eq!(claim["claim_generation"], u64::MAX);
+    assert_eq!(claim["message"]["claim_generation"], u64::MAX);
 }
 
 #[test]
-fn generated_inbox_status_matches_original_producer_and_hides_operation_owner() {
-    fn old(m: &Mailbox, actor: &str) -> Value {
-        let inbox = || {
-            m.messages
-                .iter()
-                .filter(|message| message.recipient == actor)
-        };
-        json!({"queued":inbox().filter(|m|m.state==State::Queued).count(),"claim":inbox().find(|m|m.state==State::Claimed).map(|m|&m.id),"head":inbox().find(|m|matches!(m.state,State::Queued|State::Claimed)).map(|m|json!([m.id,m.claim_generation])),"revision":m.sequence,"audit_failed":m.audit_failed,"raid_audit_failed":m.raid_audit_failed,"operations":m.operations.values().filter(|o|o.session==actor).collect::<Vec<_>>()})
-    }
+fn inbox_status_reports_the_queue_claim_and_audit_and_hides_operation_owner() {
     let mut f = Fixture::new();
     f.mailbox.operations.insert(
         "op".into(),
@@ -1156,17 +1022,28 @@ fn generated_inbox_status_matches_original_producer_and_hides_operation_owner() 
             state: "pending",
         },
     );
-    f.send("host", "scout", "send", "hello");
-    for stage in 0..3 {
-        if stage == 1 {
+    let id = f.send("host", "scout", "send", "hello")["id"].clone();
+    // Queued, then claimed, then with both logs failed.
+    for (revision, queued, claim, generation, failed) in [
+        (1, 1, Value::Null, 0, false),
+        (2, 0, id.clone(), 1, false),
+        (2, 0, id.clone(), 1, true),
+    ] {
+        if revision == 2 && !failed {
             f.next("c", "fetch");
         }
-        if stage == 2 {
-            f.mailbox.audit_failed = true;
-            f.mailbox.raid_audit_failed = true;
-        }
-        for actor in ["host", "c", "x"] {
-            assert_eq!(f.mailbox.status(actor), old(&f.mailbox, actor));
+        f.mailbox.audit_failed = failed;
+        f.mailbox.raid_audit_failed = failed;
+        let empty = json!({"queued":0,"claim":null,"head":null,"revision":revision,
+            "audit_failed":failed,"raid_audit_failed":failed,"operations":[]});
+        let mut own = empty.clone();
+        own["queued"] = json!(queued);
+        own["claim"] = claim;
+        own["head"] = json!([id, generation]);
+        own["operations"] = json!([
+            {"request":"op","kind":"package","subject":"hello","state":"pending"}]);
+        for (actor, expected) in [("host", &empty), ("c", &own), ("x", &empty)] {
+            assert_eq!(f.mailbox.status(actor), *expected, "{actor}");
             // What the sandbox clients and adapters read from it.
             goblins_protocol::contract::decode_reply::<goblins_protocol::contract::sandbox::InboxStatus>(
                 f.mailbox.status(actor),
@@ -1259,10 +1136,6 @@ fn c13b2_expect_event(f: &Fixture, kind: &str, actor: &str, sessions: &[&str], d
     let expected = json!({"instance":INSTANCE,"sequence":f.audit.events.len(),
         "timestamp":1000,"kind":kind,"actor":actor,"sessions":sessions,"data":data});
     assert_eq!(serde_json::to_value(event).unwrap(), expected);
-    assert_eq!(
-        serde_json::to_string(&serde_json::to_value(event).unwrap()).unwrap(),
-        serde_json::to_string(&expected).unwrap()
-    );
 }
 
 #[test]
@@ -1296,6 +1169,13 @@ fn c13b2_mutation_events_preserve_original_payloads_and_retries() {
         );
 
         let claim = f.next("c", "next");
+        let mut expected_claim = original_message.clone();
+        expected_claim["state"] = json!("claimed");
+        expected_claim["claim_generation"] = json!(1);
+        assert_eq!(
+            claim,
+            json!({"message":expected_claim,"claim_generation":1})
+        );
         c13b2_expect_event(
             &f,
             "message.claimed",
@@ -1323,6 +1203,7 @@ fn c13b2_mutation_events_preserve_original_payloads_and_retries() {
 
         let requeue = json!({"key":"requeue","message":sent["id"],"claim_generation":1,"reason":"later\0\né"});
         let requeued = f.call("c", "inbox.requeue", requeue.clone()).unwrap();
+        assert_eq!(requeued, json!({"message":sent["id"],"claim_generation":2}));
         c13b2_expect_event(
             &f,
             "message.requeued",
@@ -1360,7 +1241,11 @@ fn c13b2_mutation_events_preserve_original_payloads_and_retries() {
         expected_reply["in_reply_to"] = sent["id"].clone();
         expected_reply["body"] = json!("answer");
         expected_reply["created_sequence"] = json!(sequence);
-        assert_eq!(replied["reply"], expected_reply);
+        assert_eq!(
+            replied,
+            json!({"reply":expected_reply,"completed":sent["id"]})
+        );
+        assert_eq!(f.mailbox.status("c")["claim"], Value::Null);
         c13b2_expect_event(
             &f,
             "message.replied",
@@ -1376,8 +1261,18 @@ fn c13b2_mutation_events_preserve_original_payloads_and_retries() {
             &["c", sender],
             json!({"key":"reply","method":"messages.reply","message":replied["reply"]["id"]}),
         );
+        if sender != "host" {
+            assert_eq!(
+                f.complete(sender, &claim, "wrong-recipient").unwrap_err(),
+                absent()
+            );
+        }
         let response = f.next(sender, "response")["message"].clone();
         let completed = f.complete(sender, &response, "complete").unwrap();
+        assert_eq!(
+            completed,
+            json!({"message":response["id"],"state":"completed"})
+        );
         c13b2_expect_event(
             &f,
             "message.completed",

@@ -52,40 +52,6 @@ mod tests {
     }
 
     #[test]
-    fn linux_supports_everything_the_policy_allows_and_lists_todays_features() {
-        let (policy, support) = (policy(), Support::linux());
-        let capabilities = Capabilities {
-            policy: &policy,
-            support: &support,
-        };
-        for (operation, _) in operations() {
-            assert_eq!(capabilities.check(&operation), Ok(()), "{operation:?}");
-        }
-        assert_eq!(
-            support.sandbox_features(),
-            [
-                "scopes",
-                "docker-enable",
-                "package-grants",
-                "terminal-detach",
-                "sandbox-status",
-                "agent-activity-v1",
-                "agent-inbox-v1",
-                "flake-run",
-                "devshell-diff",
-                "run-targets",
-                "raids",
-                "raid-owner",
-                "editor-open",
-                "variables",
-                "host-commands",
-                "terminals"
-            ]
-        );
-        assert_eq!(support.lacks(&policy, false), None);
-    }
-
-    #[test]
     fn a_missing_feature_refuses_exactly_its_operations_and_drops_its_protocol_feature() {
         let policy = policy();
         for (operation, missing) in operations() {
@@ -182,42 +148,10 @@ mod tests {
     }
 
     #[test]
-    fn run_targets_keep_todays_two_messages() {
-        let mut policy = policy();
-        let support = Support::linux();
-        let member = |policy: &Policy, target: &str| {
-            Capabilities {
-                policy,
-                support: &support,
-            }
-            .check(&Operation::RunMember {
-                configuration: target.into(),
-            })
-        };
-        assert_eq!(member(&policy, "shell"), Ok(()));
-        assert_eq!(
-            member(&policy, "other"),
-            Err(Refusal::Policy {
-                code: -32602,
-                message:
-                    "configuration 'other' is not an allowed run target of 'shell'; allowed: shell"
-                        .into()
-            })
-        );
-        policy.run_targets.clear();
-        assert_eq!(
-            member(&policy, "shell"),
-            Err(Refusal::Policy {
-                code: -32602,
-                message: "configuration 'shell' permits no run targets".into()
-            })
-        );
-    }
-
-    #[test]
     fn a_feature_counts_only_where_the_policy_needs_it() {
         let mut policy = policy();
         let mut support = Support::linux();
+        assert_eq!(support.lacks(&policy, false), None);
         support.0.remove(&Feature::AttachClients);
         support.0.remove(&Feature::SharedPid);
         assert_eq!(support.lacks(&policy, false), Some(Feature::SharedPid));

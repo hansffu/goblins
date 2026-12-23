@@ -12,11 +12,13 @@ import time
 import tomllib
 import unittest
 
-from support import cases
+from support import FLAKE, cases
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = Path(__file__).with_name("features.toml")
 CHECKS = ("rust", "rust-host", "emacs", "nix", "packaged")
+# The sandbox executables every fixture holds, as flake checks.
+PACKAGES = ("rust-sandbox-cli", "rust-mount-helper", "secrets-sandbox", "worktrees-sandbox")
 
 
 def load_manifest(path=MANIFEST):
@@ -94,6 +96,7 @@ class Plan:
     selectors: tuple | None
     checks: tuple
     env: dict
+    fixtures: bool = True
 
 
 def make_plan(names, data):
@@ -116,24 +119,41 @@ def make_plan(names, data):
     # deduplicates actual IDs, including overlapping explicit selectors.
     selectors = tuple(s for s in dict.fromkeys(selectors)
                       if not any(s.startswith(parent + ".") for parent in selectors if parent != s))
-    return Plan(names, selectors, tuple(check for check in CHECKS if check in checks), env)
+    fixtures = any(data["features"][name].get("fixtures", True) for name in names)
+    return Plan(names, selectors, tuple(check for check in CHECKS if check in checks), env, fixtures)
 
 
 def commands(plan, jobs, data):
+    """The stages in order: the quick ones first, then Nix, which builds with
+    more jobs than the test fixtures do, before the stages that use its packages."""
     steps = []
     if "rust" in plan.checks:
         steps.append(("Rust", ["just", "test-rust"]))
-    if "rust-host" in plan.checks:
-        steps.append(("Rust host", ["just", "test-rust-host"]))
-    if plan.selectors is None or plan.selectors:
-        steps.append(("Python", [sys.executable, "tests/run.py", "-j", str(jobs), *(plan.selectors or ())]))
     for check in ("emacs", "nix"):
         if check in plan.checks:
             steps.append((check, ["just", "test-" + check]))
+    python = plan.selectors is None or bool(plan.selectors)
+    if "nix" not in plan.checks and plan.fixtures and (python or "rust-host" in plan.checks):
+        # Without this the first fixtures build these one at a time, beside the
+        # test workers. Nothing else runs yet, so use the jobs test-nix uses.
+        steps.append(("Packages", ["nix", "build", "--no-link", "--no-write-lock-file", "--max-jobs", "4",
+                                   "--cores", "4", *(f"{FLAKE}#checks.x86_64-linux.{name}" for name in PACKAGES)]))
+    if "rust-host" in plan.checks:
+        steps.append(("Rust host", ["just", "test-rust-host"]))
+    if python:
+        steps.append(("Python", [sys.executable, "tests/run.py", "-j", str(jobs), *(plan.selectors or ())]))
     if "packaged" in plan.checks:
         steps.append(("Packaged smoke", [sys.executable, "tests/run.py", "--packaged", "-j", str(jobs),
                                          *data["merge"]["packaged"]]))
     return steps
+
+
+def select_stage(steps, stage):
+    """One stage of a plan, so CI can run the stages on separate machines."""
+    stages = {label.lower().replace(" ", "-"): (label, command) for label, command in steps}
+    if stage not in stages:
+        raise ValueError(f"no stage {stage} in this selection; choose from: {', '.join(stages)}")
+    return [stages[stage]]
 
 
 def main(argv=None):
@@ -145,11 +165,12 @@ def main(argv=None):
     parser.add_argument("--paths", nargs="+", default=[], help="recommend tasks for repository-relative paths")
     parser.add_argument("--changed", metavar="BASE", help="include branch/worktree/untracked changes since merge-base with BASE")
     parser.add_argument("-j", "--jobs", type=int, choices=(1, 2, 4, 8, 12), default=12)
+    parser.add_argument("--stage", help="run only this stage of the selection, e.g. rust-host or packaged-smoke")
     args = parser.parse_args(argv)
     try:
         data = load_manifest()
         if args.list:
-            print("full             Full merge gate: Rust, Rust host, all Python, ERT, Nix and packaged smoke")
+            print("full             Full merge gate: Rust, ERT, Nix, Rust host, all Python and packaged smoke")
             for name, feature in data["features"].items():
                 print(f"{name:16} {feature['description']}")
             return 0
@@ -173,6 +194,8 @@ def main(argv=None):
         if plan.env:
             print("Environment: " + shlex.join(f"{k}={v}" for k, v in sorted(plan.env.items())), flush=True)
         steps = commands(plan, args.jobs, data)
+        if args.stage is not None:
+            steps = select_stage(steps, args.stage)
         env = {**os.environ, **plan.env}
         for label, command in steps:
             print(f"{label}: {shlex.join(command)}", flush=True)

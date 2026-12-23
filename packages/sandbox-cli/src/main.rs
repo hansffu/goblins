@@ -1286,25 +1286,7 @@ mod tests {
     }
 
     #[test]
-    fn flake_run_serves_only_the_dev_shell_flake_and_runs_store_programs() {
-        let dir = scratch("flake");
-        let other = dir.join("other");
-        std::fs::create_dir(&other).unwrap();
-        let trusted = || Ok(dir.join("flake.lock"));
-        let error = served_app(Some(&format!("{}#hello", other.display())), trusted).unwrap_err();
-        assert!(
-            error.contains("serves only this sandbox's dev shell flake"),
-            "{error}"
-        );
-        assert_eq!(
-            served_app(Some(&format!("{}#hello", dir.display())), trusted).unwrap(),
-            "hello"
-        );
-        let unused = || -> Result<_, String> { panic!("#APP needs no trusted lock") };
-        assert_eq!(served_app(Some("#hello"), unused).unwrap(), "hello");
-        assert_eq!(served_app(Some("#"), unused).unwrap(), "default");
-        std::fs::remove_dir_all(dir).unwrap();
-
+    fn flake_run_asks_for_the_app_and_runs_only_store_programs() {
         assert_eq!(contract::sandbox::FlakeRun::NAME, "flake.run");
         assert_eq!(
             contract::params_value::<contract::sandbox::FlakeRun>(contract::FlakeRunParams {
@@ -1431,6 +1413,8 @@ mod tests {
     fn flake_run_serves_only_the_dev_shell_flake() {
         let flake = std::env::temp_dir().join(format!("goblins-flake-run-{}", std::process::id()));
         std::fs::create_dir_all(&flake).unwrap();
+        let other = flake.join("other");
+        std::fs::create_dir(&other).unwrap();
         let lock = || Ok(flake.join("flake.lock"));
         let refused = format!(
             "flake run serves only this sandbox's dev shell flake ({}); use #APP",
@@ -1440,6 +1424,7 @@ mod tests {
             "/tmp#greet",
             "github:NixOS/nixpkgs#hello",
             "/nonexistent#greet",
+            &format!("{}#greet", other.display()),
         ] {
             assert_eq!(
                 served_app(Some(installable), lock),
@@ -1458,6 +1443,7 @@ mod tests {
         // Without a flake, the dev shell's own is meant and nothing is asked.
         let unasked = || -> Result<std::path::PathBuf, String> { panic!("asked for the lock") };
         assert_eq!(served_app(Some("#greet"), unasked).unwrap(), "greet");
+        assert_eq!(served_app(Some("#"), unasked).unwrap(), "default");
         std::fs::remove_dir_all(flake).unwrap();
     }
     #[test]

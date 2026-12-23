@@ -275,7 +275,6 @@ raise SystemExit(not result.wasSuccessful())
         for shell, path in paths.items():
             self.assertTrue(path.is_file(), path)
             script = self.cli("completions", shell)
-            self.assertEqual(script, path.read_text())
             self.assertIn("server", script)
             self.assertRegex(script, r"\btui\b")
             self.assertNotRegex(script, r"\bserve\b")

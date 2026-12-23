@@ -67,8 +67,9 @@ def main(args=None):
     if args:
         return cargo("test", "--locked", *args)
     # Separate processes isolate fork-sensitive tests. Nextest leaves doctests
-    # to Cargo, so both commands must succeed.
-    return (cargo("nextest", "run", "--locked", "--workspace", "--test-threads", "16", "--retries", "0")
+    # to Cargo, so both commands must succeed. One failure does not hide others.
+    return (cargo("nextest", "run", "--locked", "--workspace", "--test-threads", "16", "--retries", "0",
+                  "--no-fail-fast")
             or cargo("test", "--locked", "--workspace", "--doc"))
 
 

@@ -1728,34 +1728,6 @@ mod tests {
     }
 
     #[test]
-    fn a_holder_may_hold_at_most_64_mappings() {
-        let mut ports = Ports::default();
-        let a = Holder::Scope("work".into());
-        let many: Vec<_> = (1..=64)
-            .map(|p| bound(&format!("{}", 10000 + p), "127.0.0.1", 10000 + p, 10000 + p))
-            .collect();
-        ports
-            .admit(&a, "work", &many, Source::Configuration, 0, name)
-            .unwrap();
-        let error = ports
-            .admit(
-                &a,
-                "work",
-                &[bound("1", "127.0.0.1", 1, 1)],
-                Source::Host,
-                1,
-                name,
-            )
-            .unwrap_err();
-        assert_eq!(
-            error,
-            "scope work would hold 65 port mappings; at most 64 are allowed"
-        );
-        assert!(ports.release(&a));
-        assert!(ports.holders().is_empty());
-    }
-
-    #[test]
     fn relay_rules_refuse_the_second_in_either_order() {
         let a = (Holder::Session("a".into()), "work");
         let b = (Holder::Session("b".into()), "work");
@@ -1953,7 +1925,7 @@ mod tests {
     }
 
     #[test]
-    fn reverses_count_toward_the_limit_and_are_removed_by_goblin_port() {
+    fn a_holder_has_at_most_64_mappings_and_reverses_are_removed_by_goblin_port() {
         let mut ports = Ports::default();
         let a = Holder::Scope("work".into());
         let mut many: Vec<_> = (1..=32)
@@ -1987,5 +1959,7 @@ mod tests {
         );
         ports.remove(&a, &[Key::Reverse { goblin_port: 10001 }]);
         assert_eq!(ports.of(&a).len(), 63);
+        assert!(ports.release(&a));
+        assert!(ports.holders().is_empty());
     }
 }

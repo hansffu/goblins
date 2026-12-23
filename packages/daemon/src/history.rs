@@ -944,7 +944,7 @@ mod tests {
         assert_eq!(r.packages.denied, ["nmap"]);
     }
     #[test]
-    fn auto_approve_yields_to_explicit_outcomes_and_v1_records_read_as_v2() {
+    fn auto_approve_yields_to_explicit_outcomes() {
         let mut r = record("a", 1);
         r.deny("nmap").unwrap();
         r.approve("jq").unwrap();
@@ -965,30 +965,6 @@ mod tests {
         r.deny("jq").unwrap();
         assert_eq!(r.packages.approved, ["htop"]);
         assert_eq!(r.packages.denied, ["nmap", "jq"]);
-        // A version 1 record has no auto_approve and is read as the current version.
-        let (_store, root) = store();
-        let directory = root.join("v1");
-        fs::create_dir(&directory).unwrap();
-        let mut v1 = serde_json::to_value(record("old", 1)).unwrap();
-        v1["version"] = 1.into();
-        v1["packages"]
-            .as_object_mut()
-            .unwrap()
-            .remove("auto_approve");
-        fs::write(directory.join("old.json"), v1.to_string()).unwrap();
-        // A version this build does not know is ignored.
-        let mut future = v1.clone();
-        future["version"] = (VERSION + 1).into();
-        fs::write(
-            directory.join("new.json"),
-            future.to_string().replace("\"old\"", "\"new\""),
-        )
-        .unwrap();
-        let loaded = load(&directory).unwrap();
-        assert_eq!(loaded.keys().collect::<Vec<_>>(), ["old"]);
-        assert_eq!(loaded["old"].version, VERSION);
-        assert!(loaded["old"].packages.auto_approve.is_empty());
-        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn early_v4_grants_normalize_once_at_the_file_boundary() {
@@ -1006,16 +982,10 @@ mod tests {
     }
 
     #[test]
-    fn selection_round_trips_and_defaults_to_none() {
+    fn a_version_3_record_keeps_its_selected_directory() {
         let (_store, root) = store();
         let directory = root.join("worktrees");
         fs::create_dir(&directory).unwrap();
-        // A version 2 record has no selected_directory field at all.
-        let mut v2 = serde_json::to_value(record("old", 1)).unwrap();
-        v2["version"] = 2.into();
-        v2.as_object_mut().unwrap().remove("selected_directory");
-        fs::write(directory.join("old.json"), v2.to_string()).unwrap();
-        // A version 3 record keeps the selected_directory it was written with.
         let mut recorded = record("new", 2);
         recorded.version = 3;
         recorded.selected_directory = Some(goblins_runtime::SelectedDirectory {
@@ -1028,13 +998,10 @@ mod tests {
         )
         .unwrap();
         let loaded = load(&directory).unwrap();
-        assert_eq!(loaded["old"].version, VERSION);
-        assert_eq!(loaded["old"].selected_directory, None);
         assert_eq!(
             loaded["new"].selected_directory,
             recorded.selected_directory
         );
-        assert_eq!(VERSION, 4);
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -1353,53 +1320,6 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn prune_needs_a_criterion_and_combines_them() {
-        let day = 86_400_000;
-        let records: BTreeMap<_, _> = [("a", 1), ("b", 10), ("c", 20), ("d", 30), ("live", 0)]
-            .map(|(id, d)| (id.to_string(), record(id, d * day)))
-            .into();
-        let running = BTreeSet::from(["live".to_string()]);
-        let now = 31 * day;
-        let prune = |p: Prune| p.select(&records, &running, now);
-        assert!(prune(Prune::default()).is_empty());
-        assert_eq!(
-            prune(Prune {
-                older_than: Some(15 * day),
-                ..Default::default()
-            }),
-            ["a", "b"]
-        );
-        assert_eq!(
-            prune(Prune {
-                before: Some(20 * day),
-                ..Default::default()
-            }),
-            ["a", "b"]
-        );
-        assert_eq!(
-            prune(Prune {
-                keep: Some(2),
-                ..Default::default()
-            }),
-            ["a", "b"]
-        );
-        assert_eq!(
-            prune(Prune {
-                keep: Some(1),
-                older_than: Some(25 * day),
-                ..Default::default()
-            }),
-            ["a"]
-        );
-        assert_eq!(
-            prune(Prune {
-                keep: Some(0),
-                ..Default::default()
-            }),
-            ["a", "b", "c", "d"]
-        );
-    }
-    #[test]
     fn records_resolve_by_any_of_their_ids_and_never_by_name() {
         let (mut s, root) = store();
         let mut line = record("aa-s1", 1);
@@ -1599,6 +1519,7 @@ mod tests {
             (serde_json::json!({"before":10}), vec!["a"]),
             (serde_json::json!({"older_than":10}), vec!["a"]),
             (serde_json::json!({"older_than":30}), vec![]),
+            (serde_json::json!({"keep":1,"older_than":15}), vec!["a"]),
             (
                 serde_json::json!({"keep":2,"before":11,"older_than":9,"dry_run":true}),
                 vec!["a", "c"],
