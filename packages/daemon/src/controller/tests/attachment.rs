@@ -208,7 +208,13 @@ fn a_goblin_detaches_only_itself_and_keeps_its_pending_approval() {
     // The positional form is accepted, and closes the connection it came on.
     let (mut caller, _peer) = connection(Role::Sandbox("a".into()));
     caller.initialized = true;
-    let accepted = dispatch(&mut d, &mut caller, "sessions.detach", json!([]), Some(json!(1)));
+    let accepted = dispatch(
+        &mut d,
+        &mut caller,
+        "sessions.detach",
+        json!([]),
+        Some(json!(1)),
+    );
     assert_eq!(accepted["result"], json!({"accepted":true}));
     assert!(caller.close);
     assert!(matches!(

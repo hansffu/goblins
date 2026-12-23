@@ -1172,7 +1172,10 @@ fn c13b2_mutation_events_preserve_original_payloads_and_retries() {
         let mut expected_claim = original_message.clone();
         expected_claim["state"] = json!("claimed");
         expected_claim["claim_generation"] = json!(1);
-        assert_eq!(claim, json!({"message":expected_claim,"claim_generation":1}));
+        assert_eq!(
+            claim,
+            json!({"message":expected_claim,"claim_generation":1})
+        );
         c13b2_expect_event(
             &f,
             "message.claimed",

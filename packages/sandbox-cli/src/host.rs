@@ -336,7 +336,11 @@ mod tests {
             (json!({"status":"finished","code":3}), true, 3),
             (json!({"status":"cancelled","code":143}), true, 143),
             (json!({"status":"failed","code":127}), true, 127),
-            (json!({"status":"failed","message":"supervisor"}), true, NOT_RUN),
+            (
+                json!({"status":"failed","message":"supervisor"}),
+                true,
+                NOT_RUN,
+            ),
             (json!({"status":"denied"}), true, NOT_RUN),
             (json!({"status":"withdrawn"}), true, NOT_RUN),
             // Codes that are no 32-bit integer, and replies that are no status.
