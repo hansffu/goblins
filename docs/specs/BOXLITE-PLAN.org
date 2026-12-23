@@ -212,6 +212,8 @@ Done when:
 
 - The ADR, user guide and API documentation are complete.
 - A fresh =goblins-codex= goblin has reviewed the whole branch, with nothing left open.
+- Current =master= is merged into =boxlite= without conflicts, before the final review and gate.
+- The user has decided whether the merge is a =release:minor= milestone, as the =prepare-pr= skill asks.
 - The merge gate passes in GitHub Actions. Skipped VM tests are reported and have been run on the host.
 
 After the merge, open an issue about file locks on shared storage.
