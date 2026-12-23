@@ -128,6 +128,11 @@ impl Session {
         expected: Option<&Path>,
         pin: Option<goblins_runtime::Fd>,
     ) -> Result<Reply> {
+        if self.launch.boxlite.is_some() {
+            return Ok(Err(
+                "a goblin in a BoxLite box gets its files when it starts; they cannot change while it runs".into(),
+            ));
+        }
         let path = change.path();
         let prepare = || -> Result<_> {
             path_mount::check(path)?;

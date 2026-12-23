@@ -261,6 +261,10 @@ impl Worker {
                         token.check()?;
                         let mut launch = crate::config::launch(&config)?;
                         launch.editor = editor;
+                        // Before the slow evaluation.
+                        if launch.boxlite.is_some() && dev_shell.is_some() {
+                            return Err("runtime = \"boxlite\" does not support a dev shell".into());
+                        }
                         let cwd_record = recreate.as_ref().and_then(|r| r.inherited_cwd.clone());
                         if cwd_record.is_none() {
                             launch.cwd = cwd.clone();

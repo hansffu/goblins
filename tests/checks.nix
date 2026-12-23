@@ -61,6 +61,15 @@ let
       );
     };
   };
+  brokenBoxImage = vmRunner.makeImage {
+    extraCommands = ''
+      chmod u+w bin nix/store
+      rm bin/mount
+      mv etc/passwd etc/real-passwd
+      ln -s real-passwd etc/passwd
+      mkdir nix/store/00000000000000000000000000000000-unregistered
+    '';
+  };
   rejected = configuration: !(builtins.tryEval (mkGoblins configuration).config.drvPath).success;
   invalid = [
     # Each configuration within 16 KiB, together over 256 KiB.
@@ -392,8 +401,44 @@ let
       args = [ "--" ];
       launchOptions.mode.choices.fast.args = [ "--fast" ];
     }
+    { runtime = "docker"; }
+    { boxlite.cpus = 2; }
     # Within every per-item bound, but over 16 KiB in the manifest.
     { launchOptions = largeLaunchOptions 16; }
+  ]
+  ++ map (options: { goblins.bad = mkGoblin (base // { runtime = "boxlite"; } // options); }) [
+    { boxlite.unknown = 1; }
+    { boxlite.image = "relative"; }
+    { boxlite.cpus = 0; }
+    { boxlite.cpus = 17; }
+    { boxlite.cpus = "2"; }
+    { boxlite.memoryMiB = 100; }
+    { boxlite.diskGB = 0; }
+    { allowNix = true; }
+    { allowedDevices = [ "/dev/kvm" ]; }
+    { allowedDomains = [ ]; }
+    { hostCommands.enable = true; }
+    { onAttach.command = [ "client" ]; }
+    { ports.forward = [ "8080" ]; }
+    { ports.reverse = [ "5432" ]; }
+  ]
+  ++
+    map
+      (options: {
+        scopes.work = mkScope { docker.enable = true; };
+        goblins.bad = mkGoblin (base // { runtime = "boxlite"; } // options);
+      })
+      [
+        { scope = "work"; }
+        { allowedScopes = [ "work" ]; }
+        {
+          scope = "work";
+          docker.enable = true;
+        }
+      ]
+  ++ [
+    { goblins.bad = mkClaudeGoblin { runtime = "boxlite"; }; }
+    { goblins.bad = mkCodexGoblin { runtime = "boxlite"; }; }
   ]
   # Over the daemon's 1 MiB manifest limit.
   ++ [
@@ -794,15 +839,38 @@ in
     };
   # Breaks the image contract: a missing tool, a passwd file that is a link and
   # a store path that the image's Nix database does not know.
-  broken-box-image = vmRunner.makeImage {
-    extraCommands = ''
-      chmod u+w bin nix/store
-      rm bin/mount
-      mv etc/passwd etc/real-passwd
-      ln -s real-passwd etc/passwd
-      mkdir nix/store/00000000000000000000000000000000-unregistered
-    '';
-  };
+  broken-box-image = brokenBoxImage;
+  # Goblins in boxes, started by the daemon (tests/test_boxlite.py).
+  box-goblins =
+    let
+      shell =
+        box:
+        mkGoblin (
+          base
+          // {
+            runtime = "boxlite";
+            boxlite = box;
+            args = [
+              "--noprofile"
+              "--norc"
+              "-i"
+            ];
+            allowedPackages = [ pkgs.coreutils ];
+            env.PS1 = "host-test> ";
+            worktrees.enable = false;
+          }
+        );
+    in
+    mkGoblins {
+      goblins = {
+        host = shell {
+          cpus = 2;
+          memoryMiB = 1024;
+          diskGB = 5;
+        };
+        broken = shell { image = brokenBoxImage; };
+      };
+    };
   # BoxLite and the default image stay out of installations that do not use them.
   installation-without-boxlite =
     let
@@ -2221,6 +2289,19 @@ in
     ];
     assert builtins.all rejected invalid;
     assert !((mkGoblin base).goblin ? ports);
+    assert !((mkGoblin base).goblin ? boxlite);
+    assert
+      let
+        box =
+          (mkGoblin (
+            base
+            // {
+              runtime = "boxlite";
+              boxlite.cpus = 2;
+            }
+          )).goblin.boxlite;
+      in
+      box.cpus == 2 && box.memory_mib == 4096 && box.disk_gb == 10 && box.image == "${vmRunner.image}";
     # Addresses as the daemon parses them, the mixed IPv6 form included.
     assert
       (mkGoblin (base // { ports.forward = [ "[::ffff:127.0.0.1]:8080:3000" "[::1]:0:3000" ]; }))

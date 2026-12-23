@@ -161,7 +161,7 @@ impl Drop for Storage {
 /// Members own their files and may have removed write or search permission.
 /// Restore owner access on directories before deleting, without following
 /// symbolic links out of the tree.
-fn remove_tree(path: &Path) -> std::io::Result<()> {
+pub(crate) fn remove_tree(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let meta = fs::symlink_metadata(path)?;
     if meta.is_dir() {

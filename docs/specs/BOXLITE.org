@@ -1,6 +1,6 @@
 #+title: BoxLite as a per-goblin runtime
 
-Status: agreed design, steps 1 to 4 done, 2026-12-23. The runner runs a program in a box, but no goblin uses it yet. This is the spec for [[https://github.com/hansffu/goblins/issues/5][issue #5]]. The [[file:BOXLITE-PLAN.org][implementation plan]] splits it into steps. Step 1 showed that BoxLite's host jail and the combined share work, but BoxLite applies its seccomp filter only to a box without a network, which this design cannot use. That is accepted for the first version.
+Status: agreed design, steps 1 to 5 done, 2026-12-23. =runtime = "boxlite"= runs a goblin with a program in its terminal. This is the spec for [[https://github.com/hansffu/goblins/issues/5][issue #5]]. The [[file:BOXLITE-PLAN.org][implementation plan]] splits it into steps. Step 1 showed that BoxLite's host jail and the combined share work, but BoxLite applies its seccomp filter only to a box without a network, which this design cannot use. That is accepted for the first version.
 
 * Goal
 
@@ -33,7 +33,7 @@ daemon                                     small changes
 
 =Session::start= in =libs/supervisor/src/session.rs= chooses the launch path from the configuration. There is no second supervisor: terminals, logs, the relay, leases and agent handling are not about Bubblewrap, and would have to be duplicated. The runner's process is what the supervisor watches for exit.
 
-=Support= comes from the runtime in use, through =Session::support=, which today always answers =Support::linux()=. The first version supports terminals, exec and attach clients. It refuses Docker, dev shells, ports, host commands, live path grants, extra devices, =allowNix= and offline mode. The exception is what a raid owner or scope would pass on, which is left out and reported. Devices need care here: =mkGoblin= merges a scope's =allowedDevices= into the goblin's own, so a goblin's own nonempty list is refused before that merge, and the scope's devices are left out. Until step 9 a box refuses to join a scope at all.
+=Support= comes from the runtime in use, through =Session::support=, which answers =Support::linux()= or =Support::boxlite()=. A box has none of the features until step 7. The first version supports terminals, exec and attach clients. It refuses Docker, dev shells, ports, host commands, live path grants, extra devices, =allowNix= and offline mode. The exception is what a raid owner or scope would pass on, which is left out and reported. Devices need care here: =mkGoblin= merges a scope's =allowedDevices= into the goblin's own, so a goblin's own nonempty list is refused before that merge, and the scope's devices are left out. Until step 9 a box refuses to join a scope at all.
 
 ** Runner
 
@@ -45,7 +45,7 @@ daemon                                     small changes
 - It always sets =allow_net= to everything except =192.168.127.0/24=, as the CIDR blocks that remain when that network is taken out of =0.0.0.0/0=. BoxLite otherwise forwards =192.168.127.254= (=host.boxlite.internal=) to the host's =127.0.0.1=, and a goblin must not reach host loopback services ([[file:../adr/0023-port-forwarding.md][ADR 0023]]). The internet, DNS and the tunnel still work.
 - It replaces =/etc/nsswitch.conf= in its namespace with =hosts: files dns=. BoxLite answers the guest's DNS lookups in the jail with the host's file, and with NixOS's =mymachines= in it every lookup failed.
 - It never runs, resolves or changes directory to anything the goblin named. Arguments, environment and directory are data for the guest.
-- Each box has its own BoxLite home on disk, not on tmpfs, because BoxLite locks a home to one process. It must not be in =/tmp=, which the runner replaces. The supervisor removes it on stop. The runner's exit alone does not prove that the VM is gone, so cleanup checks that before releasing leases. Cleanup also removes the empty cgroup that BoxLite leaves in =user@UID.service/boxlite/=.
+- Each box has its own BoxLite home on disk, not on tmpfs, because BoxLite locks a home to one process. It must not be in =/tmp=, which the runner replaces. It is in =$XDG_CACHE_HOME/goblins/boxes=, with a lease like a temporary scope's. The supervisor removes it on stop, and =goblins gc= after a crash. The runner's exit alone does not prove that the VM is gone, so cleanup checks that before releasing leases. The runner writes the box's ID to =box-id= in the directory before it starts the VM; that leads to the VM's process and cgroup. Cleanup also removes the empty cgroup that BoxLite leaves in =user@UID.service/boxlite/=.
 
 ** Guest agent
 

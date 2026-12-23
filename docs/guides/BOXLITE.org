@@ -1,0 +1,62 @@
+#+title: Goblins in BoxLite boxes
+
+A goblin normally runs in a Bubblewrap sandbox. With =runtime = "boxlite"= it runs in a box instead: a virtual machine of its own, run by BoxLite. It then has its own Linux kernel, its own Nix, and a disk that it may fill and that is thrown away when it stops. Bubblewrap stays the default, and both kinds run under the same daemon.
+
+Boxes are being built, and this is the first version: a goblin with a shell or another program in its terminal. The design is in [[file:../specs/BOXLITE.org][specs/BOXLITE.org]].
+
+* Turn it on
+
+#+begin_src nix
+goblins.boxed = mkGoblin {
+  pkg = pkgs.bashInteractive;
+  binName = "bash";
+  runtime = "boxlite";
+  boxlite = {
+    cpus = 4;
+    memoryMiB = 8192;
+    diskGB = 40;
+  };
+  rw = [ "$HOME/notes" ];
+};
+#+end_src
+
+=goblins run boxed= starts it like any other goblin. It takes a few seconds, most of them to unpack the image.
+
+The host must be x86_64 Linux with cgroup v2, unprivileged user namespaces and =/dev/kvm= that you may open.
+
+| Setting in =boxlite= | Meaning |
+|---|---|
+| =image= | The image that the box boots, a package or an absolute path. Defaults to the one that comes with Goblins. See [[file:BOX-IMAGES.org][the image guide]] |
+| =cpus= | Processors, 1 to 16. Defaults to 4 |
+| =memoryMiB= | Memory, at least 512. Defaults to 4096 |
+| =diskGB= | The most that the box's disk can hold, at least 1. Defaults to 10. It takes up space only as it fills, but an image larger than this makes it larger |
+
+* What the goblin has
+
+- The workspace, =rw= and =ro= files, =injectedFiles=, =env=, =allowedPackages= and its home, as in a Bubblewrap goblin. A read-only file is read-only on the host's side.
+- The =goblin= command, and with it messages and raids.
+- The image's tools, after the configuration's own in =PATH=. Among them is Nix with a store in the box: the goblin builds and installs what it wants there, without asking. Nothing of it reaches the host's store.
+- The internet, but not the services on the host's loopback.
+
+What it writes outside the workspace and its =rw= files is gone when it stops, including its Nix store.
+
+* What a box does not support yet
+
+These settings are refused when the configuration is built, with a message that names them: =allowNix=, =allowedDevices=, =allowedDomains=, =allowedScopes=, =docker.enable=, =hostCommands.enable=, =onAttach=, =ports.forward=, =ports.reverse=, =scope=, and the agent goblins =mkClaudeGoblin= and =mkCodexGoblin=.
+
+While it runs:
+
+- A launch with a dev shell or in a scope fails, also when the goblin gets it from its raid's owner.
+- =goblins grant= and =goblins revoke= are refused: the files are fixed when the goblin starts.
+- =goblins port= commands for the goblin are refused.
+- =goblins exec=, extra terminals and the editor integration are refused; attach to the goblin's own terminal instead.
+- The goblin's own requests for packages, Docker, ports and host commands are refused.
+- File locks do not cross between the box and the host, so do not let programs on both sides rely on them for the same files.
+
+* When it does not start
+
+The goblin fails with the end of the runner's log as its detail, for example =image contract: /bin/mount is missing=. It never starts without BoxLite's jail.
+
+* Where its disk is
+
+Each running box has a directory in =$XDG_CACHE_HOME/goblins/boxes= (default =~/.cache/goblins/boxes=), which must be on a disk and not in =/tmp=. It holds the unpacked image, about 700 MB with the default one, and what the goblin writes. Goblins removes it when the goblin stops. After a crash, =goblins gc= does, once the virtual machine is gone.
