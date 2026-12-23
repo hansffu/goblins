@@ -844,7 +844,7 @@ in
   box-goblins =
     let
       shell =
-        box:
+        box: tools:
         mkGoblin (
           base
           // {
@@ -855,7 +855,7 @@ in
               "--norc"
               "-i"
             ];
-            allowedPackages = [ pkgs.coreutils ];
+            allowedPackages = [ pkgs.coreutils ] ++ tools;
             env.PS1 = "host-test> ";
             worktrees.enable = false;
           }
@@ -867,8 +867,10 @@ in
           cpus = 2;
           memoryMiB = 1024;
           diskGB = 5;
-        };
-        broken = shell { image = brokenBoxImage; };
+        } [ ];
+        broken = shell { image = brokenBoxImage; } [ ];
+        # Has Goblins, to run Bubblewrap goblins in the box.
+        nesting = shell { } [ configured ];
       };
     };
   # BoxLite and the default image stay out of installations that do not use them.

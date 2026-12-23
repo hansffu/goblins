@@ -31,6 +31,36 @@ The host must be x86_64 Linux with cgroup v2, unprivileged user namespaces and =
 | =memoryMiB= | Memory, at least 512. Defaults to 4096. The host gives it out as the box first uses it, also for cached files, and gets it back when the box stops. =/tmp= in the box is in memory, and holds at most half of it |
 | =diskGB= | The most that the box's disk can hold, at least 1. Defaults to 40. It takes up space only as it fills, but an image larger than this makes it larger |
 
+* Develop Goblins in a box
+
+The =box-goblins= package is a ready example, in [[file:../../nix/demo-goblins/box.nix][nix/demo-goblins/box.nix]]: a fish shell in a box for working on this repository. From a checkout or one of its worktrees, on the host:
+
+#+begin_src sh
+nix develop -c just box
+#+end_src
+
+The directory you call it from is the workspace. The recipe builds the checkout and starts a server of its own, with its own state and history, and opens the shell in that directory. It takes about 8 s once everything is built, and it does not touch an installed Goblins or its server. Leaving the shell, or detaching from it, ends the box and that server. What you changed in the folders below stays; the rest of the box is gone.
+
+The box can write to the main checkout and to the whole folder =~/code/goblin-worktrees/REPO=, so to all the worktrees there, whether you call it from the checkout or from one of them. See [[file:WORKTREES.org][Git worktrees]]. From a linked worktree elsewhere it gets only that worktree, so name the main checkout too: =just box --rw ~/src/goblins=.
+
+In the box:
+
+#+begin_src sh
+nix develop                                  # about 15 s the first time, then 3 s
+cargo build --locked --workspace
+python3 tests/run.py -j 8 test_isolation test_exec test_terminals test_path_grants
+nix build .#checks.x86_64-linux.shell-goblins -o /tmp/goblins   # Goblins in the box, about 5 min
+/tmp/goblins/bin/goblins server start
+/tmp/goblins/bin/goblins run shell                              # a Bubblewrap goblin
+#+end_src
+
+- The dev shell comes from the host's store, and so do the sources of the flake's inputs, as they were when the example was built. After a change to =flake.lock= the box downloads and builds what is new, which it does again in the next box.
+- The box has one terminal. The example has =tmux= for more.
+- =dev-goblins= does not build with this much memory: its Codex comes from a binary cache that the box's Nix does not use, so the box would compile it.
+- =target/= is in the workspace, so it is there for the next box, and the host uses the same one. File locks do not reach the other side: do not build or test in a checkout from the box and the host at the same time. A clean build takes 90 s there and 46 s on the box's own disk, which =export CARGO_TARGET_DIR=~/target= chooses; it is gone with the box.
+
+To bring other things along, name them in a file among =injectedFiles=, as the example does with the dev shell: a store path in its text comes to the box with all it depends on.
+
 * What the goblin has
 
 - The workspace, =rw= and =ro= files, =injectedFiles=, =env=, =allowedPackages= and its home, as in a Bubblewrap goblin. A read-only file is read-only on the host's side.

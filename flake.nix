@@ -85,6 +85,21 @@
             shell = dockerShell;
           };
       };
+      # For developing Goblins in a box. A package of its own, because it holds
+      # BoxLite and the default image.
+      boxGoblins = goblinsLib.builders.mkGoblins {
+        worktrees.directory = "$HOME/code/goblin-worktrees";
+        goblins.box = import ./nix/demo-goblins/box.nix {
+          inherit pkgs devShell;
+          inherit (goblinsLib) commonTools;
+          inherit (goblinsLib.builders) mkGoblin;
+          sources = [
+            nixpkgs
+            ghostty
+            llm-agents
+          ];
+        };
+      };
       # The Emacs the tests run, with the packages the Emacs code and its
       # optional integrations need, so no test depends on a local Emacs.
       testEmacs =
@@ -164,6 +179,7 @@
         # Not in the dev shell: inside a goblin, `nix develop` would put this
         # host CLI ahead of the sandbox's own `goblin`.
         dev-goblins = devGoblins;
+        box-goblins = boxGoblins;
         openrpc-playground = import ./nix/openrpc-playground.nix { inherit pkgs; };
         vm-runner = vmRunner;
         box-image = vmRunner.image;
