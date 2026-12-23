@@ -1,0 +1,137 @@
+#+title: BoxLite runtime: implementation plan
+
+Status: step 1 not started, 2026-12-23. Read the [[file:BOXLITE.org][spec]] first. Progress is tracked by the checkboxes in the draft pull request for branch =boxlite=.
+
+* How to work
+
+- One step at a time. Each step gets a fresh developer goblin: =goblins-claude= with =model=opus= and =effort=medium=, in its own worktree and branch from =boxlite=.
+- A fresh =goblins-codex= goblin with =model=gpt-6.3-astra= and =effort=medium= does a light check of each step: in scope, follows this plan, no major problems.
+- Reviewed steps merge into =boxlite= with =--no-ff=. Nothing reaches =master= until step 10 is done and the user approves the merge.
+- A developer gets the spec, this plan, its step and the notes from earlier steps. Tests, =docs/API.org= and =tests/features.toml= change in the same step as the code. The affected feature tasks run before review.
+- Record what a step learned under its heading here, including anything that differs from the spec, and correct the spec.
+- Every step leaves Bubblewrap goblins working as before.
+- The host jail needs user namespaces, so tests that use it run on the host with =goblin host run=, which the user approves.
+
+* Steps
+
+** 1. Prove it on the NixOS host
+
+*Goal:* settle what could not be tested inside a goblin, with throwaway code in =prototypes/boxlite/=. This is a go/no-go check.
+
+Done when, with BoxLite's jail on and as a normal user:
+
+- One share combines read-only, writable and nested folders, and root in the guest cannot write to the read-only ones.
+- Files the goblin's user creates belong to the host user.
+- A second share supplies Nix store paths, and the guest builds with its own Nix.
+- A Bubblewrap sandbox runs in the guest.
+- Binary data survives the tunnel in both directions.
+- Two boxes run at once, and =kill -9= of the runner leaves no VM, mounts or locks behind.
+
+Stop and go back to the user if the jail or the shares fail.
+
+** 2. Let a goblin start without Linux namespaces
+
+*Goal:* remove the Bubblewrap assumptions from the daemon and supervisor, with no BoxLite code and no visible change.
+
+Done when:
+
+- =identity= is optional in the =Started= event.
+- The daemon uses its own started flag to tell a failed launch from a goblin that exited.
+- Supported features come from the runtime in use.
+- The command line and Emacs accept a running goblin without =identity=.
+
+** 3. Package BoxLite and the default image
+
+*Goal:* everything BoxLite needs builds with Nix, offline and pinned by hash.
+
+Done when:
+
+- The 0.17.4 runtime is patched for NixOS.
+- A minimal runner builds with its own Cargo lock.
+- Nix builds the default image, and it boots without a registry.
+- The image contract is written down, and an image that breaks it fails with a clear message.
+- Licence notices are included.
+- Ordinary installations do not pull in BoxLite.
+
+** 4. Runner and guest agent
+
+*Goal:* a working box without the daemon, driven by a test program that plays the supervisor.
+
+Done when:
+
+- A command runs with a real terminal in the guest, and resize and forced repaint work.
+- Exact exit codes and signals come back, and a command that cannot start is reported as such.
+- Separate stdout and stderr stay intact, including binary data.
+- =request.sock= gives one host connection per guest connection.
+- A slow reader cannot use unlimited memory.
+- Losing the tunnel ends the box and everything it owned.
+
+** 5. A shell goblin in a box
+
+*Goal:* =goblins run= starts a BoxLite shell goblin.
+
+Done when:
+
+- =mkGoblin= accepts the runtime, image, CPU, memory and disk settings.
+- Unsupported settings are refused when the configuration is built, or before launch. That includes joining a scope until step 9, and the goblin's own =allowedDevices=.
+- Live path grants are refused with a clear message.
+- =Started= is sent only when the guest is ready, and a failed start shows its reason.
+- Stopping and crash cleanup remove the box's disk.
+
+** 6. Milestone: develop Goblins in a box
+
+*Goal:* edit, build and test this repository inside a box.
+
+Done when:
+
+- The guest has its own Nix daemon and sandboxed builds.
+- =nix develop= and the Cargo build work.
+- The box runs its own Goblins daemon and Bubblewrap goblins.
+- The isolation, exec, terminal and path grant tests pass there. Tests that cannot run are listed with the reason.
+- Start time, memory and disk use are measured, and the defaults are chosen from them.
+
+The user tries it here before the next step.
+
+** 7. Exec, attach and Emacs
+
+*Goal:* working in a box feels like working in any other goblin.
+
+Done when:
+
+- Exec works with and without a terminal, and cancelling leaves nothing running.
+- Detach, attach, replay and extra terminals work.
+- Emacs and TRAMP open and save files in the box.
+
+** 8. Claude and Codex in a box
+
+*Goal:* both agents run with their usual configuration, skills and login.
+
+Done when:
+
+- Both start, finish a real task, exchange messages, get inbox notifications and ask the user questions.
+- Resuming a conversation works.
+- Requests the box cannot honour are refused clearly.
+- The agents' own databases are safe from the missing file locks.
+
+** 9. Scopes and raids across runtimes
+
+*Goal:* box and Bubblewrap goblins work in one raid.
+
+Done when:
+
+- Either kind can start the other.
+- The workspace, including a snapshot, the working directory and path grants carry over to created members with their read-only limits.
+- A box can join a scope for its defaults and storage only, without =Support= claiming shared namespaces. The launch says what was left out, including the scope's devices.
+- Members keep working after the owner exits.
+
+** 10. Finish
+
+*Goal:* ready to merge.
+
+Done when:
+
+- The ADR, user guide and API documentation are complete.
+- A fresh =goblins-codex= goblin has reviewed the whole branch, with nothing left open.
+- The merge gate passes in GitHub Actions. Skipped VM tests are reported and have been run on the host.
+
+After the merge, open an issue about file locks on shared storage.

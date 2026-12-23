@@ -1,0 +1,114 @@
+#+title: BoxLite as a per-goblin runtime
+
+Status: agreed design, nothing built, 2026-12-23. This is the spec for [[https://github.com/hansffu/goblins/issues/5][issue #5]]. The [[file:BOXLITE-PLAN.org][implementation plan]] splits it into steps. Step 1 can still end the work: BoxLite's host jail and the combined share are unproven.
+
+* Goal
+
+=runtime = "boxlite"= runs a goblin in its own VM, next to ordinary Bubblewrap goblins under the same daemon. Bubblewrap stays the default and does not change. The first target is x86_64 Linux on NixOS.
+
+The first milestone is developing Goblins inside such a box. Its image has Nix, and Bubblewrap goblins can run in it, which a Bubblewrap goblin cannot offer.
+
+* Decisions
+
+- *Disk.* The box's disk, including its Nix store, is thrown away when the goblin stops. A persistent cache can come later.
+- *Docker.* Docker in the box comes later. Bubblewrap must work there. Other features may be missing as long as the general workflow works, since the merge gate runs in GitHub Actions.
+- *Scopes.* In a scope, a box gets the scope's defaults (environment, packages and files) and its storage, but not its network, processes or Docker engine. The launch says what was left out. A member is not refused because its raid owner has a scope, Docker or a dev shell.
+- *Shared storage.* A box gets full read and write access. File locks do not cross the VM boundary; that risk is accepted, because the first version will not be used for Gradle. An issue about it is opened after the merge.
+- *Images.* The image is configurable, but must meet a small documented contract. A default built with Nix ships with Goblins.
+- *BoxLite.* Its prebuilt release is used, pinned by hash. Building it from source can come later.
+
+* Architecture
+
+#+begin_example
+daemon                                     small changes
+  └─ supervisor (one per goblin)           same program, second launch path
+       ├─ bwrap:   mount helper → bwrap → goblins-init → agent     unchanged
+       └─ boxlite: goblins-vm-runner → BoxLite jail → VM           new
+                      ⇅ private tunnel
+                   guest agent → goblins-init → agent              in the guest
+#+end_example
+
+** Supervisor
+
+=Session::start= in =libs/supervisor/src/session.rs= chooses the launch path from the configuration. There is no second supervisor: terminals, logs, the relay, leases and agent handling are not about Bubblewrap, and would have to be duplicated. The runner's process is what the supervisor watches for exit.
+
+=Support= comes from the runtime in use instead of the fixed =Support::linux()=. The first version supports terminals, exec and attach clients. It refuses Docker, dev shells, ports, host commands, live path grants, extra devices, =allowNix= and offline mode. The exception is what a raid owner or scope would pass on, which is left out and reported. Devices need care here: =mkGoblin= merges a scope's =allowedDevices= into the goblin's own, so a goblin's own nonempty list is refused before that merge, and the scope's devices are left out. Until step 9 a box refuses to join a scope at all.
+
+** Runner
+
+=goblins-vm-runner= is the only program that links BoxLite, with its own Cargo lock. It takes the place of the mount helper and bwrap:
+
+- It enters a private mount namespace before starting any threads and builds one tree from the pinned grants, so read-only is enforced on the host. A writable folder is never exposed a second time without its read-only exceptions.
+- It starts the VM with BoxLite's jail on. If the jail fails, the launch fails; it never retries without it.
+- It speaks today's =goblins-init= protocol to the supervisor, so exec and the terminal broker keep their file descriptors. Each terminal gets a small session leader on the host PTY that receives =SIGWINCH= and passes on resizes and forced repaints.
+- It never runs, resolves or changes directory to anything the goblin named. Arguments, environment and directory are data for the guest.
+- Each box has its own BoxLite home on disk, not on tmpfs, because BoxLite locks a home to one process. It is removed on stop. The runner's exit alone does not prove that the VM is gone, so cleanup checks that before releasing leases.
+
+** Guest agent
+
+A small program in the guest sets up mounts, Nix, devices and the user as root, then starts the existing =goblins-init=, which runs the agent as the user's own UID. It relays terminals, commands and =request.sock= to the runner over one tunnel.
+
+- The protocol is framed and bounded, with an explicit end for each stream. It carries no BoxLite types, file descriptors or host paths.
+- VM setup is separate from relaying.
+- =request.sock= in the guest gets one host connection per guest connection. Identity comes from the session's own listener on the host, as today. Nothing the guest says about its identity is trusted.
+
+** Files and Nix
+
+BoxLite's default VM engine failed to boot with three shared folders, so a box uses two: the combined tree of grants, and a read-only set of Nix store paths.
+
+The guest has its own Nix database and daemon, and a writable store layer on the box's disk above the shared paths. Every shared store path must be registered in the guest's database, including those from the image. It never uses the host's Nix daemon, so [[file:../adr/0011-nix-in-a-goblin.md][ADR 0011]] still holds.
+
+** Daemon
+
+The supervisor already sends =Started= when a sandbox is up. Its =identity= holds a process ID and Linux namespace IDs, and the daemon also uses its presence to mean "this goblin once started". =identity= becomes optional and the daemon keeps its own started flag. The IDs are never invented. A box sends =Started= only when its guest agent reports that mounts, Nix and =request.sock= are ready.
+
+** Raids
+
+A member that the owner creates, on either runtime, gets what today's =Handoff= carries: the owner's pinned workspace, its separate pinned working directory when there is one, and its path grants including read-only exceptions. The workspace can be a snapshot. The member holds leases of its own, as in [[file:../adr/0014-raids-replace-the-ownership-tree.md][ADR 0014]] and [[file:../adr/0021-path-grants.md][ADR 0021]]. The runtime, image, store and VM are not inherited. A goblin that the host invites inherits nothing, as today.
+
+* What was tested
+
+BoxLite 0.17.4 under real KVM, with its host jail and seccomp filter *off*, because a goblin cannot create user namespaces.
+
+| Check | Result |
+|---|---|
+| Nested Bubblewrap, multi-UID maps, tmpfs and overlay mounts in user namespaces | Work |
+| Nix in the guest, sandboxed build | Works |
+| Building Goblins in the guest | Works |
+| =test_exec=, =test_isolation=, =test_terminals=, =test_path_grants= in the guest | All 17 pass with every shared store path registered |
+| Rust host tests in the guest | Ran through without failures |
+| Small box start | 1–2 s |
+| Runner killed with =SIGKILL= | VM ends shortly after |
+| Binary data over =network().tunnel()= | 8 MiB intact with a slow reader; closing right after writing lost data once |
+| File locks on a shared folder, host and guest, both directions | Not seen by the other side |
+
+Not tested: the host jail, many folders combined into one share, two boxes at once with the jail on, and agents in a box.
+
+* What to watch out for
+
+- The release archive's =bwrap=, =debugfs= and =mke2fs= need their interpreter patched for NixOS. =BOXLITE_RUNTIME_DIR= points BoxLite at the result.
+- =boxlite-runtime-v0.17.4-linux-x64-gnu.tar.gz= has SHA-256 =bf668de7d3465e178b52ec30b585ea69c7f70426fb1923ef3f901cd22273825c=.
+- =rootfs_path= takes a local OCI layout directory with one platform, not a plain root filesystem or a =docker save= archive.
+- An image with a Nix store can run out of inodes. =mke2fs -i 4096= fixed it.
+- BoxLite keeps an unpacked copy and an ext4 copy of the image in each home. Keep the image small.
+- Set the box's user to the goblin's UID and GID. With the default root user, the goblin's user cannot write to shared folders. Root commands for setup still work.
+- A Unix socket on a shared folder is visible in the guest but cannot be connected to.
+- The tunnel needs outbound networking, which is why offline mode is refused. An empty =allow_net= means open, not closed.
+- =/dev/net/tun= must be created in the guest, which needs a privileged box. The VM and the jail are the boundary, not the container in the guest.
+- A store path that is visible but not registered makes Nix fail when it tries to replace it. This is why a live host store cannot be shared.
+- The standard guest kernel has no packet filtering. BoxLite's separate Docker kernel is untested.
+- The runtime is Apache-2.0, but the guest kernel is GPL-2.0, libkrunfw LGPL-2.1, and the bundled =bwrap= and e2fsprogs have their own licences. Ship the notices and meet the source obligations.
+
+* Rejected
+
+- *BoxLite's exec stream.* It decodes output as text, which corrupts binary data, and its queues are unbounded.
+- *SSH over the tunnel.* It works for terminals and =request.sock=, but turns death by signal into exit code 255, leaves commands without a terminal running after a disconnect, and still needs wrappers for arguments, directory and cancellation.
+- *A second supervisor executable.* It duplicates daemon wiring and most of the supervisor.
+- *BoxLite's native VM engine.* It is experimental and needs its own kernel.
+- *A general remote runtime layer.* Goblins in Kubernetes is an idea for later. Nothing is built for it now.
+
+If step 1 fails, the fallback to consider is microvm.nix with Cloud Hypervisor.
+
+* Out of scope
+
+Live package grants, dev shells, flake execution, access to the host's Nix daemon, shared PID and network namespaces, managed Docker engines, macOS and distribution outside Nix.
