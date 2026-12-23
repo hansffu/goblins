@@ -1,6 +1,6 @@
 name: Tests
 
-# Every pushed commit gets its own result, which a pull request from this
+# Each push gets a result for its last commit, which a pull request from this
 # repository shows too.
 on:
   push:
