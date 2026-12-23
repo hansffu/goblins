@@ -103,13 +103,13 @@ class FeatureTests(unittest.TestCase):
         # A stage run alone leaves them out: CI hands them over.
         steps = commands(make_plan(("ports",), data), 4, data)
         self.assertEqual([label for label, _ in select_stage(steps, "python")], ["Python"])
-        workflow = (ROOT / ".github/workflows/test.yml").read_text()
+        workflow = (ROOT / ".github/workflows/checks.yml").read_text()
         self.assertIn("- group: sandbox\n            checks: " + " ".join(PACKAGES) + "\n", workflow)
 
     def test_ci_runs_every_stage_of_the_merge_gate(self):
         data = load_manifest()
         steps = commands(make_plan(("full",), data), 4, data)
-        workflow = (ROOT / ".github/workflows/test.yml").read_text()
+        workflow = (ROOT / ".github/workflows/checks.yml").read_text()
         stages = ", ".join(re.findall(r"^ +stage: \[(.+)\]$", workflow, re.MULTILINE)).split(", ")
         self.assertCountEqual([step for stage in stages for step in select_stage(steps, stage)], steps)
         with self.assertRaisesRegex(ValueError, "no stage rsut"):
@@ -119,7 +119,7 @@ class FeatureTests(unittest.TestCase):
         checks = (ROOT / "tests/checks.nix").read_text()
         packages = re.findall(r"^  (rust-[a-z-]+|secrets-(?:host|sandbox)|worktrees-sandbox|docker-engine) = \(?import",
                               checks, re.MULTILINE)
-        workflow = (ROOT / ".github/workflows/test.yml").read_text()
+        workflow = (ROOT / ".github/workflows/checks.yml").read_text()
         shared = " ".join(re.findall(r"^ +checks: (.+)$", workflow, re.MULTILINE)).split()
         self.assertCountEqual(shared, packages)
 
@@ -129,12 +129,12 @@ class FeatureTests(unittest.TestCase):
         # The goblins package holds these; a new package belongs here or in the list.
         inside = {"rust-daemon", "rust-supervisor-bwrap", "secrets-host"}
         self.assertLessEqual(inside, packages)
-        workflow = (ROOT / ".github/workflows/test.yml").read_text()
+        workflow = (ROOT / ".github/workflows/checks.yml").read_text()
         published = re.search(r"^ +INSTALLED: (.+)$", workflow, re.MULTILINE)[1].split()
         self.assertCountEqual(published, packages - inside)
 
     def test_only_the_push_step_of_a_tested_master_sees_the_cache_token(self):
-        workflow = (ROOT / ".github/workflows/test.yml").read_text()
+        workflow = (ROOT / ".github/workflows/checks.yml").read_text()
         jobs = re.split(r"^  (?=[a-z-]+:$)", workflow.split("\njobs:\n")[1], flags=re.MULTILINE)[1:]
         names = [job.split(":")[0] for job in jobs]
         self.assertEqual(names[-1], "publish")

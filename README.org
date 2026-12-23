@@ -50,6 +50,8 @@ Run Goblins as your normal user, never as root.
 
 Add =inputs.goblins.url = "github:hansffu/goblins";= to your flake. For a per-user installation, import the Home Manager module. For a system installation, see [[*NixOS][NixOS]].
 
+To pin a specific [[https://github.com/hansffu/goblins/releases][release]], use its tag in the flake URL, for example =github:hansffu/goblins/v0.1.0=. During 0.x even patch releases can contain breaking changes. See [[file:docs/README.org::*Releases][Releases]] for the version policy.
+
 ** Binary cache
 
 You can download prebuilt Goblins packages from a public cache instead of compiling them. Add it to your NixOS configuration:
