@@ -877,7 +877,10 @@ mod tests {
         future["state"] = json!("finished");
         future["agent_state"] = json!("future-activity");
         future["terminals"][0]["origin"] = json!("remote");
-        let good = json!([fixtures["forward_compatibility"]["host_session"], future]);
+        // Running in a runtime without Linux namespaces.
+        let mut boxed = fixtures["host_session"].clone();
+        boxed["identity"] = json!(null);
+        let good = json!([fixtures["forward_compatibility"]["host_session"], future, boxed]);
         let mut broken = good.clone();
         broken[0]["identity"] = json!([42, 1, 2, 3, 4]);
         let _no_forks = goblins_unix::no_forks();

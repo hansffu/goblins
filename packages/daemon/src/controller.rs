@@ -562,6 +562,8 @@ struct Active {
     /// known once started and fixed for the goblin's life.
     policy: Option<Box<Policy>>,
     support: Support,
+    /// Its sandbox once started, so an end is an exit and not a failed launch.
+    started: bool,
     /// The current dev shell generation, replaced by each refresh.
     dev_shell: Option<DevShellSummary>,
     /// The manifest this launch was accepted against, which stays rooted
@@ -613,7 +615,7 @@ impl Active {
         if !["stopped", "failed"].contains(&self.record.state.as_str()) {
             self.record.state = "failed".into();
             self.record.detail = Some(bounded(&message));
-            if self.record.identity.is_none() {
+            if !self.started {
                 self.terminal.eof = true;
                 self.terminal.interrupted = true;
             }
@@ -2646,6 +2648,7 @@ impl Controller {
                 exporting: owner.as_ref().map(|o| o.id.clone()),
                 policy: None,
                 support: Support::linux(),
+                started: false,
                 dev_shell: None,
                 init: false,
                 granted_outputs: BTreeMap::new(),
@@ -4303,7 +4306,8 @@ impl Controller {
                             .collect();
                         a.policy = Some(policy);
                         a.support = support;
-                        a.record.identity = Some(identity);
+                        a.record.identity = identity;
+                        a.started = true;
                         if a.record.state == "starting" {
                             a.record.state = "running".into();
                             self.record_started(&a);
@@ -4503,7 +4507,7 @@ impl Controller {
                         self.retiring.insert(id.clone());
                         a.launch_manifest = None;
                         a.exporting = None;
-                        if a.record.identity.is_none() {
+                        if !a.started {
                             a.terminal.eof = true;
                             a.terminal.interrupted = true;
                         }
@@ -4556,7 +4560,7 @@ impl Controller {
                     a.record.state = "failed".into();
                     a.record.detail =
                         Some("session worker exited without a final lifecycle result".into());
-                    if a.record.identity.is_none() {
+                    if !a.started {
                         a.terminal.eof = true;
                         a.terminal.interrupted = true;
                     }
@@ -4952,6 +4956,7 @@ mod tests {
                 inherited_cwd: None,
                 policy: Some(Box::new(Policy::fixture("shell", &[]))),
                 support: Support::linux(),
+                started: false,
                 dev_shell: None,
                 init: false,
                 granted_outputs: BTreeMap::new(),
@@ -6745,13 +6750,13 @@ mod tests {
                 policy: Box::new(inheritance),
                 support: Support::linux(),
                 dev_shell: None,
-                identity: Identity {
+                identity: Some(Identity {
                     pid: 1,
                     helper_userns: 0,
                     mount_owner: 0,
                     source_mountns: 0,
                     mountns: 0,
-                },
+                }),
                 recreated: None,
                 auto: Box::default(),
                 inherited_cwd: None,
@@ -6765,6 +6770,72 @@ mod tests {
         assert_eq!(d.sessions["a"].record.state, "running");
         assert!(!d.sessions["a"].init);
         assert_eq!(d.kill_execs("a").unwrap_err(), conflict());
+        drop(d);
+        fs::remove_dir_all(path).unwrap();
+    }
+    #[test]
+    fn a_failed_launch_differs_from_the_end_of_a_goblin_without_an_identity() {
+        let mut d = daemon();
+        let path = d.state.clone();
+        let (service, queue) = crate::messaging::Service::detached(64);
+        d.messaging = service;
+        let (mut host, _peer) = host_connection();
+        let ids = ["owner", "unstarted", "started"];
+        let events = ids.map(|id| live(&mut d, id));
+        d.host(
+            &mut host,
+            "raids.invite",
+            json!({"raid":"review","sessions":ids}),
+        )
+        .unwrap();
+        for id in &ids[1..] {
+            d.sessions.get_mut(*id).unwrap().record.state = "starting".into();
+        }
+        events[2]
+            .send(Event::Started {
+                docker_enabled: false,
+                policy: Box::new(policy_fixture("shell", &[])),
+                support: Support([goblins_runtime::policy::Feature::Exec].into()),
+                dev_shell: None,
+                identity: None,
+                recreated: None,
+                auto: Box::default(),
+                inherited_cwd: None,
+                grants: vec![],
+                selected_directory: None,
+                detail: None,
+            })
+            .unwrap();
+        d.tick().unwrap();
+        let a = &d.sessions["started"];
+        assert_eq!(a.record.state, "running");
+        assert!(a.record.identity.is_none());
+        // What it can do is what its runtime reported.
+        assert!(a.allow(&Operation::Exec).is_ok());
+        assert_eq!(
+            a.allow(&Operation::Package).unwrap_err().1,
+            "not supported by this sandbox: live-packages"
+        );
+        sent(&queue);
+        for id in &ids[1..] {
+            d.sessions.get_mut(*id).unwrap().fail_launch("boom");
+        }
+        d.tick().unwrap();
+        // Only a goblin that never started has no terminal output to keep.
+        assert!(d.sessions["unstarted"].record.terminal_interrupted);
+        assert!(!d.sessions["started"].record.terminal_interrupted);
+        let mut left: Vec<_> = sent(&queue)
+            .into_iter()
+            .map(|(_, data)| (data["session"].clone(), data["reason"].clone()))
+            .collect();
+        left.sort_by_key(|(session, _)| session.to_string());
+        assert_eq!(
+            left,
+            [
+                (json!("started"), json!("stopped")),
+                (json!("unstarted"), json!("launch-failed")),
+            ]
+        );
         drop(d);
         fs::remove_dir_all(path).unwrap();
     }
@@ -6789,13 +6860,13 @@ mod tests {
                 policy: Box::new(policy),
                 support: Support::linux(),
                 dev_shell: None,
-                identity: Identity {
+                identity: Some(Identity {
                     pid: 1,
                     helper_userns: 0,
                     mount_owner: 0,
                     source_mountns: 0,
                     mountns: 0,
-                },
+                }),
                 recreated: None,
                 auto: Box::default(),
                 inherited_cwd: None,
@@ -11743,13 +11814,13 @@ mod tests {
                 policy: Box::new(policy_fixture("shell", &["shell"])),
                 support: Support::linux(),
                 dev_shell: None,
-                identity: Identity {
+                identity: Some(Identity {
                     pid: 1,
                     helper_userns: 0,
                     mount_owner: 0,
                     source_mountns: 0,
                     mountns: 0,
-                },
+                }),
                 recreated: Some(Box::new(goblins_runtime::Recreated {
                     selected_directory: None,
                     packages: vec![("hello".into(), "/nix/store/x-hello".into())],

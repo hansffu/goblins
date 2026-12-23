@@ -416,7 +416,7 @@ impl Worker {
                     policy: Box::new(inheritance.policy()),
                     support,
                     dev_shell: inheritance.dev_shell_summary(),
-                    identity: session.identity.clone().unwrap(),
+                    identity: session.identity.clone(),
                     recreated: recreated.map(Box::new),
                     auto: Box::new(auto),
                     selected_directory,

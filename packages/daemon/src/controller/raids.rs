@@ -413,7 +413,7 @@ impl Controller {
                 {
                     None
                 }
-                Some(a) if a.record.state == "failed" && a.record.identity.is_none() => {
+                Some(a) if a.record.state == "failed" && !a.started => {
                     Some((id.clone(), Reason::LaunchFailed))
                 }
                 _ => Some((id.clone(), Reason::Stopped)),

@@ -14185,9 +14185,16 @@
           "x-rust-type": "String"
         },
         "identity": {
-          "$ref": "#/definitions/SupervisorStartedIdentity",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SupervisorStartedIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ],
           "x-rust-field-name": "identity",
-          "x-rust-type": "crate::contract::started_metadata::Identity"
+          "x-rust-type": "Option<crate::contract::started_metadata::Identity>"
         },
         "recreated": {
           "anyOf": [
@@ -20291,7 +20298,7 @@
     "Started policy/config": "Generated started_metadata Policy/ScopePolicy/DevShellPolicy/Editor/OnAttach/Handlers preserve original Serde names, field order/types/traits and open/closed/default behavior. Live Started.policy field uses native-to-wire and wire-to-native conversions at the original serialization/extraction point. Runtime domain types, methods, docs and authority remain native. The completed Event.Started root links this metadata with its other typed fields.",
     "Started support/identity": "Generated Feature metadata retains original kebab-case variants, declaration order and ordering traits. Support uses a generated BTreeSet alias preserving declaration-order serialization and duplicate normalization; its schema permits repeated input features as the native reader does. Identity metadata retains original open record, u32 pid and u64 namespace fields. Live fields convert at original codec points; native Support helpers, Feature docs and Identity authority/ownership remain unchanged. The completed Started root links this metadata.",
     "Started recreation": "Generated Recreated, Auto and Skipped records preserve native package tuples, optional values and structural reasons.",
-    "Started root": "Generated Event.Started identity and explicit parameter record link all nested metadata. Root fields remain required, including nullable recreated and opaque String dev_shell encoding Option<Summary>. Producer preserves policy serialization before opaque encoding and root declaration order. Reader parses scalar/nested fields individually, with inner dev_shell parsing before identity, then finishes root. Native runtime policy/support/identity/restoration authority stays unchanged; this completes the former Started projections.",
+    "Started root": "Generated Event.Started identity and explicit parameter record link all nested metadata. Root fields remain required, including nullable identity and recreated and opaque String dev_shell encoding Option<Summary>. Producer preserves policy serialization before opaque encoding and root declaration order. Reader parses scalar/nested fields individually, with inner dev_shell parsing before identity, then finishes root. Native runtime policy/support/identity/restoration authority stays unchanged; this completes the former Started projections.",
     "Relay/logging": "All six relay/logging notifications use generated outer records and identities. Arbitrary diagnostic/message JSON remains opaque String data. The admitted-call metadata preserves native Call names/defaults/closedness without re-running public envelope policy; its inner producer converts through Value to retain original sorted JSON text. No descriptor capability or admission/authority semantics move."
   },
   "x-rust-explicit-records": [

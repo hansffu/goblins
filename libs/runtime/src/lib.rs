@@ -431,7 +431,9 @@ pub enum Event {
         support: Support,
         /// The launch's dev shell generation, when it has one.
         dev_shell: Option<DevShellSummary>,
-        identity: Identity,
+        /// The sandbox's process and Linux namespaces; none where the
+        /// runtime has none to name.
+        identity: Option<Identity>,
         recreated: Option<Box<Recreated>>,
         auto: Box<Auto>,
         /// Initial client selection checked against the launch pins.
