@@ -844,7 +844,7 @@ in
   box-goblins =
     let
       shell =
-        box:
+        box: tools:
         mkGoblin (
           base
           // {
@@ -855,7 +855,7 @@ in
               "--norc"
               "-i"
             ];
-            allowedPackages = [ pkgs.coreutils ];
+            allowedPackages = [ pkgs.coreutils ] ++ tools;
             env.PS1 = "host-test> ";
             worktrees.enable = false;
           }
@@ -867,8 +867,10 @@ in
           cpus = 2;
           memoryMiB = 1024;
           diskGB = 5;
-        };
-        broken = shell { image = brokenBoxImage; };
+        } [ ];
+        broken = shell { image = brokenBoxImage; } [ ];
+        # Has Goblins, to run Bubblewrap goblins in the box.
+        nesting = shell { } [ configured ];
       };
     };
   # BoxLite and the default image stay out of installations that do not use them.
@@ -2301,7 +2303,7 @@ in
             }
           )).goblin.boxlite;
       in
-      box.cpus == 2 && box.memory_mib == 4096 && box.disk_gb == 10 && box.image == "${vmRunner.image}";
+      box.cpus == 2 && box.memory_mib == 4096 && box.disk_gb == 40 && box.image == "${vmRunner.image}";
     # Addresses as the daemon parses them, the mixed IPv6 form included.
     assert
       (mkGoblin (base // { ports.forward = [ "[::ffff:127.0.0.1]:8080:3000" "[::1]:0:3000" ]; }))

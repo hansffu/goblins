@@ -1,6 +1,6 @@
 #+title: BoxLite runtime: implementation plan
 
-Status: steps 1 to 5 done, 2026-12-23; step 6 is next. Read the [[file:BOXLITE.org][spec]] first. Progress is tracked by the checkboxes in the draft pull request for branch =boxlite=.
+Status: steps 1 to 6 done, 2026-12-23; the user tries the box before step 7. Read the [[file:BOXLITE.org][spec]] first. Progress is tracked by the checkboxes in the draft pull request for branch =boxlite=.
 
 * How to work
 
@@ -220,6 +220,47 @@ Done when:
 
 The user tries it here before the next step.
 
+*Result, 2026-12-23:* all five hold with the jail on, on the host. =just box= opens the example, [[file:../../nix/demo-goblins/box.nix][nix/demo-goblins/box.nix]]; [[file:../guides/BOXLITE.org][the guide]] says how to use it and what does not work yet.
+
+| Done when | Shown by |
+|---|---|
+| Nix | A sandboxed =nix-build= as the goblin's user, through the box's own daemon |
+| =nix develop=, Cargo | Both work in a linked worktree of this repository, granted read-write with its main checkout |
+| Own daemon and goblins | =test_a_box_runs_goblins_of_its_own=, with a Goblins package from the host's store. Building =shell-goblins= in the box and running a goblin with it was tried with the jail off |
+| Tests | All 17 of =test_isolation=, =test_exec=, =test_terminals= and =test_path_grants= pass, none skipped, in 3 min 51 s with their builds |
+| Measurements | Below |
+
+*Tests that do not pass in a box:* one of the 41 Rust host tests, =a_mapped_helper_blocked_on_stderr_exits_and_releases_locks_when_its_parent_dies=, fails there every time, because the helper exits before the test expects it to. It passes on the host. The cause is not known; a full pipe behaves the same in both. Tests that need a VM or a Docker engine, such as =test_boxlite= and =test_docker=, were not tried in a box.
+
+*Measured* with the example's 8 processors and 8 GB, on the host, which has 32 processors and 32 GB:
+
+| After | Time | VM's memory on the host | Box's disk |
+|---|---|---|---|
+| Start, through the daemon | 3.9 s | 0.4 GB | 0.7 GB |
+| First =nix develop= | 15 s | 1.4 to 1.9 GB | 0.9 to 1.0 GB |
+| Second =nix develop= | 2.7 s | 1.4 GB | 1.0 GB |
+| Clean Cargo build, =target/= in the workspace | 90 to 94 s | 3.9 to 4.1 GB | 1.1 to 1.2 GB |
+| Clean Cargo build, =target/= on the box's disk | 46 to 50 s | 5.1 GB | 2.4 to 2.6 GB |
+| The 17 Python tests, with their builds | 3 min 51 s | 7.7 GB | 7.2 GB |
+
+*Chosen from that:*
+
+- *Dev shell:* it comes with the example's box, as store paths from the host. Without it the first =nix develop= took 8 min 36 s, partly beside another busy box, and wrote 7 GB: the pinned Emacs packages are in no binary cache. The closure is 4.4 GB in 343 paths, which the host has anyway for its own dev shell. It needs no new code: a file in =injectedFiles= that names a store path brings what it depends on.
+- *Disk:* the default is 40 GB instead of 10. Boxes with 10, 40 and 100 GB all start in 3.1 to 3.5 s and take 687 to 694 MB.
+- *Memory and processors:* the defaults stay 4 GB and 4. The VM takes memory as the guest first uses it, also for cached files, and gives none back before it stops: a box of 16 GB grew to 11.7 GB during =nix develop= without the shared dev shell. The example has 8 GB, since =/tmp= is in memory too.
+- *Ready-made ext4 base:* still left out. It would save under 3 s and about 650 MB of temporary disk per start, but it depends on BoxLite's internal cache, costs 225 MB in the host's store, and has not been tried with the jail on.
+
+*Learned:*
+
+- The VM keeps a descriptor open on the host for every shared file in the guest's cache, and BoxLite's jail limits it to 65536. The tests here need 111000. With none left, the guest gets "Too many open files"; the first run with the jail on stopped responding at the Python tests, and it passed once the limit was raised. The runner now asks for as many as the host's hard limit allows.
+- =dev-goblins= does not build in a box of 8 GB: it compiles Codex, which comes from a binary cache that the box's Nix does not use, and the compiler was killed, probably for lack of memory.
+- Goblins in a box cannot start goblins in =/workspace= or below, since the path is taken in every goblin. The box's shell starts at the working directory's own path, where they can.
+
+*For later steps:*
+
+- The example has =tmux=, because a box has one terminal until step 7. Take it out then.
+- A shared =target/= has no locks between the box and the host. The guide warns about it.
+
 ** 7. Exec, attach and Emacs
 
 *Goal:* working in a box feels like working in any other goblin.
@@ -264,6 +305,7 @@ Done when:
 - The user has decided whether the merge is a =release:minor= milestone, as the =prepare-pr= skill asks.
 - The merge gate passes in GitHub Actions. Skipped VM tests are reported and have been run on the host.
 
-- =test_a_codex_goblin_shares_credentials_and_keeps_host_configuration_private= has been looked at. It failed once on =a756db8=, at =test_codex_config.py:110=, and passed in the other runs; the cause is not confirmed.
+- =test_a_codex_goblin_shares_credentials_and_keeps_host_configuration_private= has been looked at. It failed on =a756db8= and again in one of two full runs in step 6, both times at =test_codex_config.py:110=, and passed in the other runs; the cause is not confirmed.
+- =docker::tests::a_scope_engine_store_belongs_to_one_controller_and_outlives_it= has been looked at. It failed in GitHub's run 51437965241, at =libs/supervisor/src/docker/tests.rs:508=, with "in use by another controller" after the lock was dropped. Another test's fork may have held the lock's descriptor for a moment; that is not confirmed.
 
 After the merge, open an issue about file locks on shared storage.

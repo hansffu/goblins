@@ -32,7 +32,7 @@ let
       # "boxlite" runs the goblin in a virtual machine of its own instead of a
       # Bubblewrap sandbox. See docs/guides/BOXLITE.org.
       runtime ? "bubblewrap",
-      # The virtual machine: { image, cpus ? 4, memoryMiB ? 4096, diskGB ? 10 }.
+      # The virtual machine: { image, cpus ? 4, memoryMiB ? 4096, diskGB ? 40 }.
       # image is an OCI layout directory; see docs/guides/BOX-IMAGES.org.
       boxlite ? { },
       allowedPackages ? commonTools,
@@ -123,7 +123,7 @@ let
         image = vmRunner.image;
         cpus = 4;
         memoryMiB = 4096;
-        diskGB = 10;
+        diskGB = 40;
       }
       // boxlite;
       featureOptions = if secrets == { } then features else features // { inherit secrets; };

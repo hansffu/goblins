@@ -604,6 +604,20 @@ class BoxGoblinTests(unittest.TestCase):
             self.assertEqual(self.running(processes), [])
             self.assertFalse(cgroup.exists())
 
+    def test_a_box_runs_goblins_of_its_own(self):
+        record = self.start("nesting")
+        self.assertEqual(record["state"], "running", record)
+        terminal = self.terminal(record["id"])
+        # By its path: in a goblin, `goblins` is another name for the sandbox's client.
+        goblins = check("named-goblins") / "bin/goblins"
+        self.assertEqual(self.run_in(
+            terminal, f"{goblins} server start && {goblins} run utility --name inner --detached"), 0)
+        self.assertEqual(self.run_in(
+            terminal, f"until {goblins} exec inner -- true 2> /dev/null; do sleep 0.1; done; {goblins} exec inner --"
+            " sh -c 'test ! -e /.goblins && echo $GOBLIN_MARKER' > inner"), 0)
+        self.assertEqual((self.project / "inner").read_text(), "utility\n")
+        self.assertEqual(self.run_in(terminal, f"{goblins} server stop"), 0)
+
     def test_a_goblin_that_cannot_start_says_why_and_leaves_nothing(self):
         failed = self.start("broken")
         self.assertEqual(failed["state"], "failed", failed)
