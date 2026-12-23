@@ -131,6 +131,10 @@ impl Support {
             .into(),
         )
     }
+    /// A goblin in a BoxLite box has its terminal and request.sock, so far.
+    pub fn boxlite() -> Self {
+        Self(BTreeSet::new())
+    }
     pub fn has(&self, feature: Feature) -> bool {
         self.0.contains(&feature)
     }

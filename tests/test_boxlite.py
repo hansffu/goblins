@@ -19,10 +19,13 @@ import tempfile
 import threading
 import time
 import unittest
+import uuid
 
 from box_support import TIMEOUT, WITHOUT_JAIL, Box, alive, read_all, read_until, repaint, set_size
-from build_support import cache_directory, fixture_path
-from support import FLAKE
+from build_support import cache_directory, fixture_app, fixture_path
+from daemon_support import Daemon
+from support import FLAKE, step
+from terminal_support import Terminal
 
 # Runs a command as the same user with no network, not even loopback, so the
 # image cannot come from a registry.
@@ -488,3 +491,144 @@ print(json.dumps(result))
             self.assertEqual(machines, 1)
         finally:
             box.close()
+
+
+@unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")
+class BoxGoblinTests(unittest.TestCase):
+    """Goblins in boxes, through the daemon and the supervisor."""
+
+    @classmethod
+    def setUpClass(cls):
+        require_boxes()
+        cls.app = fixture_app("box-goblins")
+
+    def setUp(self):
+        cache_directory().mkdir(parents=True, exist_ok=True)
+        # On a disk, unlike /tmp perhaps, and away from the user's own cache.
+        temporary = tempfile.TemporaryDirectory(prefix="goblins-", dir=cache_directory())
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.boxes = self.root / "cache/goblins/boxes"
+        self.project = self.root / "project"
+        self.project.mkdir()
+        self.d = Daemon(self.app, env=dict(os.environ, XDG_CACHE_HOME=str(self.root / "cache")))
+        self.addCleanup(self.d.close)
+
+    def start(self, name="host", manifest=None, **options):
+        """Starts a goblin and returns its record once it runs or has failed."""
+        session = self.d.rpc.call("sessions.start", {
+            "key": uuid.uuid4().hex, "name": name, "configuration": str(manifest or self.d.manifest),
+            "cwd": str(self.project), "rows": 24, "cols": 100, **options})["session"]
+        return self.d.wait(lambda: (r if (r := self.d.get(session))["state"] != "starting" else None), timeout=90)
+
+    def terminal(self, session):
+        terminal = Terminal([str(self.app), "--state-dir", str(self.d.state), "attach", session])
+        self.addCleanup(terminal.close)
+        terminal.expect("host-test> ")
+        return terminal
+
+    def run_in(self, terminal, command):
+        # The marker is not in the echoed command line.
+        terminal.send(f"{command}; printf 'DONE-%s\\n' $?\n")
+        return int(terminal.expect(r"DONE-(\d+)\n", timeout=60).group(1))
+
+    def processes(self, directory):
+        """What has the box's directory in its command line, with the time each started."""
+        found = {}
+        for path in Path("/proc").glob("[0-9]*"):
+            with suppress(OSError):
+                if str(directory).encode() in (path / "cmdline").read_bytes():
+                    found[int(path.name)] = (path / "stat").read_text().rsplit(")", 1)[1].split()[19]
+        return found
+
+    def running(self, processes):
+        left = []
+        for pid, started in processes.items():
+            with suppress(OSError):
+                fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+                if fields[0] != "Z" and fields[19] == started:
+                    left.append(pid)
+        return left
+
+    def cgroup(self, directory):
+        uid = os.getuid()
+        return Path(f"/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/boxlite",
+                    (directory / "box-id").read_text())
+
+    def test_a_shell_goblin_lives_in_a_box(self):
+        d = self.d
+        with step("it starts with its files, its settings and the tools of its configuration and image"):
+            reference = self.root / "reference"
+            reference.mkdir()
+            (reference / "kept").write_text("reference")
+            config = json.loads(Path(d.manifest).read_text())
+            config["goblins"]["host"]["binds"]["ro"] = [str(reference)]
+            manifest = self.root / "manifest.json"
+            manifest.write_text(json.dumps(config))
+            record = self.start(manifest=manifest, agent_name="boxed")
+            self.assertEqual(record["state"], "running", record)
+            self.assertIsNone(record["identity"])
+            session = record["id"]
+            terminal = self.terminal(session)
+            self.assertEqual(self.run_in(
+                terminal, "{ id -un; nproc; head -1 /proc/meminfo; df --output=size -BG /var | tail -1;"
+                f" cat {reference}/kept; echo; command -v goblin nix; }} > seen"), 0)
+            user, cpus, memory, disk, kept, *commands = (self.project / "seen").read_text().splitlines()
+            self.assertEqual((user, cpus, kept), ("agent", "2", "reference"))
+            self.assertIn(int(memory.split()[1]) // 1024, range(800, 1025))
+            self.assertIn(int(disk.strip().rstrip("G")), (4, 5))
+            self.assertEqual(commands, ["/run/goblins/bin/goblin", "/bin/nix"])
+            self.assertNotEqual(self.run_in(terminal, f"echo changed > {reference}/kept"), 0)
+            self.assertEqual((reference / "kept").read_text(), "reference")
+            self.assertEqual(self.run_in(terminal, "goblin status > /dev/null"), 0)
+
+        with step("path grants and port commands are refused with a clear message, and it runs on"):
+            self.assertIn("a goblin in a BoxLite box gets its files when it starts",
+                          d.cli("grant", "boxed", "--ro", self.root, check=False).stderr)
+            for command in ("list", "boxed"), ("forward", "boxed", "0:8000"), ("reverse", "boxed", "8000"):
+                self.assertIn("goblin boxed runs in a sandbox without port forwarding",
+                              d.cli("port", *command, check=False).stderr)
+            self.assertEqual(self.run_in(terminal, "true"), 0)
+
+        with step("stopping it leaves no process, disk or cgroup"):
+            [directory] = self.boxes.iterdir()
+            processes, cgroup = self.processes(directory), self.cgroup(directory)
+            self.assertGreater(len(processes), 1)
+            # A machine that hangs does not end by itself.
+            [machine] = [pid for pid in map(int, (cgroup / "cgroup.procs").read_text().split())
+                         if len(os.listdir(f"/proc/{pid}/task")) > 1]
+            os.kill(machine, signal.SIGSTOP)
+            d.cli("stop", session)
+            d.wait(lambda: d.get(session)["state"] == "stopped")
+            d.wait(lambda: not directory.exists())
+            self.assertEqual(self.running(processes), [])
+            self.assertFalse(cgroup.exists())
+
+    def test_a_goblin_that_cannot_start_says_why_and_leaves_nothing(self):
+        failed = self.start("broken")
+        self.assertEqual(failed["state"], "failed", failed)
+        self.assertIn("image contract: /bin/mount is missing", failed["detail"])
+        self.d.wait(lambda: not list(self.boxes.iterdir()))
+        failed = self.start(dev_shell=str(self.project))
+        self.assertEqual(failed["state"], "failed", failed)
+        self.assertIn('runtime = "boxlite" does not support a dev shell', failed["detail"])
+
+    def test_garbage_collection_removes_a_box_whose_supervisor_died(self):
+        d = self.d
+        record = self.start()
+        self.assertEqual(record["state"], "running", record)
+        [directory] = self.boxes.iterdir()
+        processes, cgroup = self.processes(directory), self.cgroup(directory)
+        d.cli("gc")
+        self.assertTrue(directory.exists(), "a running goblin keeps its box")
+        lease = str(d.state / record["id"] / "resources/.gc-lease")
+        [supervisor] = [int(child) for child in
+                        Path(f"/proc/{d.process.pid}/task/{d.process.pid}/children").read_text().split()
+                        if any(str(fd.readlink()) == lease for fd in Path(f"/proc/{child}/fd").iterdir())]
+        os.kill(supervisor, signal.SIGKILL)
+        d.wait(lambda: d.get(record["id"])["state"] == "failed")
+        d.wait(lambda: not self.running(processes))
+        self.assertIn(f"Would remove {directory}", d.cli("gc", "--dry-run").stdout)
+        self.assertTrue(directory.exists())
+        d.cli("gc")
+        self.assertFalse(directory.exists() or cgroup.exists())

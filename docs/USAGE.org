@@ -740,7 +740,7 @@ goblins --state-dir /path/to/state gc # collect resources for another server
 
 =scope clear= deletes the scope's managed storage under =$XDG_CACHE_HOME/goblins/scopes/scope-NAME= and its Docker data under =$XDG_CACHE_HOME/goblins/docker/scope-NAME= (default =~/.cache/goblins=). This includes images, containers, build cache and volumes, including databases stored in those volumes. Select a name or =--all=; omitting both removes nothing. Names are taken from stored directories, so retired scopes can be cleared without adding them back to the configuration. Clearing acquires every selected scope's storage and engine locks before deleting anything, and refuses if any selected scope is in use by any server. Stop those members first. Lock files remain so concurrent controllers continue to use the same lock inodes.
 
-=gc= collects abandoned =scopes/temporary-*= and =docker/session-*= directories, together with unused temporary-store lease files. Active temporary stores retain lifetime leases; the Docker cleanup guardian retains its lease through engine teardown even after a server crash. GC skips leased stores. Persistent =scope-*= directories remain until explicitly cleared, even when no current configuration names them.
+=gc= collects abandoned =scopes/temporary-*=, =docker/session-*= and =boxes/box-*= directories, together with unused temporary-store lease files. Active temporary stores retain lifetime leases; the Docker cleanup guardian retains its lease through engine teardown even after a server crash. GC skips leased stores, and boxes whose virtual machine still runs. Persistent =scope-*= directories remain until explicitly cleared, even when no current configuration names them.
 
 Temporary stores created by older builds have no lifetime lease. GC reports and preserves those directories because it cannot prove another server is not using them; remove such legacy leftovers manually only after stopping every server that shares the cache. Interrupted maintenance scratch directories under =$XDG_CACHE_HOME/goblins/locks/cleanup-*= are collected automatically.
 
@@ -995,6 +995,7 @@ The daemon reads the manifest with a 1 MiB limit, a budget for the whole manifes
 | =pkg= | Required Nix package providing the entry executable |
 | =binName= | Required executable name under =pkg/bin= |
 | =description= | Single-line configuration description; defaults to =${binName} running in a Goblins sandbox= |
+| =runtime= and =boxlite= | ="bubblewrap"= (default) or ="boxlite"=, which runs the goblin in a virtual machine of its own with the settings in =boxlite=. See [[file:guides/BOXLITE.org][the guide]] |
 | =allowedPackages= | Initially available packages; defaults to =commonTools= |
 | =args= | Literal entry argument list; defaults to =[]= |
 | =resumeCommand= | Arguments instead of =args= when =goblins resume= resumes the agent; =null= (default) starts afresh. See [[*Resuming conversations][Resuming conversations]] |
@@ -1174,7 +1175,7 @@ A host launch's choices are checked against the manifest of the =goblins= you ru
 
 * Features
 
-Each feature has a guide of its own: [[file:guides/WORKTREES.org][Git worktrees]], [[file:guides/SECRETS.org][secrets]] and [[file:guides/EDITOR.org][the editor integration]].
+Each feature has a guide of its own: [[file:guides/WORKTREES.org][Git worktrees]], [[file:guides/SECRETS.org][secrets]], [[file:guides/EDITOR.org][the editor integration]] and [[file:guides/BOXLITE.org][goblins in virtual machines]].
 
 * State, workspace and authority
 

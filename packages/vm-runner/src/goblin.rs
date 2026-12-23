@@ -348,7 +348,10 @@ async fn boot(
         vm::folder(&config.directory.join("files"), "/.goblins/files", false),
         vm::folder(&config.directory.join("store"), "/.goblins/store", true),
     ];
-    let vm = vm::start(runtime, options).await?;
+    let vm = runtime.create(options, None).await?;
+    // For the supervisor's cleanup, which may have to do without the runner.
+    fs::write(config.directory.join("box-id"), vm.id().to_string())?;
+    let vm = vm::start(vm).await?;
 
     let client = config.client.to_string_lossy().into_owned();
     let mut arguments = vec![

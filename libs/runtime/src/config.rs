@@ -94,8 +94,25 @@ pub struct Configuration {
     /// unread (`crate::feature`).
     #[serde(default)]
     pub features: BTreeMap<String, serde_json::Value>,
+    /// mkGoblin's `runtime = "boxlite"`; absent for Bubblewrap.
+    #[serde(default)]
+    pub boxlite: Option<Boxlite>,
     #[serde(skip)]
     pub selected_scope: Option<Scope>,
+}
+/// The virtual machine a goblin runs in, from mkGoblin's `boxlite`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Boxlite {
+    /// The program that runs the box, in place of the mount helper.
+    pub runner: PathBuf,
+    /// The package with the agent for the guest.
+    pub guest_agent: PathBuf,
+    /// An OCI layout directory.
+    pub image: PathBuf,
+    pub cpus: u32,
+    pub memory_mib: u32,
+    pub disk_gb: u64,
 }
 /// A launch option a raid owner picks with `goblin run -o NAME=CHOICE`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -598,6 +615,9 @@ pub struct Launch {
     /// mkGoblin's `features`.
     #[serde(default)]
     pub features: BTreeMap<String, serde_json::Value>,
+    /// Run in a BoxLite box instead of a Bubblewrap sandbox.
+    #[serde(default)]
+    pub boxlite: Option<Boxlite>,
 }
 fn default_args() -> Vec<String> {
     vec!["--noprofile".into(), "--norc".into()]

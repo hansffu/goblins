@@ -1,6 +1,6 @@
 #+title: BoxLite runtime: implementation plan
 
-Status: steps 1 to 4 done, 2026-12-23; step 5 is next. Read the [[file:BOXLITE.org][spec]] first. Progress is tracked by the checkboxes in the draft pull request for branch =boxlite=.
+Status: steps 1 to 5 done, 2026-12-23; step 6 is next. Read the [[file:BOXLITE.org][spec]] first. Progress is tracked by the checkboxes in the draft pull request for branch =boxlite=.
 
 * How to work
 
@@ -188,6 +188,24 @@ Done when:
 - =Started= is sent only when the guest is ready, and a failed start shows its reason.
 - Stopping and crash cleanup remove the box's disk.
 
+*Result, 2026-12-23:* all five hold with the jail on, on the host. [[file:../guides/BOXLITE.org][The guide to boxes]] has the settings.
+
+| Done when | Shown by |
+|---|---|
+| Settings | =test_a_shell_goblin_lives_in_a_box= reads the processors, memory and disk size in the box; the check =goblins-api= covers the defaults and wrong values |
+| Refused settings | The check =goblins-api= refuses each one, and the message names it. A dev shell is refused before launch: =test_a_goblin_that_cannot_start_says_why_and_leaves_nothing= |
+| Path grants | =test_a_shell_goblin_lives_in_a_box=, which also covers the host's port commands |
+| =Started= and failed starts | The supervisor waits for the runner's =READY=. A broken image's fault is in the goblin's detail: =test_a_goblin_that_cannot_start_says_why_and_leaves_nothing= |
+| Cleanup | =test_a_shell_goblin_lives_in_a_box= for a stop, =test_garbage_collection_removes_a_box_whose_supervisor_died= for a crash. Both check processes, directory and cgroup |
+
+*For later steps:*
+
+- =Support::boxlite()= is empty. Step 7 adds =exec= and =attach-clients= there, and takes =onAttach= out of =unsupportedInBox= in =nix/internal/validate.nix=. Steps 8 and 9 take =integration=, =scope= and =allowedScopes= out of it.
+- A launch in a scope or with a dev shell fails, also when it comes from the raid's owner. Step 9 must leave those out and report them instead.
+- After a crash of the supervisor the box's directory stays until =goblins gc=, like other leftovers.
+- The supervisor waits up to 120 s for =READY=, and up to 5 s after the runner's end for the VM to be gone, after killing what is left in its cgroup. If the VM is still there, it leaves the directory to =goblins gc= and logs =box-not-removed=.
+- With a daemon started with =--workspace=, =/workspace= is a disposable copy in a box too.
+
 ** 6. Milestone: develop Goblins in a box
 
 *Goal:* edit, build and test this repository inside a box.
@@ -245,5 +263,7 @@ Done when:
 - Current =master= is merged into =boxlite= without conflicts, before the final review and gate.
 - The user has decided whether the merge is a =release:minor= milestone, as the =prepare-pr= skill asks.
 - The merge gate passes in GitHub Actions. Skipped VM tests are reported and have been run on the host.
+
+- =test_a_codex_goblin_shares_credentials_and_keeps_host_configuration_private= has been looked at. It failed once on =a756db8=, at =test_codex_config.py:110=, and passed in the other runs; the cause is not confirmed.
 
 After the merge, open an issue about file locks on shared storage.

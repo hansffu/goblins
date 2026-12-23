@@ -2,7 +2,7 @@
 
 A box is a goblin in its own virtual machine, run by BoxLite. It boots from an image that holds a small Linux system. Goblins comes with a default image, and you can use your own if it meets the contract below.
 
-Boxes are being built: goblins cannot use them yet. The design is in [[file:../specs/BOXLITE.org][specs/BOXLITE.org]].
+[[file:BOXLITE.org][The guide to boxes]] says how to run a goblin in one; =boxlite.image= picks the image.
 
 * The contract
 

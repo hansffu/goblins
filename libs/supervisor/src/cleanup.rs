@@ -181,16 +181,25 @@ pub(crate) fn gc(
     // leases stay held by their owners, and by Docker's cleanup guardian.
     let gate = flock(&lock_root()?.join("storage.lock"), true)?
         .ok_or("Goblins storage is being opened or cleared; try GC again shortly")?;
-    for (kind, root, prefix) in [
+    for (kind, root, prefix, mapped) in [
         (
             "scopes",
             unix::cache_directory("", false)?.join("scopes"),
             "temporary-",
+            true,
         ),
         (
             "docker",
             unix::cache_directory("", false)?.join("docker"),
             "session-",
+            true,
+        ),
+        // Everything in a box's directory belongs to the user.
+        (
+            "boxes",
+            unix::cache_directory("", false)?.join("boxes"),
+            "box-",
+            false,
         ),
     ] {
         if !private_existing(&root)? {
@@ -224,13 +233,20 @@ pub(crate) fn gc(
                 writeln!(context.output, "Keeping active storage {}", path.display())?;
                 continue;
             };
+            if kind == "boxes" && !crate::boxes::ended(&path) {
+                writeln!(context.output, "Keeping active storage {}", path.display())?;
+                continue;
+            }
             // Reject top-level links, even though the worker never follows
             // them, so a corrupt storage layout is visible to the operator.
             let meta = fs::symlink_metadata(&path)?;
             if !meta.is_dir() || meta.uid() != unsafe { libc::getuid() } {
                 return Err(format!("unsafe temporary store {}", path.display()).into());
             }
-            remove(runtime, &path, true, dry_run, &[&gate, &_lease], context)?;
+            if kind == "boxes" && !dry_run {
+                crate::boxes::remove_cgroup(&path);
+            }
+            remove(runtime, &path, mapped, dry_run, &[&gate, &_lease], context)?;
             if !dry_run {
                 context.cancel.check()?;
                 fs::remove_file(lock_path)?;
@@ -260,6 +276,7 @@ pub(crate) fn gc(
         let target = [
             ("scopes-", "scopes", "temporary-"),
             ("docker-", "docker", "session-"),
+            ("boxes-", "boxes", "box-"),
         ]
         .into_iter()
         .find_map(|(key, kind, prefix)| {

@@ -9,6 +9,7 @@ use goblins_protocol::contract::Method;
 use goblins_protocol::ports::{Selector, Spec};
 use goblins_runtime::Command;
 use goblins_runtime::config::MAX_PORT_MAPPINGS;
+use goblins_runtime::policy::Feature;
 use goblins_runtime::ports::{Bound, Call, Direction, Endpoint, Key, Reply, Source};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -440,7 +441,20 @@ impl Controller {
     /// The holder a call names: a running goblin, or a scope with members.
     fn port_holder(&self, session: Option<&str>, scope: Option<&str>) -> Result<Holder, Fault> {
         match (session, scope) {
-            (Some(session), None) => Ok(Holder::Session(self.exec_target(session, None)?)),
+            (Some(session), None) => {
+                let id = self.exec_target(session, None)?;
+                let a = &self.sessions[&id];
+                if !a.support.has(Feature::PortForwards) {
+                    return Err((
+                        -32009,
+                        format!(
+                            "goblin {} runs in a sandbox without port forwarding",
+                            a.record.agent_name
+                        ),
+                    ));
+                }
+                Ok(Holder::Session(id))
+            }
             (None, Some(scope)) => {
                 if !self.scopes.running(scope) {
                     return Err((-32004, format!("scope {scope} is not running")));

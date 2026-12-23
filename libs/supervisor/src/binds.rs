@@ -638,6 +638,15 @@ impl Plan {
                 (m.destination.as_path(), &m.source_fd, m.readonly, revocable)
             })
     }
+    /// Configured store links outside `initial`, which show only their target.
+    pub(crate) fn store_links<'a>(
+        &'a self,
+        initial: &'a BTreeSet<PathBuf>,
+    ) -> impl Iterator<Item = (&'a PathBuf, &'a PathBuf)> {
+        self.store_targets
+            .iter()
+            .filter(|(destination, _)| !initial.iter().any(|p| destination.starts_with(p)))
+    }
     fn nested(&self, m: &Mount) -> bool {
         m.destination
             .ancestors()
@@ -669,10 +678,7 @@ impl Plan {
         initial: &BTreeSet<PathBuf>,
     ) -> Result<()> {
         if let Some(staging) = staging {
-            for (destination, source) in &self.store_targets {
-                if initial.iter().any(|p| destination.starts_with(p)) {
-                    continue;
-                }
+            for (destination, source) in self.store_links(initial) {
                 let placeholder = staging.join(destination.strip_prefix("/nix/store")?);
                 // The backing store skeleton is host-private and read-only in the
                 // sandbox. Prepare nested destinations before Bubblewrap sees it.
