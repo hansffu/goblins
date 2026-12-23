@@ -14,7 +14,7 @@ goblins.boxed = mkGoblin {
   boxlite = {
     cpus = 4;
     memoryMiB = 8192;
-    diskGB = 40;
+    diskGB = 100;
   };
   rw = [ "$HOME/notes" ];
 };
@@ -28,8 +28,8 @@ The host must be x86_64 Linux with cgroup v2, unprivileged user namespaces and =
 |---|---|
 | =image= | The image that the box boots, a package or an absolute path. Defaults to the one that comes with Goblins. See [[file:BOX-IMAGES.org][the image guide]] |
 | =cpus= | Processors, 1 to 16. Defaults to 4 |
-| =memoryMiB= | Memory, at least 512. Defaults to 4096 |
-| =diskGB= | The most that the box's disk can hold, at least 1. Defaults to 10. It takes up space only as it fills, but an image larger than this makes it larger |
+| =memoryMiB= | Memory, at least 512. Defaults to 4096. The host gives it out as the box first uses it, also for cached files, and gets it back when the box stops. =/tmp= in the box is in memory, and holds at most half of it |
+| =diskGB= | The most that the box's disk can hold, at least 1. Defaults to 40. It takes up space only as it fills, but an image larger than this makes it larger |
 
 * What the goblin has
 
@@ -51,6 +51,7 @@ While it runs:
 - =goblins port= commands for the goblin are refused.
 - =goblins exec=, extra terminals and the editor integration are refused; attach to the goblin's own terminal instead.
 - The goblin's own requests for packages, Docker, ports and host commands are refused.
+- Every shared file that the box has in its cache is an open file on the host, up to the host's hard limit for a process, usually 524288. A box that reads more shared files than that gets "Too many open files" for them.
 - File locks do not cross between the box and the host, so do not let programs on both sides rely on them for the same files.
 
 * When it does not start
