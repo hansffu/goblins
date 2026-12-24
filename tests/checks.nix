@@ -435,10 +435,6 @@ let
           docker.enable = true;
         }
       ]
-  ++ [
-    { goblins.bad = mkClaudeGoblin { runtime = "boxlite"; }; }
-    { goblins.bad = mkCodexGoblin { runtime = "boxlite"; }; }
-  ]
   # Over the daemon's 1 MiB manifest limit.
   ++ [
     {
@@ -556,6 +552,9 @@ let
     "#!${pkgs.python3}/bin/python3\n"
     + builtins.readFile ./codex_wire.py
     + builtins.readFile ./fake_codex.py
+  );
+  claudeFake = pkgs.writeScriptBin "claude" (
+    "#!${pkgs.python3}/bin/python3\n" + builtins.readFile ./fake_claude.py
   );
   codexProbe = pkgs.writeShellScriptBin "codex" ''
     if [[ "$1" == --version || "$1" == app-server ]]; then
@@ -872,6 +871,23 @@ in
         broken = shell { image = brokenBoxImage; } [ ];
         # Has Goblins, to run Bubblewrap goblins in the box.
         nesting = shell { } [ configured ];
+        # Agents, with tests/fake_*.py and with the real Codex.
+        claude = mkClaudeGoblin {
+          pkg = claudeFake;
+          runtime = "boxlite";
+        };
+        codex = mkCodexGoblin {
+          pkg = codexFake;
+          runtime = "boxlite";
+        };
+        native = mkCodexGoblin {
+          runtime = "boxlite";
+          # The scripted model.
+          allowedPackages = [
+            pkgs.coreutils
+            pkgs.python3
+          ];
+        };
       };
     };
   # BoxLite and the default image stay out of installations that do not use them.
@@ -933,7 +949,8 @@ in
       '';
   # The launchers ask the agent to skip its own prompts only with
   # bypassPermissions; Codex keeps full access either way (Goblins is the
-  # sandbox) and gets "never" only when bypassing.
+  # sandbox) and gets "never" only when bypassing. In a box, Codex keeps its
+  # databases there.
   agent-permissions =
     let
       claude = import ../nix/goblins/claude { inherit pkgs; };
@@ -956,6 +973,7 @@ in
       };
       own = launchers false;
       bypass = launchers true;
+      box = (mkCodexGoblin { runtime = "boxlite"; }).goblin;
     in
     pkgs.runCommand "goblins-agent-permissions" { } ''
       # `! grep` would not stop the build under set -e.
@@ -976,6 +994,7 @@ in
         # `codex` on PATH runs its own engine with full access.
         grep -Fq -- 'exec "$codex_executable" --sandbox danger-full-access' $launcher/bin/codex
         grep -q -- "-c 'sandbox_mode=\"danger-full-access\"'" $launcher/bin/goblins-codex-server
+        if grep -q -e CODEX_SQLITE_HOME -e memories $launcher/bin/*codex*; then exit 1; fi
         # The terminal joins the conversation as it is; the adapter set its policy.
         if grep -Eq -- '--sandbox|--ask-for-approval' $launcher/bin/goblins-codex-attach; then exit 1; fi
       done
@@ -983,6 +1002,10 @@ in
       grep -Fq -- 'exec "$codex_executable" --sandbox danger-full-access --ask-for-approval never --enable hooks' ${bypass.codex}/bin/codex
       grep -q -- "-c 'approval_policy=\"never\"'" ${bypass.codex}/bin/goblins-codex-server
       grep -Fq -- '"''${thread[@]}" --bypass-permissions' ${bypass.codex}/bin/goblins-codex-server
+      for program in ${box.entry} $(dirname ${box.entry})/codex; do
+        grep -Fq -- 'export CODEX_SQLITE_HOME=$HOME/.goblins-codex' $program
+        grep -Fq -- '--enable hooks --disable memories' $program
+      done
       touch $out
     '';
   # The Claude mod as Claude Code loads it: its manifest and hooks module
@@ -1027,6 +1050,8 @@ in
           hostCommands.enable = true;
         };
         codex-host = mkCodexGoblin { hostCommands.enable = true; };
+        claude-box = mkClaudeGoblin { runtime = "boxlite"; };
+        codex-box = mkCodexGoblin { runtime = "boxlite"; };
       };
       directory =
         name: if lib.hasPrefix "claude" name then "claude-code/.claude/skills" else "codex/skills";
@@ -1066,6 +1091,15 @@ in
           "goblins-terminals"
           "goblins-worktrees"
         ];
+        box = [
+          "goblins-box"
+          "goblins-messaging"
+          "goblins-raids"
+          "goblins-secrets"
+          "goblins-spawn"
+          "goblins-terminals"
+          "goblins-worktrees"
+        ];
       };
       settings = name: variants.${name}.goblin.sandbox_etc."claude-code/managed-settings.json";
       installed =
@@ -1082,6 +1116,8 @@ in
     assert always "claude-nix" == expected.claude-nix && always "codex-nix" == expected.claude-nix;
     assert devShell "claude" == [ "goblins-devshell" ] && devShell "codex" == [ "goblins-devshell" ];
     assert devShell "claude-nix" == [ ] && devShell "codex-nix" == [ ];
+    assert always "claude-box" == expected.box && always "codex-box" == expected.box;
+    assert devShell "claude-box" == [ ] && devShell "codex-box" == [ ];
     assert always "claude-host" == lib.sort (a: b: a < b) (expected.claude-nix ++ [ "goblins-host" ]);
     assert always "codex-host" == lib.sort (a: b: a < b) (expected.claude ++ [ "goblins-host" ]);
     pkgs.runCommand "goblins-skill-selection"
@@ -1095,6 +1131,7 @@ in
           # Claude enables exactly the skills it mounts, dev shell skill included.
           test "$(jq -c '.skillOverrides | keys' ${settings "claude"})" = '["goblins-devshell","goblins-docker","goblins-messaging","goblins-packages","goblins-ports","goblins-raids","goblins-secrets","goblins-spawn","goblins-terminals","goblins-worktrees"]'
           test "$(jq -c '.skillOverrides | keys' ${settings "claude-nix"})" = '["goblins-docker","goblins-messaging","goblins-nix","goblins-ports","goblins-raids","goblins-secrets","goblins-spawn","goblins-terminals","goblins-worktrees"]'
+          test "$(jq -c '.skillOverrides | keys' ${settings "claude-box"})" = '${builtins.toJSON expected.box}'
           # With Nix, no installed skill offers the package or dev shell workflows.
           if grep -nE 'request-package|devshell (refresh|diff)|flake run|no `?nix`? command' ${installed "claude-nix"} ${installed "codex-nix"}; then
             echo 'A Nix goblin skill presents a workflow it does not have' >&2
@@ -1541,9 +1578,7 @@ in
         ];
       };
       notifier = mkClaudeGoblin {
-        pkg = pkgs.writeScriptBin "claude" (
-          "#!${pkgs.python3}/bin/python3\n" + builtins.readFile ./fake_claude.py
-        );
+        pkg = claudeFake;
         allowedDomains = [ ];
         # The tests read the fake's monitor lines with cat.
         allowedPackages = [ pkgs.coreutils ];
@@ -1552,9 +1587,7 @@ in
       # An agent learning the outcome of its requests, host commands
       # included (tests/test_operation_notices.py).
       host-notifier = mkClaudeGoblin {
-        pkg = pkgs.writeScriptBin "claude" (
-          "#!${pkgs.python3}/bin/python3\n" + builtins.readFile ./fake_claude.py
-        );
+        pkg = claudeFake;
         allowedDomains = [ ];
         # The tests read the fake's monitor lines with cat.
         allowedPackages = [ pkgs.coreutils ];

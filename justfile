@@ -52,11 +52,17 @@ emacs-daemon *args:
 box *args:
     @"{{just_executable()}}" --justfile "{{justfile()}}" _box box "$@"
 
-# The same with Codex and your Codex login.
+# The same with Codex, with your Codex login, settings and conversations.
 [no-cd]
 [positional-arguments]
 box-codex *args:
     @"{{just_executable()}}" --justfile "{{justfile()}}" _box box-codex "$@"
+
+# The same with Claude Code.
+[no-cd]
+[positional-arguments]
+box-claude *args:
+    @"{{just_executable()}}" --justfile "{{justfile()}}" _box box-claude "$@"
 
 [no-cd]
 [positional-arguments]

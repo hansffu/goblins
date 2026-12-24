@@ -9,6 +9,8 @@
   bypassPermissions,
   codexConfigDir,
   filterUnavailableMcp,
+  # runtime = "boxlite"
+  box ? false,
 }:
 let
   inherit (pkgs) lib;
@@ -20,7 +22,16 @@ let
   setup = ''
     export CODEX_HOME=${directory}
     codex_executable=${lib.escapeShellArg "${pkg}/bin/${binName}"}
+  ''
+  # Codex's SQLite databases need file locks, which do not cross between a box
+  # and the host, so a box has its own. Conversations are files in CODEX_HOME,
+  # from which Codex fills a new database.
+  + lib.optionalString box ''
+    export CODEX_SQLITE_HOME=$HOME/.goblins-codex
   '';
+  # Codex writes its memories folder in CODEX_HOME from its database: with a
+  # box's new one it would remove what the host's Codex wrote.
+  memories = lib.optionalString box " --disable memories";
   mcp = ''
     mcp_overrides=()
     ${lib.optionalString filterUnavailableMcp (
@@ -113,10 +124,11 @@ let
     "$codex_executable" app-server --listen "unix://${socket}" \
       "''${profile_overrides[@]}" "''${server_overrides[@]}" \
       -c 'sandbox_mode="danger-full-access"'${lib.optionalString bypassPermissions " -c 'approval_policy=\"never\"'"} \
-      --enable hooks "''${mcp_overrides[@]}" </dev/null &
+      --enable hooks${memories} "''${mcp_overrides[@]}" </dev/null &
     server_pid=$!
     ready=false
-    for ((attempt=0; attempt<200; attempt++)); do
+    # In a box, a new database takes in every conversation in CODEX_HOME first.
+    for ((attempt=0; attempt<${if box then "1200" else "200"}; attempt++)); do
       if [[ -S ${socket} ]]; then ready=true; break; fi
       if ! kill -0 "$server_pid" 2>/dev/null; then break; fi
       ${pkgs.coreutils}/bin/sleep 0.05
@@ -148,7 +160,7 @@ let
   wrapper = pkgs.writeShellScriptBin binName ''
     ${setup}
     ${mcp}
-    exec "$codex_executable" --sandbox danger-full-access${approval} --enable hooks "''${mcp_overrides[@]}" "$@"
+    exec "$codex_executable" --sandbox danger-full-access${approval} --enable hooks${memories} "''${mcp_overrides[@]}" "$@"
   '';
 in
 pkgs.symlinkJoin {

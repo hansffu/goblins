@@ -7,6 +7,9 @@
   # hostCommands.enable: the goblins-host skill for `goblin host run`.
   host ? false,
   worktrees ? true,
+  # runtime = "boxlite": goblins-box instead of the skills for requests that a
+  # box refuses.
+  box ? false,
 }:
 let
   inherit (pkgs) lib;
@@ -14,9 +17,11 @@ let
   common = [
     "goblins-spawn"
     "goblins-messaging"
-    "goblins-docker"
     "goblins-raids"
     "goblins-terminals"
+  ];
+  requests = [
+    "goblins-docker"
     "goblins-ports"
   ];
 in
@@ -25,7 +30,12 @@ in
   always =
     lib.genAttrs (
       common
-      ++ (if nix then [ "goblins-nix" ] else [ "goblins-packages" ])
+      ++ (
+        if box then
+          [ "goblins-box" ]
+        else
+          requests ++ [ (if nix then "goblins-nix" else "goblins-packages") ]
+      )
       ++ lib.optional host "goblins-host"
     ) skill
     // {
@@ -35,10 +45,11 @@ in
       goblins-worktrees = (import ../../features/worktrees { inherit pkgs; }).skill;
     };
   # Mounted only in sandboxes launched with a dev shell.
-  devShell = lib.optionalAttrs (!nix) { goblins-devshell = skill "goblins-devshell"; };
+  devShell = lib.optionalAttrs (!nix && !box) { goblins-devshell = skill "goblins-devshell"; };
   # Every skill Goblins manages, installed or not: injectedFiles cannot take
   # one of these names.
-  managed = common ++ [
+  managed = common ++ requests ++ [
+    "goblins-box"
     "goblins-secrets"
     "goblins-worktrees"
     "goblins-packages"

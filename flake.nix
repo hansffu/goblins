@@ -100,12 +100,11 @@
               llm-agents
             ];
           };
-          box-codex = import ./nix/demo-goblins/box-codex.nix {
-            inherit pkgs;
-            inherit (goblinsLib) commonTools;
-            inherit (goblinsLib.builders) mkGoblin;
-            inherit (llm-agents.packages.${system}) codex;
-          };
+        }
+        // import ./nix/demo-goblins/box-agents.nix {
+          inherit pkgs;
+          inherit (goblinsLib) builders commonTools;
+          agents = llm-agents.packages.${system};
         };
       };
       # The Emacs the tests run, with the packages the Emacs code and its

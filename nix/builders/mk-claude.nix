@@ -40,6 +40,7 @@ in
 }@options:
 let
   userSkills = claude.mkUserSkills skills;
+  box = options.runtime or "bubblewrap" == "boxlite";
 in
 assert claude.validate {
   inherit
@@ -90,8 +91,9 @@ mkGoblin (
         nix = options.allowNix or false;
         host = options.hostCommands.enable or false;
         worktrees = options.worktrees.enable or true;
+        inherit box;
       };
     devShellInjectedFiles =
-      devShellInjectedFiles // claude.devShellInjectedFiles (options.allowNix or false);
+      devShellInjectedFiles // claude.devShellInjectedFiles (options.allowNix or false) box;
   }
 )
