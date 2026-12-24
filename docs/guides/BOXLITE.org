@@ -61,6 +61,18 @@ nix build .#checks.x86_64-linux.shell-goblins -o /tmp/goblins   # Goblins in the
 
 To bring other things along, name them in a file among =injectedFiles=, as the example does with the dev shell: a store path in its text comes to the box with all it depends on.
 
+* Codex in a box
+
+=box-goblins= also has =box-codex=, in [[file:../../nix/demo-goblins/box-codex.nix][nix/demo-goblins/box-codex.nix]]: Codex in a box, with the directory you call it from as its workspace. On the host:
+
+#+begin_src sh
+nix develop -c just box-codex
+#+end_src
+
+It behaves as =just box= does: a server of its own, and leaving Codex ends the box. It uses the login in =~/.codex/auth.json= on the host, and renews it there; run =codex login= on the host first. The box can write to all of =~/.codex=, but Codex keeps its own files in the box, in =~/.codex-box=: it does not use your settings, skills or earlier conversations, and its own conversations are gone when it stops.
+
+It is Codex as an ordinary program. What =mkCodexGoblin= adds, such as inbox notices, activity and resuming, does not work in a box yet.
+
 * What the goblin has
 
 - The workspace, =rw= and =ro= files, =injectedFiles=, =env=, =allowedPackages= and its home, as in a Bubblewrap goblin. A read-only file is read-only on the host's side.
