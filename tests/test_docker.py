@@ -195,7 +195,8 @@ class DockerOnDemandWorkflow(DockerWorkflow):
             self.enable(session, shell, approved=False)
             self.assertEqual(self.temporary_stores(), set())
             self.assertFalse(self.d.get(session)["docker_enabled"])
-            self.assertFalse(self.d.record(session)["docker_enabled"])
+            # The record can reach the disk a moment after the goblin runs.
+            self.assertFalse(self.d.wait(lambda: self.d.record(session))["docker_enabled"])
             self.ok(shell, "! command -v docker")
 
         with step("attachment uses the current pins after revoke and includes live grants"):
