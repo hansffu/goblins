@@ -10,6 +10,7 @@ mkCodexGoblin {
   pkg = codex;
   description = "Codex in a virtual machine";
   runtime = "boxlite";
+  boxlite.memoryMiB = 8192;
   allowedPackages = commonTools ++ [ pkgs.fish ];
   # Those of the other agents.
   allowedScopes = [

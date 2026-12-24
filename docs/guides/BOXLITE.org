@@ -41,6 +41,8 @@ nix develop -c just box
 
 The directory you call it from is the workspace. The recipe builds the checkout and starts a server of its own, with its own state and history, and opens the shell in that directory. It takes about 8 s once everything is built, and it does not touch an installed Goblins or its server. Leaving the shell, or detaching from it, ends the box and that server. What you changed in the folders below stays; the rest of the box is gone.
 
+The default of 4 GB is too little for heavy Nix builds. Goblins' own =nix flake check= with 4 jobs ran out of memory with it. Give the box more memory, or run fewer jobs at a time: =nix flake check --max-jobs 1 --cores 2= passed.
+
 The box can write to the main checkout and to the whole folder =~/code/goblin-worktrees/REPO=, so to all the worktrees there, whether you call it from the checkout or from one of them. See [[file:WORKTREES.org][Git worktrees]]. From a linked worktree elsewhere it gets only that worktree, so name the main checkout too: =just box --rw ~/src/goblins=.
 
 In the box:
@@ -72,7 +74,7 @@ goblins.boxed-codex = mkCodexGoblin { runtime = "boxlite"; };
 
 They work as they do in a Bubblewrap goblin: messages wake them, they show what they are doing, they can ask you questions, and =goblins resume= continues their conversation in a new box. Instead of the skills for packages, Docker and ports they have =goblins-box=, which tells them what a box can do and what it refuses.
 
-The =dev-goblins= package has =box-codex=, in [[file:../../nix/demo-goblins/box-codex.nix][nix/demo-goblins/box-codex.nix]], beside the other demo goblins. =just emacs-daemon= opens Emacs with them: start it there with =M-x goblins-run=. Emacs starts a box without a dev shell and does not ask about one, because the box has its own Nix. It can run =claude= and =codex=, and they and =goblins-dev= can run it.
+The =dev-goblins= package has =box-codex=, in [[file:../../nix/demo-goblins/box-codex.nix][nix/demo-goblins/box-codex.nix]], beside the other demo goblins. =just emacs-daemon= opens Emacs with them: start it there with =M-x goblins-run=. Emacs starts a box without a dev shell and does not ask about one, because the box has its own Nix. It has 8 GB of memory. It can run =claude= and =codex=, and they and =goblins-dev= can run it.
 
 ** What they share with the host
 
