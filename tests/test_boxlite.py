@@ -267,8 +267,9 @@ class GoblinInABoxTests(BoxTests):
             command = self.shared.spawn("sh", "-c", "trap '' HUP; sleep 100 & printf %8000d 7", terminal=(24, 80))
             command.ended()
             [master], output = command.fds, b""
-            while select.select([master], [], [], 0)[0]:
-                output += os.read(master, 65536)
+            with suppress(OSError):  # the runner closes the terminal, but only after it has reported the exit
+                while select.select([master], [], [], 0)[0]:
+                    output += os.read(master, 65536)
             self.assertEqual(len(output), 8000)
             self.shared.send("cancel", id=command.id, everything=True)
             os.close(master)
