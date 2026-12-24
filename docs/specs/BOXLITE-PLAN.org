@@ -1,6 +1,6 @@
 #+title: BoxLite runtime: implementation plan
 
-Status: steps 1 to 8 done, 2026-12-24. The user tried the box after step 6, on 2026-12-24, including goblins inside it, and it went well. Read the [[file:BOXLITE.org][spec]] first. Progress is tracked by the checkboxes in the draft pull request for branch =boxlite=.
+Status: steps 1 to 9 done and step 10 written, 2026-12-24. The final review and the merge gate remain. The user tried the box after step 6, on 2026-12-24, including goblins inside it, and it went well. Read the [[file:BOXLITE.org][spec]] first. Progress is tracked by the checkboxes in the draft pull request for branch =boxlite=.
 
 * How to work
 
@@ -29,7 +29,7 @@ Done when, with BoxLite's jail on and as a normal user:
 
 Stop and go back to the user if the jail or the shares fail.
 
-*Result, 2026-12-23:* everything on the list works with the jail on. The code and how to run it are in [[file:../../prototypes/boxlite/README.md][prototypes/boxlite]]. It ran on the NixOS host, kernel 7.3.10, as UID 1000, with two boxes at once.
+*Result, 2026-12-23:* everything on the list works with the jail on. The code was in =prototypes/boxlite= until step 10 removed it; commit =f19ca15= has it. It ran on the NixOS host, kernel 7.3.10, as UID 1000, with two boxes at once.
 
 | Done when | Shown by |
 |---|---|
@@ -127,7 +127,7 @@ Done when:
 - The crate needs =BOXLITE_DEPS_STUB=1= when it is built, or it downloads the runtime. Without its default features it links none of BoxLite's native parts.
 - The runner's box has no network. Step 4 must turn it on for the tunnel, with =allow_net=, and check for =bwrap= before it starts the VM.
 - =--without-jail= is for trying things inside a goblin. The supervisor must never pass it.
-- The image contract asks for the tools that the guest's setup in =prototypes/boxlite/guest.sh= used. Change it with the guest agent.
+- The image contract asks for the tools that the guest's setup in =prototypes/boxlite/guest.sh=, since removed, used. Change it with the guest agent.
 - The box's disk is a sparse 10 GB with 2.4 million inodes. Step 5 makes the size a setting.
 - As an ordinary user in the image, a build through the guest's daemon ran in the Nix sandbox, and nested Bubblewrap worked, once =/dev/net/tun= and the user had been added.
 - GitHub's runners have =/dev/kvm=, so =test_boxlite= runs there. The VM is not in the box's cgroup there, probably because GitHub's runner is outside a systemd user session. Cleanup does not need the cgroup: on the host, a stopped VM also ended with =/sys/fs/cgroup= read-only.
@@ -374,5 +374,26 @@ Done when:
 - Done: the box tests run as a stage of their own, after the other Python tests and in a separate job on GitHub, because starting boxes writes gigabytes.
 - Done: the crates that =packages/vm-runner= depends on are built in a derivation of their own, so a change to our code does not compile BoxLite again.
 - Done: the development shell is in =nix/dev-shell.nix=, which reads no other file of the repository, and GitHub caches it by that file and =flake.lock=.
+
+*Result, 2026-12-24:* written, with the final review and the merge gate still to come.
+
+| Done when | Shown by |
+|---|---|
+| Documentation | [[file:../adr/0028-boxlite-runtime.md][ADR 0028]], [[file:../guides/BOXLITE.org][the guide]] and [[file:../API.org][API.org]], which was checked against the code. It lacked the error for a feature that a box does not have |
+| =master= | =058a0b0=, GitHub's =master= on 2026-12-24, is in the branch since step 4, with merge =805bbf1=. The release job waits for all jobs of the checks workflow, so for the box tests too |
+
+- The example =box-codex= has 8 GB. The default stays 4 GB.
+- Memory and the other box settings work in the Home Manager module as they are, since it hands a goblin's fields to the builders. The check =home-manager= reads the value in the generated manifest, for a plain goblin and for Codex, and that a wrong one is refused. There is no typed option, which would repeat the builder's defaults and limits.
+- =test_an_agent_runs_a_command_on_the_host= can run inside a goblin. It tells the sandbox from the host by a file in the inner goblin's own =/tmp=.
+- The throwaway code of step 1, =prototypes/boxlite=, is removed.
+
+*What did not pass in a 4 GB box with 4 processors*, when an agent ran the merge gate of =master= at =15b5f58= there:
+
+- =nix flake check= with 4 jobs ran out of memory. With =--max-jobs 1 --cores 2= it passed.
+- 13 Python tests with scopes or Docker, because the default image has no subordinate user IDs. This is a known limit, in the guide.
+- =test_an_agent_runs_a_command_on_the_host=, for the reason above.
+- =blocked_approved_build_allows_member_launch_and_owner_stop= and =blocked_build_allows_other_approval_and_owner_exit=, Rust host tests in =package_work.rs=, with =blocked package lifecycle timed out=. The cause is not known.
+- =test_edit_a_goblins_files_in_host_emacs= timed out waiting for its goblin in a scope to run, so the missing IDs are the likely cause.
+- =a_mapped_helper_blocked_on_stderr_exits_and_releases_locks_when_its_parent_dies=, as in step 6.
 
 After the merge, open an issue about file locks on shared storage.
