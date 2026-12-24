@@ -83,6 +83,13 @@ class FeatureTests(unittest.TestCase):
                          [("Python", ["test_codex_native", "test_codex_config"]),
                           ("Boxes", ["test_boxlite.BoxAgentTests"])])
 
+    def test_at_most_four_workers_start_boxes(self):
+        data = load_manifest()
+        for jobs, workers in ((12, "4"), (2, "2")):
+            steps = dict(commands(make_plan(("full",), data), jobs, data))
+            self.assertEqual(steps["Boxes"][2:4], ["-j", workers])
+            self.assertEqual(steps["Python"][2:4], ["-j", str(jobs)])
+
     def test_path_recommendations_include_overlap_and_fall_back_to_full(self):
         data = load_manifest()
         names, _ = recommend(["packages/sandbox-cli/src/preview.rs"], data)

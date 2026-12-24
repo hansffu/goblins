@@ -158,7 +158,9 @@ def commands(plan, jobs, data):
     if "rust-host" in plan.checks:
         steps.append(("Rust host", ["just", "test-rust-host"]))
     for label, names, left_out in python:
-        steps.append((label, [sys.executable, "tests/run.py", "-j", str(jobs),
+        # Each box may take gigabytes of memory, so few run at once.
+        workers = min(jobs, 4) if label == "Boxes" else jobs
+        steps.append((label, [sys.executable, "tests/run.py", "-j", str(workers),
                               *(f"--without={module}" for module in left_out), *names]))
     if "packaged" in plan.checks:
         steps.append(("Packaged smoke", [sys.executable, "tests/run.py", "--packaged", "-j", str(jobs),
