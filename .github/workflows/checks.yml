@@ -118,10 +118,12 @@ jobs:
           CHECKS: ${{ matrix.checks }}
           NEW_DEPENDENCIES: ${{ steps.dependencies-cache.outputs.cache-hit != 'true' && steps.dependencies.outputs.path || '' }}
         run: |
+          # A failed download may have left a part of the entry.
+          if [ -n "$NEW_DEPENDENCIES" ]; then rm -rf /tmp/nix-dependencies; fi
           mkdir -p /tmp/nix-packages /tmp/nix-dependencies
           outputs=$(xargs printf '.#checks.x86_64-linux.%s\n' <<< "$CHECKS" |
             xargs nix build --no-link --print-out-paths --print-build-logs \
-              --max-jobs 2 --option extra-substituters \
+              --max-jobs 2 --fallback --option extra-substituters \
               "file:///tmp/nix-packages?trusted=true file:///tmp/nix-dependencies?trusted=true")
           # Export afresh, so that the cache holds only current packages.
           rm -r /tmp/nix-packages
