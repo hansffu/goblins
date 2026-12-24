@@ -171,7 +171,7 @@ Done when:
 - The configuration is a JSON file; =Config= in =packages/vm-runner/src/goblin.rs= describes it. The runner's input ending means stop, =READY= on its output means that the goblin runs, and its errors are the log. It exits with the program's exit code, or 1 if the box failed or was stopped.
 - The supervisor must provide the store paths, with the guest agent and the client among them, and what =nix-store --dump-db= says about them.
 - The box's =directory= must be on disk and not in =/tmp=. The supervisor removes it, and BoxLite's empty cgroup, after checking that the VM is gone.
-- After the program ends, the runner waits at most 5 s for the rest of the output to be read. An orderly stop takes at most 1.5 s.
+- After the program ends, the runner waits at most 5 s for the rest of the output to be read. An orderly stop takes at most 1.5 s, also when BoxLite still waits for something. A box that is still starting has nothing to stop in order, so the runner exits at once: BoxLite would first wait for the disk that it is making.
 - An exec's exit is reported once the output from before it has been read, so a reader that never reads delays it, also for a terminal.
 - File descriptors cannot cross =request.sock=. The client in the sandbox passes none today.
 - The supervisor must never pass =--without-jail=. In a goblin, =GOBLINS_TEST_BOX_WITHOUT_JAIL=1= runs the tests that do not need the jail.
