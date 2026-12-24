@@ -424,7 +424,7 @@ fn passed(fd: RawFd) -> io::Result<OwnedFd> {
 /// Call this before the process has a second thread.
 pub fn run(config: &str, jail: bool) -> Result<i32, Error> {
     let text = fs::read(config).map_err(|error| format!("{config}: {error}"))?;
-    let config: Config = serde_json::from_slice(&text)?;
+    let mut config: Config = serde_json::from_slice(&text)?;
     // Nothing that BoxLite starts gets any of these.
     unix::cvt(unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 4u32) } as i32)?;
     let mut lifetime = File::from(io::stdin().as_fd().try_clone_to_owned()?);
@@ -440,7 +440,9 @@ pub fn run(config: &str, jail: bool) -> Result<i32, Error> {
     };
 
     crate::image::check_layout(&config.image)?;
-    if jail && fs::canonicalize(&config.image)?.starts_with("/tmp") {
+    // A link to it may be in /tmp.
+    config.image = fs::canonicalize(&config.image)?;
+    if jail && config.image.starts_with("/tmp") {
         return Err("the image is in /tmp, which the box replaces; keep it elsewhere".into());
     }
     let [home, files, store] = ["home", "files", "store"].map(|name| config.directory.join(name));

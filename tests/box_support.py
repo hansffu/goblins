@@ -84,6 +84,9 @@ class Box:
             subprocess.run(["cp", "-a", "--reflink=auto", *store_paths, self.directory / "store"], check=True)
         # Unix socket paths are short, so not in the box's folder.
         self.sockets = Path(tempfile.mkdtemp(prefix="box-"))
+        # In /tmp, as a link from `nix build` may be. The runner replaces that folder.
+        link = self.sockets / "image"
+        link.symlink_to(image)
         self.requests = socket.socket(socket.AF_UNIX)
         self.requests.bind(str(self.sockets / "request.sock"))
         self.requests.listen(128)
@@ -101,7 +104,7 @@ class Box:
                 for source, destination, writable in [(self.workspace, "/workspace", True), *grants]]
         config = self.directory / "config.json"
         config.write_text(json.dumps({
-            "image": str(image), "directory": str(self.directory), "cpus": 4, "memory_mib": 2048, "disk_gb": 10,
+            "image": str(link), "directory": str(self.directory), "cpus": 4, "memory_mib": 2048, "disk_gb": 10,
             "grants": [{"fd": fd, "destination": place, "writable": writable} for fd, place, writable in pins],
             "store_paths": store_paths, "registration": str(goblin / "closure/registration"),
             "control": control.fileno(), "input": program[0], "output": program[1],
