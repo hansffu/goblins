@@ -1,6 +1,6 @@
 #+title: BoxLite runtime: implementation plan
 
-Status: steps 1 to 6 done, 2026-12-23; the user tries the box before step 7. Read the [[file:BOXLITE.org][spec]] first. Progress is tracked by the checkboxes in the draft pull request for branch =boxlite=.
+Status: steps 1 to 7 done, 2026-12-24. The user tried the box after step 6, on 2026-12-24, including goblins inside it, and it went well. Read the [[file:BOXLITE.org][spec]] first. Progress is tracked by the checkboxes in the draft pull request for branch =boxlite=.
 
 * How to work
 
@@ -218,7 +218,7 @@ Done when:
 - The isolation, exec, terminal and path grant tests pass there. Tests that cannot run are listed with the reason.
 - Start time, memory and disk use are measured, and the defaults are chosen from them.
 
-The user tries it here before the next step.
+The user tries it here before the next step. Done on 2026-12-24: it went well.
 
 *Result, 2026-12-23:* all five hold with the jail on, on the host. =just box= opens the example, [[file:../../nix/demo-goblins/box.nix][nix/demo-goblins/box.nix]]; [[file:../guides/BOXLITE.org][the guide]] says how to use it and what does not work yet.
 
@@ -270,6 +270,22 @@ Done when:
 - Exec works with and without a terminal, and cancelling leaves nothing running.
 - Detach, attach, replay and extra terminals work.
 - Emacs and TRAMP open and save files in the box.
+
+*Result, 2026-12-24:* all three hold with the jail on, on the host. The runner and the guest agent relayed everything since step 4, so =Support::boxlite()= only had to say so.
+
+| Done when | Shown by, in =test_boxlite= |
+|---|---|
+| Exec | =test_commands_and_terminals_in_a_box=: output, errors, binary data, exit codes, directory and resizes. A killed client and =sessions.kill_execs= leave none of the command's processes, even those that ignore the hangup |
+| Terminals | The same test detaches, reattaches with the old screen, and closes an extra terminal with what it started. =test_a_server_in_a_box_starts_a_client_for_each_attachment= covers =onAttach= and =onDetach= |
+| Emacs | =test_emacs_opens_and_saves_files_in_a_box=: a file shared with the host, one on the box's own disk, a process that ends with Emacs' own, and =$EDITOR= in the box |
+
+*From the user's trial:* a goblin's screen was drawn over the old text in the terminal, because a redraw expects an empty screen. It affected Bubblewrap goblins too. The command line now moves that text to the scrollback first, in =libs/api/src/terminal.rs=.
+
+*For later steps:*
+
+- A box's processes do not show on the host, so tests must look for them with an exec in the box.
+- The Emacs test runs Emacs in batch mode, without Ghostel. Terminals in Ghostel buffers were not tried with a box.
+- =onAttach= works, which the agent goblins of step 8 need. Their =integration= is still refused.
 
 ** 8. Claude and Codex in a box
 
