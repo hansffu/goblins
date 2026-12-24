@@ -121,7 +121,7 @@ jobs:
           retention-days: 1
           compression-level: 0
 
-  # The rest, which take longer.
+  # What the box and packaged tests need too.
   other-packages:
     needs: dev-shell
     name: packages (${{ matrix.group }})
@@ -132,11 +132,22 @@ jobs:
       matrix:
         include:
           - group: daemon
-            checks: rust-supervisor-bwrap rust-daemon
+            checks: rust-supervisor-bwrap rust-daemon rust-guest-agent
           - group: boxes
             checks: vm-runner box-image
+    steps: *package-steps
+
+  # The libraries with their unit tests, which only the Nix checks need.
+  library-packages:
+    needs: dev-shell
+    name: packages (${{ matrix.group }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
           - group: libraries
-            checks: rust-supervisor rust-init rust-runtime rust-api rust-unix rust-jsonrpc rust-tunnel rust-guest-agent
+            checks: rust-supervisor rust-init rust-runtime rust-api rust-unix rust-jsonrpc rust-tunnel
     steps: *package-steps
 
   # The stages of `just test-merge` are the jobs below; test_features.py checks
@@ -226,7 +237,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        stage: [nix, boxes, packaged-smoke]
+        stage: [boxes, packaged-smoke]
+    timeout-minutes: 120
+    env: *stage-packages
+    steps: *stage-steps
+
+  test-merge-all-packages:
+    needs: [dev-shell, packages, other-packages, library-packages]
+    if: ${{ !cancelled() }}
+    name: ${{ matrix.stage }}
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        stage: [nix]
     timeout-minutes: 120
     env: *stage-packages
     steps: *stage-steps
@@ -236,7 +259,7 @@ jobs:
   # the whole shell: that holds 480 MB of Ghostty's build dependencies.
   # A dependency that failed or was skipped skips this job.
   publish:
-    needs: [dev-shell, packages, other-packages, test-merge, test-merge-packages, test-merge-other-packages]
+    needs: [dev-shell, packages, other-packages, library-packages, test-merge, test-merge-packages, test-merge-other-packages, test-merge-all-packages]
     if: github.repository == 'hansffu/goblins' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
