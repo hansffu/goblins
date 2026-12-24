@@ -550,6 +550,16 @@ class BoxGoblinTests(unittest.TestCase):
                     left.append(pid)
         return left
 
+    def machine(self, directory):
+        """The virtual machine's process. It is in the box's cgroup only if BoxLite may put it there."""
+        [record] = directory.glob("home/boxes/*/shim.pid")
+        below = [record.read_text().split()[0]]
+        for pid in below:
+            for children in Path(f"/proc/{pid}/task").glob("*/children"):
+                below += children.read_text().split()
+        [machine] = [int(pid) for pid in below if len(os.listdir(f"/proc/{pid}/task")) > 1]
+        return machine
+
     def cgroup(self, directory):
         uid = os.getuid()
         return Path(f"/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/boxlite",
@@ -595,8 +605,8 @@ class BoxGoblinTests(unittest.TestCase):
             processes, cgroup = self.processes(directory), self.cgroup(directory)
             self.assertGreater(len(processes), 1)
             # A machine that hangs does not end by itself.
-            [machine] = [pid for pid in map(int, (cgroup / "cgroup.procs").read_text().split())
-                         if len(os.listdir(f"/proc/{pid}/task")) > 1]
+            machine = self.machine(directory)
+            self.assertIn(machine, processes)
             os.kill(machine, signal.SIGSTOP)
             d.cli("stop", session)
             d.wait(lambda: d.get(session)["state"] == "stopped")

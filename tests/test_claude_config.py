@@ -146,8 +146,8 @@ class ClaudeConfigTests(unittest.TestCase):
             # This workflow waits for the user-visible idle transition.
             self.d.wait(lambda: self.d.get(receiver)["agent_state"] == "idle")
             # Its hooks recorded the conversation; recreating resumes it.
-            recorded = self.d.record(receiver)["variables"]
-            self.assertEqual(recorded["session_name"], "Fake task")
+            self.d.wait(lambda: self.d.variables(receiver).get("session_name") == "Fake task")
+            recorded = self.d.variables(receiver)
         with step("attach, handle another message, then exit the conversation"):
             terminal = Terminal([str(self.app), "--state-dir", str(self.d.state), "attach", receiver])
             self.addCleanup(terminal.close)

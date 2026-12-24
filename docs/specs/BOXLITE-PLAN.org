@@ -130,7 +130,7 @@ Done when:
 - The image contract asks for the tools that the guest's setup in =prototypes/boxlite/guest.sh= used. Change it with the guest agent.
 - The box's disk is a sparse 10 GB with 2.4 million inodes. Step 5 makes the size a setting.
 - As an ordinary user in the image, a build through the guest's daemon ran in the Nix sandbox, and nested Bubblewrap worked, once =/dev/net/tun= and the user had been added.
-- GitHub's runners need access to =/dev/kvm= before =test_boxlite= can run there; until then it is skipped.
+- GitHub's runners have =/dev/kvm=, so =test_boxlite= runs there. The VM is not in the box's cgroup there, probably because GitHub's runner is outside a systemd user session. Cleanup does not need the cgroup: on the host, a stopped VM also ended with =/sys/fs/cgroup= read-only.
 
 ** 4. Runner and guest agent
 
@@ -303,9 +303,9 @@ Done when:
 - A fresh =goblins-codex= goblin has reviewed the whole branch, with nothing left open.
 - Current =master= is merged into =boxlite= without conflicts, before the final review and gate.
 - The user has decided whether the merge is a =release:minor= milestone, as the =prepare-pr= skill asks.
-- The merge gate passes in GitHub Actions. Skipped VM tests are reported and have been run on the host.
+- The merge gate passes in GitHub Actions, with =test_boxlite=. Skipped tests are reported and have been run on the host.
 
-- =test_a_codex_goblin_shares_credentials_and_keeps_host_configuration_private= has been looked at. It failed on =a756db8= and again in one of two full runs in step 6, both times at =test_codex_config.py:110=, and passed in the other runs; the cause is not confirmed.
-- =docker::tests::a_scope_engine_store_belongs_to_one_controller_and_outlives_it= has been looked at. It failed in GitHub's run 51437965241, at =libs/supervisor/src/docker/tests.rs:508=, with "in use by another controller" after the lock was dropped. Another test's fork may have held the lock's descriptor for a moment; that is not confirmed.
+- Done: =test_a_codex_goblin_shares_credentials_and_keeps_host_configuration_private= failed now and then because it read a goblin's variables from disk once, while the server writes them there a moment after it has them. It now waits for them.
+- Done: =docker::tests::a_scope_engine_store_belongs_to_one_controller_and_outlives_it= failed in GitHub's run 51437965241 because a program started by another test of the same process held a copy of the dropped lock for a moment. The Nix packages now run each Rust test in its own process, as =just test-rust= does.
 
 After the merge, open an issue about file locks on shared storage.
