@@ -101,7 +101,7 @@ On the host, from a checkout of Goblins:
 nix develop -c just emacs-box
 #+end_src
 
-It opens your own Emacs with the checkout's Goblins package and a server of its own, which has =box=, =box-codex= and =box-claude=. Start the server with =M-x goblins-ensure-server= if it is not running, and a box with =M-x goblins-run= from a file or folder in the project to work in. =M-x goblins-resume= continues a conversation in a new box. Your own server and its history are not touched. Closing Emacs ends the boxes and the server, and removes that server's history, so finish what you want to resume before that. The conversations themselves stay in =~/.claude= and =~/.codex=.
+It opens your own Emacs with the checkout's Goblins package and a server of its own, which has =box=, =box-codex= and =box-claude=. Start the server with =M-x goblins-ensure-server= if it is not running, and a box with =M-x goblins-run= from a file or folder in the project to work in. If it asks whether to use the project's =flake.nix= as the dev shell, answer no: a box refuses that, and has its own Nix instead. =M-x goblins-resume= continues a conversation in a new box. Your own server and its history are not touched. Closing Emacs ends the boxes and the server, and removes that server's history, so finish what you want to resume before that. The conversations themselves stay in =~/.claude= and =~/.codex=.
 
 * What the goblin has
 
