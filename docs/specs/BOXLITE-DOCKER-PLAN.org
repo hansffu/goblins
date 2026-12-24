@@ -1,0 +1,85 @@
+#+title: Rootless Docker inside BoxLite — implementation plan
+
+Proposed. Read the [[file:BOXLITE-DOCKER.org][specification]] and =AGENTS.md= first. This plan starts after the specification is accepted. Each step delivers a working capability and its tests. The final review covers all four steps together.
+
+* Ownership and handoffs
+
+- The coordinator records the master base SHA and creates an integration branch from the accepted documents. Work sequentially. For each step create a separate worktree and branch at the last reviewed integration tip. Recheck the tip before integrating.
+- Start a fresh =goblins-claude= goblin for every step, always =model=opus= and =effort=medium=. Verify the configuration and options with =goblin targets= and =goblin raid members=. If unavailable, pause the step and report the missing target. Never reuse a developer or silently substitute another model.
+- Send the developer the branch, base, worktree, both documents, the current step, previous evidence, relevant files, test access and known blockers. The developer owns implementation, tests, guide changes and fixes for that step. Commit each logical change separately. Update the step's result here with evidence and any agreed deviation. Keep the spec current.
+- The coordinator provides a Codex reviewer, reusing a designated reviewer in the raid when available. Otherwise start =goblins-codex= and have it set its role to =reviewer=. Use the =goblin-review= skill on both sides. Developer and reviewer exchange the frozen SHA, diff, intent, constraints, questions, evidence and fixes directly through daemon messages. The reviewer stays read-only.
+- Keep each step's review light. Check just that step against its goals, obvious regressions, safety concerns and meaningful tests. Verify findings before acting. Return fixes to the same reviewer. Escalate unresolved disagreements, and integrate only a cleared step with =git merge --no-ff=. Collect the handoff before stopping the step's developer. Never carry unreviewed edits into the next step.
+- After step 4 conduct a separate full review of the whole candidate. Route fixes to a fresh Claude Opus goblin at medium effort as a follow-up step with the same checks. Keep the complete review open through those fixes. The coordinator does not implement fixes directly.
+
+Example launch by the raid owner, with a new value of =step= for each developer and the worktree already created under the managed worktrees directory:
+
+#+begin_src sh
+goblin run goblins-claude --name "box-docker-$step" --cwd "$worktree" -o model=opus -o effort=medium
+#+end_src
+
+* Verification rules for every step
+
+Run inside the Git-backed =nix develop=. Plan with =just test-plan --changed BASE= against the integration tip used for the step. Run all affected features together in one =just test-feature FEATURE...= invocation before review, including =full= when selected. The evidence below is additional to the repository's selections. Keep =tests/features.toml= current and run =just test-feature-check=. Update the relevant guides in the same commit as behaviour. If an RPC contract changes, first revisit the design and update =docs/API.org= and the schemas and generated readers together.
+
+Coordinate the runner through the daemon before starting it. Run one at a time per checkout and cache across the raid. Use a normal Linux user with KVM, user namespaces and the jail enabled for outer VM tests. From a Bubblewrap goblin use an approved =goblin host run= with an explicit timeout or a capable CI runner. Give each server its own =--state-dir=. Never test by weakening the jail, using host Docker or dropping existing assertions.
+
+For inner runs use a new box built from the step's candidate. Use a guest-local checkout of the exact committed tree with Git metadata, private Cargo and test caches and at least 8 GiB of guest RAM for heavy builds. Verify free disk space. Use separate small grant fixtures to test actual shared mounts. Run host and guest invocations serially. Do not invoke the full merge gate recursively from an inner test.
+
+#+begin_src sh
+export CARGO_TARGET_DIR="$HOME/target"
+export GOBLINS_TEST_CACHE="$HOME/test-cache"
+nix develop -c just test-feature scopes docker
+#+end_src
+
+Record the exact revision, firmware digest, commands, environment, duration, passes, failures, skips and blocker for each missing check. Keep results outside the disposable guest. Distinguish the ordinary Docker suite, opt-in nested host-command acceptance, slow Compose and Testcontainers. A targeted pass never replaces the merge gate.
+
+* Steps
+
+** TODO 1. Boot a Docker-capable guest and prove identity mapping
+
+Goal: give the default VM the kernel and account support required by both consumers. This is the feasibility decision for the rest of the project.
+
+- In =packages/vm-runner/runtime.nix= pin the verified firmware and update =NOTICE.md= and source and licence records. Inspect the runtime's dynamic loading and prove a jailed VM uses the replacement. If the prebuilt runtime cannot consume it, try the documented pinned source build. Keep the current host protections and avoid a second runtime selector.
+- In =packages/vm-runner/image.nix= and =src/setup.sh= under that package, provide the two privileged helpers and safe subordinate ranges per the spec. Keep custom images compatible and document opt-in in =docs/guides/BOX-IMAGES.org=. Test an overlapping agent ID and existing allocations.
+- Extend =tests/test_boxlite.py= and the image fixtures. From the ordinary agent create a real multi-ID namespace, verify both maps, refused extra IDs, switching user and group, a writable overlay on private storage, a bridge and veth, packet filtering and NAT rules in a disposable network namespace. Verify effective capabilities are dropped for the agent.
+- Retain the offline boot, Nix build, read-only grants, host-loopback, jail and teardown checks. Inspect the Bubblewrap-only closure. Record comparable boot and closure measurements.
+
+Done when a fresh default box passes the probes and prior BoxLite checks, a legacy custom image boots, and no VM or mount survives the cleanup cases. If a supported firmware path or safe mapping cannot be demonstrated, stop and report the evidence before building around it.
+
+** TODO 2. Run real nested scopes and Docker inside the guest
+
+Goal: make a box a usable development host for the project's own scope and Docker integration suites without a bundled direct engine.
+
+- Start from the development box in =nix/demo-goblins/box.nix=. Add a bounded integration case using the existing box harness and a packaged inner Goblins fixture. Run the inner server as the agent with its own state. Start two Bubblewrap members, demonstrate shared scope networking, activate Docker, load a local image, run a non-root process, publish a service and release the engine. No downloads in this regression case.
+- Run the full existing =scopes docker= feature selection separately inside the candidate VM. Diagnose failures against =libs/supervisor/src/docker.rs=, =packages/mount-helper/src/docker.rs=, =tests/test_scopes.py= and =tests/test_docker.py=. Prefer fixing the guest platform. Preserve existing production policies and the unmodified assertions for offline traffic, grants, cgroups, engine restarts and cleanup.
+- Exercise inner work on private storage and a real virtiofs workspace. Verify mapped-root file ownership, read-only denial and no access beyond grants. Record any subordinate ownership limitations. Update =docs/guides/BOXLITE.org=, =skills/goblins-box/SKILL.md=, target descriptions and =AGENTS.md= so developers can choose a capable runner accurately.
+
+Done when both feature suites run in a fresh VM with direct Docker off and ordinary scope and Docker cases pass. Show that the outer host scope contributes no engine or socket. Record opt-in exclusions and any remaining checks that really need the host.
+
+** TODO 3. Deliver the opt-in engine, CLI and lifecycle
+
+Goal: a developer can enable =boxlite.docker= and use Docker directly from the first command through the lifetime of the box.
+
+- Implement the option in =nix/internal/validate.nix= and =nix/builders/mk-goblin.nix=. Test defaults, type and runtime errors, conflicts, package ordering, custom images and closure size. Keep existing host Docker policy, records and request handling intact.
+- Package the guest launcher and upstream rootless tools. Connect the option to the agent environment through the existing box launch path. Check =libs/supervisor/src/session/boxlite.rs=, =packages/vm-runner/src/setup.sh= and =packages/guest-agent/src/main.rs= for where to reserve private paths and cleanly stop the process. Keep all engine execution unprivileged. Verify RootlessKit networking, overlay storage, cgroups and the build plugin with the pinned packages.
+- Implement the lifecycle in the spec, including concurrent first calls, bounded startup errors, crash recovery and terminal independence. Test from the initial shell, =goblins exec= and an extra terminal. Test a missing prerequisite, an engine crash, normal stop, forced runner exit and resume. Demonstrate a local build and container, private volumes and a published port. Ensure another VM cannot see them.
+- Document configuration, CLI and Emacs use, =docker info= before SDK use, endpoint semantics, diagnostics, disk use and data lifetime in the BoxLite guide. Update the skill and provide a runnable example.
+
+Done when concurrent calls use exactly one agent-owned daemon, a later exec still works after the first shell closes, failure is actionable and a fresh box starts empty. Verify direct Docker without a host scope, disabled behaviour and unchanged host attachment refusal.
+
+** TODO 4. Prove real application workflows and isolation together
+
+Goal: ship repeatable coverage of tools developers use and of the interaction between the two engines.
+
+- Add a local Compose application with service DNS, a build, a database-like named volume and a loopback-published endpoint. Test workspace writes, read-only denial, ownership and teardown. Reuse existing fixtures where practical. Exercise the managed client in a box launched through the normal user flow.
+- Extend opt-in coverage for direct Java Testcontainers using =tests/TestcontainersSmoke.java=, real JARs and registry access. Check a Postgres query and Ryuk cleanup. Run the existing slow suite in the guest with =GOBLINS_TESTCONTAINERS_CLASSPATH= set and =just test-feature slow=. Exercise the separate =GOBLINS_TEST_HOST_DOCKER=1= acceptance test on a capable runner. Report exact skips.
+- Run direct and nested engines simultaneously in one VM. Check independent sockets, container lists, volumes and shutdown. Use a second box and host listener to verify port isolation in both directions, including the host-loopback policy. Test a raid handoff and a box joining a Docker-enabled outer scope. The direct engine must stay local and skipped outer attachments must still be reported.
+- Add durable regression cases to the feature map, keeping registry access opt-in. Update the guide's troubleshooting and tested limitations. Record measured startup, resource use and test results and reconcile the specification with actual behaviour.
+
+Done when the workflows and cross-engine isolation pass on the candidate, the guide's commands reproduce the results and integration skips are accounted for. Missing external prerequisites must be reported before release.
+
+* Full review and release
+
+After the fourth light review, freeze the combined candidate. Give the Codex reviewer the original master base, final SHA, complete diff, documents, test evidence and step handoffs. Request a full independent pass across all steps, including privilege and grant handling, firmware provenance and redistribution, VM networking, endpoint inheritance, lifecycle races, resource cleanup, API compatibility, test isolation, docs and regressions to ordinary boxes and Bubblewrap. Recheck the whole result after fixes.
+
+Run =nix develop -c just test-merge= on the exact final candidate on a capable host or CI. Re-run after any change, including integration or documentation edits. Preserve the gate record outside the frozen candidate. Report the exact SHA, all failures, integration skips, unresolved review items and what still needs a host. Require a clear full review and passing gate before merge. Leave publication and merging to master for the user's decision.
