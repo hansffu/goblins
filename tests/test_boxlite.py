@@ -198,7 +198,8 @@ class GoblinInABoxTests(BoxTests):
         self.assertEqual(command.ended()["params"], {"id": command.id, "code": 4, "signal": None})
 
     def test_closing_a_terminal_hangs_up_its_command(self):
-        command = self.shared.spawn("cat", terminal=(24, 80))
+        # One that reads its terminal may end by itself: the kernel ends the read before it sends the signal.
+        command = self.shared.spawn("sleep", "infinity", terminal=(24, 80))
         self.shared.event(command.id, ("spawned",))
         os.close(command.fds[0])
         self.assertEqual(command.ended()["params"]["signal"], signal.SIGHUP)
