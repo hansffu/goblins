@@ -12,7 +12,7 @@ import time
 import tomllib
 import unittest
 
-from support import FLAKE, cases
+from support import FLAKE, cases, without
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = Path(__file__).with_name("features.toml")
@@ -52,6 +52,11 @@ def check_manifest(data):
     if missing or extra:
         raise ValueError("Unmapped tests: " + ", ".join(sorted(missing)) +
                          "\nUndiscovered selections: " + ", ".join(sorted(extra)))
+    stages = [test.id() for _, names, left_out in python_stages(make_plan(("full",), data), data)
+              for test in cases(without(load_suite(names or None), left_out))]
+    if sorted(stages) != sorted(discovered):
+        raise ValueError("Not in exactly one stage of the merge gate: " +
+                         ", ".join(sorted(test for test in discovered if stages.count(test) != 1)))
     return len(discovered)
 
 
@@ -123,6 +128,18 @@ def make_plan(names, data):
     return Plan(names, selectors, tuple(check for check in CHECKS if check in checks), env, fixtures)
 
 
+def python_stages(plan, data):
+    """The Python stages as (label, tests, modules left out); no tests means all.
+    Boxes write gigabytes, and the other tests would wait for the disk."""
+    boxes = data["merge"]["boxes"]
+    if plan.selectors is None:
+        return [("Python", (), boxes), ("Boxes", boxes, ())]
+    split = {"Python": [], "Boxes": []}
+    for name in plan.selectors:
+        split["Boxes" if name.split(".")[0] in boxes else "Python"].append(name)
+    return [(label, names, ()) for label, names in split.items() if names]
+
+
 def commands(plan, jobs, data):
     """The stages in order: the quick ones first, then Nix, which builds with
     more jobs than the test fixtures do, before the stages that use its packages."""
@@ -132,7 +149,7 @@ def commands(plan, jobs, data):
     for check in ("emacs", "nix"):
         if check in plan.checks:
             steps.append((check, ["just", "test-" + check]))
-    python = plan.selectors is None or bool(plan.selectors)
+    python = python_stages(plan, data)
     if "nix" not in plan.checks and plan.fixtures and (python or "rust-host" in plan.checks):
         # Without this the first fixtures build these one at a time, beside the
         # test workers. Nothing else runs yet, so use the jobs test-nix uses.
@@ -140,8 +157,9 @@ def commands(plan, jobs, data):
                                    "--cores", "4", *(f"{FLAKE}#checks.x86_64-linux.{name}" for name in PACKAGES)]))
     if "rust-host" in plan.checks:
         steps.append(("Rust host", ["just", "test-rust-host"]))
-    if python:
-        steps.append(("Python", [sys.executable, "tests/run.py", "-j", str(jobs), *(plan.selectors or ())]))
+    for label, names, left_out in python:
+        steps.append((label, [sys.executable, "tests/run.py", "-j", str(jobs),
+                              *(f"--without={module}" for module in left_out), *names]))
     if "packaged" in plan.checks:
         steps.append(("Packaged smoke", [sys.executable, "tests/run.py", "--packaged", "-j", str(jobs),
                                          *data["merge"]["packaged"]]))
@@ -170,7 +188,7 @@ def main(argv=None):
     try:
         data = load_manifest()
         if args.list:
-            print("full             Full merge gate: Rust, ERT, Nix, Rust host, all Python and packaged smoke")
+            print("full             Full merge gate: Rust, ERT, Nix, Rust host, all Python, boxes and packaged smoke")
             for name, feature in data["features"].items():
                 print(f"{name:16} {feature['description']}")
             return 0

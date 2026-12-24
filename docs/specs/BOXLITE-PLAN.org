@@ -348,5 +348,6 @@ Done when:
 
 - Done: =test_a_codex_goblin_shares_credentials_and_keeps_host_configuration_private= failed now and then because it read a goblin's variables from disk once, while the server writes them there a moment after it has them. It now waits for them.
 - Done: =docker::tests::a_scope_engine_store_belongs_to_one_controller_and_outlives_it= failed in GitHub's run 51437965241 because a program started by another test of the same process held a copy of the dropped lock for a moment. The Nix packages now run each Rust test in its own process, as =just test-rust= does.
+- Done: the box tests run as a stage of their own, after the other Python tests and in a separate job on GitHub, because starting boxes writes gigabytes.
 
 After the merge, open an issue about file locks on shared storage.

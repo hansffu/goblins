@@ -4,6 +4,8 @@
 [merge]
 checks = ["rust", "rust-host", "emacs", "nix", "packaged"]
 packaged = ["test_server", "test_exec", "test_isolation"]
+# These run as a stage of their own, after the other Python tests.
+boxes = ["test_boxlite"]
 env = {}
 
 [routing]

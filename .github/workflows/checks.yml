@@ -58,7 +58,8 @@ jobs:
 
   # Goblins' own packages, which most stages need and no binary cache has until
   # a master run publishes them. The stages build whatever this does not
-  # deliver, so it only saves them time.
+  # deliver, so it only saves them time. These are the ones that the Python and
+  # Rust host tests need.
   packages:
     needs: dev-shell
     name: packages (${{ matrix.group }})
@@ -71,15 +72,9 @@ jobs:
         include:
           - group: sandbox
             checks: rust-sandbox-cli rust-mount-helper secrets-sandbox worktrees-sandbox
-          - group: daemon
-            checks: rust-supervisor-bwrap rust-daemon
           - group: adapters
             checks: rust-adapter-claude rust-adapter-codex secrets-host docker-engine
-          - group: boxes
-            checks: vm-runner box-image
-          - group: libraries
-            checks: rust-supervisor rust-init rust-runtime rust-api rust-unix rust-jsonrpc rust-tunnel rust-guest-agent
-    steps:
+    steps: &package-steps
       - *checkout
 
       # A Nix binary cache. One from older sources still has what is unchanged.
@@ -124,6 +119,24 @@ jobs:
           path: /tmp/nix-packages
           retention-days: 1
           compression-level: 0
+
+  # The rest, which take longer.
+  other-packages:
+    needs: dev-shell
+    name: packages (${{ matrix.group }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: daemon
+            checks: rust-supervisor-bwrap rust-daemon
+          - group: boxes
+            checks: vm-runner box-image
+          - group: libraries
+            checks: rust-supervisor rust-init rust-runtime rust-api rust-unix rust-jsonrpc rust-tunnel rust-guest-agent
+    steps: *package-steps
 
   # The stages of `just test-merge` are the jobs below; test_features.py checks
   # the lists. These need none of the packages.
@@ -197,11 +210,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        stage: [rust-host, python, nix, packaged-smoke]
+        stage: [rust-host, python]
     timeout-minutes: 120
-    env:
+    env: &stage-packages
       TMPDIR: /tmp
       PACKAGES: true
+    steps: *stage-steps
+
+  test-merge-other-packages:
+    needs: [dev-shell, packages, other-packages]
+    if: ${{ !cancelled() }}
+    name: ${{ matrix.stage }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: [nix, boxes, packaged-smoke]
+    timeout-minutes: 120
+    env: *stage-packages
     steps: *stage-steps
 
   # Upload what an installation would compile to hansffu.cachix.org (README.org),
@@ -209,7 +235,7 @@ jobs:
   # the whole shell: that holds 480 MB of Ghostty's build dependencies.
   # A dependency that failed or was skipped skips this job.
   publish:
-    needs: [dev-shell, packages, test-merge, test-merge-packages]
+    needs: [dev-shell, packages, other-packages, test-merge, test-merge-packages, test-merge-other-packages]
     if: github.repository == 'hansffu/goblins' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
