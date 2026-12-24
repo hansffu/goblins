@@ -1,6 +1,6 @@
 #+title: BoxLite runtime: implementation plan
 
-Status: steps 1 to 9 done and step 10 written, 2026-12-24. The final review and the merge gate remain. The user tried the box after step 6, on 2026-12-24, including goblins inside it, and it went well. Read the [[file:BOXLITE.org][spec]] first. Progress is tracked by the checkboxes in the draft pull request for branch =boxlite=.
+Status: steps 1 to 10 done and reviewed, 2026-12-24. The merge gate's results are in the pull request. The user tried the box after step 6, on 2026-12-24, including goblins inside it, and it went well. Read the [[file:BOXLITE.org][spec]] first. Progress is tracked by the checkboxes in the draft pull request for branch =boxlite=.
 
 * How to work
 
@@ -375,7 +375,7 @@ Done when:
 - Done: the crates that =packages/vm-runner= depends on are built in a derivation of their own, so a change to our code does not compile BoxLite again.
 - Done: the development shell is in =nix/dev-shell.nix=, which reads no other file of the repository, and GitHub caches it by that file and =flake.lock=.
 
-*Result, 2026-12-24:* written, with the final review and the merge gate still to come.
+*Result, 2026-12-24:* done, and a fresh =goblins-codex= goblin has reviewed the whole branch in three rounds, with nothing left open. The merge gate's results are in the pull request.
 
 | Done when | Shown by |
 |---|---|
@@ -391,9 +391,9 @@ Done when:
 *Fixed after the final review of the whole branch:*
 
 - A goblin that had Docker or a dev shell can be resumed when its configuration has changed to a box. It starts without them, and =resume= says so.
-- A command's exit in a terminal comes after all its output. Linux says that it holds at most 4095 bytes of a terminal's output, so the guest agent now reads until there is no more, instead of asking.
+- A command's exit in a terminal comes after all its output. Linux says that it holds at most 4095 bytes of a terminal's output, so the guest agent now reads until there is no more, instead of asking. The exits of terminals that are still being read when the program ends are sent before the box's end.
 - On GitHub the box tests fail when they cannot run. Before, the stage passed with all of them skipped.
-- An image in =/tmp= is refused with a clear message.
+- An image in =/tmp= is refused with a clear message, and a link there to an image elsewhere works.
 
 *What did not pass in a 4 GB box with 4 processors*, when an agent ran the merge gate of =master= at =15b5f58= there:
 
