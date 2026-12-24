@@ -201,12 +201,12 @@ The sandbox acts as the host user towards the daemon. If that user is in =truste
 
 * Host commands
 
-=mkGoblin { hostCommands.enable = true; ... }= lets a goblin ask the host to run a command outside its sandbox, for work a sandbox cannot do: Bubblewrap and other namespace tools, UID/GID mappings, Goblins' own integration and Docker tests. Every run is a permission request you approve in the TUI, the plain approval view or Emacs, like a package request. The approval shows the command, the host directory it runs in, extra environment variables and its time limit, and approving runs exactly that.
+=mkGoblin { hostCommands.enable = true; ... }= lets a goblin ask the host to run a command outside its sandbox, for work that needs the host itself, such as its services, hardware or files, or access the sandbox lacks. Every run is a permission request you approve in the TUI, the plain approval view or Emacs, like a package request. The approval shows the command, the host directory it runs in, extra environment variables and its time limit, and approving runs exactly that.
 
 #+begin_src sh
 # Inside the goblin:
-goblin host run --name docker-tests --reason "Run the Docker tests" -- \
-  nix develop -c python3 -m unittest discover -s tests -p test_docker.py -v
+goblin host run --name flash-board --reason "Flash the new firmware to the USB board" -- \
+  nix develop -c make flash
 goblin host run --name long-tests --detach --reason "Long test run" --timeout 3600 -- make check
 goblin host status|logs [--follow]|wait [--timeout S]|cancel JOB
 goblin host list
@@ -220,7 +220,7 @@ Without =--detach= the command waits for the decision and the job, prints the jo
 
 When a job ends, whether its command exits, it is cancelled or times out, or its goblin stops, everything the command started is stopped too, including daemons it left in the background: a subreaper supervisor collects them. Processes it hands to other services, such as =systemd-run --user=, are not its own and keep running. If the server dies, its jobs are stopped the same way.
 
-Inside a host command, the host =goblins= CLI refuses to use its default server without =--state-dir=, since that server runs the goblin that asked. Tests that start their own server with =--state-dir=, as the Python test helpers do, work. Codex and Claude Code goblins with host commands get a =goblins-host= skill; =goblin status= shows =Host commands: available after approval=.
+Inside a host command, the host =goblins= CLI refuses to use its default server without =--state-dir=, since that server runs the goblin that asked. A command that starts a server of its own with =--state-dir= works. Codex and Claude Code goblins with host commands get a =goblins-host= skill; =goblin status= shows =Host commands: available after approval=.
 
 Shell name completion inside a host command also requires an explicit =--state-dir=; otherwise it returns no names without contacting the default server. The selection can appear in the command being completed or on the completion lookup itself.
 
