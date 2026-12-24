@@ -23,13 +23,31 @@ emacs *args:
 # directory.
 [positional-arguments]
 emacs-daemon *args:
+    @"{{just_executable()}}" --justfile "{{justfile()}}" _emacs dev-goblins "$@"
+
+# The same with the goblins in BoxLite boxes: box, box-codex and box-claude
+# (docs/guides/BOXLITE.org). Their history stays out of yours, and the boxes
+# end with Emacs.
+[positional-arguments]
+emacs-box *args:
+    @"{{just_executable()}}" --justfile "{{justfile()}}" _emacs box-goblins "$@"
+
+[positional-arguments]
+_emacs package *args:
     #!/usr/bin/env bash
     set -euo pipefail
+    shift
     base=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/goblins-dev.XXXXXX")
     export GOBLINS_STATE_DIR=$base/state
     unset GOBLINS_MANIFEST
-    goblins=$(nix build --out-link "$base/package" --print-out-paths .#dev-goblins)/bin/goblins
+    goblins=$(nix build --out-link "$base/package" --print-out-paths .#{{package}})/bin/goblins
     export GOBLINS_EXECUTABLE=$goblins
+    if [[ {{package}} == box-goblins ]]; then
+      # Only for the server: Emacs keeps your own XDG_STATE_HOME.
+      GOBLINS_EXECUTABLE=$base/goblins
+      printf '#!/bin/sh\nexport XDG_STATE_HOME=%q\nexec %q "$@"\n' "$base/history" "$goblins" >"$GOBLINS_EXECUTABLE"
+      chmod +x "$GOBLINS_EXECUTABLE"
+    fi
     # Keep the directory when the server did not stop: it is how to reach it.
     cleanup() {
       if "$goblins" --state-dir "$GOBLINS_STATE_DIR" server stop >/dev/null; then
