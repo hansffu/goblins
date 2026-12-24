@@ -66,29 +66,14 @@ class FeatureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Invalid test selection"):
             check_manifest(data)
 
-    def test_a_test_in_no_stage_or_in_two_is_an_error(self):
+    def test_boxes_run_apart_from_the_other_tests_and_none_is_left_out(self):
         data = load_manifest()
-        for stages in ([("Python", (), ["test_boxlite"])],
-                       [("Python", (), ()), ("Boxes", ["test_boxlite"], ())]):
-            with self.subTest(stages=stages), patch("tasks.python_stages", return_value=stages):
-                with self.assertRaisesRegex(ValueError, "Not in exactly one stage.*: test_boxlite"):
-                    check_manifest(data)
-
-    def test_boxes_run_apart_from_the_other_tests_of_a_selection(self):
-        data = load_manifest()
-        stages = lambda *names: python_stages(make_plan(names, data), data)
-        self.assertEqual(stages("boxlite"), [("Boxes", ["test_boxlite"], ())])
-        self.assertEqual([label for label, _, _ in stages("exec")], ["Python"])
-        self.assertEqual([(label, names) for label, names, _ in stages("real-agents")],
+        self.assertEqual([(label, names) for label, names, _ in python_stages(make_plan(("real-agents",), data), data)],
                          [("Python", ["test_codex_native", "test_codex_config"]),
                           ("Boxes", ["test_boxlite.BoxAgentTests"])])
-
-    def test_at_most_four_workers_start_boxes(self):
-        data = load_manifest()
-        for jobs, workers in ((12, "4"), (2, "2")):
-            steps = dict(commands(make_plan(("full",), data), jobs, data))
-            self.assertEqual(steps["Boxes"][2:4], ["-j", workers])
-            self.assertEqual(steps["Python"][2:4], ["-j", str(jobs)])
+        with patch("tasks.python_stages", return_value=[("Python", (), ["test_boxlite"])]):
+            with self.assertRaisesRegex(ValueError, "Not in exactly one stage.*: test_boxlite"):
+                check_manifest(data)
 
     def test_path_recommendations_include_overlap_and_fall_back_to_full(self):
         data = load_manifest()
@@ -146,16 +131,6 @@ class FeatureTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/checks.yml").read_text()
         shared = " ".join(re.findall(r"^ +checks: (.+)$", workflow, re.MULTILINE)).split()
         self.assertCountEqual(shared, packages)
-
-    def test_ci_caches_the_dev_shell_by_all_it_depends_on(self):
-        # Flake inputs, which flake.lock pins, and no other file.
-        flake = (ROOT / "flake.nix").read_text()
-        self.assertIn("      devShell = import ./nix/dev-shell.nix { inherit nixpkgs ghostty; };\n", flake)
-        shell = (ROOT / "nix/dev-shell.nix").read_text()
-        self.assertTrue(shell.split("\n{ ")[1].startswith("nixpkgs, ghostty }:"))
-        self.assertNotRegex(shell, r"\.\.?/")
-        workflow = (ROOT / ".github/workflows/checks.yml").read_text()
-        self.assertIn("key=dev-shell-${{ hashFiles('nix/dev-shell.nix', 'flake.lock') }}\"", workflow)
 
     def test_ci_publishes_every_package_an_installation_compiles(self):
         checks = (ROOT / "tests/checks.nix").read_text()

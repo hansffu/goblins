@@ -1,6 +1,6 @@
 # The development shell. GitHub Actions caches it by this file and flake.lock, so
 # it must depend on nothing else: it takes only flake inputs and reads no other
-# file (test_features.py).
+# file.
 { nixpkgs, ghostty }:
 let
   system = "x86_64-linux";
