@@ -261,8 +261,10 @@ impl Worker {
                         token.check()?;
                         let mut launch = crate::config::launch(&config)?;
                         launch.editor = editor;
-                        // Before the slow evaluation.
-                        if launch.boxlite.is_some() && dev_shell.is_some() {
+                        // Before the slow evaluation. A resumed goblin may have
+                        // had one before its configuration named a box.
+                        let skip_dev_shell = launch.boxlite.is_some() && dev_shell.is_some();
+                        if skip_dev_shell && recreate.is_none() {
                             return Err("runtime = \"boxlite\" does not support a dev shell".into());
                         }
                         let cwd_record = recreate.as_ref().and_then(|r| r.inherited_cwd.clone());
@@ -298,7 +300,7 @@ impl Worker {
                         }
                         let replay = recreate.as_ref().map(|r| r.grants.as_slice());
                         session.prepare_binds(&grants, replay)?;
-                        if let Some(reference) = dev_shell {
+                        if let Some(reference) = dev_shell.filter(|_| !skip_dev_shell) {
                             let cwd = dev_shell_cwd(session.launch.cwd.clone())?;
                             let mut evaluator = crate::evaluator::Evaluator::new(
                                 &session.directory,
@@ -325,7 +327,14 @@ impl Worker {
                             )?);
                         }
                         if let Some(recreate) = recreate {
-                            recreated = Some(prepare_recreate(&mut session, recreate)?);
+                            let mut staged = prepare_recreate(&mut session, recreate)?;
+                            if skip_dev_shell {
+                                staged.skipped.push(goblins_runtime::history::Skipped::new(
+                                    "dev shell",
+                                    "a goblin in a box has none",
+                                ));
+                            }
+                            recreated = Some(staged);
                         }
                         session
                     }
