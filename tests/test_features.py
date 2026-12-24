@@ -12,7 +12,7 @@ from unittest.mock import patch
 from contextlib import redirect_stdout
 
 from run import unique_suite
-from tasks import PACKAGES, ROOT, cases, changed_paths, check_manifest, commands, load_manifest, load_suite, make_plan, recommend, select_stage
+from tasks import PACKAGES, ROOT, cases, changed_paths, check_manifest, commands, load_manifest, load_suite, make_plan, python_stages, recommend, select_stage
 
 
 class FeatureTests(unittest.TestCase):
@@ -66,6 +66,15 @@ class FeatureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Invalid test selection"):
             check_manifest(data)
 
+    def test_boxes_run_apart_from_the_other_tests_and_none_is_left_out(self):
+        data = load_manifest()
+        self.assertEqual([(label, names) for label, names, _ in python_stages(make_plan(("real-agents",), data), data)],
+                         [("Python", ["test_codex_native", "test_codex_config"]),
+                          ("Boxes", ["test_boxlite.BoxAgentTests"])])
+        with patch("tasks.python_stages", return_value=[("Python", (), ["test_boxlite"])]):
+            with self.assertRaisesRegex(ValueError, "Not in exactly one stage.*: test_boxlite"):
+                check_manifest(data)
+
     def test_path_recommendations_include_overlap_and_fall_back_to_full(self):
         data = load_manifest()
         names, _ = recommend(["packages/sandbox-cli/src/preview.rs"], data)
@@ -82,7 +91,7 @@ class FeatureTests(unittest.TestCase):
         plan = make_plan(("exec", "full"), data)
         self.assertIsNone(plan.selectors)
         self.assertEqual([label for label, _ in commands(plan, 4, data)],
-                         ["Rust", "emacs", "nix", "Rust host", "Python", "Packaged smoke"])
+                         ["Rust", "emacs", "nix", "Rust host", "Python", "Boxes", "Packaged smoke"])
         some = make_plan(("devshell",), data)
         some.checks = ("rust-host", "nix")
         self.assertEqual([label for label, _ in commands(some, 4, data)], ["nix", "Rust host", "Python"])

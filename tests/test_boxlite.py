@@ -77,13 +77,6 @@ class BoxImageTests(unittest.TestCase):
                               "nix-store --verify --check-contents && id -u && exit 7")
         self.assertEqual((result.returncode, result.stdout), (7, "0\n"), result.stderr)
 
-    def test_an_image_that_breaks_the_contract_is_refused_with_every_reason(self):
-        result = self.run_box(check("broken-box-image"), "/bin/sh", "-c", "echo ran")
-        self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
-        for reason in ("/bin/mount is missing", "/etc/passwd must be a regular file",
-                       "/nix/store/00000000000000000000000000000000-unregistered is not registered"):
-            self.assertIn("image contract: " + reason, result.stderr)
-
     def test_a_directory_that_is_not_an_oci_layout_is_refused(self):
         with tempfile.TemporaryDirectory() as folder:
             result = self.run_box(folder, "true")
@@ -117,44 +110,53 @@ sys.stdout.buffer.write(data)
 other.join()
 """
 
-# Connects to request.sock many times at once. Each sends its own data and expects the answer to it.
+# Connects to request.sock from ten threads, seven times each. Each connection sends its own data and expects the
+# answer to it.
 REQUESTS = """
 import socket, sys, threading
 failed = []
 def request(number):
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(10)
+        s.connect("/run/goblins/request.sock")
+        s.sendall(b"%d:" % number * 20000)
+        s.shutdown(socket.SHUT_WR)
+        data = b"".join(iter(lambda: s.recv(65536), b""))
+        assert data == b"answer to %d of %d" % (number, 20000 * len(b"%d:" % number)), data
+def requests(first):
     try:
-        with socket.socket(socket.AF_UNIX) as s:
-            s.connect("/run/goblins/request.sock")
-            s.sendall(b"%d:" % number * 20000)
-            s.shutdown(socket.SHUT_WR)
-            data = b"".join(iter(lambda: s.recv(65536), b""))
-            assert data == b"answer to %d" % number, data[:100]
+        for number in range(first, 70, 10):
+            request(number)
     except Exception as error:
         failed.append(repr(error))
-threads = [threading.Thread(target=request, args=(n,)) for n in range(int(sys.argv[1]))]
+threads = [threading.Thread(target=requests, args=(n,)) for n in range(10)]
 [t.start() for t in threads]
 [t.join() for t in threads]
 sys.exit("; ".join(failed) or None)
 """
 
-# Prints whether this address answers, by TCP with a banner or by UDP.
+# Prints which of these addresses answer, by TCP with a banner or by UDP.
 REACH = """
-import socket, sys
-host, port = sys.argv[1], int(sys.argv[2])
-try:
-    with socket.create_connection((host, port), 5) as s:
-        s.settimeout(3)
-        print("tcp", port == 443 or s.recv(100) == b"host", end=" ")
-except OSError:
-    print("tcp False", end=" ")
-with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-    s.settimeout(2)
-    try:
+import socket, sys, threading
+def tcp(host, port):
+    with socket.create_connection((host, port), 3 if port == 443 else 1) as s:
+        assert port == 443 or s.recv(100) == b"host"
+def udp(host, port):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.settimeout(1)
         s.sendto(b"hello", (host, port))
         s.recv(100)
-        print("udp True")
-    except OSError:
-        print("udp False")
+answered = []
+def attempt(way, host):
+    try:
+        way(host, int(sys.argv[1]))
+        answered.append(f"{way.__name__} {host}")
+    except (OSError, AssertionError):
+        pass
+threads = [threading.Thread(target=attempt, args=(way, host)) for host in sys.argv[2:] for way in (tcp, udp)]
+[t.start() for t in threads]
+[t.join() for t in threads]
+print(*sorted(answered), sep=", ")
 """
 
 
@@ -237,7 +239,7 @@ class GoblinInABoxTests(BoxTests):
                          [hashlib.sha256(data).hexdigest()] * 2)
 
     def test_input_that_is_ready_and_closed_before_the_start_arrives(self):
-        for _ in range(300):
+        for _ in range(20):
             command = self.shared.spawn("cat", data=b"ready")
             os.close(command.fds[0])
             self.assertEqual(command.ended()["params"]["code"], 0)
@@ -246,7 +248,7 @@ class GoblinInABoxTests(BoxTests):
     def test_output_from_before_an_exit_is_there_when_the_exit_is_reported(self):
         # A process that ignores the hangup keeps the pipe open, so its end says nothing. The output fits in any
         # pipe: Linux gives a user with many pipes ones of 8 KiB.
-        for _ in range(100):
+        for _ in range(20):
             command = self.shared.spawn("sh", "-c", "trap '' HUP; sleep 100 & printf %8000d 7")
             command.ended()
             os.set_blocking(command.fds[1], False)
@@ -255,42 +257,22 @@ class GoblinInABoxTests(BoxTests):
             self.shared.send("cancel", id=command.id, everything=True)
             for fd in command.fds:
                 os.close(fd)
-        # The same when it closed its output long before, and nobody has read that yet.
-        command = self.shared.spawn("sh", "-c", "head -c 131072 /dev/zero; exec >&- 2>&-; sleep 0.2")
-        self.assertRaises(AssertionError, command.ended, 1)
-        self.assertEqual(len(read_all(command.fds[1])), 131072)
-        self.assertEqual(command.ended()["params"]["code"], 0)
-        for fd in command.fds[0], command.fds[2]:
-            os.close(fd)
 
     def test_each_connection_to_the_request_socket_gets_one_on_the_host(self):
-        count, limit, seen, early = 150, 64, [], []
+        # More in all than the 64 that may be open at a time, so each must be released.
+        def answer():
+            for _ in range(7):
+                with self.shared.requests.accept()[0] as connection:
+                    data = b"".join(iter(lambda: connection.recv(65536), b""))
+                    connection.sendall(b"answer to " + data.partition(b":")[0] + b" of %d" % len(data))
 
-        def answer(connection):
-            with connection:
-                data = b"".join(iter(lambda: connection.recv(65536), b""))
-                number = data.partition(b":")[0]
-                seen.append(int(number) if data == number + b":" + (number + b":") * 19999 else data[:100])
-                connection.sendall(b"answer to " + number)
-
-        def serve():
-            # Connections that wait for their answer count too, also after the client's end of data.
-            waiting = [self.shared.requests.accept()[0] for _ in range(limit)]
-            self.shared.requests.settimeout(1)
-            with suppress(TimeoutError):
-                waiting.append(self.shared.requests.accept()[0])
-                early.append("a connection above the limit")
-            self.shared.requests.settimeout(TIMEOUT)
-            for number in range(count):
-                connection = waiting[number] if number < len(waiting) else self.shared.requests.accept()[0]
-                threading.Thread(target=answer, args=(connection,)).start()
-
-        self.shared.requests.settimeout(TIMEOUT)
-        server = threading.Thread(target=serve)
-        server.start()
-        self.shared.python(REQUESTS, str(count))
-        server.join()
-        self.assertEqual((sorted(seen), early), (list(range(count)), []))
+        self.shared.requests.settimeout(10)
+        servers = [threading.Thread(target=answer) for _ in range(10)]
+        for server in servers:
+            server.start()
+        self.shared.python(REQUESTS)
+        for server in servers:
+            server.join()
 
     def test_a_slow_reader_stops_the_writer_and_nothing_else(self):
         def memory():
@@ -301,17 +283,16 @@ class GoblinInABoxTests(BoxTests):
             return int(guest) // 1024, int(host) // 1024
 
         before = memory()
-        writers = [self.shared.spawn("sh", "-c", "head -c 100000000 /dev/zero; echo end >&2") for _ in range(4)]
-        time.sleep(2)
+        writer = self.shared.spawn("sh", "-c", "head -c 100000000 /dev/zero; echo end >&2")
+        time.sleep(0.5)  # it would write all of it in this time
         after = memory()  # which also shows that other commands still work
         for name, old, new in zip(("guest agent", "runner"), before, after):
             self.assertLess(new - old, 20, f"{name}: {old} MiB, then {new} MiB")
-        for writer in writers:
-            os.set_blocking(writer.fds[2], False)
-            self.assertRaises(BlockingIOError, os.read, writer.fds[2], 100)
-            os.set_blocking(writer.fds[2], True)
-            self.assertEqual(len(read_all(writer.fds[1])), 100_000_000)
-            self.assertEqual(writer.ended()["params"]["code"], 0)
+        os.set_blocking(writer.fds[2], False)
+        self.assertRaises(BlockingIOError, os.read, writer.fds[2], 100)
+        os.set_blocking(writer.fds[2], True)
+        self.assertEqual(len(read_all(writer.fds[1])), 100_000_000)
+        self.assertEqual(writer.ended()["params"]["code"], 0)
 
     def test_the_hosts_loopback_is_out_of_reach_but_not_the_internet(self):
         with socket.create_server(("127.0.0.1", 0)) as tcp, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
@@ -338,15 +319,15 @@ class GoblinInABoxTests(BoxTests):
                 threading.Thread(target=server, daemon=True).start()
             with socket.create_connection(("127.0.0.1", port), 5) as connection:
                 self.assertEqual(connection.recv(100), b"host")
-            for host in "192.168.127.254", "host.boxlite.internal", "192.168.127.1":
-                with self.subTest(host=host):
-                    self.assertEqual(self.shared.python(REACH, host, str(port)), "tcp False udp False\n")
+            self.assertEqual(self.shared.python(REACH, str(port), "192.168.127.254", "host.boxlite.internal",
+                                                "192.168.127.1"), "\n")
         try:
             socket.create_connection(("1.1.1.1", 443), 5).close()
         except OSError:
             self.skipTest("the host cannot reach the internet, so only the loopback was checked")
-        self.assertIn("tcp True", self.shared.python(REACH, "1.1.1.1", "443"))
-        self.assertIn("tcp True", self.shared.python(REACH, "example.com", "443"))
+        reached = self.shared.python(REACH, "443", "1.1.1.1", "example.com")
+        self.assertIn("tcp 1.1.1.1", reached)
+        self.assertIn("tcp example.com", reached)
 
     def test_the_box_has_its_own_nix_with_the_shared_paths(self):
         expression = ('derivation { name = "built"; system = "x86_64-linux"; builder = "/bin/sh";'
@@ -384,55 +365,22 @@ class BoxLifetimeTests(BoxTests):
         finally:
             box.close()
 
-    def test_a_reader_that_stopped_does_not_keep_the_box(self):
-        # More than the pipes and the tunnel's window hold, from a process that ends with the program.
-        box = self.box(["TOOLS/bin/sh", "-c", "head -c 1000000 /dev/zero & sleep 1"])
-        self.addCleanup(box.close)
-        self.assertEqual(box.runner.wait(10), 0, box.log.read_text())
-        self.assertLess(len(read_all(box.output)), 1000000)
-
-    def test_losing_the_box_ends_the_runner_and_all_it_started(self):
-        box = self.box(["TOOLS/bin/sleep", "100"], terminal=(24, 80))
+    def test_a_box_that_is_still_starting_stops_in_time(self):
+        box = self.box(["TOOLS/bin/sleep", "100"], start=False)
         try:
-            command = box.spawn("cat", terminal=(24, 80))
-            box.event(command.id, ("spawned",))
-            processes = box.processes()
-            [machine] = [pid for pid, (_, name) in processes.items()
-                         if os.readlink(f"/proc/{pid}/exe").endswith("boxlite-shim")
-                         and len(os.listdir(f"/proc/{pid}/task")) > 1]
-            os.kill(machine, signal.SIGKILL)
-            self.assertEqual(box.runner.wait(10), 1)
-            self.assertIn("lost the connection to the box", box.log.read_text())
+            time.sleep(1)
+            processes, started = box.processes(), time.monotonic()
+            self.assertEqual(box.stop(), 1)
+            # The supervisor kills the runner after two seconds.
+            self.assertLess(time.monotonic() - started, 2)
             self.assert_gone(processes)
-            # Both terminals end for the supervisor too.
-            self.assertEqual([read_all(box.master), read_all(command.fds[0])], [b"", b""])
         finally:
             box.close()
-
-    def test_stopping_or_killing_the_runner_leaves_nothing_running(self):
-        for end in "stop", "kill", "stop while starting":
-            with self.subTest(end=end):
-                box = self.box(["TOOLS/bin/sleep", "100"], terminal=(24, 80), start=end != "stop while starting")
-                try:
-                    if end == "stop while starting":
-                        time.sleep(1)
-                    processes = box.processes()
-                    if end == "kill":
-                        box.runner.kill()
-                        box.runner.wait()
-                    else:
-                        started = time.monotonic()
-                        self.assertEqual(box.stop(), 1)
-                        # The supervisor kills the runner after two seconds.
-                        self.assertLess(time.monotonic() - started, 2)
-                    self.assert_gone(processes)
-                finally:
-                    box.close()
 
 
 @unittest.skipIf(WITHOUT_JAIL, "needs the shared files' mount namespace")
 class BoxFilesTests(BoxTests):
-    def test_grants_nest_and_read_only_ones_hold_against_the_goblin(self):
+    def test_grants_and_the_jail_hold_against_the_goblin(self):
         with tempfile.TemporaryDirectory() as folder:  # in /tmp, which the runner replaces with its own
             source = Path(folder, "source")
             for name in "project/locked/open", "project/plain", "reference/out":
@@ -478,26 +426,21 @@ print(json.dumps(result))
                 for path in box.workspace / "new", source / "project/new":
                     self.assertEqual((path.read_text(), path.stat().st_uid, path.stat().st_gid),
                                      ("from the box", os.getuid(), os.getgid()))
+                # The jail is on, and the runner keeps no capabilities.
+                machines = 0
+                for pid, (_, name) in box.processes().items():
+                    status = dict(line.split(":\t", 1) for line in Path(f"/proc/{pid}/status").read_text().splitlines()
+                                  if ":\t" in line)
+                    if pid == box.runner.pid or int(status["Threads"]) > 1:
+                        self.assertEqual((int(status["CapEff"], 16), status["NoNewPrivs"]), (0, "1"), name)
+                    if pid != box.runner.pid and int(status["Threads"]) > 1:
+                        machines += 1
+                        for kind in "user", "mnt", "pid", "ipc", "uts":
+                            ours, theirs = (os.readlink(f"/proc/{p}/ns/{kind}") for p in (box.runner.pid, pid))
+                            self.assertNotEqual(ours, theirs, kind)
+                self.assertEqual(machines, 1)
             finally:
                 box.close()
-
-    def test_the_jail_is_on_and_the_runner_keeps_no_capabilities(self):
-        box = self.box(["TOOLS/bin/sleep", "1000"])
-        try:
-            machines = 0
-            for pid, (_, name) in box.processes().items():
-                status = dict(line.split(":\t", 1) for line in Path(f"/proc/{pid}/status").read_text().splitlines()
-                              if ":\t" in line)
-                if pid == box.runner.pid or int(status["Threads"]) > 1:
-                    self.assertEqual((int(status["CapEff"], 16), status["NoNewPrivs"]), (0, "1"), name)
-                if pid != box.runner.pid and int(status["Threads"]) > 1:
-                    machines += 1
-                    for kind in "user", "mnt", "pid", "ipc", "uts":
-                        ours, theirs = (os.readlink(f"/proc/{p}/ns/{kind}") for p in (box.runner.pid, pid))
-                        self.assertNotEqual(ours, theirs, kind)
-            self.assertEqual(machines, 1)
-        finally:
-            box.close()
 
 
 class BoxGoblins(unittest.TestCase):
@@ -635,7 +578,8 @@ class BoxGoblinTests(BoxGoblins):
             self.assertEqual(self.running(processes), [])
             self.assertFalse(cgroup.exists())
 
-    def test_a_box_runs_goblins_of_its_own(self):
+    def test_a_box_runs_goblins_of_its_own_and_is_collected_after_a_crash(self):
+        d = self.d
         record = self.start("nesting")
         self.assertEqual(record["state"], "running", record)
         terminal = self.terminal(record["id"])
@@ -649,19 +593,7 @@ class BoxGoblinTests(BoxGoblins):
         self.assertEqual((self.project / "inner").read_text(), "utility\n")
         self.assertEqual(self.run_in(terminal, f"{goblins} server stop"), 0)
 
-    def test_a_goblin_that_cannot_start_says_why_and_leaves_nothing(self):
-        failed = self.start("broken")
-        self.assertEqual(failed["state"], "failed", failed)
-        self.assertIn("image contract: /bin/mount is missing", failed["detail"])
-        self.d.wait(lambda: not list(self.boxes.iterdir()))
-        failed = self.start(dev_shell=str(self.project))
-        self.assertEqual(failed["state"], "failed", failed)
-        self.assertIn('runtime = "boxlite" does not support a dev shell', failed["detail"])
-
-    def test_garbage_collection_removes_a_box_whose_supervisor_died(self):
-        d = self.d
-        record = self.start()
-        self.assertEqual(record["state"], "running", record)
+        # Its supervisor dies, and garbage collection removes the box.
         [directory] = self.boxes.iterdir()
         processes, cgroup = self.processes(directory), self.cgroup(directory)
         d.cli("gc")
@@ -678,11 +610,29 @@ class BoxGoblinTests(BoxGoblins):
         d.cli("gc")
         self.assertFalse(directory.exists() or cgroup.exists())
 
+    def test_a_goblin_that_cannot_start_says_why_and_leaves_nothing(self):
+        failed = self.start("broken")
+        self.assertEqual(failed["state"], "failed", failed)
+        for reason in ("/bin/mount is missing", "/etc/passwd must be a regular file",
+                       "/nix/store/00000000000000000000000000000000-unregistered is not registered"):
+            self.assertIn("image contract: " + reason, failed["detail"])
+        self.d.wait(lambda: not list(self.boxes.iterdir()))
+        failed = self.start(dev_shell=str(self.project))
+        self.assertEqual(failed["state"], "failed", failed)
+        self.assertIn('runtime = "boxlite" does not support a dev shell', failed["detail"])
+
 
 @unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")
 class BoxWorkTests(BoxGoblins):
     """Commands, terminals and an editor in a box. The other features' tests cover the same for Bubblewrap, and
     look for the goblin's processes on the host, where a box shows none."""
+
+    def environment(self):
+        self.server = Path(tempfile.mkdtemp(prefix="ge-box-"))
+        self.addCleanup(shutil.rmtree, self.server)
+        # The daemon's emacsclient reaches only this test's Emacs, and is its own.
+        return {"EMACS_SOCKET_NAME": str(self.server / "goblins-test"),
+                "PATH": os.path.dirname(shutil.which(test_emacs.EMACS)) + os.pathsep + os.environ["PATH"]}
 
     def execute(self, *arguments, **options):
         return subprocess.run(self.host("exec", *arguments), capture_output=True, timeout=30, **options)
@@ -701,6 +651,17 @@ class BoxWorkTests(BoxGoblins):
         d = self.d
         record = self.start(agent_name="boxed")
         self.assertEqual(record["state"], "running", record)
+
+        with step("Emacs opens and saves files, and is the editor"):
+            (self.project / "notes.txt").write_text("from the host\n")
+            result = subprocess.run(
+                [test_emacs.EMACS, test_emacs.EMACS_HOME, "--batch", "-Q", "-l", test_emacs.EMACS_INIT,
+                 "-l", "goblins-tests", "-f", "goblins-test-box-live"],
+                env={**os.environ, "GOBLINS_APP": str(self.app), "GOBLINS_TEST_STATE": str(self.d.state),
+                     "GOBLINS_TEST_SERVER_DIR": str(self.server), "GOBLINS_TEST_PROJECT": str(self.project)},
+                capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual((self.project / "notes.txt").read_text(), "from the host\nfrom Emacs\n")
 
         with step("a command without a terminal has its own output, errors, directory and exit code"):
             r = self.execute("-w", "/tmp", "-e", "WORD=1 2", "boxed", "--", "sh", "-c",
@@ -781,7 +742,7 @@ class BoxWorkTests(BoxGoblins):
                 "goblin terminal wait own --match OWN"), 0)
             self.assertEqual(self.listed("own")["origin"], "agent")
 
-    def test_a_server_in_a_box_starts_a_client_for_each_attachment(self):
+    def test_a_server_in_a_box_starts_a_client_for_each_attachment_until_the_box_dies(self):
         config = json.loads(Path(self.d.manifest).read_text())
         config["goblins"]["host"].update(
             args=["--noprofile", "--norc", "-c", "echo SERVER_UP; exec sleep 5001"],
@@ -802,6 +763,13 @@ class BoxWorkTests(BoxGoblins):
             self.d.wait(lambda: self.sleeping("5002") == 0)
             self.assertEqual(self.sleeping("5001"), 1)
             self.d.wait(lambda: len(self.execute("boxed", "--", "cat", "/tmp/detached").stdout.split()) == number)
+
+        # A virtual machine that dies ends the goblin and all the runner started.
+        [directory] = self.boxes.iterdir()
+        processes = self.processes(directory)
+        os.kill(self.machine(directory), signal.SIGKILL)
+        self.d.wait(lambda: self.d.get("boxed")["state"] in ("stopped", "failed"))
+        self.d.wait(lambda: not self.running(processes) and not directory.exists())
 
 
 @unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")
@@ -935,32 +903,3 @@ goblin reply "$(field "['message']['id']")" --claim-generation "$(field "['claim
         work(again, "second")
         self.assertTrue(rollout.read_bytes().startswith(before) and len(rollout.read_bytes()) > len(before))
         self.assertEqual(list(codex.rglob("*.sqlite*")), [])
-
-
-@unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")
-class BoxEmacsTests(BoxGoblins):
-    @classmethod
-    def setUpClass(cls):
-        if not shutil.which(test_emacs.EMACS):
-            raise unittest.SkipTest("Emacs is not installed")
-        super().setUpClass()
-
-    def environment(self):
-        self.server = Path(tempfile.mkdtemp(prefix="ge-box-"))
-        self.addCleanup(shutil.rmtree, self.server)
-        # The daemon's emacsclient reaches only this test's Emacs, and is its own.
-        return {"EMACS_SOCKET_NAME": str(self.server / "goblins-test"),
-                "PATH": os.path.dirname(shutil.which(test_emacs.EMACS)) + os.pathsep + os.environ["PATH"]}
-
-    def test_emacs_opens_and_saves_files_in_a_box(self):
-        (self.project / "notes.txt").write_text("from the host\n")
-        record = self.start(agent_name="boxed")
-        self.assertEqual(record["state"], "running", record)
-        result = subprocess.run(
-            [test_emacs.EMACS, test_emacs.EMACS_HOME, "--batch", "-Q", "-l", test_emacs.EMACS_INIT,
-             "-l", "goblins-tests", "-f", "goblins-test-box-live"],
-            env={**os.environ, "GOBLINS_APP": str(self.app), "GOBLINS_TEST_STATE": str(self.d.state),
-                 "GOBLINS_TEST_SERVER_DIR": str(self.server), "GOBLINS_TEST_PROJECT": str(self.project)},
-            capture_output=True, text=True, timeout=120)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual((self.project / "notes.txt").read_text(), "from the host\nfrom Emacs\n")

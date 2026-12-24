@@ -11,7 +11,8 @@ permissions:
 
 jobs:
   # The dev shell compiles Emacs packages, which only our own binary cache may
-  # have. Build it once per flake.lock and flake.nix, not in every stage.
+  # have. Build it once per nix/dev-shell.nix and flake.lock, all it depends
+  # on, not in every stage.
   dev-shell:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -24,7 +25,7 @@ jobs:
           persist-credentials: false
 
       - id: key
-        run: echo "key=dev-shell-${{ hashFiles('flake.nix', 'flake.lock') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=dev-shell-${{ hashFiles('nix/dev-shell.nix', 'flake.lock') }}" >> "$GITHUB_OUTPUT"
 
       - &nix
         uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
@@ -58,7 +59,8 @@ jobs:
 
   # Goblins' own packages, which most stages need and no binary cache has until
   # a master run publishes them. The stages build whatever this does not
-  # deliver, so it only saves them time.
+  # deliver, so it only saves them time. These are the ones that the Python and
+  # Rust host tests need.
   packages:
     needs: dev-shell
     name: packages (${{ matrix.group }})
@@ -71,15 +73,9 @@ jobs:
         include:
           - group: sandbox
             checks: rust-sandbox-cli rust-mount-helper secrets-sandbox worktrees-sandbox
-          - group: daemon
-            checks: rust-supervisor-bwrap rust-daemon
           - group: adapters
             checks: rust-adapter-claude rust-adapter-codex secrets-host docker-engine
-          - group: boxes
-            checks: vm-runner box-image
-          - group: libraries
-            checks: rust-supervisor rust-init rust-runtime rust-api rust-unix rust-jsonrpc rust-tunnel rust-guest-agent
-    steps:
+    steps: &package-steps
       - *checkout
 
       # A Nix binary cache. One from older sources still has what is unchanged.
@@ -100,23 +96,49 @@ jobs:
           primary-key: ${{ needs.dev-shell.outputs.cache-key }}
           save: false
 
+      # The box runner's dependencies are large and seldom change, so they have
+      # an entry of their own. Its key is their store path, which names all they
+      # are built from. The stages do not get them.
+      - id: dependencies
+        if: matrix.group == 'boxes' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          path=$(nix eval --raw .#checks.x86_64-linux.vm-runner.dependencies)
+          echo "path=$path" >> "$GITHUB_OUTPUT"
+
+      - id: dependencies-cache
+        if: steps.dependencies.outputs.path
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/nix-dependencies
+          key: ${{ steps.dependencies.outputs.path }}
+
       - name: Build and export the packages
         if: steps.cache.outputs.cache-hit != 'true'
         env:
           CHECKS: ${{ matrix.checks }}
+          NEW_DEPENDENCIES: ${{ steps.dependencies-cache.outputs.cache-hit != 'true' && steps.dependencies.outputs.path || '' }}
         run: |
-          mkdir -p /tmp/nix-packages
+          mkdir -p /tmp/nix-packages /tmp/nix-dependencies
           outputs=$(xargs printf '.#checks.x86_64-linux.%s\n' <<< "$CHECKS" |
             xargs nix build --no-link --print-out-paths --print-build-logs \
-              --max-jobs 2 --option extra-substituters "file:///tmp/nix-packages?trusted=true")
+              --max-jobs 2 --fallback --option extra-substituters \
+              "file:///tmp/nix-packages?trusted=true file:///tmp/nix-dependencies?trusted=true")
           # Export afresh, so that the cache holds only current packages.
           rm -r /tmp/nix-packages
           xargs nix copy --to "file:///tmp/nix-packages?compression=zstd" <<< "$outputs"
+          if [ -n "$NEW_DEPENDENCIES" ]; then
+            # Afresh too: Nix's daemon has made folders of its own there, and a
+            # failed download may have left a part of the entry.
+            rm -rf /tmp/nix-dependencies
+            nix copy --to "file:///tmp/nix-dependencies?compression=zstd" .#checks.x86_64-linux.vm-runner.dependencies
+          fi
           # What a public cache has signed can be fetched from there.
-          grep -l '^Sig: ' /tmp/nix-packages/*.narinfo | while read -r info; do
-            rm "/tmp/nix-packages/$(sed -n 's/^URL: //p' "$info")" "$info"
+          for cache in /tmp/nix-packages /tmp/nix-dependencies; do
+            grep -ls '^Sig: ' "$cache"/*.narinfo | while read -r info; do
+              rm "$cache/$(sed -n 's/^URL: //p' "$info")" "$info"
+            done
           done
-          du -sh /tmp/nix-packages
+          du -sh /tmp/nix-packages /tmp/nix-dependencies
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -124,6 +146,35 @@ jobs:
           path: /tmp/nix-packages
           retention-days: 1
           compression-level: 0
+
+  # What the box and packaged tests need too.
+  other-packages:
+    needs: dev-shell
+    name: packages (${{ matrix.group }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: daemon
+            checks: rust-supervisor-bwrap rust-daemon rust-guest-agent
+          - group: boxes
+            checks: vm-runner box-image
+    steps: *package-steps
+
+  # The libraries with their unit tests, which only the Nix checks need.
+  library-packages:
+    needs: dev-shell
+    name: packages (${{ matrix.group }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          - group: libraries
+            checks: rust-supervisor rust-init rust-runtime rust-api rust-unix rust-jsonrpc rust-tunnel
+    steps: *package-steps
 
   # The stages of `just test-merge` are the jobs below; test_features.py checks
   # the lists. These need none of the packages.
@@ -197,11 +248,36 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        stage: [rust-host, python, nix, packaged-smoke]
+        stage: [rust-host, python]
     timeout-minutes: 120
-    env:
+    env: &stage-packages
       TMPDIR: /tmp
       PACKAGES: true
+    steps: *stage-steps
+
+  test-merge-other-packages:
+    needs: [dev-shell, packages, other-packages]
+    if: ${{ !cancelled() }}
+    name: ${{ matrix.stage }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: [boxes, packaged-smoke]
+    timeout-minutes: 120
+    env: *stage-packages
+    steps: *stage-steps
+
+  test-merge-all-packages:
+    needs: [dev-shell, packages, other-packages, library-packages]
+    if: ${{ !cancelled() }}
+    name: ${{ matrix.stage }}
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        stage: [nix]
+    timeout-minutes: 120
+    env: *stage-packages
     steps: *stage-steps
 
   # Upload what an installation would compile to hansffu.cachix.org (README.org),
@@ -209,7 +285,7 @@ jobs:
   # the whole shell: that holds 480 MB of Ghostty's build dependencies.
   # A dependency that failed or was skipped skips this job.
   publish:
-    needs: [dev-shell, packages, test-merge, test-merge-packages]
+    needs: [dev-shell, packages, other-packages, library-packages, test-merge, test-merge-packages, test-merge-other-packages, test-merge-all-packages]
     if: github.repository == 'hansffu/goblins' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
