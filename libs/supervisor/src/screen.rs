@@ -873,6 +873,28 @@ mod tests {
     }
 
     #[test]
+    fn a_frontend_with_old_text_keeps_it_in_the_scrollback_and_shows_only_the_redraw() {
+        let mut source = screen(4, 20, "goblin output\r\nprompt> ");
+        let mut frontend = screen(4, 20, "one\r\ntwo\r\nthree\r\nfour\r\nunfinished");
+        frontend.feed(&goblins_protocol::terminal::clean_screen(4));
+        frontend.feed(&source.redraw());
+        assert_eq!(frontend.visible(), source.visible());
+        frontend.feed(b"typed");
+        assert_eq!(
+            frontend.recent(100),
+            [
+                "one",
+                "two",
+                "three",
+                "four",
+                "unfinished",
+                "goblin output",
+                "prompt> typed"
+            ]
+        );
+    }
+
+    #[test]
     fn redraw_restores_the_title_and_cursor_shape_and_releases_synchronized_output() {
         let mut source = screen(3, 20, "\x1b]2;terminal title\x07\x1b[6 q\x1b[?2026h");
         let redraw = source.redraw();

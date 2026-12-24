@@ -168,7 +168,8 @@ class PackageApprovalWorkflow(unittest.TestCase):
             one_shot = Terminal([d.binary, "--runtime", str(path), "--state-dir", str(d.state),
                                  "run", "shell"], env=d.env)
             self.addCleanup(one_shot.close)
-            output = one_shot.expect(r"^(x+)\nFINAL-MARKER\n", timeout=60)
+            # The empty lines moved what the terminal showed to its scrollback.
+            output = one_shot.expect(r"^\n*(x+)\nFINAL-MARKER\n", timeout=60)
             self.assertEqual(output.group(1), b"x" * 50000)
             self.assertEqual(one_shot.wait(), 0)
 

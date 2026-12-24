@@ -65,7 +65,7 @@ Programs like vim, less, htop and full-screen Claude switch to the alternate scr
 
 =attach.sock='s hello gets an optional =terminal= (ID or name): ={"version": 1, "rows", "cols", "terminal"}=, and an optional =replay= (="vt"=, the default, or ="snapshot"=, see above). With it, the attachment is to that terminal instead of the goblin's own; without it nothing changes. One frontend per terminal at a time, independent of the goblin's own attachment; a second is refused as today.
 
-On attach the supervisor writes the redraw before live output: on the normal screen, the scrollback as lines followed by the screen, with colours where the emulator gives them; on the alternate screen, as above. When the frontend closes its stream, it is detached and the terminal keeps the last size. A terminal nobody has attached to yet is 40×120 unless =create= sets a size.
+On attach the supervisor writes the redraw before live output: on the normal screen, the scrollback as lines followed by the screen, with colours where the emulator gives them; on the alternate screen, as above. The redraw expects an empty screen, so the command line's client first pushes what is on the person's screen into the scrollback; other frontends start with a screen of their own. When the frontend closes its stream, it is detached and the terminal keeps the last size. A terminal nobody has attached to yet is 40×120 unless =create= sets a size.
 
 The attach client resizes with =terminals.resize=, not =sessions.resize=, and does not wait on =sessions.get= for an outcome: a terminal attachment has none. The stream ends when the terminal is detached or ends; the client then checks =terminals.list= once and prints =detached from tN= or =tN ended=, and exits 0.
 
