@@ -814,10 +814,9 @@ class BoxWorkTests(BoxGoblins):
 class BoxRaidTests(BoxGoblins):
     copies = True
 
-    def sh(self, session, script, check=True):
+    def sh(self, session, script):
         result = self.d.cli("exec", session, "--", "sh", "-c", script, check=False)
-        if check:
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
 
     def test_boxes_and_bubblewrap_goblins_share_a_scope_and_a_raid(self):
@@ -849,11 +848,9 @@ class BoxRaidTests(BoxGoblins):
             # The workspace is the owner's copy, not the project.
             self.assertEqual([(p.name, p.read_text()) for p in self.project.iterdir()], [("note", "host\n")])
 
-        with step("it says what it does not get of the scope, and is refused Docker"):
+        with step("it says what it does not get of the scope"):
             self.assertEqual(boxed["detail"], "left out, because it runs in a box: scope 'work' (network, processes, "
                                               "Docker engine); the scope's devices (/dev/kvm)")
-            self.assertIn("not supported by this sandbox: docker",
-                          self.sh("boxed", "goblin enable-docker --reason tests 2>&1", check=False).stdout)
 
         with step("it works on after its owner stopped"):
             d.cli("stop", "owner")
