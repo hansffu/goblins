@@ -170,7 +170,6 @@ let
         allowedDomains = options.allowedDomains != null;
         "docker.enable" = options.docker.enable;
         "hostCommands.enable" = options.hostCommands.enable;
-        "integration (mkClaudeGoblin and mkCodexGoblin)" = options.integration != null;
         "ports.forward" = options.ports.forward or [ ] != [ ];
         "ports.reverse" = options.ports.reverse or [ ] != [ ];
         scope = options.scope != null;

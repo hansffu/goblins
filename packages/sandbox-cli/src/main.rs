@@ -296,7 +296,7 @@ fn run() -> Result<i32, String> {
                     if record.port_requests {
                         "available after approval (goblin request-port)"
                     } else {
-                        "refused (mkGoblin ports.requests)"
+                        "refused (mkGoblin ports.requests or runtime)"
                     },
                     // What the configuration asks, not what the agent's own
                     // settings make of it; no line for a goblin without an agent.
@@ -613,7 +613,7 @@ fn waiting_call(
 ) -> Result<Result<serde_json::Value, String>, String> {
     let (mut socket, init) = connect()?;
     if !init.features.iter().any(|candidate| candidate == feature) {
-        return Err(format!("daemon does not support {method}"));
+        return Err(format!("not supported by this sandbox: {method}"));
     }
     socket
         .set_write_timeout(Some(rpc::TIMEOUT))
@@ -837,10 +837,7 @@ fn exchange(
             .iter()
             .any(|feature| feature == "docker-enable")
     {
-        return Err(
-            "daemon does not support on-demand Docker; start a new sandbox with an updated daemon"
-                .into(),
-        );
+        return Ok(json!({"status":"error","message":"not supported by this sandbox: docker"}));
     }
     socket.set_write_timeout(Some(rpc::TIMEOUT))?;
     use std::io::Write;

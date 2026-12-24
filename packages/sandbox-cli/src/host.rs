@@ -84,7 +84,7 @@ fn report(result: &contract::PermissionRequestReply) -> Output {
 fn connect() -> Result<UnixStream, String> {
     let (socket, init) = crate::connect()?;
     if !init.features.iter().any(|candidate| candidate == FEATURE) {
-        return Err("this daemon does not support host commands".into());
+        return Err("not supported by this sandbox: host commands".into());
     }
     Ok(socket)
 }

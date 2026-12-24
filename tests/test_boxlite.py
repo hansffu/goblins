@@ -27,6 +27,7 @@ from build_support import cache_directory, fixture_app, fixture_path
 from daemon_support import Daemon
 from support import FLAKE, step
 from terminal_support import Terminal
+from test_codex_config import PROVIDER
 
 # Runs a command as the same user with no network, not even loopback, so the
 # image cannot come from a registry.
@@ -796,6 +797,139 @@ class BoxWorkTests(BoxGoblins):
             self.d.wait(lambda: self.sleeping("5002") == 0)
             self.assertEqual(self.sleeping("5001"), 1)
             self.d.wait(lambda: len(self.execute("boxed", "--", "cat", "/tmp/detached").stdout.split()) == number)
+
+
+@unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")
+class BoxAgentTests(BoxGoblins):
+    """Claude and Codex goblins in boxes, with the fakes of test_claude_config.py and test_codex_config.py."""
+
+    def environment(self):
+        self.home = self.root / "home"
+        for folder in ".claude", ".codex":
+            (self.home / folder).mkdir(parents=True)
+        return {"HOME": str(self.home)}
+
+    def execute(self, session, *command, check=True):
+        result = self.d.cli("exec", session, "--", *command, check=False)
+        if check:
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result
+
+    def answer(self):
+        """The next message to the user, once there is one."""
+        self.d.wait(lambda: self.d.rpc.call("inbox.status", {})["queued"], timeout=60)
+        item = self.d.rpc.call("inbox.next", {"key": uuid.uuid4().hex})
+        self.d.rpc.call("inbox.complete", {"key": uuid.uuid4().hex, "message": item["message"]["id"],
+                                           "claim_generation": item["claim_generation"]})
+        return item["message"]
+
+    def resume(self, session):
+        """Stops the goblin, and starts it again with its conversation in a new box."""
+        directories = set(self.boxes.iterdir())
+        record = self.d.record(session)["id"]
+        self.d.cli("stop", session)
+        self.d.wait(lambda: self.d.get(session)["state"] == "stopped")
+        self.d.wait_record_released(record)
+        self.d.wait(lambda: directories - set(self.boxes.iterdir()))
+        again = self.d.rpc.call("sessions.start", {"key": uuid.uuid4().hex, "configuration": str(self.d.manifest),
+                                                   "recreate": session, "rows": 24, "cols": 100, "detached": True})
+        return again["session"]
+
+    def test_agents_in_boxes_work_with_messages_questions_and_resume(self):
+        d, agents = self.d, {}
+        for name in "claude", "codex":
+            with step(f"{name} is woken by a message and answers it"):
+                record = self.start(name, agent_name=name, detached=True)
+                self.assertEqual(record["state"], "running", record)
+                agents[name] = record["id"]
+                d.rpc.call("messages.send", {"key": f"to-{name}", "to": name, "body": f"hello {name}"})
+                self.assertEqual(self.answer()["body"], f"processed: hello {name}")
+                d.wait(lambda: d.get(name)["agent_state"] == "idle")
+
+        with step("they message each other in a raid"):
+            d.cli("raid", "invite", "crew", "claude", "codex")
+            for sender, receiver in ("claude", "codex"), ("codex", "claude"):
+                self.execute(sender, "goblin", "send", receiver, "--message", f"from {sender}")
+                d.wait(lambda: f"processed: from {sender}" in json.dumps(d.rpc.call("communications.list", {})),
+                       timeout=60)
+
+        with step("they ask the user, and are told clearly what a box refuses"):
+            for name in agents:
+                self.execute(name, "goblin", "ask", "--question", f"Which, {name}?",
+                             "--context", "tests", "--option", "one")
+                self.assertIn(f"Which, {name}?", json.dumps(d.rpc.call("threads.list", {})))
+                for refused in (["request-package", "hello", "--reason", "tests"],
+                                ["enable-docker", "--reason", "tests"],
+                                ["request-port", "8000", "--reason", "tests"],
+                                ["host", "run", "--name", "tests", "--reason", "tests", "--", "true"]):
+                    result = self.execute(name, "goblin", *refused, check=False)
+                    self.assertNotEqual(result.returncode, 0, refused)
+                    self.assertIn("not supported by this sandbox: ", result.stdout + result.stderr, refused)
+                self.assertIn("Port requests: refused", self.execute(name, "goblin", "status").stdout)
+
+        for name, session in agents.items():
+            with step(f"{name} resumes its conversation in a new box, and still gets messages"):
+                conversation = d.variables(session)["session_id"]
+                again = self.resume(session)
+                d.wait(lambda: d.get(again)["state"] == "running", timeout=90)
+                d.wait(lambda: d.variables(again).get("session_id") == conversation, timeout=60)
+                d.rpc.call("messages.send", {"key": f"again-{name}", "to": again, "body": "still there?"})
+                self.assertEqual(self.answer()["body"], "processed: still there?")
+
+    @unittest.skipUnless(os.environ.get("GOBLINS_TEST_CODEX") == "1", "opt in with just test-feature real-agents")
+    def test_codex_keeps_its_databases_in_the_box_and_its_conversations_on_the_host(self):
+        d, codex = self.d, self.home / ".codex"
+        (codex / "auth.json").write_text('{"OPENAI_API_KEY":"goblins-test-not-a-real-key"}')
+        # The host's databases may have a folder of their own, which the box leaves alone.
+        (codex / "config.toml").write_text('''model = "fixture"
+model_provider = "scripted"
+sqlite_home = "databases"
+log_dir = "databases"
+[model_providers.scripted]
+name = "scripted"
+base_url = "http://127.0.0.1:18765/v1"
+wire_api = "responses"
+supports_websockets = false
+requires_openai_auth = false
+''')
+        (self.project / "answer").write_text('''set -e
+next=$(goblin inbox next)
+field() { printf %s "$next" | python3 -c "import json, sys; print(json.load(sys.stdin)$1)"; }
+goblin reply "$(field "['message']['id']")" --claim-generation "$(field "['claim_generation']")" --message done
+''')
+
+        def provide(session):
+            # Its first answer runs the script above, the others are text.
+            provider = subprocess.Popen(self.host("exec", session, "--", "python3", "-c", PROVIDER, "18765",
+                                                  f"{self.project}/ran; sh {self.project}/answer"))
+            self.addCleanup(provider.wait)
+            self.addCleanup(provider.kill)
+            self.execute(session, "python3", "-c", "import socket, time\nwhile True:\n try:\n"
+                         "  socket.create_connection(('127.0.0.1', 18765)); break\n except OSError: time.sleep(0.1)")
+
+        def work(session, key):
+            provide(session)
+            d.rpc.call("messages.send", {"key": key, "to": session, "body": "answer this"})
+            self.assertEqual(self.answer()["body"], "done")
+            d.wait(lambda: d.get(session)["agent_state"] == "idle")
+
+        record = self.start("native", agent_name="native", detached=True)
+        self.assertEqual(record["state"], "running", record)
+        session = record["id"]
+        work(session, "first")
+        self.assertEqual((self.project / "ran").read_text(), "ran\n")
+        self.assertIn("state_", self.execute(session, "sh", "-c", "ls ~/.goblins-codex/*.sqlite").stdout)
+        self.assertEqual(list(codex.rglob("*.sqlite*")), [])
+        conversation = d.variables(session)["session_id"]
+        [rollout] = codex.glob(f"sessions/*/*/*/*{conversation}.jsonl")
+        before = rollout.read_bytes()
+
+        again = self.resume(session)
+        # Its name was in the database, so it gets the goblin's again.
+        d.wait(lambda: d.variables(again) == {"session_id": conversation, "session_name": "native"}, timeout=90)
+        work(again, "second")
+        self.assertTrue(rollout.read_bytes().startswith(before) and len(rollout.read_bytes()) > len(before))
+        self.assertEqual(list(codex.rglob("*.sqlite*")), [])
 
 
 @unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")

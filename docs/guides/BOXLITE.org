@@ -2,7 +2,7 @@
 
 A goblin normally runs in a Bubblewrap sandbox. With =runtime = "boxlite"= it runs in a box instead: a virtual machine of its own, run by BoxLite. It then has its own Linux kernel, its own Nix, and a disk that it may fill and that is thrown away when it stops. Bubblewrap stays the default, and both kinds run under the same daemon.
 
-Boxes are being built, and this is the first version: a goblin with a shell or another program, without the agent goblins or scopes. The design is in [[file:../specs/BOXLITE.org][specs/BOXLITE.org]].
+Boxes are being built, and this is the first version: a goblin with a shell, Claude, Codex or another program, without scopes. The design is in [[file:../specs/BOXLITE.org][specs/BOXLITE.org]].
 
 * Turn it on
 
@@ -61,17 +61,47 @@ nix build .#checks.x86_64-linux.shell-goblins -o /tmp/goblins   # Goblins in the
 
 To bring other things along, name them in a file among =injectedFiles=, as the example does with the dev shell: a store path in its text comes to the box with all it depends on.
 
-* Codex in a box
+* Claude and Codex in a box
 
-=box-goblins= also has =box-codex=, in [[file:../../nix/demo-goblins/box-codex.nix][nix/demo-goblins/box-codex.nix]]: Codex in a box, with the directory you call it from as its workspace. On the host:
+=mkClaudeGoblin= and =mkCodexGoblin= take =runtime = "boxlite"= like =mkGoblin=:
+
+#+begin_src nix
+goblins.boxed-claude = mkClaudeGoblin { runtime = "boxlite"; };
+goblins.boxed-codex = mkCodexGoblin { runtime = "boxlite"; };
+#+end_src
+
+They work as they do in a Bubblewrap goblin: messages wake them, they show what they are doing, they can ask you questions, and =goblins resume= continues their conversation in a new box. Instead of the skills for packages, Docker and ports they have =goblins-box=, which tells them what a box can do and what it refuses.
+
+=box-goblins= has both, in [[file:../../nix/demo-goblins/box-agents.nix][nix/demo-goblins/box-agents.nix]]. On the host, from the directory to work in:
 
 #+begin_src sh
+nix develop -c just box-claude
 nix develop -c just box-codex
 #+end_src
 
-It behaves as =just box= does: a server of its own, and leaving Codex ends the box. It uses the login in =~/.codex/auth.json= on the host, and renews it there; run =codex login= on the host first. The box can write to all of =~/.codex=, but Codex keeps its own files in the box, in =~/.codex-box=: it does not use your settings, skills or earlier conversations, and its own conversations are gone when it stops.
+As =just box= does, they use a server of their own, and leaving the agent ends the box. Open an earlier conversation from the agent itself, with =/resume=.
 
-It is Codex as an ordinary program. What =mkCodexGoblin= adds, such as inbox notices, activity and resuming, does not work in a box yet.
+** What they share with the host
+
+The box can write to all of =~/.claude= or =~/.codex=, or the folder you set. So the login, settings, skills and conversations are the same ones: a renewed login is there for the host, and a conversation from a box can be opened on the host, and the other way round.
+
+Codex also has SQLite databases, which need file locks. A box has its own, in =~/.goblins-codex=, and never opens the host's. Codex fills them from the conversation files when it starts: with 1500 conversations of 0.5 MB that took 2.6 s. The databases are gone when the box stops, and with them what Codex keeps only there: goals set with =/goal=, queued messages it had not started on, and names. A resumed goblin's conversation is named after the goblin again, and elsewhere it shows with its first message.
+
+Claude Code has no such files. It locks its settings and login by creating folders, which works across the box and the host.
+
+- Do not have the same Codex conversation open in a box and outside it at the same time. Codex normally refuses that, but its lock does not reach the other side, and both would write to the conversation.
+- Codex's memories, an option that is off by default, are off in a box. Codex rewrites the memories folder from its database, so a box would remove what the host's Codex wrote there.
+- If Codex renews its login in a box and on the host at the very same moment, one of them may have to log in again.
+
+* Try it from Emacs
+
+On the host, from a checkout of Goblins:
+
+#+begin_src sh
+nix develop -c just emacs-box
+#+end_src
+
+It opens your own Emacs with the checkout's Goblins package and a server of its own, which has =box=, =box-codex= and =box-claude=. Start the server with =M-x goblins-ensure-server= if it is not running, and a box with =M-x goblins-run= from a file or folder in the project to work in. If it asks whether to use the project's =flake.nix= as the dev shell, answer no: a box refuses that, and has its own Nix instead. =M-x goblins-resume= continues a conversation in a new box. Your own server and its history are not touched. Closing Emacs ends the boxes and the server, and removes that server's history, so finish what you want to resume before that. The conversations themselves stay in =~/.claude= and =~/.codex=.
 
 * What the goblin has
 
@@ -85,14 +115,14 @@ What it writes outside the workspace and its =rw= files is gone when it stops, i
 
 * What a box does not support yet
 
-These settings are refused when the configuration is built, with a message that names them: =allowNix=, =allowedDevices=, =allowedDomains=, =allowedScopes=, =docker.enable=, =hostCommands.enable=, =ports.forward=, =ports.reverse=, =scope=, and the agent goblins =mkClaudeGoblin= and =mkCodexGoblin=.
+These settings are refused when the configuration is built, with a message that names them: =allowNix=, =allowedDevices=, =allowedDomains=, =allowedScopes=, =docker.enable=, =hostCommands.enable=, =ports.forward=, =ports.reverse= and =scope=.
 
 While it runs:
 
 - A launch with a dev shell or in a scope fails, also when the goblin gets it from its raid's owner.
 - =goblins grant= and =goblins revoke= are refused: the files are fixed when the goblin starts.
 - =goblins port= commands for the goblin are refused.
-- The goblin's own requests for packages, Docker, ports and host commands are refused.
+- The goblin's own requests for packages, Docker, ports and host commands are refused with =not supported by this sandbox=, and those for dev shells and flake apps because it has no dev shell.
 - Every shared file that the box has in its cache is an open file on the host, up to the host's hard limit for a process, usually 524288. A box that reads more shared files than that gets "Too many open files" for them.
 - File locks do not cross between the box and the host, so do not let programs on both sides rely on them for the same files.
 

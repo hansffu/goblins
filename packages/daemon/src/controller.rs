@@ -2943,7 +2943,10 @@ impl Controller {
                     attached_since: self.sessions[scope].attach.since(),
                     nix: policy.is_some_and(|p| p.nix),
                     host_commands: policy.is_some_and(|p| p.host_commands),
-                    port_requests: policy.is_some_and(|p| p.port_requests),
+                    port_requests: policy.is_some_and(|p| p.port_requests)
+                        && self.sessions[scope]
+                            .support
+                            .has(goblins_runtime::policy::Feature::PortForwards),
                     permission_bypass: policy
                         .and_then(|p| p.integration.as_ref().map(|_| p.bypass_permissions)),
                     allowed_run_targets: policy.map_or_else(Vec::new, |p| p.run_targets.clone()),
@@ -7334,11 +7337,21 @@ mod tests {
         ] {
             assert!(!reduced.contains(&json!(dropped)), "{dropped}");
         }
+        // Its status offers port requests only where it could have one.
+        let ports = |d: &mut Controller| {
+            let (mut c, _peer) = connection(Role::Sandbox("a".into()));
+            dispatch(d, &mut c, "initialize", json!({"api":1}), Some(json!(1)));
+            let reply = dispatch(d, &mut c, "sessions.status", json!({}), Some(json!(2)));
+            reply["result"]["port_requests"].clone()
+        };
+        capable(&mut d, "a", Support::boxlite());
+        assert_eq!(ports(&mut d), false);
         let mut support = Support::linux();
         support
             .0
             .remove(&goblins_runtime::policy::Feature::DevShells);
         capable(&mut d, "a", support);
+        assert_eq!(ports(&mut d), true);
         let some = features(&mut d);
         assert_eq!(some.len(), 15);
         assert!(!some.contains(&json!("devshell-diff")));

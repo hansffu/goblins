@@ -1,6 +1,6 @@
 #+title: BoxLite runtime: implementation plan
 
-Status: steps 1 to 7 done, 2026-12-24. The user tried the box after step 6, on 2026-12-24, including goblins inside it, and it went well. Read the [[file:BOXLITE.org][spec]] first. Progress is tracked by the checkboxes in the draft pull request for branch =boxlite=.
+Status: steps 1 to 8 done, 2026-12-24. The user tried the box after step 6, on 2026-12-24, including goblins inside it, and it went well. Read the [[file:BOXLITE.org][spec]] first. Progress is tracked by the checkboxes in the draft pull request for branch =boxlite=.
 
 * How to work
 
@@ -297,6 +297,31 @@ Done when:
 - Resuming a conversation works.
 - Requests the box cannot honour are refused clearly.
 - The agents' own databases are safe from the missing file locks.
+
+*Result, 2026-12-24:* shown with the jail on, on the host. =just box-claude= and =just box-codex= open the examples in [[file:../../nix/demo-goblins/box-agents.nix][nix/demo-goblins/box-agents.nix]]; [[file:../guides/BOXLITE.org][the guide]] says what differs from a Bubblewrap goblin.
+
+| Done when | Shown by |
+|---|---|
+| Work, messages, notifications, questions | =test_agents_in_boxes_work_with_messages_questions_and_resume= in =test_boxlite=, with the fake agents. With the user's login, a message woke the real Claude and the real Codex, and both ran two commands, replied and asked the user a question |
+| Resuming | The same test with the fake agents, and =test_codex_keeps_its_databases_in_the_box_and_its_conversations_on_the_host= with the real Codex and a scripted model. That test is opt-in, like the other tests of the real agents. Both real agents, with the user's login, also remembered the task in a new box |
+| Refusals | The first test asks for a package, Docker, a port and a host command. The command line blamed an outdated daemon for some of them, and now says =not supported by this sandbox= |
+| Databases | The Codex test finds its databases in the box, and none in the shared folder |
+
+*Learned:*
+
+- Codex's =sqlite_home= moves only its databases, and =log_dir= the one with its logs. In =config.toml= they go before =CODEX_SQLITE_HOME=, so the launcher sets them on the command line. Codex fills new ones from the conversation files, so the box and the host list each other's conversations, even while both run. With 1500 conversations of 0.5 MB, the first start took 2.6 s and the next 0.1 s. The launcher waits up to 60 s for Codex's server in a box, instead of 10.
+- Names, goals and queued messages are only in the databases. The adapter names a resumed conversation after the goblin when it has no name.
+- Codex refuses to open a conversation that another process has open, with a file lock. That does not work across the box and the host.
+- Codex's memories folder is written from its database, so a second database would remove what the first one wrote. The launcher turns memories off in a box.
+- Claude Code 2.1.353 has no database, and locks by creating folders, which works across the box and the host. It needed no change.
+- Both agents save the login by renaming a file, so the whole folder is shared. The user's logins worked in the box, but renewing one there was not seen.
+
+*For later steps:*
+
+- The status offered port requests by the setting alone. It now asks the runtime too.
+- Agents in a box get the skill =goblins-box= instead of those for packages, Docker, ports, dev shells and Nix. Change it when a box can do more.
+- A raid's owner in a box that starts members was not tried.
+- The user tests boxes from Emacs, with =just emacs-box=, before step 9 starts.
 
 ** 9. Scopes and raids across runtimes
 

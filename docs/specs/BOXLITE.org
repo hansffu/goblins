@@ -1,6 +1,6 @@
 #+title: BoxLite as a per-goblin runtime
 
-Status: agreed design, steps 1 to 7 done, 2026-12-24. =runtime = "boxlite"= runs a goblin with a program in its terminal, commands, extra terminals and Emacs work in it, and Goblins can be developed in such a box. This is the spec for [[https://github.com/hansffu/goblins/issues/5][issue #5]]. The [[file:BOXLITE-PLAN.org][implementation plan]] splits it into steps. Step 1 showed that BoxLite's host jail and the combined share work, but BoxLite applies its seccomp filter only to a box without a network, which this design cannot use. That is accepted for the first version.
+Status: agreed design, steps 1 to 8 done, 2026-12-24. =runtime = "boxlite"= runs a goblin with a program in its terminal, or Claude or Codex, commands, extra terminals and Emacs work in it, and Goblins can be developed in such a box. This is the spec for [[https://github.com/hansffu/goblins/issues/5][issue #5]]. The [[file:BOXLITE-PLAN.org][implementation plan]] splits it into steps. Step 1 showed that BoxLite's host jail and the combined share work, but BoxLite applies its seccomp filter only to a box without a network, which this design cannot use. That is accepted for the first version.
 
 * Goal
 
@@ -62,6 +62,14 @@ BoxLite's default VM engine failed to boot with three shared folders, so a box u
 
 The runner mounts each store path into the second folder, so the box sees only those. The guest has its own Nix database and daemon, and a writable store on the box's disk, into which the setup bind-mounts each shared path. An overlay above the shared folder does not work: virtiofs shows each host mount as an automount, and overlayfs refuses those with =EREMOTE=. Every shared store path must be registered in the guest's database, including those from the image. The supervisor gives the runner the paths and what =nix-store --dump-db= says about them. It never uses the host's Nix daemon, so [[file:../adr/0011-nix-in-a-goblin.md][ADR 0011]] still holds.
 
+** Agents
+
+=mkClaudeGoblin= and =mkCodexGoblin= work in a box with the same launchers, hooks and adapters, which reach the daemon through =request.sock=. The folder with the agent's login, settings and conversations is shared as a whole, because both agents save the login by renaming a new file over the old one, which fails on a file that is shared by itself.
+
+File locks do not cross into the box, so what needs them for more than an append stays there. For Codex that is its SQLite databases: the launcher sets Codex's =sqlite_home= and =log_dir= to a folder in the box's home, on the command line, which goes before =config.toml=. Codex builds them again from the conversation files in =CODEX_HOME=, so resuming works in a new box. The launcher also turns off Codex's memories, which Codex writes to the shared folder from its database. Claude Code needs nothing: it locks by creating folders, and has no database.
+
+An agent in a box gets the skill =goblins-box= instead of those for packages, Docker, ports and dev shells.
+
 ** Daemon
 
 The supervisor sends =Started= when a sandbox is up. Its =identity= holds a process ID and Linux namespace IDs, and is null for a runtime that has none. The daemon keeps its own started flag, so a missing =identity= does not mean that the launch failed. The IDs are never invented. A box sends =Started= only when its guest agent reports that mounts, Nix and =request.sock= are ready.
@@ -86,7 +94,7 @@ BoxLite 0.17.4 under real KVM, with its host jail and seccomp filter *off*, beca
 | Binary data over =network().tunnel()= | 8 MiB intact with a slow reader; closing right after writing lost data once |
 | File locks on a shared folder, host and guest, both directions | Not seen by the other side |
 
-Step 6 repeated the build and those tests with the jail on; see the plan. Not tested: agents in a box.
+Step 6 repeated the build and those tests with the jail on; see the plan. Step 8 ran Claude and Codex in boxes.
 
 * What to watch out for
 
