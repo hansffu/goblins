@@ -151,6 +151,10 @@ class Daemon:
                 return record
         return None
 
+    def variables(self, id):
+        """A record's variables on disk. The server writes a record a moment after it has it, so wait for them."""
+        return (self.record(id) or {"variables": {}})["variables"]
+
     def cli(self, *args, check=True):
         """The host CLI against this daemon and its history store."""
         result = subprocess.run([self.binary, "--runtime", self.manifest, "--state-dir", str(self.state), *map(str, args)],

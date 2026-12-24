@@ -107,7 +107,7 @@ class CodexConfigTests(unittest.TestCase):
         terminal.expect(r"(?:^|\n)SECRET=1\n")
         terminal.expect(r"(?:^|\n)sandbox-only\n")
         owner = self.d.rpc.call("sessions.get", {"session": "chief"})["id"]
-        self.assertEqual(self.d.record(owner)["variables"], {"session_id": thread, "session_name": "chief"})
+        self.d.wait(lambda: self.d.variables(owner) == {"session_id": thread, "session_name": "chief"})
         self.d.wait(lambda: self.d.get(owner)["agent_state"] == "idle")
         self.assertEqual(self.d.wait(lambda: self.thread(owner)), thread)
         # Goblins installs no hooks of its own.
@@ -398,7 +398,7 @@ class CodexConfigTests(unittest.TestCase):
         screen_wait(native, lambda text: "gpt-5.3-codex" in text, timeout=60)
         session = self.d.rpc.call("sessions.get", {"session": "native"})["id"]
         thread = self.d.wait(lambda: self.thread(session))
-        self.assertEqual(self.d.record(session)["variables"]["session_id"], thread)
+        self.d.wait(lambda: self.d.variables(session).get("session_id") == thread)
         native.send("/quit")
         time.sleep(.5)
         native.send("\r")
