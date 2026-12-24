@@ -960,14 +960,17 @@ in
     echo unselected > $out/sibling
   '';
   # Every demo goblin may start the agents, also the dev package's shell in
-  # its dev scope, and no goblin may start goblins-dev.
+  # its dev scope, and no goblin may start goblins-dev. The agents may start
+  # box-codex too, which may join their scopes.
   demo-run-targets =
     pkgs.runCommand "goblins-demo-run-targets" { nativeBuildInputs = [ pkgs.jq ]; }
       ''
         jq -e '.goblins as $g
           | ($g | keys) == ["box-codex", "claude", "codex", "goblins-dev", "shell"]
           and $g["box-codex"].boxlite != null
-          and all($g | del(.["box-codex"])[]; .allowed_run_targets == ["claude", "codex"])
+          and all($g | (.shell, .["box-codex"]); .allowed_run_targets == ["claude", "codex"])
+          and all($g | (.claude, .codex, .["goblins-dev"]); .allowed_run_targets == ["claude", "codex", "box-codex"])
+          and all($g | (.claude, .codex, .["box-codex"]); .allowed_scopes == ["goblins-dev", "dev"])
           and $g.shell.scope == "dev"
           and ($g.claude.scopes | has("dev")) and ($g.codex.scopes | has("dev"))
           and all($g.codex | ., .scopes[]; .allowed_devices == ["/dev/kvm"])

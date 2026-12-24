@@ -72,7 +72,7 @@ goblins.boxed-codex = mkCodexGoblin { runtime = "boxlite"; };
 
 They work as they do in a Bubblewrap goblin: messages wake them, they show what they are doing, they can ask you questions, and =goblins resume= continues their conversation in a new box. Instead of the skills for packages, Docker and ports they have =goblins-box=, which tells them what a box can do and what it refuses.
 
-The =dev-goblins= package has =box-codex=, in [[file:../../nix/demo-goblins/box-codex.nix][nix/demo-goblins/box-codex.nix]], beside the other demo goblins. =just emacs-daemon= opens Emacs with them: start it there with =M-x goblins-run=. Emacs starts a box without a dev shell and does not ask about one, because the box has its own Nix.
+The =dev-goblins= package has =box-codex=, in [[file:../../nix/demo-goblins/box-codex.nix][nix/demo-goblins/box-codex.nix]], beside the other demo goblins. =just emacs-daemon= opens Emacs with them: start it there with =M-x goblins-run=. Emacs starts a box without a dev shell and does not ask about one, because the box has its own Nix. It can run =claude= and =codex=, and they and =goblins-dev= can run it.
 
 ** What they share with the host
 

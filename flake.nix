@@ -79,6 +79,7 @@
             inherit (goblinsLib) builders commonTools;
             agents = llm-agents.packages.${system};
             agentScopes = [ "dev" ];
+            agentRunTargets = [ "box-codex" ];
             codexDevices = [ "/dev/kvm" ];
           }
           // {

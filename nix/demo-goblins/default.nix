@@ -5,6 +5,8 @@
   agents,
   # More scopes the agents may join as children, such as the dev shell's.
   agentScopes ? [ ],
+  # More goblins the agents may start.
+  agentRunTargets ? [ ],
   codexDevices ? [ ],
 }:
 let
@@ -15,7 +17,8 @@ let
   allowedRunTargets = [
     "claude"
     "codex"
-  ];
+  ]
+  ++ agentRunTargets;
 in
 {
   shell = import ./shell.nix {
