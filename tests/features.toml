@@ -62,7 +62,7 @@ paths = ["libs/runtime/src/terminal.rs", "libs/supervisor/src/screen.rs", "packa
 
 [features.scopes]
 description = "Shared namespaces, networking and scope storage; cleanup and startup kernel backstops are Rust host tests"
-python = ["test_scopes", "test_cleanup", "test_network", "test_crashes.CrashWorkflows.test_the_daemon_dies", "test_run_targets.CoordinatorWorkflow"]
+python = ["test_scopes", "test_cleanup", "test_network", "test_crashes.CrashWorkflows.test_the_daemon_dies", "test_run_targets.CoordinatorWorkflow", "test_boxlite.BoxRaidTests"]
 checks = ["rust", "rust-host"]
 paths = ["libs/supervisor/src/scope*.rs", "libs/supervisor/src/cleanup.rs", "libs/supervisor/src/cleanup/*", "libs/supervisor/src/entry/*", "libs/supervisor/src/network.rs", "libs/supervisor/src/docker.rs", "nix/builders/mk-scope.nix", "nix/demo-goblins/scopes.nix"]
 
@@ -86,7 +86,7 @@ paths = ["libs/supervisor/src/devshell.rs", "libs/supervisor/src/evaluator.rs", 
 
 [features.raids]
 description = "Raid membership, ownership and spawning run targets"
-python = ["test_docker.DockerSharedScopeWorkflow.test_raid_path_grants_across_revoke_and_engine_restart", "test_raids", "test_path_grants", "test_crashes.CrashWorkflows.test_the_daemon_dies", "test_run_targets"]
+python = ["test_docker.DockerSharedScopeWorkflow.test_raid_path_grants_across_revoke_and_engine_restart", "test_raids", "test_path_grants", "test_crashes.CrashWorkflows.test_the_daemon_dies", "test_run_targets", "test_boxlite.BoxRaidTests"]
 checks = ["rust"]
 paths = ["packages/daemon/src/raid.rs", "packages/daemon/src/controller/raids.rs", "packages/daemon/src/controller/paths.rs", "skills/goblins-raids/*", "skills/goblins-spawn/*"]
 
