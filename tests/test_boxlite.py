@@ -110,21 +110,26 @@ sys.stdout.buffer.write(data)
 other.join()
 """
 
-# Connects to request.sock many times at once. Each sends its own data and expects the answer to it.
+# Connects to request.sock from ten threads, seven times each. Each connection sends its own data and expects the
+# answer to it.
 REQUESTS = """
 import socket, sys, threading
 failed = []
 def request(number):
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(10)
+        s.connect("/run/goblins/request.sock")
+        s.sendall(b"%d:" % number * 20000)
+        s.shutdown(socket.SHUT_WR)
+        data = b"".join(iter(lambda: s.recv(65536), b""))
+        assert data == b"answer to %d of %d" % (number, 20000 * len(b"%d:" % number)), data
+def requests(first):
     try:
-        with socket.socket(socket.AF_UNIX) as s:
-            s.connect("/run/goblins/request.sock")
-            s.sendall(b"%d:" % number * 20000)
-            s.shutdown(socket.SHUT_WR)
-            data = b"".join(iter(lambda: s.recv(65536), b""))
-            assert data == b"answer to %d of %d" % (number, 20000 * len(b"%d:" % number)), data
+        for number in range(first, 70, 10):
+            request(number)
     except Exception as error:
         failed.append(repr(error))
-threads = [threading.Thread(target=request, args=(n,)) for n in range(int(sys.argv[1]))]
+threads = [threading.Thread(target=requests, args=(n,)) for n in range(10)]
 [t.start() for t in threads]
 [t.join() for t in threads]
 sys.exit("; ".join(failed) or None)
@@ -254,16 +259,18 @@ class GoblinInABoxTests(BoxTests):
                 os.close(fd)
 
     def test_each_connection_to_the_request_socket_gets_one_on_the_host(self):
+        # More in all than the 64 that may be open at a time, so each must be released.
         def answer():
-            with self.shared.requests.accept()[0] as connection:
-                data = b"".join(iter(lambda: connection.recv(65536), b""))
-                connection.sendall(b"answer to " + data.partition(b":")[0] + b" of %d" % len(data))
+            for _ in range(7):
+                with self.shared.requests.accept()[0] as connection:
+                    data = b"".join(iter(lambda: connection.recv(65536), b""))
+                    connection.sendall(b"answer to " + data.partition(b":")[0] + b" of %d" % len(data))
 
-        self.shared.requests.settimeout(TIMEOUT)
+        self.shared.requests.settimeout(10)
         servers = [threading.Thread(target=answer) for _ in range(10)]
         for server in servers:
             server.start()
-        self.shared.python(REQUESTS, str(len(servers)))
+        self.shared.python(REQUESTS)
         for server in servers:
             server.join()
 
