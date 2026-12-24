@@ -50,6 +50,17 @@ emacs-daemon *args:
 [no-cd]
 [positional-arguments]
 box *args:
+    @"{{just_executable()}}" --justfile "{{justfile()}}" _box box "$@"
+
+# The same with Codex and your Codex login.
+[no-cd]
+[positional-arguments]
+box-codex *args:
+    @"{{just_executable()}}" --justfile "{{justfile()}}" _box box-codex "$@"
+
+[no-cd]
+[positional-arguments]
+_box *args:
     #!/usr/bin/env bash
     set -euo pipefail
     base=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/goblins-box.XXXXXX")
@@ -68,10 +79,10 @@ box *args:
     }
     trap cleanup EXIT
     "$goblins" --state-dir "$base/state" server start >/dev/null
-    # It scrolls up when the shell opens.
+    # It scrolls up when the goblin opens.
     echo "From another terminal: $goblins --state-dir $base/state list, exec -t NAME, terminal create NAME"
     echo "In Emacs: GOBLINS_STATE_DIR=$base/state GOBLINS_EXECUTABLE=$goblins just emacs"
-    "$goblins" --state-dir "$base/state" run box "$@"
+    "$goblins" --state-dir "$base/state" run "$@"
 
 # Enter `nix develop` once, then run these commands directly.
 # Rust, Python and Emacs suites run one after another.
