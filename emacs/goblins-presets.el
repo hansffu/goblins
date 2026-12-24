@@ -226,7 +226,7 @@ PROJECT, else VALUE, else ask."
   "The dev shell of each of MEMBERS launched from DIRECTORY, in order: nil
 for none, t for DIRECTORY's flake.nix or a PATH[#ATTR] string.  PROJECT is
 the project's `goblins-project-dev-shell', and CONFIGS lists the
-configurations with allowNix, which get none.  Ask once, for every member on
+configurations with allowNix and the boxes, which get none.  Ask once, for every member on
 ask, when DIRECTORY has a flake.nix; without one they get none.  A
 PATH[#ATTR] on another machine than DIRECTORY is refused before anything is
 asked."

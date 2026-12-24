@@ -83,28 +83,28 @@
           }
           // {
             shell = dockerShell;
+            # Only here, because it brings BoxLite and the default image.
+            box-codex = import ./nix/demo-goblins/box-codex.nix {
+              inherit pkgs;
+              inherit (goblinsLib) commonTools;
+              inherit (goblinsLib.builders) mkCodexGoblin;
+              inherit (llm-agents.packages.${system}) codex;
+            };
           };
       };
-      # The demo goblins in boxes. A package of its own, because it holds
-      # BoxLite and the default image.
+      # A box for developing Goblins. A package of its own, because it holds
+      # the whole dev shell.
       boxGoblins = goblinsLib.builders.mkGoblins {
         worktrees.directory = "$HOME/code/goblin-worktrees";
-        goblins = {
-          box = import ./nix/demo-goblins/box.nix {
-            inherit pkgs devShell;
-            inherit (goblinsLib) commonTools;
-            inherit (goblinsLib.builders) mkGoblin;
-            sources = [
-              nixpkgs
-              ghostty
-              llm-agents
-            ];
-          };
-        }
-        // import ./nix/demo-goblins/box-agents.nix {
-          inherit pkgs;
-          inherit (goblinsLib) builders commonTools;
-          agents = llm-agents.packages.${system};
+        goblins.box = import ./nix/demo-goblins/box.nix {
+          inherit pkgs devShell;
+          inherit (goblinsLib) commonTools;
+          inherit (goblinsLib.builders) mkGoblin;
+          sources = [
+            nixpkgs
+            ghostty
+            llm-agents
+          ];
         };
       };
       # The Emacs the tests run, with the packages the Emacs code and its

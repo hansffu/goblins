@@ -51,6 +51,7 @@ let
       cat > etc/nix/nix.conf <<'CONF'
       build-users-group = nixbld
       experimental-features = nix-command flakes
+      nix-path = nixpkgs=flake:nixpkgs
       sandbox = true
       sandbox-fallback = false
       CONF

@@ -117,7 +117,7 @@ The host advertises =configurations-list= in =initialize.features=. Each call re
 
 - Input :: ={}=, with the same parameter forms and =-32602= errors as =server.status=.
 - Output :: ={"configuration", "targets"}=. =configuration= is the canonical absolute manifest path on the server. =targets= is an array sorted by configuration name, possibly empty.
-- Target :: =name= and =description= are strings. The boolean =nix= indicates =allowNix=. =scope= is the default scope name or null and =allowed_scopes= is an array of permitted scope names. =options= maps each launch option name to an object with a nullable string =description= and a =choices= map. Each choice name maps to an object with a nullable string =description=. Arguments are omitted.
+- Target :: =name= and =description= are strings. The boolean =nix= indicates a goblin that runs Nix itself, with =allowNix= or in a box, so a launch need not offer it a dev shell. =scope= is the default scope name or null and =allowed_scopes= is an array of permitted scope names. =options= maps each launch option name to an object with a nullable string =description= and a =choices= map. Each choice name maps to an object with a nullable string =description=. Arguments are omitted.
 - Errors :: =-32009= with a diagnostic if the manifest is missing, unreadable, broken or invalid.
 
 Pass the returned =configuration= to =sessions.start= and supply only explicit scope and option overrides. Discovery does not reserve the file or change launch validation. Clients can use =goblins configurations= on the server machine when the feature is absent or the method returns =-32601=.

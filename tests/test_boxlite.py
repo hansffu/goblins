@@ -354,6 +354,11 @@ class GoblinInABoxTests(BoxTests):
         ended, output, errors = self.shared.run("nix-build", "--no-out-link", "-E", expression)
         self.assertEqual(ended["code"], 0, errors.decode())
         self.assertRegex(output, rb"^/nix/store/.*-built\n$")
+        # <nixpkgs> is that of the flake registry, unless NIX_PATH says otherwise.
+        ended, output, errors = self.shared.run("nix-instantiate", "--eval", "-E", "(builtins.head builtins.nixPath).path")
+        self.assertEqual(output, b'"flake:nixpkgs"\n', errors.decode())
+        ended, output, errors = self.shared.run("env", "NIX_PATH=nixpkgs=/etc", "nix-instantiate", "--find-file", "nixpkgs")
+        self.assertEqual(output, b"/etc\n", errors.decode())
         ended, output, errors = self.shared.run("nix-store", "--verify-path", str(self.shared.tools))
         self.assertEqual(ended["code"], 0, errors.decode())
 

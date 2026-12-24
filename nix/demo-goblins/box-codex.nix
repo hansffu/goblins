@@ -1,0 +1,14 @@
+{
+  pkgs,
+  mkCodexGoblin,
+  commonTools,
+  codex,
+}:
+# Codex in a BoxLite box, with your login, settings and conversations. See
+# docs/guides/BOXLITE.org.
+mkCodexGoblin {
+  pkg = codex;
+  description = "Codex in a virtual machine";
+  runtime = "boxlite";
+  allowedPackages = commonTools ++ [ pkgs.fish ];
+}

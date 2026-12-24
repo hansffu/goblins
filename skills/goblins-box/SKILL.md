@@ -6,7 +6,8 @@ description: What this Goblins sandbox can and cannot do, since it is a virtual 
 This sandbox is a virtual machine with its own Linux kernel and its own Nix.
 
 - A missing tool: `nix shell nixpkgs#jq -c jq …`. Ordinary `nix build`,
-  `nix develop` and `nix run` work too, without asking anyone.
+  `nix develop` and `nix run` work too, without asking anyone. `nixpkgs#…` and
+  `<nixpkgs>` are the current nixpkgs-unstable, downloaded on first use.
 - Bubblewrap and other namespace tools work here.
 - Only the workspace and the files that `goblin status` lists as `rw` grants
   are the host's. Everything else, including `/nix/store` and `/tmp`, is gone

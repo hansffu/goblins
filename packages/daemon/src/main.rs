@@ -764,24 +764,26 @@ mod tests {
                         "sonnet": {"description": "Fast", "args": ["--model", "sonnet"]}}}},
                 })),
                 "shell": record(json!({"allow_nix": true})),
+                "box": record(json!({"boxlite": {"runner": "/unused", "guest_agent": "/unused",
+                    "image": "/unused", "cpus": 1, "memory_mib": 512, "disk_gb": 1}})),
             }})
             .to_string(),
         )
         .unwrap();
         let listed = super::configurations(&path).unwrap();
-        assert_eq!(listed["names"], json!(["claude", "shell"]));
-        assert_eq!(listed["descriptions"], json!({"claude": "Claude", "shell": ""}));
-        assert_eq!(listed["nix"], json!(["shell"]));
-        assert_eq!(listed["scopes"], json!({"claude": "work", "shell": null}));
+        assert_eq!(listed["names"], json!(["box", "claude", "shell"]));
+        assert_eq!(listed["descriptions"], json!({"box": "", "claude": "Claude", "shell": ""}));
+        assert_eq!(listed["nix"], json!(["box", "shell"]));
+        assert_eq!(listed["scopes"], json!({"box": null, "claude": "work", "shell": null}));
         assert_eq!(
             listed["allowed_scopes"],
-            json!({"claude": ["other"], "shell": []})
+            json!({"box": [], "claude": ["other"], "shell": []})
         );
         assert_eq!(
             listed["launch_options"],
             json!({"claude": {"model": {"description": "Model", "choices": {
                 "opus": {"description": null}, "sonnet": {"description": "Fast"}}}},
-                "shell": {}})
+                "box": {}, "shell": {}})
         );
         std::fs::remove_dir_all(directory).unwrap();
     }

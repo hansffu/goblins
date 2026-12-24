@@ -601,6 +601,35 @@ in unit tests, which run no client; others fail.")
             (should-not prompts)))
       (delete-directory root t))))
 
+;; The server lists a box as running Nix itself, like allowNix.
+(ert-deftest goblins-run-launches-a-box-without-a-dev-shell-or-a-question ()
+  (let* ((root (file-name-as-directory (file-truename (make-temp-file "goblins-project" t))))
+         (project-find-functions (list (lambda (_) (cons 'transient root))))
+         (goblins--run-configuration "box-codex")
+         launched)
+    (unwind-protect
+        (progn
+          (write-region "{}" nil (expand-file-name "flake.nix" root))
+          (cl-letf (((symbol-function 'y-or-n-p) (lambda (prompt) (ert-fail prompt)))
+                    ((symbol-function 'goblins--require-ghostel) #'ignore)
+                    ((symbol-function 'goblins--resolve-directory) (lambda (&rest _) "/daemon"))
+                    ((symbol-function 'goblins--check-launch-directory) #'ignore)
+                    ((symbol-function 'goblins--configurations)
+                     (lambda (_)
+                       (goblins--configuration-result
+                        '(:configuration "/generation" :targets
+                          [(:name "box-codex" :description "" :nix t :scope nil
+                            :allowed_scopes [] :options nil)]))))
+                    ((symbol-function 'goblins--launch)
+                     (lambda (_daemon name _configuration cwd dev-shell &rest _)
+                       (push (list name cwd dev-shell) launched))))
+            (dolist (value '(nil t ask))
+              (cl-letf (((symbol-function 'goblins--project-values)
+                         (lambda (&rest _) `((goblins-project-dev-shell . ,value)))))
+                (goblins-run root))))
+          (should (equal launched (make-list 3 (list "box-codex" root nil)))))
+      (delete-directory root t))))
+
 (ert-deftest goblins-run-reads-the-project-dev-shell ()
   (with-temp-buffer
     (dolist (value '(nil t none ask))
