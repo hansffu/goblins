@@ -2463,8 +2463,8 @@ one, and DEV-SHELL the `dev_shell' parameter or nil.  PROJECT is the
 project's `goblins-project-dev-shell': t uses CWD's flake.nix, or launches
 without a dev shell and says so when there is none; none uses no dev shell.
 Otherwise, inside a project whose root has a flake.nix, ask whether to use
-it.  NIX non-nil means the configuration has allowNix: its agent runs nix
-develop itself, so it gets no dev shell and there is no question."
+it.  NIX non-nil means the configuration has allowNix or is a box: its agent
+runs nix develop itself, so it gets no dev shell and there is no question."
   (let* ((in-project (and (require 'project nil t) (project-current)))
          (cwd (goblins--launch-directory)))
     (cons cwd
