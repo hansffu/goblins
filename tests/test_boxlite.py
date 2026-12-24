@@ -49,10 +49,12 @@ def check(name):
 
 
 def require_boxes():
+    # On GitHub they must run: a stage whose tests are all skipped passes.
+    missing = RuntimeError if os.environ.get("CI") else unittest.SkipTest
     if not os.access("/dev/kvm", os.R_OK | os.W_OK):
-        raise unittest.SkipTest("needs access to /dev/kvm")
+        raise missing("needs access to /dev/kvm")
     if not WITHOUT_JAIL and subprocess.run([*OFFLINE, "true"], capture_output=True).returncode:
-        raise unittest.SkipTest("needs user namespaces")
+        raise missing("needs user namespaces")
 
 
 class BoxImageTests(unittest.TestCase):
