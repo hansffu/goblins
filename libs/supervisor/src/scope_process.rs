@@ -176,13 +176,16 @@ impl State {
         self.admitted = false;
         Ok(Some(staged))
     }
-    fn compatible(&self, name: &str, join: &Join) -> Result<()> {
+    fn compatible(&mut self, name: &str, join: &Join) -> Result<()> {
         if self.join.pasta.is_some() != join.pasta.is_some() {
             return Err(
                 format!("scope '{name}' has a different network policy (online/offline)").into(),
             );
         }
-        if self.join.definition.docker && self.join.allow_nix != join.allow_nix {
+        if self.join.definition.docker
+            && let (Some(current), Some(new)) = (self.join.allow_nix, join.allow_nix)
+            && current != new
+        {
             return Err(
                 format!("scope '{name}' has Docker and a different allowNix setting").into(),
             );
@@ -193,6 +196,7 @@ impl State {
             )
             .into());
         }
+        self.join.allow_nix = self.join.allow_nix.or(join.allow_nix);
         Ok(())
     }
     fn joined(&self, directory: &std::path::Path) -> Result<(Message, Vec<OwnedFd>)> {
@@ -359,7 +363,7 @@ fn run(control: &mut Channel, name: &str, directory: PathBuf) -> Result<()> {
             let result = (|| -> Result<()> {
                 match scope::decode(frame.value.clone())? {
                     Message::Join(join) if !member.joined => {
-                        if let Some(state) = &state {
+                        if let Some(state) = &mut state {
                             state.compatible(name, &join)?;
                         } else {
                             let mut created = State::new(name, &directory, join)?;
@@ -457,7 +461,7 @@ fn run(control: &mut Channel, name: &str, directory: PathBuf) -> Result<()> {
                                 member.pending_docker.take().unwrap(),
                                 &directory,
                                 &state.namespaces,
-                                state.join.allow_nix,
+                                state.join.allow_nix.unwrap_or_default(),
                                 state.join.definition.persistent.then_some(name),
                                 member.channel.fd().ok_or("scope member channel closed")?,
                                 member.id,
@@ -495,7 +499,7 @@ fn run(control: &mut Channel, name: &str, directory: PathBuf) -> Result<()> {
                             commit,
                             &directory,
                             &state.namespaces,
-                            state.join.allow_nix,
+                            state.join.allow_nix.unwrap_or_default(),
                         )?;
                         send(
                             &mut member.channel,
@@ -527,7 +531,7 @@ fn run(control: &mut Channel, name: &str, directory: PathBuf) -> Result<()> {
                                 member.pending_docker.take().unwrap(),
                                 &directory,
                                 &state.namespaces,
-                                state.join.allow_nix,
+                                state.join.allow_nix.unwrap_or_default(),
                                 state.join.definition.persistent.then_some(name),
                                 member.channel.fd().ok_or("scope member channel closed")?,
                                 member.id,

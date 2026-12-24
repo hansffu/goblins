@@ -9,6 +9,8 @@
   devShell,
   # The dev-goblins package: the demo goblins with a Docker shell.
   devGoblins,
+  # The BoxLite runner, with its default image.
+  vmRunner,
 }:
 let
   inherit (goblinsLib.builders)
@@ -58,6 +60,15 @@ let
         }
       );
     };
+  };
+  brokenBoxImage = vmRunner.makeImage {
+    extraCommands = ''
+      chmod u+w bin nix/store
+      rm bin/mount
+      mv etc/passwd etc/real-passwd
+      ln -s real-passwd etc/passwd
+      mkdir nix/store/00000000000000000000000000000000-unregistered
+    '';
   };
   rejected = configuration: !(builtins.tryEval (mkGoblins configuration).config.drvPath).success;
   invalid = [
@@ -390,9 +401,43 @@ let
       args = [ "--" ];
       launchOptions.mode.choices.fast.args = [ "--fast" ];
     }
+    { runtime = "docker"; }
+    { boxlite.cpus = 2; }
     # Within every per-item bound, but over 16 KiB in the manifest.
     { launchOptions = largeLaunchOptions 16; }
   ]
+  ++ map (options: { goblins.bad = mkGoblin (base // { runtime = "boxlite"; } // options); }) [
+    { boxlite.unknown = 1; }
+    { boxlite.image = "relative"; }
+    { boxlite.cpus = 0; }
+    { boxlite.cpus = 17; }
+    { boxlite.cpus = "2"; }
+    { boxlite.memoryMiB = 100; }
+    { boxlite.diskGB = 0; }
+    { allowNix = true; }
+    { allowedDevices = [ "/dev/kvm" ]; }
+    { allowedDomains = [ ]; }
+    { hostCommands.enable = true; }
+    { ports.forward = [ "8080" ]; }
+    { ports.reverse = [ "5432" ]; }
+  ]
+  ++
+    map
+      (options: {
+        scopes.work = mkScope { docker.enable = true; };
+        goblins.bad = mkGoblin (base // { runtime = "boxlite"; } // options);
+      })
+      [
+        {
+          scope = "work";
+          docker.enable = true;
+        }
+        # Its own devices are refused, unlike the scope's.
+        {
+          scope = "work";
+          allowedDevices = [ "/dev/kvm" ];
+        }
+      ]
   # Over the daemon's 1 MiB manifest limit.
   ++ [
     {
@@ -511,6 +556,9 @@ let
     + builtins.readFile ./codex_wire.py
     + builtins.readFile ./fake_codex.py
   );
+  claudeFake = pkgs.writeScriptBin "claude" (
+    "#!${pkgs.python3}/bin/python3\n" + builtins.readFile ./fake_claude.py
+  );
   codexProbe = pkgs.writeShellScriptBin "codex" ''
     if [[ "$1" == --version || "$1" == app-server ]]; then
       exec ${codexFake}/bin/codex "$@"
@@ -596,6 +644,27 @@ in
           };
         }
       );
+      boxes =
+        memoryMiB:
+        (evaluate {
+          enable = true;
+          goblins =
+            builtins.mapAttrs
+              (
+                _: goblin:
+                goblin
+                // {
+                  runtime = "boxlite";
+                  boxlite = { inherit memoryMiB; };
+                }
+              )
+              {
+                generic = base;
+                codex = codex // {
+                  kind = "codex";
+                };
+              };
+        }).xdg.configFile."goblins/manifest.json".source;
     in
     assert disabled.home.packages == [ ] && disabled.xdg.configFile == { };
     assert enabled.home.packages == [ goblinsLib.builders.host ];
@@ -612,7 +681,11 @@ in
       ) == {
         secrets.file = "$HOME/keys/goblins.gpg";
       };
-    expected;
+    assert !(builtins.tryEval (boxes 100).drvPath).success;
+    pkgs.runCommand "home-manager" { nativeBuildInputs = [ pkgs.jq ]; } ''
+      jq -e '[.goblins[].boxlite.memory_mib] == [6144, 6144]' ${boxes 6144}
+      ln -s ${expected} $out
+    '';
 
   # Each runnable Rust package builds with only its listed library sources.
   rust-supervisor-bwrap = import ../packages/supervisor-bwrap { inherit pkgs ghostty-vt; };
@@ -622,6 +695,8 @@ in
   rust-api = import ../libs/api { inherit pkgs; };
   rust-jsonrpc = import ../libs/jsonrpc { inherit pkgs; };
   rust-init = import ../libs/init { inherit pkgs; };
+  rust-tunnel = import ../libs/tunnel { inherit pkgs; };
+  rust-guest-agent = import ../packages/guest-agent { inherit pkgs; };
   rust-daemon = import ../packages/daemon { inherit pkgs ghostty-vt; };
   rust-mount-helper = import ../packages/mount-helper { inherit pkgs; };
   rust-sandbox-cli = import ../packages/sandbox-cli { inherit pkgs; };
@@ -759,6 +834,132 @@ in
       allowedDomains = [ ];
     };
   };
+  vm-runner = vmRunner;
+  box-image = vmRunner.image;
+  # What a goblin in a box runs, as the runner's configuration names it, and the
+  # store paths it needs with their registration.
+  box-goblin =
+    let
+      agent = import ../packages/guest-agent { inherit pkgs; };
+      client = import ../packages/sandbox-cli { inherit pkgs; };
+      tools = pkgs.buildEnv {
+        name = "goblins-box-test-tools";
+        paths = [
+          pkgs.bashInteractive
+          pkgs.coreutils
+          pkgs.nix
+          pkgs.python3
+        ];
+        pathsToLink = [ "/bin" ];
+      };
+    in
+    pkgs.linkFarm "goblins-box-goblin" {
+      inherit agent client tools;
+      closure = pkgs.closureInfo {
+        rootPaths = [
+          agent
+          client
+          tools
+        ];
+      };
+    };
+  # Breaks the image contract: a missing tool, a passwd file that is a link and
+  # a store path that the image's Nix database does not know.
+  broken-box-image = brokenBoxImage;
+  # Goblins in boxes, started by the daemon (tests/test_boxlite.py).
+  box-goblins =
+    let
+      shell =
+        box: tools:
+        mkGoblin (
+          base
+          // {
+            runtime = "boxlite";
+            boxlite = box;
+            args = [
+              "--noprofile"
+              "--norc"
+              "-i"
+            ];
+            allowedPackages = [ pkgs.coreutils ] ++ tools;
+            env.PS1 = "host-test> ";
+            worktrees.enable = false;
+            # Members of raids across the runtimes.
+            allowedScopes = [ "work" ];
+            allowedRunTargets = [ "plain" ];
+          }
+        );
+    in
+    mkGoblins {
+      # TRAMP's tools and $EDITOR.
+      editor.emacs.enable = true;
+      scopes.work = mkScope {
+        persistent = false;
+        docker.enable = true;
+        storage.cache.path = "$HOME/.goblins-test-cache";
+        defaults = {
+          env.FROM_SCOPE = "work";
+          allowedDevices = [ "/dev/kvm" ];
+        };
+      };
+      goblins = {
+        host = shell {
+          cpus = 2;
+          memoryMiB = 1024;
+          diskGB = 5;
+        } [ ];
+        # In a Bubblewrap sandbox. With allowNix, unlike the boxes in its scope.
+        plain = mkGoblin (
+          base
+          // {
+            args = [
+              "--noprofile"
+              "--norc"
+              "-i"
+            ];
+            allowedPackages = [ pkgs.coreutils ];
+            allowNix = true;
+            worktrees.enable = false;
+            allowedScopes = [ "work" ];
+            allowedRunTargets = [ "host" ];
+          }
+        );
+        broken = shell { image = brokenBoxImage; } [ ];
+        # Has Goblins, to run Bubblewrap goblins in the box.
+        nesting = shell { } [ configured ];
+        # Agents, with tests/fake_*.py and with the real Codex.
+        claude = mkClaudeGoblin {
+          pkg = claudeFake;
+          runtime = "boxlite";
+        };
+        codex = mkCodexGoblin {
+          pkg = codexFake;
+          runtime = "boxlite";
+        };
+        native = mkCodexGoblin {
+          runtime = "boxlite";
+          # The scripted model.
+          allowedPackages = [
+            pkgs.coreutils
+            pkgs.python3
+          ];
+        };
+      };
+    };
+  # BoxLite and the default image stay out of installations that do not use them.
+  installation-without-boxlite =
+    let
+      closure = pkgs.closureInfo {
+        rootPaths = [ goblinsLib.builders.host ];
+      };
+    in
+    pkgs.runCommand "goblins-installation-without-boxlite" { } ''
+      if grep -E 'boxlite|goblins-vm-runner|goblins-box' ${closure}/store-paths; then
+        echo "an ordinary installation holds the paths above" >&2
+        exit 1
+      fi
+      touch $out
+    '';
   audit-goblins = auditGoblins;
   # An independent realised output and the jq it references: the isolation
   # audit expects both hidden.
@@ -784,13 +985,17 @@ in
     echo unselected > $out/sibling
   '';
   # Every demo goblin may start the agents, also the dev package's shell in
-  # its dev scope, and no goblin may start goblins-dev.
+  # its dev scope, and no goblin may start goblins-dev. The agents may start
+  # box-codex too, which may join their scopes.
   demo-run-targets =
     pkgs.runCommand "goblins-demo-run-targets" { nativeBuildInputs = [ pkgs.jq ]; }
       ''
         jq -e '.goblins as $g
-          | ($g | keys) == ["claude", "codex", "goblins-dev", "shell"]
-          and all($g[]; .allowed_run_targets == ["claude", "codex"])
+          | ($g | keys) == ["box-codex", "claude", "codex", "goblins-dev", "shell"]
+          and $g["box-codex"].boxlite != null
+          and all($g | (.shell, .["box-codex"]); .allowed_run_targets == ["claude", "codex"])
+          and all($g | (.claude, .codex, .["goblins-dev"]); .allowed_run_targets == ["claude", "codex", "box-codex"])
+          and all($g | (.claude, .codex, .["box-codex"]); .allowed_scopes == ["goblins-dev", "dev"])
           and $g.shell.scope == "dev"
           and ($g.claude.scopes | has("dev")) and ($g.codex.scopes | has("dev"))
           and all($g.codex | ., .scopes[]; .allowed_devices == ["/dev/kvm"])
@@ -801,7 +1006,8 @@ in
       '';
   # The launchers ask the agent to skip its own prompts only with
   # bypassPermissions; Codex keeps full access either way (Goblins is the
-  # sandbox) and gets "never" only when bypassing.
+  # sandbox) and gets "never" only when bypassing. In a box, Codex keeps its
+  # databases there.
   agent-permissions =
     let
       claude = import ../nix/goblins/claude { inherit pkgs; };
@@ -824,6 +1030,7 @@ in
       };
       own = launchers false;
       bypass = launchers true;
+      box = (mkCodexGoblin { runtime = "boxlite"; }).goblin;
     in
     pkgs.runCommand "goblins-agent-permissions" { } ''
       # `! grep` would not stop the build under set -e.
@@ -844,6 +1051,7 @@ in
         # `codex` on PATH runs its own engine with full access.
         grep -Fq -- 'exec "$codex_executable" --sandbox danger-full-access' $launcher/bin/codex
         grep -q -- "-c 'sandbox_mode=\"danger-full-access\"'" $launcher/bin/goblins-codex-server
+        if grep -q -e sqlite_home -e memories $launcher/bin/*codex*; then exit 1; fi
         # The terminal joins the conversation as it is; the adapter set its policy.
         if grep -Eq -- '--sandbox|--ask-for-approval' $launcher/bin/goblins-codex-attach; then exit 1; fi
       done
@@ -851,6 +1059,9 @@ in
       grep -Fq -- 'exec "$codex_executable" --sandbox danger-full-access --ask-for-approval never --enable hooks' ${bypass.codex}/bin/codex
       grep -q -- "-c 'approval_policy=\"never\"'" ${bypass.codex}/bin/goblins-codex-server
       grep -Fq -- '"''${thread[@]}" --bypass-permissions' ${bypass.codex}/bin/goblins-codex-server
+      for program in ${box.entry} $(dirname ${box.entry})/codex; do
+        grep -Fq -- "--enable hooks -c \"sqlite_home='\$HOME/.goblins-codex'\" -c \"log_dir='\$HOME/.goblins-codex'\" --disable memories" $program
+      done
       touch $out
     '';
   # The Claude mod as Claude Code loads it: its manifest and hooks module
@@ -895,6 +1106,8 @@ in
           hostCommands.enable = true;
         };
         codex-host = mkCodexGoblin { hostCommands.enable = true; };
+        claude-box = mkClaudeGoblin { runtime = "boxlite"; };
+        codex-box = mkCodexGoblin { runtime = "boxlite"; };
       };
       directory =
         name: if lib.hasPrefix "claude" name then "claude-code/.claude/skills" else "codex/skills";
@@ -934,6 +1147,15 @@ in
           "goblins-terminals"
           "goblins-worktrees"
         ];
+        box = [
+          "goblins-box"
+          "goblins-messaging"
+          "goblins-raids"
+          "goblins-secrets"
+          "goblins-spawn"
+          "goblins-terminals"
+          "goblins-worktrees"
+        ];
       };
       settings = name: variants.${name}.goblin.sandbox_etc."claude-code/managed-settings.json";
       installed =
@@ -950,6 +1172,8 @@ in
     assert always "claude-nix" == expected.claude-nix && always "codex-nix" == expected.claude-nix;
     assert devShell "claude" == [ "goblins-devshell" ] && devShell "codex" == [ "goblins-devshell" ];
     assert devShell "claude-nix" == [ ] && devShell "codex-nix" == [ ];
+    assert always "claude-box" == expected.box && always "codex-box" == expected.box;
+    assert devShell "claude-box" == [ ] && devShell "codex-box" == [ ];
     assert always "claude-host" == lib.sort (a: b: a < b) (expected.claude-nix ++ [ "goblins-host" ]);
     assert always "codex-host" == lib.sort (a: b: a < b) (expected.claude ++ [ "goblins-host" ]);
     pkgs.runCommand "goblins-skill-selection"
@@ -963,6 +1187,7 @@ in
           # Claude enables exactly the skills it mounts, dev shell skill included.
           test "$(jq -c '.skillOverrides | keys' ${settings "claude"})" = '["goblins-devshell","goblins-docker","goblins-messaging","goblins-packages","goblins-ports","goblins-raids","goblins-secrets","goblins-spawn","goblins-terminals","goblins-worktrees"]'
           test "$(jq -c '.skillOverrides | keys' ${settings "claude-nix"})" = '["goblins-docker","goblins-messaging","goblins-nix","goblins-ports","goblins-raids","goblins-secrets","goblins-spawn","goblins-terminals","goblins-worktrees"]'
+          test "$(jq -c '.skillOverrides | keys' ${settings "claude-box"})" = '${builtins.toJSON expected.box}'
           # With Nix, no installed skill offers the package or dev shell workflows.
           if grep -nE 'request-package|devshell (refresh|diff)|flake run|no `?nix`? command' ${installed "claude-nix"} ${installed "codex-nix"}; then
             echo 'A Nix goblin skill presents a workflow it does not have' >&2
@@ -1409,9 +1634,7 @@ in
         ];
       };
       notifier = mkClaudeGoblin {
-        pkg = pkgs.writeScriptBin "claude" (
-          "#!${pkgs.python3}/bin/python3\n" + builtins.readFile ./fake_claude.py
-        );
+        pkg = claudeFake;
         allowedDomains = [ ];
         # The tests read the fake's monitor lines with cat.
         allowedPackages = [ pkgs.coreutils ];
@@ -1420,9 +1643,7 @@ in
       # An agent learning the outcome of its requests, host commands
       # included (tests/test_operation_notices.py).
       host-notifier = mkClaudeGoblin {
-        pkg = pkgs.writeScriptBin "claude" (
-          "#!${pkgs.python3}/bin/python3\n" + builtins.readFile ./fake_claude.py
-        );
+        pkg = claudeFake;
         allowedDomains = [ ];
         # The tests read the fake's monitor lines with cat.
         allowedPackages = [ pkgs.coreutils ];
@@ -2160,6 +2381,40 @@ in
     ];
     assert builtins.all rejected invalid;
     assert !((mkGoblin base).goblin ? ports);
+    assert !((mkGoblin base).goblin ? boxlite);
+    assert
+      let
+        box =
+          (mkGoblin (
+            base
+            // {
+              runtime = "boxlite";
+              boxlite.cpus = 2;
+            }
+          )).goblin.boxlite;
+      in
+      box.cpus == 2 && box.memory_mib == 4096 && box.disk_gb == 40 && box.image == "${vmRunner.image}";
+    # In a scope a box gets the defaults, and names the devices it leaves out.
+    assert
+      let
+        scoped =
+          ((mkGoblin (
+            base
+            // {
+              runtime = "boxlite";
+              allowedScopes = [ "work" ];
+            }
+          )).withScopeDefaults
+            {
+              allowedDevices = [ "/dev/kvm" ];
+              env.FROM_SCOPE = "1";
+              scopeStorage.cache = "$HOME/.cache/work";
+            }
+          ).goblin;
+      in
+      scoped.allowed_devices == [ "/dev/kvm" ]
+      && scoped.env.FROM_SCOPE == "1"
+      && scoped.scope_storage.cache == "$HOME/.cache/work";
     # Addresses as the daemon parses them, the mixed IPv6 form included.
     assert
       (mkGoblin (base // { ports.forward = [ "[::ffff:127.0.0.1]:8080:3000" "[::1]:0:3000" ]; }))

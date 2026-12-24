@@ -4,6 +4,9 @@ let
   validate = import ../internal/validate.nix { inherit lib; };
   client = import ../../packages/sandbox-cli { inherit pkgs; };
   dockerDaemon = import ../../packages/docker { inherit pkgs; };
+  # Used only with runtime = "boxlite": nothing else may refer to BoxLite.
+  vmRunner = import ../../packages/vm-runner { inherit pkgs; };
+  guestAgent = import ../../packages/guest-agent { inherit pkgs; };
   # Scope defaults come first; the goblin's own values win on conflicts.
   withDefaults =
     defaults: options:
@@ -26,6 +29,12 @@ let
       pkg,
       binName,
       description ? "${binName} running in a Goblins sandbox",
+      # "boxlite" runs the goblin in a virtual machine of its own instead of a
+      # Bubblewrap sandbox. See docs/guides/BOXLITE.org.
+      runtime ? "bubblewrap",
+      # The virtual machine: { image, cpus ? 4, memoryMiB ? 4096, diskGB ? 40 }.
+      # image is an OCI layout directory; see docs/guides/BOX-IMAGES.org.
+      boxlite ? { },
       allowedPackages ? commonTools,
       args ? [ ],
       # The agent's arguments when `goblins recreate` resumes its recorded
@@ -109,6 +118,14 @@ let
         requests = true;
       }
       // ports;
+      inBox = runtime == "boxlite";
+      boxOptions = {
+        image = vmRunner.image;
+        cpus = 4;
+        memoryMiB = 4096;
+        diskGB = 40;
+      }
+      // boxlite;
       featureOptions = if secrets == { } then features else features // { inherit secrets; };
       # In PATH order; where two provide the same command, the earlier wins.
       initialPackages =
@@ -139,6 +156,7 @@ let
               "${pkgs.cacert}"
               "${pkg}"
             ]
+            ++ lib.optional inBox "${guestAgent}"
           )
         )
       );
@@ -174,6 +192,8 @@ let
     assert validate.goblin {
       inherit
         binName
+        runtime
+        boxlite
         allowNix
         allowedDomains
         allowedDevices
@@ -205,7 +225,18 @@ let
       "mkGoblin: launchOptions of '${binName}' exceed 16 KiB in the configuration manifest";
     {
       # mkGoblins renders one configuration per scope the goblin may join.
-      withScopeDefaults = defaults: mkGoblin (withDefaults defaults options);
+      # A box gets none of the scope's devices: its manifest names them, so
+      # that the launch can say so.
+      withScopeDefaults =
+        defaults:
+        let
+          devices = lib.unique (defaults.allowedDevices or [ ]);
+          value = mkGoblin (withDefaults (removeAttrs defaults [ "allowedDevices" ]) options);
+        in
+        if inBox && devices != [ ] then
+          value // { goblin = value.goblin // { allowed_devices = devices; }; }
+        else
+          mkGoblin (withDefaults defaults options);
       goblin = {
         allow_nix = allowNix;
         entry = "${pkg}/bin/${binName}";
@@ -263,7 +294,17 @@ let
           inherit (portOptions) forward reverse requests;
         };
       }
-      // lib.optionalAttrs (featureOptions != { }) { features = featureOptions; };
+      // lib.optionalAttrs (featureOptions != { }) { features = featureOptions; }
+      // lib.optionalAttrs inBox {
+        boxlite = {
+          runner = "${vmRunner}/bin/goblins-vm-runner";
+          guest_agent = "${guestAgent}";
+          image = "${boxOptions.image}";
+          inherit (boxOptions) cpus;
+          memory_mib = boxOptions.memoryMiB;
+          disk_gb = boxOptions.diskGB;
+        };
+      };
     };
 in
 mkGoblin

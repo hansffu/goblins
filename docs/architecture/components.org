@@ -53,6 +53,9 @@ Both host and sandbox expose a command named =goblins=, but they execute differe
 | =goblins-jsonrpc= | JSON-RPC values, envelopes and bounded framing | [[file:../../libs/jsonrpc/src/lib.rs][jsonrpc/lib.rs]] |
 | =goblins-init= | Private init transport and compatibility re-exports of shared wire data | [[file:../../libs/init/src/lib.rs][init/lib.rs]] |
 | =goblins-mount-helper=  | Namespace setup and live mount operations                           | [[file:../../packages/mount-helper/src/main.rs][src/main.rs]]            |
+| =goblins-vm-runner= | Runs a goblin in a BoxLite box, in the place of the mount helper and Bubblewrap; the only program that links BoxLite, with its own lock file. Used with =runtime = "boxlite"= | [[file:../../packages/vm-runner/][packages/vm-runner/]] |
+| =goblins-guest-agent= | Runs in a box as root: starts =goblins-init= and relays its terminals, commands and =request.sock= to the runner | [[file:../../packages/guest-agent/][packages/guest-agent/]] |
+| =goblins-tunnel= | What the runner and the guest agent say to each other: messages, and channels with flow control | [[file:../../libs/tunnel/src/lib.rs][tunnel/lib.rs]] |
 | Emacs frontend        | Status/approval buffer, terminal integration and TRAMP access       | [[file:../../emacs/][emacs/]]                 |
 | Agent launchers/hooks | Sandbox-only Codex and Claude configuration and integration         | [[file:../../nix/goblins/][nix/goblins/]]           |
 | =goblins-codex=         | Codex adapter: owns the goblin's conversation, follows the attached terminal, delivers reminders | [[file:../../packages/adapter-codex/src/][packages/adapter-codex/src/]]      |

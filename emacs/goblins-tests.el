@@ -32,7 +32,10 @@
          (fixtures (with-temp-buffer
                      (insert-file-contents file)
                      (json-parse-buffer :object-type 'plist :null-object nil))))
-    (let ((record (plist-get fixtures :host_session)))
+    ;; A runtime without Linux namespaces reports a null identity.
+    (dolist (record (list (plist-get fixtures :host_session)
+                          (plist-put (copy-sequence (plist-get fixtures :host_session))
+                                     :identity nil)))
       (with-temp-buffer
         (goblins--insert-agent-fields record)
         (should (string-match-p "Session:.*session-id" (buffer-string)))
@@ -596,6 +599,35 @@ in unit tests, which run no client; others fail.")
             (should (equal (goblins--launch-location t t) (cons root nil)))
             (should (equal (goblins--launch-location t 'ask) (cons root nil)))
             (should-not prompts)))
+      (delete-directory root t))))
+
+;; The server lists a box as running Nix itself, like allowNix.
+(ert-deftest goblins-run-launches-a-box-without-a-dev-shell-or-a-question ()
+  (let* ((root (file-name-as-directory (file-truename (make-temp-file "goblins-project" t))))
+         (project-find-functions (list (lambda (_) (cons 'transient root))))
+         (goblins--run-configuration "box-codex")
+         launched)
+    (unwind-protect
+        (progn
+          (write-region "{}" nil (expand-file-name "flake.nix" root))
+          (cl-letf (((symbol-function 'y-or-n-p) (lambda (prompt) (ert-fail prompt)))
+                    ((symbol-function 'goblins--require-ghostel) #'ignore)
+                    ((symbol-function 'goblins--resolve-directory) (lambda (&rest _) "/daemon"))
+                    ((symbol-function 'goblins--check-launch-directory) #'ignore)
+                    ((symbol-function 'goblins--configurations)
+                     (lambda (_)
+                       (goblins--configuration-result
+                        '(:configuration "/generation" :targets
+                          [(:name "box-codex" :description "" :nix t :scope nil
+                            :allowed_scopes [] :options nil)]))))
+                    ((symbol-function 'goblins--launch)
+                     (lambda (_daemon name _configuration cwd dev-shell &rest _)
+                       (push (list name cwd dev-shell) launched))))
+            (dolist (value '(nil t ask))
+              (cl-letf (((symbol-function 'goblins--project-values)
+                         (lambda (&rest _) `((goblins-project-dev-shell . ,value)))))
+                (goblins-run root))))
+          (should (equal launched (make-list 3 (list "box-codex" root nil)))))
       (delete-directory root t))))
 
 (ert-deftest goblins-run-reads-the-project-dev-shell ()
@@ -6394,6 +6426,65 @@ drops what was typed before it took over the terminal."
 
 (defvar goblins-test--backtrace nil)
 
+(ert-deftest goblins-attach-says-that-its-terminal-is-new ()
+  (let ((goblins-terminal-snapshot nil) marker)
+    (cl-letf (((symbol-function 'ghostel-exec)
+               (lambda (&rest _) (setq marker (getenv "GOBLINS_NEW_TERMINAL")))))
+      (goblins--run-attach nil "goblins" '("attach" "a") nil nil nil nil)
+      (should (equal marker "1"))
+      (setq marker nil)
+      (with-temp-buffer
+        (goblins--bridge-redraw (current-buffer) "goblins" '("attach" "a") nil))
+      (should (equal marker "1")))))
+
+(defun goblins-test-box-live ()
+  "Files, a process and an edit in the goblin boxed, which runs in a box."
+  (let* ((directory (getenv "GOBLINS_TEST_STATE"))
+         (goblins-state-directory directory)
+         (goblins-executable (getenv "GOBLINS_APP"))
+         (goblins-editor-approval 'approve)
+         (project (concat "/goblins:boxed:" (getenv "GOBLINS_TEST_PROJECT") "/"))
+         (default-directory temporary-file-directory))
+    (setq server-name "goblins-test"
+          server-socket-dir (getenv "GOBLINS_TEST_SERVER_DIR"))
+    (server-start)
+    ;; A file shared with the host, and a new one on the box's own disk.
+    (with-current-buffer (find-file-noselect (concat project "notes.txt"))
+      (should (equal (buffer-string) "from the host\n"))
+      (goto-char (point-max))
+      (insert "from Emacs\n")
+      (save-buffer))
+    (with-current-buffer (find-file-noselect "/goblins:boxed:~/new.txt")
+      (insert "héllo from Emacs\n")
+      (save-buffer))
+    (should (equal (goblins-test--in directory "boxed" "cat ~/new.txt") "héllo from Emacs\n"))
+    (with-current-buffer (dired-noselect project)
+      (goto-char (point-min))
+      (should (search-forward "notes.txt" nil t)))
+    ;; A process there, which ends with Emacs' own.
+    (let* ((default-directory project)
+           (running (lambda ()
+                      (string-match-p "sleep 6001" (goblins-test--in
+                                                    directory "boxed"
+                                                    "cat /proc/[0-9]*/cmdline | tr '\\0' ' '"))))
+           (process (start-file-process "boxed-sleep" nil "sleep" "6001")))
+      (goblins-test--wait running)
+      (delete-process process)
+      (goblins-test--wait (lambda () (not (funcall running)))))
+    ;; $EDITOR in the box waits until the file is done here.
+    (let ((editor (start-process "boxed-editor" nil goblins-executable "--state-dir" directory
+                                 "exec" "boxed" "--" "sh" "-c" "$EDITOR /tmp/message"))
+          (message "/goblins:boxed:/tmp/message"))
+      (goblins-test--wait (lambda () (get-file-buffer message)))
+      (with-current-buffer (get-file-buffer message)
+        (insert "edited\n")
+        (save-buffer)
+        (should (process-live-p editor))
+        (server-edit))
+      (goblins-test--wait (lambda () (not (process-live-p editor))))
+      (should (eq (process-exit-status editor) 0))
+      (should (equal (goblins-test--in directory "boxed" "cat /tmp/message") "edited\n")))))
+
 (defun goblins-test-tramp-live ()
   "Run the TRAMP scenario, write ok or the failure to the result file, exit."
   (let ((result (getenv "GOBLINS_TEST_RESULT")))
@@ -7793,7 +7884,21 @@ its `goblins-project-dev-shell', which `dev-shell-asked' records as
             (goblins--launch "/tmp/goblins-test" "claude" "/m.json" "/src" nil nil)
             (should (equal (mapcar #'car calls) '(sessions.start)))
             (should-not (buffer-local-value 'goblins--launch-waiters
-                                            (get-buffer " *goblins-test-launch*"))))
+                                            (get-buffer " *goblins-test-launch*")))
+            ;; What a box left out is shown once it runs.
+            (with-current-buffer " *goblins-test-launch*"
+              (setq calls nil goblins--snapshot nil)
+              (goblins--launch "/tmp/goblins-test" "claude" "/m.json" "/src" nil nil)
+              (setq goblins--snapshot '(:sessions [(:id "s1" :agent_name "snikk" :state "running"
+                                                        :detail "left out: Docker")]))
+              (let (said)
+                (cl-letf (((symbol-function 'message)
+                           (lambda (format &rest arguments)
+                             (setq said (apply #'format-message format arguments)))))
+                  (goblins--run-launch-waiters))
+                (should (equal said "Goblin snikk: left out: Docker")))
+              (should (equal (mapcar #'car calls) '(sessions.start)))
+              (should-not goblins--launch-waiters)))
         (kill-buffer " *goblins-test-launch*")))))
 
 (ert-deftest goblins-a-remote-sidebar-runs-on-its-machine ()

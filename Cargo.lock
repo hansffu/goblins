@@ -470,6 +470,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "goblins-guest-agent"
+version = "0.1.0"
+dependencies = [
+ "goblins-init",
+ "goblins-tunnel",
+ "goblins-unix",
+ "libc",
+ "serde_json",
+]
+
+[[package]]
 name = "goblins-init"
 version = "0.1.0"
 dependencies = [
@@ -565,6 +576,17 @@ dependencies = [
  "goblins-secrets",
  "goblins-supervisor",
  "goblins-worktrees",
+]
+
+[[package]]
+name = "goblins-tunnel"
+version = "0.1.0"
+dependencies = [
+ "goblins-init",
+ "goblins-unix",
+ "libc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

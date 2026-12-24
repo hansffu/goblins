@@ -37,6 +37,7 @@ use std::{
 };
 
 use goblins_runtime::NIX_PACKAGES;
+mod boxlite;
 mod path_mount;
 
 fn append_devices(args: &mut Vec<String>, devices: &[String]) -> Result<()> {
@@ -83,6 +84,34 @@ fn canonical_store_output(path: &Path) -> bool {
                 b.is_ascii_alphanumeric() || b"+-._?=".contains(&b)
             }
         })
+}
+
+/// Pass the descriptors in `keep` to `command`, with this limit on descriptors
+/// if there is one, and have the command end with this thread.
+fn inherit(
+    command: &mut Command,
+    keep: Vec<std::os::fd::RawFd>,
+    descriptors: Option<libc::rlimit>,
+) {
+    let parent = unsafe { libc::getpid() };
+    unsafe {
+        command.pre_exec(move || {
+            unix::cvt(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL))?;
+            if libc::getppid() != parent {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            // The worker may coexist with frontend threads. Only async-signal
+            // safe syscalls run between fork and exec; no namespace work here.
+            unix::cvt(libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 4u32) as i32)?;
+            for &fd in &keep {
+                unix::cvt(libc::fcntl(fd, libc::F_SETFD, 0))?;
+            }
+            if let Some(limit) = &descriptors {
+                unix::cvt(libc::setrlimit(libc::RLIMIT_NOFILE, limit))?;
+            }
+            Ok(())
+        });
+    }
 }
 
 /// A mount failure that leaves the sandbox's mounts unknown: the helper
@@ -376,6 +405,8 @@ pub struct Session {
     /// The daemon's end of the private channel to this sandbox's goblins-init.
     pub control: Option<OwnedFd>,
     helper: Option<Child>,
+    /// The box's disk, removed once the box has ended.
+    box_storage: Option<crate::boxes::Storage>,
     network: Option<crate::network::Network>,
     /// Configured port mappings, listening once the daemon admitted them;
     /// taken by the event pump when the goblin started (ADR 0023).
@@ -415,14 +446,16 @@ pub struct Session {
     /// `launch.shell_args` (a resumed conversation).
     pub(crate) arguments: Option<Vec<String>>,
     pub(crate) layout_detail: Option<String>,
+    /// What this goblin, in a box, does not get from its raid owner.
+    not_inherited: Vec<String>,
     pub(crate) discover: Option<goblins_runtime::launch::Discover>,
     layout: Option<goblins_runtime::launch::LaunchPaths>,
     /// The launch's working directory, opened once and validated: the object
     /// the layout is read from and the one mounted.
     pinned_cwd: Option<(File, PathBuf)>,
 }
-/// A workspace snapshot may neither contain nor lie in Goblins' Docker and
-/// scope storage, however its path reaches them.
+/// A workspace snapshot may neither contain nor lie in Goblins' Docker, scope
+/// and box storage, however its path reaches them.
 fn snapshot_source(source: &Path, storage: &[PathBuf]) -> Result<()> {
     let resolved = fs::canonicalize(source)?;
     if storage
@@ -468,6 +501,7 @@ impl Session {
             listener: None,
             control: None,
             helper: None,
+            box_storage: None,
             network: None,
             scope: None,
             scope_broker: None,
@@ -494,6 +528,7 @@ impl Session {
             recreated: Vec::new(),
             arguments: None,
             layout_detail: None,
+            not_inherited: vec![],
             discover: None,
             layout: None,
             pinned_cwd: None,
@@ -507,6 +542,7 @@ impl Session {
                 &[
                     crate::docker::storage_root(false)?,
                     crate::scope_storage::root(false)?,
+                    crate::boxes::root(false)?,
                 ],
             )?;
             snapshot::snapshot(
@@ -522,7 +558,8 @@ impl Session {
     /// owner handed over: its workspace, scope, working directory, dev shell
     /// and Docker attachment, and a lease on every resources directory the
     /// owner holds, kept for the member's life. Everything else comes from
-    /// its own definition.
+    /// its own definition. A box gets no dev shell or Docker, and no scope
+    /// that its configuration may not join.
     pub(crate) fn member(
         member: Member,
         support: Option<crate::LaunchSupport>,
@@ -566,7 +603,19 @@ impl Session {
             });
         }
         session.delegated = Some(delegated);
-        session.launch.dev_shell = handoff.dev_shell;
+        let in_box = session.launch.boxlite.is_some();
+        if in_box {
+            if let Some(name) = owner_scope.filter(|_| session.launch.scope.is_none()) {
+                session.not_inherited.push(format!("scope '{name}'"));
+            }
+            if handoff.dev_shell.is_some() {
+                session
+                    .not_inherited
+                    .push("the raid owner's dev shell".into());
+            }
+        } else {
+            session.launch.dev_shell = handoff.dev_shell;
+        }
         session.launch.editor = editor;
         if session.launch.scope.is_some() {
             let scope = scope.ok_or("the owner's scope has stopped")?;
@@ -577,7 +626,8 @@ impl Session {
                 &session.cancel,
             )?));
         }
-        let enabled = handoff.docker || session.launch.docker.as_ref().is_some_and(|d| d.enabled);
+        let enabled =
+            handoff.docker && !in_box || session.launch.docker.as_ref().is_some_and(|d| d.enabled);
         session.docker_inherit_enabled = Some(enabled);
         if enabled
             && let Some(client) = session
@@ -768,12 +818,13 @@ impl Session {
         Ok(())
     }
     /// What no startup grant may overlap: the launch's protected paths, the
-    /// Docker and scope storage, this session's directory and the files
+    /// Docker, scope and box storage, this session's directory and the files
     /// injected into /etc, whether or not a dev shell is evaluated yet.
     fn private_paths(&self) -> Result<Vec<PathBuf>> {
         let mut private = self.launch.protected_paths.clone();
         private.push(crate::docker::storage_root(false)?);
         private.push(crate::scope_storage::root(false)?);
+        private.push(crate::boxes::root(false)?);
         private.push(self.directory.clone());
         private.extend(
             crate::sandbox_etc::mounts(
@@ -856,6 +907,83 @@ impl Session {
         }
         Ok(())
     }
+    /// The goblin's environment, a later value of a name replacing an earlier
+    /// one. PATH holds `first`, what the configuration provides and `last`.
+    fn environment(
+        &self,
+        binds: &crate::binds::Plan,
+        first: Option<&str>,
+        last: Option<&str>,
+    ) -> Result<Vec<(String, String)>> {
+        let mut path: Vec<String> = first.map(String::from).into_iter().collect();
+        path.push("/run/goblins/bin".into());
+        path.push(self.launch.shell.parent().unwrap().display().to_string());
+        path.extend(
+            self.launch
+                .initial_packages
+                .iter()
+                .map(|p| p.join("bin").display().to_string()),
+        );
+        path.extend(last.map(String::from));
+        let mut env: Vec<(String, String)> = [
+            ("HOME", binds.home.display().to_string()),
+            // C's collation and messages, so tool output stays the same
+            // everywhere, with a UTF-8 charset: less and btop treat the C
+            // locale's as binary. Built into glibc, so no locale archive.
+            ("LC_ALL", "C.UTF-8".into()),
+            ("USER", "agent".into()),
+            ("LOGNAME", "agent".into()),
+            ("PATH", path.join(":")),
+            ("SHELL", self.launch.posix_shell.display().to_string()),
+            ("PYTHONNOUSERSITE", "1".into()),
+            ("TERM", "xterm-256color".into()),
+        ]
+        .map(|(name, value)| (name.into(), value))
+        .into();
+        env.extend(self.launch.env.clone());
+        // One variable per directory keeps spaces, colons and newlines literal.
+        let directories = binds.directories()?;
+        env.push(("GOBLINS_GRANT_COUNT".into(), directories.len().to_string()));
+        for (index, path) in directories.iter().enumerate() {
+            env.push((format!("GOBLINS_GRANT_{index}"), path.display().to_string()));
+        }
+        Ok(env)
+    }
+    /// What the runtime `start` launches with can do.
+    pub(crate) fn support(&self) -> goblins_runtime::policy::Support {
+        use goblins_runtime::policy::Support;
+        match self.launch.boxlite {
+            Some(_) => Support::boxlite(),
+            None => Support::linux(),
+        }
+    }
+    /// The joined scope's storage and where this goblin mounts it.
+    fn scope_mounts(
+        &self,
+        binds: &crate::binds::Plan,
+        private: &[PathBuf],
+    ) -> Result<Vec<(&File, &Path)>> {
+        let (Some(scope), Some(selected)) = (&self.scope, &self.launch.scope) else {
+            return Ok(vec![]);
+        };
+        let mut mounts = vec![];
+        for (name, destination) in &selected.mounts {
+            crate::binds::validate(destination, private)?;
+            if let Some(grant) = binds
+                .destinations()
+                .find(|d| d.starts_with(destination) || destination.starts_with(d))
+            {
+                return Err(format!(
+                    "scope storage '{name}' at {} overlaps file grant {}",
+                    destination.display(),
+                    grant.display()
+                )
+                .into());
+            }
+            mounts.push((scope.storage(name)?, destination.as_path()));
+        }
+        Ok(mounts)
+    }
     pub fn start(&mut self, terminal: Option<OwnedFd>) -> Result<()> {
         let etc = crate::sandbox_etc::launch_mounts(&self.launch)?;
         let private = self.private_paths()?;
@@ -921,6 +1049,10 @@ impl Session {
             host_tools.push(store_path(&package(pasta)?)?);
         }
         host_tools.extend(containing_store_output(&self.launch.bwrap));
+        if let Some(config) = &self.launch.boxlite {
+            host_tools.extend(containing_store_output(&config.runner));
+            host_tools.extend(containing_store_output(&config.image));
+        }
         if let Some(source) = &self.launch.nixpkgs {
             host_tools.extend(containing_store_output(source));
         }
@@ -989,6 +1121,9 @@ impl Session {
                     .request(&self.launch, &self.cancel)?,
             ));
         }
+        if let Some(config) = self.launch.boxlite.clone() {
+            return self.start_box(&config, &binds, &private, &etc, &initial, terminal);
+        }
         if docker {
             fs::create_dir(self.directory.join("docker-socket"))?;
         }
@@ -1016,17 +1151,6 @@ impl Session {
             .scope
             .as_ref()
             .is_some_and(|s| s.namespaces.pid.is_some());
-        let mut path = vec![
-            "/run/goblins/packages/current/bin".into(),
-            "/run/goblins/bin".into(),
-            self.launch.shell.parent().unwrap().display().to_string(),
-        ];
-        path.extend(
-            self.launch
-                .initial_packages
-                .iter()
-                .map(|p| p.join("bin").display().to_string()),
-        );
         let mut namespace_args: Vec<String> = [
             "--unshare-user",
             "--unshare-ipc",
@@ -1077,20 +1201,10 @@ impl Session {
                 "/etc/resolv.conf".into(),
             ]);
         }
-        for (name, value) in [
-            ("HOME", binds.home.display().to_string()),
-            // C's collation and messages, so tool output stays the same
-            // everywhere, with a UTF-8 charset: less and btop treat the C
-            // locale's as binary. Built into glibc, so no locale archive.
-            ("LC_ALL", "C.UTF-8".into()),
-            ("USER", "agent".into()),
-            ("LOGNAME", "agent".into()),
-            ("PATH", path.join(":")),
-            ("SHELL", self.launch.posix_shell.display().to_string()),
-            ("PYTHONNOUSERSITE", "1".into()),
-            ("TERM", "xterm-256color".into()),
-        ] {
-            args.extend(["--setenv".into(), name.into(), value]);
+        for (name, value) in
+            self.environment(&binds, Some("/run/goblins/packages/current/bin"), None)?
+        {
+            args.extend(["--setenv".into(), name, value]);
         }
         args.extend(["--dev", "/dev"].map(String::from));
         args.extend([
@@ -1141,23 +1255,6 @@ impl Session {
                 .display()
                 .to_string(),
         ]);
-        for (name, value) in &self.launch.env {
-            args.extend(["--setenv".into(), name.clone(), value.clone()]);
-        }
-        // One variable per directory keeps spaces, colons and newlines literal.
-        let directories = binds.directories()?;
-        args.extend([
-            "--setenv".into(),
-            "GOBLINS_GRANT_COUNT".into(),
-            directories.len().to_string(),
-        ]);
-        for (index, path) in directories.iter().enumerate() {
-            args.extend([
-                "--setenv".into(),
-                format!("GOBLINS_GRANT_{index}"),
-                path.display().to_string(),
-            ]);
-        }
         // After the goblin's env: the launch uses --clearenv, so without these
         // the client would not find a socket outside the default path.
         if let Some((_, socket)) = &nix_socket {
@@ -1248,28 +1345,14 @@ impl Session {
             args.extend(["--proc", "/proc"].map(String::from));
         }
         // Scope storage is for members only, not the shared engine.
-        if let (Some(scope), Some(selected)) = (&self.scope, &self.launch.scope) {
-            for (name, destination) in &selected.mounts {
-                crate::binds::validate(destination, &private)?;
-                if let Some(grant) = binds
-                    .destinations()
-                    .find(|d| d.starts_with(destination) || destination.starts_with(d))
-                {
-                    return Err(format!(
-                        "scope storage '{name}' at {} overlaps file grant {}",
-                        destination.display(),
-                        grant.display()
-                    )
-                    .into());
-                }
-                let directory = scope.storage(name)?.as_raw_fd();
-                sources.push(directory);
-                args.extend([
-                    "--bind-fd".into(),
-                    directory.to_string(),
-                    destination.display().to_string(),
-                ]);
-            }
+        for (directory, destination) in self.scope_mounts(&binds, &private)? {
+            let directory = directory.as_raw_fd();
+            sources.push(directory);
+            args.extend([
+                "--bind-fd".into(),
+                directory.to_string(),
+                destination.display().to_string(),
+            ]);
         }
         // Eager Docker joins need the complete initial package view too; the
         // shell helper is launched only after the engine is ready.
@@ -1377,8 +1460,6 @@ impl Session {
             .stdin(Stdio::from(control_r))
             .stdout(Stdio::from(reply_w))
             .stderr(File::create(self.directory.join("helper.log"))?);
-        let parent = unsafe { libc::getpid() };
-        let payload_limit = unix::payload_descriptor_limit();
         let mut keep = vec![
             self.leases[0].fd(),
             input.as_raw_fd(),
@@ -1392,25 +1473,8 @@ impl Session {
             keep.extend(pid);
         }
         keep.extend(sources);
-        unsafe {
-            command.pre_exec(move || {
-                unix::cvt(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL))?;
-                if libc::getppid() != parent {
-                    return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
-                }
-                // The worker may coexist with frontend threads. Only async-signal
-                // safe syscalls run between fork and exec; no namespace work here.
-                unix::cvt(libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 4u32) as i32)?;
-                for &fd in &keep {
-                    unix::cvt(libc::fcntl(fd, libc::F_SETFD, 0))?;
-                }
-                // Payloads keep the limit Goblins was started with.
-                if let Some(limit) = &payload_limit {
-                    unix::cvt(libc::setrlimit(libc::RLIMIT_NOFILE, limit))?;
-                }
-                Ok(())
-            });
-        }
+        // Payloads keep the limit Goblins was started with.
+        inherit(&mut command, keep, unix::payload_descriptor_limit());
         self.cancel.check()?;
         self.helper = Some(command.spawn()?);
         drop(init_peer);
@@ -1492,10 +1556,17 @@ impl Session {
     pub(crate) fn resolve_recorded(&self, names: &[String]) -> Result<Resolved> {
         let mut outputs: Vec<(String, PathBuf)> = vec![];
         let mut skipped: Vec<goblins_runtime::history::Skipped> = vec![];
-        if self.launch.allow_nix {
+        let refused = if self.launch.allow_nix {
+            Some(NIX_PACKAGES)
+        } else if self.launch.boxlite.is_some() {
+            Some("a goblin in a BoxLite box cannot get packages while it runs")
+        } else {
+            None
+        };
+        if let Some(reason) = refused {
             for name in names {
                 if !skipped.iter().any(|s| s.name == *name) {
-                    skipped.push(goblins_runtime::history::Skipped::new(name, NIX_PACKAGES));
+                    skipped.push(goblins_runtime::history::Skipped::new(name, reason));
                 }
             }
             return Ok((outputs, skipped));
@@ -1523,6 +1594,9 @@ impl Session {
     /// Attach Docker before the agent starts, as an inheriting child does:
     /// the client is an initial package, so no live grant is needed.
     pub(crate) fn attach_docker_at_start(&mut self) -> Result<()> {
+        if self.launch.boxlite.is_some() {
+            return Err("a goblin in a box has no Docker".into());
+        }
         match &self.launch.scope {
             Some(scope) if scope.definition.docker => (),
             Some(scope) => {
@@ -2188,6 +2262,15 @@ impl Session {
                 }
                 let _ = helper.wait();
             }
+        }
+        // Before this session lets go of what the box used.
+        if let Some(storage) = self.box_storage.take()
+            && let Err(error) = storage.remove()
+        {
+            self.event(
+                "box-not-removed",
+                serde_json::json!({"detail":error.to_string()}),
+            );
         }
         let deadline = Instant::now() + goblins_runtime::scope::RELEASE_TIMEOUT;
         // Leave ends this connection's Docker lease and cleans its namespace.

@@ -45,9 +45,17 @@ in
       nix,
       host,
       worktrees,
+      box,
     }:
     let
-      selected = skills { inherit nix host worktrees; };
+      selected = skills {
+        inherit
+          nix
+          host
+          worktrees
+          box
+          ;
+      };
     in
     {
       "claude-code/managed-settings.json" =
@@ -69,7 +77,7 @@ in
     directory = "claude-code/.claude/skills";
     agentsFolder = false;
   };
-  devShellInjectedFiles = nix: skillFiles (skills { inherit nix; }).devShell;
+  devShellInjectedFiles = nix: box: skillFiles (skills { inherit nix box; }).devShell;
 
   goblinOptions =
     options:

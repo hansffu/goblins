@@ -8,7 +8,7 @@ Install Goblins with Home Manager or NixOS (see [[file:../README.org::*Install][
 nix shell .#dev-goblins
 goblins server start
 #+end_src
-The =codex= demo in =dev-goblins= (including =just emacs-daemon=) requests =/dev/kvm= for Android emulators. The device must exist for this demo to start, and the daemon user needs permission to use it.
+The =codex= demo in =dev-goblins= (including =just emacs-daemon=) requests =/dev/kvm= for Android emulators. The device must exist for this demo to start, and the daemon user needs permission to use it. =box-codex=, Codex in a virtual machine, needs it too.
 
 
 The ordinary-user server starts in the background and survives closing this
@@ -172,7 +172,7 @@ not applied).
 
 It needs a multi-user Nix install with a running daemon. The socket is =/nix/var/nix/daemon-socket/socket=, or =NIX_DAEMON_SOCKET_PATH= in the server's environment; without one the goblin fails to start. Only the socket is shared, not the rest of =/nix/var= or a custom socket's directory.
 
-=allowNix= requires =allowedDomains = null=: the daemon downloads substitutes and fixed-output derivations over the host network, so an offline goblin with Nix would not be offline. Every goblin that may join a scope with Docker must have the same =allowNix=, because a shared Docker engine's store view comes from its members; other scopes may mix them.
+=allowNix= requires =allowedDomains = null=: the daemon downloads substitutes and fixed-output derivations over the host network, so an offline goblin with Nix would not be offline. Every goblin that may join a scope with Docker, except those in [[file:guides/BOXLITE.org][boxes]], must have the same =allowNix=, because a shared Docker engine's store view comes from its members; other scopes may mix them.
 
 The sandbox's home is private and empty at each start, so Cargo, the Nix fetcher cache and similar caches start empty too. Keep them in scope storage, as the =goblins-dev= demo goblin does (=nix/demo-goblins/scopes.nix=):
 
@@ -201,12 +201,12 @@ The sandbox acts as the host user towards the daemon. If that user is in =truste
 
 * Host commands
 
-=mkGoblin { hostCommands.enable = true; ... }= lets a goblin ask the host to run a command outside its sandbox, for work a sandbox cannot do: Bubblewrap and other namespace tools, UID/GID mappings, Goblins' own integration and Docker tests. Every run is a permission request you approve in the TUI, the plain approval view or Emacs, like a package request. The approval shows the command, the host directory it runs in, extra environment variables and its time limit, and approving runs exactly that.
+=mkGoblin { hostCommands.enable = true; ... }= lets a goblin ask the host to run a command outside its sandbox, for work that needs the host itself, such as its services, hardware or files, or access the sandbox lacks. Every run is a permission request you approve in the TUI, the plain approval view or Emacs, like a package request. The approval shows the command, the host directory it runs in, extra environment variables and its time limit, and approving runs exactly that.
 
 #+begin_src sh
 # Inside the goblin:
-goblin host run --name docker-tests --reason "Run the Docker tests" -- \
-  nix develop -c python3 -m unittest discover -s tests -p test_docker.py -v
+goblin host run --name flash-board --reason "Flash the new firmware to the USB board" -- \
+  nix develop -c make flash
 goblin host run --name long-tests --detach --reason "Long test run" --timeout 3600 -- make check
 goblin host status|logs [--follow]|wait [--timeout S]|cancel JOB
 goblin host list
@@ -220,7 +220,7 @@ Without =--detach= the command waits for the decision and the job, prints the jo
 
 When a job ends, whether its command exits, it is cancelled or times out, or its goblin stops, everything the command started is stopped too, including daemons it left in the background: a subreaper supervisor collects them. Processes it hands to other services, such as =systemd-run --user=, are not its own and keep running. If the server dies, its jobs are stopped the same way.
 
-Inside a host command, the host =goblins= CLI refuses to use its default server without =--state-dir=, since that server runs the goblin that asked. Tests that start their own server with =--state-dir=, as the Python test helpers do, work. Codex and Claude Code goblins with host commands get a =goblins-host= skill; =goblin status= shows =Host commands: available after approval=.
+Inside a host command, the host =goblins= CLI refuses to use its default server without =--state-dir=, since that server runs the goblin that asked. A command that starts a server of its own with =--state-dir= works. Codex and Claude Code goblins with host commands get a =goblins-host= skill; =goblin status= shows =Host commands: available after approval=.
 
 Shell name completion inside a host command also requires an explicit =--state-dir=; otherwise it returns no names without contacting the default server. The selection can appear in the command being completed or on the completion lookup itself.
 
@@ -690,7 +690,9 @@ While nobody is attached, the supervisor keeps reading the sandbox's terminal
 into a terminal emulator (libghostty-vt, up to 5,000 lines of scrollback), so
 background writers keep running. Attaching redraws that screen at your
 terminal's size, with its scrollback, the alternate screen of a full-screen
-program, the cursor and input modes, and the program is told to repaint. An
+program, the cursor and input modes, and the program is told to repaint. What
+was on your terminal's screen goes to its scrollback first, also with =run= and
+=resume=. An
 attached slow reader still backpressures its sandbox. Reconnect is to the same daemon only; restarting it loses sessions,
 which =goblins resume= can bring back (see [[*Resuming conversations][Resuming conversations]]).
 =kill= and the existing =stop= command use the same session shutdown path.
@@ -740,7 +742,7 @@ goblins --state-dir /path/to/state gc # collect resources for another server
 
 =scope clear= deletes the scope's managed storage under =$XDG_CACHE_HOME/goblins/scopes/scope-NAME= and its Docker data under =$XDG_CACHE_HOME/goblins/docker/scope-NAME= (default =~/.cache/goblins=). This includes images, containers, build cache and volumes, including databases stored in those volumes. Select a name or =--all=; omitting both removes nothing. Names are taken from stored directories, so retired scopes can be cleared without adding them back to the configuration. Clearing acquires every selected scope's storage and engine locks before deleting anything, and refuses if any selected scope is in use by any server. Stop those members first. Lock files remain so concurrent controllers continue to use the same lock inodes.
 
-=gc= collects abandoned =scopes/temporary-*= and =docker/session-*= directories, together with unused temporary-store lease files. Active temporary stores retain lifetime leases; the Docker cleanup guardian retains its lease through engine teardown even after a server crash. GC skips leased stores. Persistent =scope-*= directories remain until explicitly cleared, even when no current configuration names them.
+=gc= collects abandoned =scopes/temporary-*=, =docker/session-*= and =boxes/box-*= directories, together with unused temporary-store lease files. Active temporary stores retain lifetime leases; the Docker cleanup guardian retains its lease through engine teardown even after a server crash. GC skips leased stores, and boxes whose virtual machine still runs. Persistent =scope-*= directories remain until explicitly cleared, even when no current configuration names them.
 
 Temporary stores created by older builds have no lifetime lease. GC reports and preserves those directories because it cannot prove another server is not using them; remove such legacy leftovers manually only after stopping every server that shares the cache. Interrupted maintenance scratch directories under =$XDG_CACHE_HOME/goblins/locks/cleanup-*= are collected automatically.
 
@@ -791,7 +793,7 @@ Resuming launches the recorded configuration with the recorded scope, dev shell 
 
 Resume starts in the recorded launch directory. It restores a selected directory, such as a Git worktree, if the restored mounts still cover it and the directory exists. Otherwise resume reports the skipped selection and leaves it unset.
 
-Resuming is best effort: a package that cannot be restored, because it is gone, broken, unfree or failed to download or build, is skipped with the reason and the goblin starts without it. If the current configuration's scope no longer offers Docker, the goblin starts without Docker. =resume= prints each skipped item as =Skipped: NAME — REASON=, =goblins history= lists them, and they stay in the record, so the next resume tries them again. Without =--detached=, =resume= waits until the goblin runs, reports what it skipped, and attaches.
+Resuming is best effort: a package that cannot be restored, because it is gone, broken, unfree or failed to download or build, is skipped with the reason and the goblin starts without it. If the current configuration's scope no longer offers Docker, the goblin starts without Docker. If the current configuration runs it in a [[file:guides/BOXLITE.org][box]], it starts without Docker and its dev shell. =resume= prints each skipped item as =Skipped: NAME — REASON=, =goblins history= lists them, and they stay in the record, so the next resume tries them again, except a dev shell: later runs start without it. Without =--detached=, =resume= waits until the goblin runs, reports what it skipped, and attaches.
 
 The record lives in =$XDG_STATE_HOME/goblins/sessions= (default =~/.local/state/goblins/sessions=), one private JSON file per conversation. Resuming continues the record instead of starting a new one, so it always describes the latest goblin, including packages granted after an earlier resume, and it lists every goblin id it ran as. If a goblin resumes a conversation another record holds, for example with =claude --resume= by hand, that record is merged into its own; if its agent switches to a new conversation (=/clear=, =/new=), the record follows the goblin. The server writes it whenever it changes: when the goblin starts running, when a package grant or Docker becomes ready, when the host denies a package, when the goblin records a variable, and when it stops. Nothing depends on a clean exit. Denied packages are listed for information only; a resumed goblin can request them again.
 
@@ -894,7 +896,7 @@ When migrating, remove the configured launcher from your package list and any ma
 | =mkClaudeGoblin= | =goblins.NAME= with =kind = "claude";=                         |
 | =mkScope=        | =scopes.NAME=                                                  |
 
-Keep the other fields from the examples in this guide. You can supply =pkg= and =allowedPackages= from your own package set or flake inputs. Set =editor.emacs.enable=, =editor.emacs.command=, =worktrees.directory= and =secrets.file= directly under =programs.goblins=. The module installs the CLI from the same flake revision as the manifest generator and mount helper.
+Keep the other fields from the examples in this guide. You can supply =pkg= and =allowedPackages= from your own package set or flake inputs. For a goblin in a virtual machine, set =runtime= and =boxlite=, for example =boxlite.memoryMiB=, as in [[file:guides/BOXLITE.org::*Turn it on][the guide to boxes]]. Set =editor.emacs.enable=, =editor.emacs.command=, =worktrees.directory= and =secrets.file= directly under =programs.goblins=. The module installs the CLI from the same flake revision as the manifest generator and mount helper.
 
 Home Manager manages =goblins/manifest.json= under =xdg.configHome=, and =goblins/config.toml= when you set =secrets.file=. Keep secret values out of declarations because the manifest is stored in the Nix store. Unset =GOBLINS_MANIFEST= to let the CLI discover the managed file.
 
@@ -995,6 +997,7 @@ The daemon reads the manifest with a 1 MiB limit, a budget for the whole manifes
 | =pkg= | Required Nix package providing the entry executable |
 | =binName= | Required executable name under =pkg/bin= |
 | =description= | Single-line configuration description; defaults to =${binName} running in a Goblins sandbox= |
+| =runtime= and =boxlite= | ="bubblewrap"= (default) or ="boxlite"=, which runs the goblin in a virtual machine of its own with the settings in =boxlite=. See [[file:guides/BOXLITE.org][the guide]] |
 | =allowedPackages= | Initially available packages; defaults to =commonTools= |
 | =args= | Literal entry argument list; defaults to =[]= |
 | =resumeCommand= | Arguments instead of =args= when =goblins resume= resumes the agent; =null= (default) starts afresh. See [[*Resuming conversations][Resuming conversations]] |
@@ -1174,7 +1177,7 @@ A host launch's choices are checked against the manifest of the =goblins= you ru
 
 * Features
 
-Each feature has a guide of its own: [[file:guides/WORKTREES.org][Git worktrees]], [[file:guides/SECRETS.org][secrets]] and [[file:guides/EDITOR.org][the editor integration]].
+Each feature has a guide of its own: [[file:guides/WORKTREES.org][Git worktrees]], [[file:guides/SECRETS.org][secrets]], [[file:guides/EDITOR.org][the editor integration]] and [[file:guides/BOXLITE.org][goblins in virtual machines]].
 
 * State, workspace and authority
 

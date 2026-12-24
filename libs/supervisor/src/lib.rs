@@ -1,6 +1,7 @@
 //! Linux runtime engine and inherited-socket executable dispatch.
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 mod binds;
+mod boxes;
 mod catalog;
 mod cleanup;
 mod config;

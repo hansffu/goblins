@@ -13,10 +13,12 @@ import time
 import unittest
 import uuid
 
+import pyte
+
 from build_support import fixture_app
 from daemon_support import Daemon, RPC
 from support import step
-from terminal_support import Terminal
+from terminal_support import Terminal, screen_wait
 
 
 def host_processes(marker):
@@ -135,6 +137,28 @@ class BackgroundTerminalsWorkflow(unittest.TestCase):
             os.kill(again.pid, signal.SIGKILL)
             again.wait()
             d.wait(lambda: not self.named("app")["attached"])
+
+        with step("a person's screen goes to the scrollback, and only the program's is shown"):
+            person = Terminal(["/bin/sh", "-c", 'read go; seq -f "old %g" 30; printf unfinished; exec "$@"', "sh",
+                               *self.command("attach", "gribble", "app")])
+            self.addCleanup(person.close)
+            person.screen = pyte.HistoryScreen(100, 24, history=1000)
+            person.parser = pyte.ByteStream(person.screen)
+            person.send("go\n")
+            screen = screen_wait(person, lambda text: "<live>" in text)
+            self.assertEqual(screen.split()[:2], ["FIRST", "hello"])
+            scrollback = ["".join(line[x].data for x in range(100)).strip() for line in person.screen.history.top]
+            self.assertEqual([line for line in scrollback if line][-31:],
+                             [f"old {n}" for n in range(1, 31)] + ["unfinished"])
+
+        with step("Emacs' own new terminals get the redraw alone"):
+            self.assertEqual(self.terminal("detach", "gribble", "app").returncode, 0)
+            person.close()
+            d.wait(lambda: not self.named("app")["attached"])
+            new = Terminal(self.command("attach", "gribble", "app"), env={**os.environ, "GOBLINS_NEW_TERMINAL": "1"})
+            self.addCleanup(new.close)
+            screen_wait(new, lambda text: "<live>" in text)
+            self.assertNotIn(b"\n" * 24, new.buffer)
 
         with step("a full-screen program is redrawn for the next frontend"):
             self.create("--name", "full", "--", "sh", "-c",

@@ -43,6 +43,36 @@ emacs-daemon *args:
     echo "Goblins state directory: $GOBLINS_STATE_DIR (goblins --state-dir \"\$GOBLINS_STATE_DIR\" …)"
     {{just_executable()}} --justfile {{justfile()}} emacs "$@"
 
+# A shell in a BoxLite box, with the directory you call this from as its
+# workspace (docs/guides/BOXLITE.org). It uses this checkout's build and a
+# server of its own beside yours, which end with the shell. Arguments go to
+# `goblins run box`, for example --rw DIR.
+[no-cd]
+[positional-arguments]
+box *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    base=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/goblins-box.XXXXXX")
+    # Its history stays out of yours.
+    export XDG_STATE_HOME=$base/history
+    unset GOBLINS_MANIFEST
+    goblins=$(nix build --out-link "$base/package" --print-out-paths "{{justfile_directory()}}#box-goblins")/bin/goblins
+    # Keep the directory when the server did not stop: it is how to reach it.
+    cleanup() {
+      if "$goblins" --state-dir "$base/state" server stop >/dev/null; then
+        rm -rf "$base"
+      else
+        echo "Kept $base; stop the server with: $goblins --state-dir $base/state server stop" >&2
+        exit 1
+      fi
+    }
+    trap cleanup EXIT
+    "$goblins" --state-dir "$base/state" server start >/dev/null
+    # It scrolls up when the shell opens.
+    echo "From another terminal: $goblins --state-dir $base/state list, exec -t NAME, terminal create NAME"
+    echo "In Emacs: GOBLINS_STATE_DIR=$base/state GOBLINS_EXECUTABLE=$goblins just emacs"
+    "$goblins" --state-dir "$base/state" run box "$@"
+
 # Enter `nix develop` once, then run these commands directly.
 # Rust, Python and Emacs suites run one after another.
 test: test-rust test-python test-emacs

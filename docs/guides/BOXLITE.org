@@ -1,0 +1,143 @@
+#+title: Goblins in BoxLite boxes
+
+A goblin normally runs in a Bubblewrap sandbox. With =runtime = "boxlite"= it runs in a box instead: a virtual machine of its own, run by BoxLite. It then has its own Linux kernel, its own Nix, and a disk that it may fill and that is thrown away when it stops. Bubblewrap stays the default, and both kinds run under the same daemon.
+
+A box can run a shell, Claude, Codex or another program. It does not support all that a Bubblewrap goblin does; see [[*What a box does not support][what a box does not support]]. The design is in [[file:../specs/BOXLITE.org][specs/BOXLITE.org]].
+
+* Turn it on
+
+#+begin_src nix
+goblins.boxed = mkGoblin {
+  pkg = pkgs.bashInteractive;
+  binName = "bash";
+  runtime = "boxlite";
+  boxlite = {
+    cpus = 4;
+    memoryMiB = 8192;
+    diskGB = 100;
+  };
+  rw = [ "$HOME/notes" ];
+};
+#+end_src
+
+With the Home Manager module, the same settings go under the goblin's name, for each =kind=:
+
+#+begin_src nix
+programs.goblins.goblins.boxed-claude = {
+  kind = "claude";
+  runtime = "boxlite";
+  boxlite.memoryMiB = 8192;
+};
+#+end_src
+
+=goblins run boxed= starts it like any other goblin. It takes a few seconds, most of them to unpack the image.
+
+The host must be x86_64 Linux with cgroup v2, unprivileged user namespaces and =/dev/kvm= that you may open.
+
+| Setting in =boxlite= | Meaning |
+|---|---|
+| =image= | The image that the box boots, a package or an absolute path outside =/tmp=. Defaults to the one that comes with Goblins. See [[file:BOX-IMAGES.org][the image guide]] |
+| =cpus= | Processors, 1 to 16. Defaults to 4 |
+| =memoryMiB= | Memory, at least 512. Defaults to 4096. The host gives it out as the box first uses it, also for cached files, and gets it back when the box stops. =/tmp= in the box is in memory, and holds at most half of it |
+| =diskGB= | The most that the box's disk can hold, at least 1. Defaults to 40. It takes up space only as it fills, but an image larger than this makes it larger |
+
+The default of 4 GB is too little for heavy Nix builds. Goblins' own =nix flake check= with 4 jobs ran out of memory with it. Give the box more memory, or run fewer jobs at a time: =nix flake check --max-jobs 1 --cores 2= passed.
+
+* Develop Goblins in a box
+
+The =box-goblins= package is a ready example, in [[file:../../nix/demo-goblins/box.nix][nix/demo-goblins/box.nix]]: a fish shell in a box for working on this repository. From a checkout or one of its worktrees, on the host:
+
+#+begin_src sh
+nix develop -c just box
+#+end_src
+
+The directory you call it from is the workspace. The recipe builds the checkout and starts a server of its own, with its own state and history, and opens the shell in that directory. It takes about 8 s once everything is built, and it does not touch an installed Goblins or its server. Leaving the shell, or detaching from it, ends the box and that server. What you changed in the folders below stays; the rest of the box is gone.
+
+The box can write to the main checkout and to the whole folder =~/code/goblin-worktrees/REPO=, so to all the worktrees there, whether you call it from the checkout or from one of them. See [[file:WORKTREES.org][Git worktrees]]. From a linked worktree elsewhere it gets only that worktree, so name the main checkout too: =just box --rw ~/src/goblins=.
+
+In the box:
+
+#+begin_src sh
+nix develop                                  # about 15 s the first time, then 3 s
+cargo build --locked --workspace
+python3 tests/run.py -j 8 test_isolation test_exec test_terminals test_path_grants
+nix build .#checks.x86_64-linux.shell-goblins -o /tmp/goblins   # Goblins in the box, about 5 min
+/tmp/goblins/bin/goblins server start
+/tmp/goblins/bin/goblins run shell                              # a Bubblewrap goblin
+#+end_src
+
+- The dev shell comes from the host's store, and so do the sources of the flake's inputs, as they were when the example was built. After a change to =flake.lock= the box downloads and builds what is new, which it does again in the next box.
+- For more shells in the box, and to use it from Emacs, scroll up in its terminal: before the shell starts, =just box= prints how to reach its server from another terminal, for example with =goblins --state-dir DIR exec -t NAME=.
+- =dev-goblins= does not build with this much memory: its Codex comes from a binary cache that the box's Nix does not use, so the box would compile it.
+- =target/= is in the workspace, so it is there for the next box, and the host uses the same one. File locks do not reach the other side: do not build or test in a checkout from the box and the host at the same time. A clean build takes 90 s there and 46 s on the box's own disk, which =export CARGO_TARGET_DIR=~/target= chooses; it is gone with the box.
+
+To bring other things along, name them in a file among =injectedFiles=, as the example does with the dev shell: a store path in its text comes to the box with all it depends on.
+
+* Claude and Codex in a box
+
+=mkClaudeGoblin= and =mkCodexGoblin= take =runtime = "boxlite"= like =mkGoblin=:
+
+#+begin_src nix
+goblins.boxed-claude = mkClaudeGoblin { runtime = "boxlite"; };
+goblins.boxed-codex = mkCodexGoblin { runtime = "boxlite"; };
+#+end_src
+
+They work as they do in a Bubblewrap goblin: messages wake them, they show what they are doing, they can ask you questions, and =goblins resume= continues their conversation in a new box. Instead of the skills for packages, Docker and ports they have =goblins-box=, which tells them what a box can do and what it refuses.
+
+The =dev-goblins= package has =box-codex=, in [[file:../../nix/demo-goblins/box-codex.nix][nix/demo-goblins/box-codex.nix]], beside the other demo goblins. =just emacs-daemon= opens Emacs with them: start it there with =M-x goblins-run=. Emacs starts a box without a dev shell and does not ask about one, because the box has its own Nix. It has 8 GB of memory. It can run =claude= and =codex=, and they and =goblins-dev= can run it.
+
+** What they share with the host
+
+The box can write to all of =~/.claude= or =~/.codex=, or the folder you set. So the login, settings, skills and conversations are the same ones: a renewed login is there for the host, and a conversation from a box can be opened on the host, and the other way round.
+
+Codex also has SQLite databases, which need file locks. A box has its own, in =~/.goblins-codex=, and never opens the host's. Codex fills them from the conversation files when it starts: with 1500 conversations of 0.5 MB that took 2.6 s. The databases are gone when the box stops, and with them what Codex keeps only there: goals set with =/goal=, queued messages it had not started on, and names. A resumed goblin's conversation is named after the goblin again, and elsewhere it shows with its first message.
+
+Claude Code has no such files. It locks its settings and login by creating folders, which works across the box and the host.
+
+- Do not have the same Codex conversation open in a box and outside it at the same time. Codex normally refuses that, but its lock does not reach the other side, and both would write to the conversation.
+- Codex's memories, an option that is off by default, are off in a box. Codex rewrites the memories folder from its database, so a box would remove what the host's Codex wrote there.
+- If Codex renews its login in a box and on the host at the very same moment, one of them may have to log in again.
+
+* What the goblin has
+
+- The workspace, =rw= and =ro= files, =injectedFiles=, =env=, =allowedPackages= and its home, as in a Bubblewrap goblin. A read-only file is read-only on the host's side.
+- The =goblin= command, and with it messages and raids.
+- Commands, terminals and editors as in any other goblin: =goblins exec=, detaching and attaching, extra terminals with =goblins terminal=, =onAttach=, and files and shells in Emacs under =/goblins:NAME:=, also from [[file:EDITOR.org][=$EDITOR= in the goblin]].
+- The image's tools, after the configuration's own in =PATH=. Among them is Nix with a store in the box: the goblin builds and installs what it wants there, without asking. Nothing of it reaches the host's store. =nixpkgs#…= and =<nixpkgs>=, as in =nix-shell -p=, are the current =nixpkgs-unstable=, which each box downloads when it first uses it. =NIX_PATH= in =env= changes =<nixpkgs>=.
+- The internet, but not the services on the host's loopback.
+
+What it writes outside the workspace and its =rw= files is gone when it stops, including its Nix store.
+
+* Scopes and raids
+
+A box can join a scope, with =scope= and =allowedScopes= as for any goblin. It gets the scope's defaults (packages, environment and files) and its storage, which it may write to. It does not get the scope's network, processes, Docker engine or devices. The other members cannot reach its servers on =localhost=, nor it theirs.
+
+- File locks do not cross between a box and the other members. Caches such as =~/.cargo=, =~/.cache/nix= and a Gradle home rely on them, so do not use the same one in a box and outside it at the same time. That includes =box-codex= in the =goblins-dev= scope, whose storage holds the first two.
+- A box always has the internet, so it cannot join a scope whose members are offline.
+
+Boxes and Bubblewrap goblins can be in one raid, and either can run the other with =goblin run=. A member gets its owner's workspace, working directory and file grants, with their read-only parts, and keeps them when the owner stops. A box does not get its owner's dev shell or Docker. It joins the owner's scope if its configuration allows that scope; otherwise it runs without one, unless it has a =scope= of its own, which is refused as for other goblins.
+
+A box starts anyway without what it cannot have, and says what was left out, for example =left out, because it runs in a box: scope 'work' (network, processes, Docker engine); the raid owner's dev shell=. =goblins run= prints it before it shows the terminal, Emacs shows it as a message and in the goblin's details, and =goblins list= has it as =detail=.
+
+* What a box does not support
+
+These settings are refused when the configuration is built, with a message that names them: =allowNix=, =allowedDevices=, =allowedDomains=, =docker.enable=, =hostCommands.enable=, =ports.forward= and =ports.reverse=.
+
+While it runs:
+
+- A launch with =--dev-shell= fails.
+- =goblins grant= and =goblins revoke= are refused: the files are fixed when the goblin starts.
+- =goblins port= commands for the goblin are refused.
+- The goblin's own requests for packages, Docker, ports and host commands are refused with =not supported by this sandbox=, and those for dev shells and flake apps because it has no dev shell.
+- Goblins that you start inside a box, with a Goblins server of its own there, cannot use scopes or Docker: the default image has no =/etc/subuid=, =/etc/subgid=, =newuidmap= or =newgidmap=. The box itself can join a scope on the host.
+- Every shared file that the box has in its cache is an open file on the host, up to the host's hard limit for a process, usually 524288. A box that reads more shared files than that gets "Too many open files" for them.
+- A file or folder that a configuration folder links to in =/nix/store=, as Home Manager does for settings, can be read, but the box's Nix does not know it. Building or fetching that same path in the box fails.
+- File locks do not cross between the box and the host, so do not let programs on both sides rely on them for the same files.
+
+* When it does not start
+
+The goblin fails with the end of the runner's log as its detail, for example =image contract: /bin/mount is missing=. It never starts without BoxLite's jail.
+
+* Where its disk is
+
+Each running box has a directory in =$XDG_CACHE_HOME/goblins/boxes= (default =~/.cache/goblins/boxes=), which must be on a disk and not in =/tmp=. It holds the unpacked image, about 700 MB with the default one, and what the goblin writes. Goblins removes it when the goblin stops. After a crash, =goblins gc= does, once the virtual machine is gone.

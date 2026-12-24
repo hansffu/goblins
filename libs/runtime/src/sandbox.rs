@@ -7,7 +7,8 @@ use serde_json::Value;
 
 pub type Fault = (i32, String);
 
-/// Current wire mapping; Unsupported stays internal/unreachable on Linux.
+/// Current wire mapping. A Bubblewrap goblin has every feature, so Unsupported
+/// is for one in a BoxLite box.
 pub fn fault(refusal: Refusal) -> Fault {
     match refusal {
         Refusal::Policy { code, message } => (code, message),

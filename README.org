@@ -424,6 +424,10 @@ mkGoblins {
 
 A goblin launched at a repository's root gets its worktree folder read-write and =GOBLINS_WORKTREES=. Inside the goblin, =goblin-worktree NAME= creates or enters a worktree on branch =NAME= and prints its path; Emacs follows the goblin there and =goblins resume= brings it back. The daemon never runs Git on the host. See [[file:docs/guides/WORKTREES.org][the worktrees guide]] for the layout, the checks and =goblin run --cwd=.
 
+* Goblins in virtual machines
+
+With =runtime = "boxlite"=, a goblin, also Claude or Codex, runs in a virtual machine of its own, with its own kernel, Nix and disk. It supports only some of the settings. See [[file:docs/guides/BOXLITE.org][the guide]].
+
 * Secrets
 
 Keep tokens in one GPG-encrypted file on the host and choose which goblins get them. In a project, on the host:
@@ -618,7 +622,7 @@ See [[file:emacs/README.org][the Emacs guide]] for all keys, the workspace layou
 
 * Security model and limitations
 
-- Goblins is shared-kernel confinement built on Linux namespaces and seccomp, not a virtual machine. It has not been audited.
+- Goblins is shared-kernel confinement built on Linux namespaces and seccomp, not a virtual machine, except for a goblin with =runtime = "boxlite"=. Neither has been audited.
 - Network access is open by default. Set =allowedDomains = []= for an offline goblin.
 - The working directory and every writable path you grant are your real files: the goblin can change or delete them. Use =goblins server start --workspace DIR= to give each top-level goblin a disposable copy at =/workspace= instead.
 - Agent config directories are mounted writable, so agents can read your credentials there.

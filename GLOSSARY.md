@@ -72,6 +72,10 @@ _Avoid_: Session, sandbox, container, instance
 The isolated environment a **Goblin** runs in; it is part of the **Goblin**, not the whole of it.
 _Avoid_: Jail, container
 
+**Box**:
+A **Sandbox** that is a virtual machine of its own, run by BoxLite, instead of a Bubblewrap sandbox.
+_Avoid_: VM (for the sandbox as a whole)
+
 **Agent name**:
 The name a **Goblin** is addressed by, such as `snikk`, chosen at launch or picked at random.
 _Avoid_: Goblin id, nickname

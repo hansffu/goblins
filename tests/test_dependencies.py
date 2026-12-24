@@ -15,6 +15,7 @@ LIBRARIES = {
     "init": {"api", "jsonrpc", "unix"},
     "runtime": {"api", "jsonrpc", "unix"},
     "supervisor": {"runtime", "api", "jsonrpc", "init", "unix"},
+    "tunnel": {"init", "unix"},
     "unix": set(),
 }
 SANDBOX = {"packages/sandbox-cli", "packages/adapter-codex", "packages/adapter-claude", "features/worktrees/cli",

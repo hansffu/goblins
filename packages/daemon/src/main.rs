@@ -764,24 +764,26 @@ mod tests {
                         "sonnet": {"description": "Fast", "args": ["--model", "sonnet"]}}}},
                 })),
                 "shell": record(json!({"allow_nix": true})),
+                "box": record(json!({"boxlite": {"runner": "/unused", "guest_agent": "/unused",
+                    "image": "/unused", "cpus": 1, "memory_mib": 512, "disk_gb": 1}})),
             }})
             .to_string(),
         )
         .unwrap();
         let listed = super::configurations(&path).unwrap();
-        assert_eq!(listed["names"], json!(["claude", "shell"]));
-        assert_eq!(listed["descriptions"], json!({"claude": "Claude", "shell": ""}));
-        assert_eq!(listed["nix"], json!(["shell"]));
-        assert_eq!(listed["scopes"], json!({"claude": "work", "shell": null}));
+        assert_eq!(listed["names"], json!(["box", "claude", "shell"]));
+        assert_eq!(listed["descriptions"], json!({"box": "", "claude": "Claude", "shell": ""}));
+        assert_eq!(listed["nix"], json!(["box", "shell"]));
+        assert_eq!(listed["scopes"], json!({"box": null, "claude": "work", "shell": null}));
         assert_eq!(
             listed["allowed_scopes"],
-            json!({"claude": ["other"], "shell": []})
+            json!({"box": [], "claude": ["other"], "shell": []})
         );
         assert_eq!(
             listed["launch_options"],
             json!({"claude": {"model": {"description": "Model", "choices": {
                 "opus": {"description": null}, "sonnet": {"description": "Fast"}}}},
-                "shell": {}})
+                "box": {}, "shell": {}})
         );
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -877,7 +879,10 @@ mod tests {
         future["state"] = json!("finished");
         future["agent_state"] = json!("future-activity");
         future["terminals"][0]["origin"] = json!("remote");
-        let good = json!([fixtures["forward_compatibility"]["host_session"], future]);
+        // Running in a runtime without Linux namespaces.
+        let mut boxed = fixtures["host_session"].clone();
+        boxed["identity"] = json!(null);
+        let good = json!([fixtures["forward_compatibility"]["host_session"], future, boxed]);
         let mut broken = good.clone();
         broken[0]["identity"] = json!([42, 1, 2, 3, 4]);
         let _no_forks = goblins_unix::no_forks();

@@ -96,9 +96,9 @@ let
         allowed_run_targets = allowedRunTargets name value.goblin;
       }
   ) goblins;
-  # The values of `field` among the configurations that may join each scope.
+  # The values of `field` among these configurations that may join each scope.
   perScope =
-    field:
+    configurations: field:
     lib.mapAttrs (
       scope: _:
       lib.unique (
@@ -108,10 +108,12 @@ let
       )
     ) scopes;
   # Members share one network namespace, so they must agree on network policy.
-  networks = perScope "network";
+  networks = perScope configurations "network";
   # A shared Docker engine's store view comes from its members, so they must
-  # agree on allowNix in a scope with Docker.
-  nixAccess = lib.filterAttrs (scope: _: scopes.${scope}.docker) (perScope "allow_nix");
+  # agree on allowNix in a scope with Docker. A box never uses the engine.
+  nixAccess = lib.filterAttrs (scope: _: scopes.${scope}.docker) (
+    perScope (lib.filterAttrs (_: configuration: !configuration ? boxlite) configurations) "allow_nix"
+  );
   # Options count once per configuration against the 1 MiB manifest limit.
   launchOptionBytes = lib.foldl' (
     total: configuration:

@@ -86,6 +86,7 @@ let
   # Codex refuses a repeated --profile: the profile stays in args.
   selectsProfile = arg: builtins.match "-p.*|--profile(=.*)?" arg != null;
   userSkills = codex.mkUserSkills skills;
+  box = options.runtime or "bubblewrap" == "boxlite";
 in
 assert lib.assertMsg (builtins.all (choice: serverOptions (choice.args or [ ])) choices)
   "mkCodexGoblin: launchOptions choices add App Server options only: -c, --enable and --disable, each with its value";
@@ -109,6 +110,7 @@ let
       bypassPermissions
       codexConfigDir
       filterUnavailableMcp
+      box
       ;
   };
 in
@@ -143,8 +145,9 @@ mkGoblin (
         nix = options.allowNix or false;
         host = options.hostCommands.enable or false;
         worktrees = options.worktrees.enable or true;
+        inherit box;
       };
     devShellInjectedFiles =
-      devShellInjectedFiles // codex.devShellInjectedFiles (options.allowNix or false);
+      devShellInjectedFiles // codex.devShellInjectedFiles (options.allowNix or false) box;
   }
 )

@@ -39,17 +39,26 @@ in
       nix,
       host,
       worktrees,
+      box,
     }:
     {
       "codex/config.toml" = (pkgs.formats.toml { }).generate "goblins-codex.toml" settings;
     }
-    // skillFiles (skills { inherit nix host worktrees; }).always;
+    // skillFiles
+      (skills {
+        inherit
+          nix
+          host
+          worktrees
+          box
+          ;
+      }).always;
   # Your own skills (`skills`), as injectedFiles.
   mkUserSkills = userSkills "mkCodexGoblin" {
     directory = "codex/skills";
     agentsFolder = true;
   };
-  devShellInjectedFiles = nix: skillFiles (skills { inherit nix; }).devShell;
+  devShellInjectedFiles = nix: box: skillFiles (skills { inherit nix box; }).devShell;
 
   # Preserve ordinary mkGoblin options, including ones added in the future.
   goblinOptions =

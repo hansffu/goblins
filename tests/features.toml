@@ -4,6 +4,8 @@
 [merge]
 checks = ["rust", "rust-host", "emacs", "nix", "packaged"]
 packaged = ["test_server", "test_exec", "test_isolation"]
+# These run as a stage of their own, after the other Python tests.
+boxes = ["test_boxlite"]
 env = {}
 
 [routing]
@@ -11,7 +13,7 @@ env = {}
 # also recommend full validation; agents can present targeted review earlier.
 broad = [
   "packages/mount-helper/*", "packages/supervisor-bwrap/*", "packages/daemon/src/scopes.rs", "libs/api/*", "libs/jsonrpc/*", "libs/init/*", "libs/runtime/*", "libs/unix/*",
-  "libs/supervisor/src/lib.rs", "libs/supervisor/src/logging.rs", "libs/supervisor/src/preflight.rs", "libs/supervisor/src/maintenance.rs", "Cargo.toml", "Cargo.lock", "flake.nix", "flake.lock",
+  "libs/supervisor/src/lib.rs", "libs/supervisor/src/logging.rs", "libs/supervisor/src/preflight.rs", "libs/supervisor/src/maintenance.rs", "Cargo.toml", "Cargo.lock", "flake.nix", "flake.lock", "nix/dev-shell.nix",
   "packages/daemon/src/controller.rs", "libs/supervisor/src/session.rs",
   "libs/supervisor/src/worker.rs", "libs/supervisor/src/engine.rs", "libs/supervisor/src/engine/*", "libs/supervisor/src/entry.rs", "libs/supervisor/src/supervisor_process.rs", "packages/daemon/src/supervised.rs", "packages/daemon/src/supervised/*", "packages/daemon/src/controller/tests/*", "libs/supervisor/src/relay.rs", "packages/daemon/src/controller/policy.rs",
   "libs/supervisor/src/config.rs",
@@ -60,7 +62,7 @@ paths = ["libs/runtime/src/terminal.rs", "libs/supervisor/src/screen.rs", "packa
 
 [features.scopes]
 description = "Shared namespaces, networking and scope storage; cleanup and startup kernel backstops are Rust host tests"
-python = ["test_scopes", "test_cleanup", "test_network", "test_crashes.CrashWorkflows.test_the_daemon_dies", "test_run_targets.CoordinatorWorkflow"]
+python = ["test_scopes", "test_cleanup", "test_network", "test_crashes.CrashWorkflows.test_the_daemon_dies", "test_run_targets.CoordinatorWorkflow", "test_boxlite.BoxRaidTests"]
 checks = ["rust", "rust-host"]
 paths = ["libs/supervisor/src/scope*.rs", "libs/supervisor/src/cleanup.rs", "libs/supervisor/src/cleanup/*", "libs/supervisor/src/entry/*", "libs/supervisor/src/network.rs", "libs/supervisor/src/docker.rs", "nix/builders/mk-scope.nix", "nix/demo-goblins/scopes.nix"]
 
@@ -84,7 +86,7 @@ paths = ["libs/supervisor/src/devshell.rs", "libs/supervisor/src/evaluator.rs", 
 
 [features.raids]
 description = "Raid membership, ownership and spawning run targets"
-python = ["test_docker.DockerSharedScopeWorkflow.test_raid_path_grants_across_revoke_and_engine_restart", "test_raids", "test_path_grants", "test_crashes.CrashWorkflows.test_the_daemon_dies", "test_run_targets"]
+python = ["test_docker.DockerSharedScopeWorkflow.test_raid_path_grants_across_revoke_and_engine_restart", "test_raids", "test_path_grants", "test_crashes.CrashWorkflows.test_the_daemon_dies", "test_run_targets", "test_boxlite.BoxRaidTests"]
 checks = ["rust"]
 paths = ["packages/daemon/src/raid.rs", "packages/daemon/src/controller/raids.rs", "packages/daemon/src/controller/paths.rs", "skills/goblins-raids/*", "skills/goblins-spawn/*"]
 
@@ -120,7 +122,7 @@ paths = ["packages/adapter-codex/*", "nix/goblins/codex/*", "nix/builders/mk-cod
 
 [features.real-agents]
 description = "Opt-in real Codex App Server and native terminal checks with synthetic credentials"
-python = ["test_codex_native", "test_codex_config"]
+python = ["test_codex_native", "test_codex_config", "test_boxlite.BoxAgentTests"]
 checks = ["rust"]
 paths = []
 env = { GOBLINS_TEST_CODEX = "1" }
@@ -155,6 +157,12 @@ python = ["test_runner", "test_features", "test_release", "test_dependencies", "
 fixtures = false  # none of its tests starts a goblin
 checks = []
 paths = [".github/release.py", "tests/api_schema.py", "tests/api_playground.py", "nix/openrpc-playground.nix"]
+
+[features.boxlite]
+description = "BoxLite's runner, the agent in the guest and their tunnel, the patched runtime, the default image and the image contract, and goblins in boxes; needs /dev/kvm and user namespaces"
+python = ["test_boxlite"]
+checks = ["nix"]
+paths = ["packages/vm-runner/*", "skills/goblins-box/*", "nix/demo-goblins/box.nix", "nix/demo-goblins/box-codex.nix", "packages/guest-agent/*", "libs/tunnel/*", "libs/supervisor/src/boxes.rs", "libs/supervisor/src/session/boxlite.rs", "tests/box_support.py"]
 
 [features.packaging]
 description = "All Nix checks and packaged server/exec/root smoke tests"

@@ -850,6 +850,28 @@ fn configured_forwards_are_published_only_once_listening_and_released_on_failure
 }
 
 #[test]
+fn a_goblin_without_port_forwards_refuses_the_hosts_port_calls() {
+    let _no_forks = unix::no_forks();
+    let mut d = daemon();
+    let (_events, received) = goblin(&mut d, "a");
+    d.sessions.get_mut("a").unwrap().support = Support::boxlite();
+    let mut c = host(&mut d);
+    for (method, params) in [
+        ("ports.list", json!({"session": "a"})),
+        ("ports.forward", json!({"session": "a", "specs": ["8000"]})),
+        ("ports.reverse", json!({"session": "a", "specs": ["8000"]})),
+    ] {
+        call(&mut d, &mut c, method, params);
+        let error = frame(&mut c)["error"].clone();
+        assert_eq!(error["code"], -32009, "{method}");
+        assert_eq!(
+            error["message"], "goblin a-name runs in a sandbox without port forwarding",
+            "{method}"
+        );
+    }
+    assert!(no_port_calls(&received));
+}
+#[test]
 fn a_listing_reports_scan_failures_and_bounds_its_rows() {
     let _no_forks = unix::no_forks();
     let mut d = daemon();

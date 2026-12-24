@@ -2463,8 +2463,8 @@ one, and DEV-SHELL the `dev_shell' parameter or nil.  PROJECT is the
 project's `goblins-project-dev-shell': t uses CWD's flake.nix, or launches
 without a dev shell and says so when there is none; none uses no dev shell.
 Otherwise, inside a project whose root has a flake.nix, ask whether to use
-it.  NIX non-nil means the configuration has allowNix: its agent runs nix
-develop itself, so it gets no dev shell and there is no question."
+it.  NIX non-nil means the configuration has allowNix or is a box: its agent
+runs nix develop itself, so it gets no dev shell and there is no question."
   (let* ((in-project (and (require 'project nil t) (project-current)))
          (cwd (goblins--launch-directory)))
     (cons cwd
@@ -2535,6 +2535,13 @@ Ghostel's own process, or the attach command of a bridged terminal."
   (with-current-buffer (or buffer (current-buffer))
     (or (bound-and-true-p ghostel--process) goblins--bridge)))
 
+(defun goblins--exec-attach (buffer program args identity)
+  "Run PROGRAM with ARGS, an attach command, in BUFFER with `ghostel-exec'.
+IDENTITY is its `ghostel-identity'.  The terminal is new, so the command need
+not move old text to the scrollback."
+  (let ((process-environment (cons "GOBLINS_NEW_TERMINAL=1" process-environment)))
+    (ghostel-exec buffer program args identity)))
+
 (defun goblins--run-attach (buffer program args identity source resize attached)
   "Run PROGRAM with ARGS, a Goblins attach command, as BUFFER's terminal.
 IDENTITY becomes its `ghostel-identity'.  Without `goblins-terminal-snapshot'
@@ -2550,7 +2557,7 @@ has the terminal attached, run again with `ghostel-exec' and a redraw.
 ATTACHED returns the request (METHOD PARAMS TEST) that asks the daemon, and
 TEST is called with its result and returns non-nil while it is attached."
   (if (not goblins-terminal-snapshot)
-      (ghostel-exec buffer program args identity)
+      (goblins--exec-attach buffer program args identity)
     (goblins--require-ghostel t)
     (with-current-buffer
         (ghostel-make-terminal buffer
@@ -2755,7 +2762,7 @@ From a local directory, as the first attach: the buffer may be in a goblin's
       (setq default-directory (expand-file-name "~/"))
       (unwind-protect
           (let ((ghostel-kill-buffer-on-exit nil))
-            (ghostel-exec buffer program args identity))
+            (goblins--exec-attach buffer program args identity))
         (setq default-directory directory)))))
 
 (defcustom goblins-kill-buffer-on-detach t
@@ -2991,7 +2998,8 @@ paths on the daemon's machine.  DISPLAY shows the terminal, whose buffer is
 returned.  The goblin is stopped again if the terminal fails.  SETTINGS is
 as for `goblins--launch-parameters', and its :prompt, when set, is sent to
 the goblin as its first message once it runs; a goblin that stops or fails
-before running gets none, and Emacs says so."
+before running gets none, and Emacs says so.  Emacs also shows what the
+server has to say about a goblin that runs, such as what a box left out."
   (with-current-buffer (goblins--connect daemon)
     (let* ((launch (goblins--start-session
                     (current-buffer)
@@ -3006,17 +3014,23 @@ before running gets none, and Emacs says so."
                (ignore-errors
                  (goblins--rpc-sync goblins--connection 'sessions.stop (list :session session) :timeout 3))
                (signal (car err) (cdr err))))))
-      (when-let* ((prompt (plist-get settings :prompt)))
-        (goblins--when-started
-         session
-         (lambda (record)
-           (if (equal (plist-get record :state) "running")
-               (goblins--rpc-sync goblins--connection 'messages.send
-                                (list :key (goblins--launch-key) :to session :body prompt)
-                                :timeout 3)
-             (message "Goblin %s %s before running; its first prompt was not sent"
-                      (goblins--safe (plist-get record :agent_name))
-                      (goblins--safe (plist-get record :state)))))))
+      (goblins--when-started
+       session
+       (lambda (record)
+         (let ((running (equal (plist-get record :state) "running"))
+               (prompt (plist-get settings :prompt))
+               (detail (plist-get record :detail)))
+           (when (and running (stringp detail))
+             (message "Goblin %s: %s" (goblins--safe (plist-get record :agent_name))
+                      (goblins--safe detail)))
+           (when prompt
+             (if running
+                 (goblins--rpc-sync goblins--connection 'messages.send
+                                  (list :key (goblins--launch-key) :to session :body prompt)
+                                  :timeout 3)
+               (message "Goblin %s %s before running; its first prompt was not sent"
+                        (goblins--safe (plist-get record :agent_name))
+                        (goblins--safe (plist-get record :state))))))))
       buffer)))
 
 (defun goblins--status-needs-server ()

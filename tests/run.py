@@ -15,7 +15,7 @@ import unittest
 
 import build_support
 from build_support import cache_directory, fixture_timings
-from support import HERE, cargo_artifacts, cases
+from support import HERE, cargo_artifacts, cases, without
 
 # The live Emacs tests have their own init directory and sockets. Docker
 # workflows use private daemons, networks and storage, including for crashes.
@@ -27,7 +27,7 @@ EXCLUSIVE_CLASSES = {
     "test_scopes.ScopeSlowTier",
 }
 CLASS_GROUPED_MODULES = {
-    "test_devshell", "test_docker", "test_emacs", "test_exec", "test_history",
+    "test_boxlite", "test_devshell", "test_docker", "test_emacs", "test_exec", "test_history",
     "test_operation_notices", "test_raids", "test_run_targets",
 }
 
@@ -203,6 +203,7 @@ def main():
     parser.add_argument("--clean-cache", action="store_true",
                         help="release fixture roots and remove cached launchers/logs; never run Nix GC")
     parser.add_argument("--durations", type=int, default=15, help="number of slow tests to report")
+    parser.add_argument("--without", action="append", default=[], metavar="MODULE", help="leave out a test module")
     parser.add_argument("tests", nargs="*", help="unittest module, class or method names")
     args = parser.parse_args()
     # Never launch a test configuration from the user's manifest.
@@ -253,7 +254,7 @@ def main():
         loader = unittest.defaultTestLoader
         suite = (loader.loadTestsFromNames(args.tests) if args.tests else
                  loader.discover(str(HERE / "tests")))
-        suite = unique_suite(suite)
+        suite = unique_suite(without(suite, args.without))
         if args.jobs > 1 and not loader.errors:
             started = time.monotonic()
             results = parallel_suite(suite, args.jobs, cache, args.failfast)

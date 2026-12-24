@@ -1,0 +1,407 @@
+#+title: BoxLite runtime: implementation plan
+
+Status: steps 1 to 10 done and reviewed, 2026-12-24. The merge gate's results are in the pull request. The user tried the box after step 6, on 2026-12-24, including goblins inside it, and it went well. Read the [[file:BOXLITE.org][spec]] first. Progress is tracked by the checkboxes in the draft pull request for branch =boxlite=.
+
+* How to work
+
+- One step at a time. Each step gets a fresh developer goblin: =goblins-claude= with =model=opus= and =effort=medium=, in its own worktree and branch from =boxlite=.
+- A fresh =goblins-codex= goblin with =model=gpt-6.3-astra= and =effort=medium= does a light check of each step: in scope, follows this plan, no major problems.
+- Reviewed steps merge into =boxlite= with =--no-ff=. Nothing reaches =master= until step 10 is done and the user approves the merge.
+- A developer gets the spec, this plan, its step and the notes from earlier steps. Tests, =docs/API.org= and =tests/features.toml= change in the same step as the code. The affected feature tasks run before review.
+- Record what a step learned under its heading here, including anything that differs from the spec, and correct the spec.
+- Every step leaves Bubblewrap goblins working as before.
+- The host jail needs user namespaces, so tests that use it run on the host with =goblin host run=, which the user approves.
+
+* Steps
+
+** 1. Prove it on the NixOS host
+
+*Goal:* settle what could not be tested inside a goblin, with throwaway code in =prototypes/boxlite/=. This is a go/no-go check.
+
+Done when, with BoxLite's jail on and as a normal user:
+
+- One share combines read-only, writable and nested folders, and root in the guest cannot write to the read-only ones.
+- Files the goblin's user creates belong to the host user.
+- A second share supplies Nix store paths, and the guest builds with its own Nix.
+- A Bubblewrap sandbox runs in the guest.
+- Binary data survives the tunnel in both directions.
+- Two boxes run at once, and =kill -9= of the runner leaves no VM, mounts or locks behind.
+
+Stop and go back to the user if the jail or the shares fail.
+
+*Result, 2026-12-23:* everything on the list works with the jail on. The code was in =prototypes/boxlite= until step 10 removed it; commit =f19ca15= has it. It ran on the NixOS host, kernel 7.3.10, as UID 1000, with two boxes at once.
+
+| Done when | Shown by |
+|---|---|
+| Combined share | One share with a writable folder, a read-only folder in it, a writable one in that, and a read-only folder with a writable one in it. Root in the guest made 49 attempts to change the read-only ones, including remounting the share and mounting it again from its virtiofs tag. None was reported as successful, and the host's files were unchanged. The second mount from the tag did succeed, but writing through it was refused. |
+| File ownership | Files and folders the goblin's user creates have the host user's UID and GID. So does the one file checked that root created. |
+| Nix | The second share held a fixed closure of 101 store paths, each mounted on its own. =nix-store --verify --check-contents= passes, and the goblin's user builds through the guest's daemon with the Nix sandbox on. |
+| Bubblewrap | =bwrap --unshare-all= runs as the goblin's user, and keeps the share's read-only folders read-only. |
+| Tunnel | 16 MiB of random bytes arrive intact to the guest, from it, from it with a slow reader, and both ways at once. |
+| Two boxes, =kill -9= | Both boxes did all of the above at the same time. After =kill -9= of one runner its VM and jail were gone within 0.2 s, no process or mount named its directory, and its lock was free. The other box still worked 12 s later. |
+
+*The jail:* the VM's process has its own user, mount, PID, IPC and UTS namespaces, no effective capabilities and =no_new_privs=. It cannot see the grants' original folders, =~/.ssh=, =/etc/passwd= or the host's system. It shares the host's network namespace.
+
+*Decided by the user:* the first version runs without BoxLite's seccomp filter. BoxLite 0.17.4 leaves its seccomp filter out when a box has a network, and the tunnel needs the network. The filter does work on NixOS: a third box without a network had it on every thread, and passed the share checks.
+
+*Host loopback:* a box with an open network reached the test server on the host's =127.0.0.1=, so the runner must set =allow_net=. BoxLite's source forwards every port the same way; the test used one. This was tested with =network.py= in a goblin with the jail off, where the goblin's own network stood in for the host's, and with a test server that listened on =127.0.0.1= only. The checks from the guest ran as the goblin's user and as root, except the raw packets, which need root.
+
+| Check | Open network | =allow_net= without =192.168.127.0/24= |
+|---|---|---|
+| Host loopback by =192.168.127.254= or =host.boxlite.internal=, TCP | Reached | Refused |
+| Host loopback by =192.168.127.254=, UDP | Reached | No answer |
+| Host loopback by the gateway, =192.168.127.1= | Not reached | Not reached |
+| Raw packets from root to =127.0.0.1= and =0.0.0.0= | No answer | No answer |
+| Internet by address, by name with HTTPS, and by UDP | Works | Works |
+| Tunnel from the host to a server run by the goblin's user | Works | Works |
+
+*Learned, and corrected in the spec:*
+
+- The first run failed in the guest's Nix setup, because an overlay cannot sit above store paths that are separate mounts on the host. Bind mounts in the guest replaced it.
+- When the host closed its write side after sending 300 kB, the exchange failed in 80 of 80 attempts: the guest's answer was missing or invalid. The check does not show whether the guest got all the data. When the guest closed right after its last write, nothing was lost in 80 attempts, though the earlier experiments saw that once. The protocol needs explicit lengths and ends.
+- The tunnel reaches a server on the box's network address, not one that listens only on the guest's loopback interface.
+- BoxLite leaves an empty cgroup behind for every box, also after a normal stop.
+- BoxLite's code starts the VM without the jail if it finds no =bwrap= at all. This was read in the source, not reproduced.
+
+*Not shown:* the =allow_net= setting with the jail on, more than 101 store paths in the share (the development shell has 467), grants from different filesystems, and building Goblins with the jail on.
+
+** 2. Let a goblin start without Linux namespaces
+
+*Goal:* remove the Bubblewrap assumptions from the daemon and supervisor, with no BoxLite code and no visible change.
+
+Done when:
+
+- =identity= is optional in the =Started= event.
+- The daemon uses its own started flag to tell a failed launch from a goblin that exited.
+- Supported features come from the runtime in use.
+- The command line and Emacs accept a running goblin without =identity=.
+
+*Result, 2026-12-23:* all four hold, and nothing changes for Bubblewrap goblins.
+
+- =identity= in =Event.Started= is required but may be null. =sessions.list= and the snapshot already allowed null, because a goblin that is starting has none.
+- The daemon's flag is =started= in its =Active= record, set by =Started= and never cleared. It decides whether a raid member left because it failed to start or because it stopped, and whether the terminal is marked as interrupted. It lives only in memory, as do the session records; history does not store =identity=.
+- =Session::support= in the supervisor is the one place that says what the runtime can do. Step 5 makes it depend on the runtime. The daemon assumes no features until =Started= brings them.
+- The command line and Emacs needed no change, only tests. Emacs never reads =identity=, =goblins list= prints null, and the terminal UI leaves the process ID column empty.
+
+*For later steps:*
+
+- The supervisor uses =identity= only to find which process holds a listening port. Without it the supervisor refuses the scan, and =goblins port list= for that goblin fails with "cannot read the listening sockets". =Support= without =port-forwards= refuses only the goblin's own port requests: the host's port commands do not look at =Support=. Step 5 should refuse them for a box with a clear message.
+- =Session::exit_watch= and =Session::alive= watch the process that =Session::start= launched, so the runner can take the mount helper's place there.
+
+** 3. Package BoxLite and the default image
+
+*Goal:* everything BoxLite needs builds with Nix, offline and pinned by hash.
+
+Done when:
+
+- The 0.17.4 runtime is patched for NixOS.
+- A minimal runner builds with its own Cargo lock.
+- Nix builds the default image, and it boots without a registry.
+- The image contract is written down, and an image that breaks it fails with a clear message.
+- Licence notices are included.
+- Ordinary installations do not pull in BoxLite.
+
+*Result, 2026-12-23:* all six hold.
+
+| Done when | Shown by |
+|---|---|
+| Runtime | =packages/vm-runner/runtime.nix= patches the pinned 0.17.4 release and wraps =mke2fs= for more inodes. |
+| Runner | =packages/vm-runner= is a Cargo workspace of its own. =goblins-vm-runner IMAGE HOME COMMAND= boots a box, checks the image, runs one command as root and removes the box. |
+| Default image | =nix build .#box-image=. =test_boxlite= boots it with the jail on, in a network namespace with no network. |
+| Contract | [[file:../guides/BOX-IMAGES.org][The image guide]]. The layout is checked on the host before the box boots, and common mistakes in the rest in the box. An image with three faults is refused with a line for each. |
+| Licences | [[file:../../packages/vm-runner/NOTICE.md][NOTICE.md]] and the licence texts are in the runtime's =share/doc=. |
+| Ordinary installations | The check =installation-without-boxlite= looks for BoxLite, the runner and the image in the closure of =goblins=. Until step 8 it also covered =dev-goblins=, which has =box-codex= since. |
+
+*Image and start time:* the image is a 75 MB gzip layer, 207 MB unpacked, with 82 store paths. A box starts in 2.6 to 2.7 s with the jail on, on the host, and in 2.6 to 3.0 s without it, in a goblin. Nearly all of that is spent unpacking the image. The VM itself boots in about 0.15 s.
+
+| Image form, jail off | Start | Image in the host's store | Written to the box's home |
+|---|---|---|---|
+| gzip layer (used) | 2.6–3.0 s | 75 MB | 684 MB |
+| Uncompressed layer | 2.0 s | 206 MB | 684 MB |
+| Ready-made ext4 base | 0.2 s | 225 MB | 29 MB |
+
+*Decided:* no ready-made base for now, since it depends on BoxLite's internal cache and 3 s is acceptable. Step 6 can revisit it. It worked, with the jail off, as a file or link in the home named =images/disk-images/sha256-DIGEST-r536870912.ext4=, where =DIGEST= is the SHA-256 of the layers' digests written one after the other, each with its =sha256:= prefix. =mke2fs -d= makes it straight from the layer's tar file. BoxLite unpacks the image as usual when the name does not match.
+
+*For later steps:*
+
+- The crate needs =BOXLITE_DEPS_STUB=1= when it is built, or it downloads the runtime. Without its default features it links none of BoxLite's native parts.
+- The runner's box has no network. Step 4 must turn it on for the tunnel, with =allow_net=, and check for =bwrap= before it starts the VM.
+- =--without-jail= is for trying things inside a goblin. The supervisor must never pass it.
+- The image contract asks for the tools that the guest's setup in =prototypes/boxlite/guest.sh=, since removed, used. Change it with the guest agent.
+- The box's disk is a sparse 10 GB with 2.4 million inodes. Step 5 makes the size a setting.
+- As an ordinary user in the image, a build through the guest's daemon ran in the Nix sandbox, and nested Bubblewrap worked, once =/dev/net/tun= and the user had been added.
+- GitHub's runners have =/dev/kvm=, so =test_boxlite= runs there. The VM is not in the box's cgroup there, probably because GitHub's runner is outside a systemd user session. Cleanup does not need the cgroup: on the host, a stopped VM also ended with =/sys/fs/cgroup= read-only.
+
+** 4. Runner and guest agent
+
+*Goal:* a working box without the daemon, driven by a test program that plays the supervisor.
+
+Done when:
+
+- A command runs with a real terminal in the guest, and resize and forced repaint work.
+- Exact exit codes and signals come back, and a command that cannot start is reported as such.
+- Separate stdout and stderr stay intact, including binary data.
+- =request.sock= gives one host connection per guest connection.
+- A slow reader cannot use unlimited memory.
+- Losing the tunnel ends the box and everything it owned.
+- With the jail on, the box cannot reach the host's loopback, while the internet and the tunnel work.
+
+*Result, 2026-12-23:* all seven hold with the jail on, on the host. =goblins-vm-runner --goblin CONFIGURATION= runs a goblin in a box, and =test_boxlite= plays the supervisor with =tests/box_support.py=. =goblins-init= runs in the guest unchanged.
+
+| Done when | Shown by, in =test_boxlite= |
+|---|---|
+| Terminal | =test_a_terminal_follows_resizes_and_repaints=, =test_closing_a_terminal_hangs_up_its_command= |
+| Exit codes and signals | =test_exit_codes_signals_and_failed_starts_are_exact=, =test_signals_and_cancellation_reach_a_command=, =test_the_program_ends_the_box_with_its_exit_code_after_all_output= |
+| Separate, binary output | =test_binary_output_and_errors_stay_apart_and_intact=, =test_input_that_is_ready_and_closed_before_the_start_arrives=, =test_output_from_before_an_exit_is_there_when_the_exit_is_reported= |
+| =request.sock= | =test_each_connection_to_the_request_socket_gets_one_on_the_host=, with 70 connections, ten at a time |
+| Slow reader | =test_a_slow_reader_stops_the_writer_and_nothing_else= and the unit tests of =goblins-tunnel= |
+| Losing the tunnel | =test_a_server_in_a_box_starts_a_client_for_each_attachment_until_the_box_dies=, =test_a_box_that_is_still_starting_stops_in_time= |
+| Host loopback | =test_the_hosts_loopback_is_out_of_reach_but_not_the_internet=, also through =host.boxlite.internal= |
+
+*Learned, and corrected in the spec:*
+
+- Name lookups failed in the jail on NixOS, because =/etc/nsswitch.conf= names =mymachines= and the jail does not have it. The runner gives the jail a file of its own. Step 1 did not see this, since it had no =allow_net= test with the jail on.
+- A shell script in the runner sets up the guest, not the guest agent. It needs =cp= and =ln= in the image too, which the image contract now says.
+- The leader of a terminal's session must be a process, one for each terminal.
+
+*Start time:* 2.9 to 3.0 s until the goblin runs, with the jail on, on the host, with the release build. Step 3 measured 2.6 to 2.7 s for booting the box alone.
+
+*For later steps:*
+
+- The configuration is a JSON file; =Config= in =packages/vm-runner/src/goblin.rs= describes it. The runner's input ending means stop, =READY= on its output means that the goblin runs, and its errors are the log. It exits with the program's exit code, or 1 if the box failed or was stopped.
+- The supervisor must provide the store paths, with the guest agent and the client among them, and what =nix-store --dump-db= says about them.
+- The box's =directory= must be on disk and not in =/tmp=. The supervisor removes it, and BoxLite's empty cgroup, after checking that the VM is gone.
+- After the program ends, the runner waits at most 5 s for the rest of the output to be read. An orderly stop takes at most 1.5 s, also when BoxLite still waits for something. A box that is still starting has nothing to stop in order, so the runner exits at once: BoxLite would first wait for the disk that it is making.
+- An exec's exit is reported once the output from before it has been read, so a reader that never reads delays it, also for a terminal.
+- File descriptors cannot cross =request.sock=. The client in the sandbox passes none today.
+- The supervisor must never pass =--without-jail=. In a goblin, =GOBLINS_TEST_BOX_WITHOUT_JAIL=1= runs the tests that do not need the jail.
+
+** 5. A shell goblin in a box
+
+*Goal:* =goblins run= starts a BoxLite shell goblin.
+
+Done when:
+
+- =mkGoblin= accepts the runtime, image, CPU, memory and disk settings.
+- Unsupported settings are refused when the configuration is built, or before launch. That includes joining a scope until step 9, and the goblin's own =allowedDevices=.
+- Live path grants are refused with a clear message.
+- =Started= is sent only when the guest is ready, and a failed start shows its reason.
+- Stopping and crash cleanup remove the box's disk.
+
+*Result, 2026-12-23:* all five hold with the jail on, on the host. [[file:../guides/BOXLITE.org][The guide to boxes]] has the settings.
+
+| Done when | Shown by |
+|---|---|
+| Settings | =test_a_shell_goblin_lives_in_a_box= reads the processors, memory and disk size in the box; the check =goblins-api= covers the defaults and wrong values |
+| Refused settings | The check =goblins-api= refuses each one, and the message names it. A dev shell is refused before launch: =test_a_goblin_that_cannot_start_says_why_and_leaves_nothing= |
+| Path grants | =test_a_shell_goblin_lives_in_a_box=, which also covers the host's port commands |
+| =Started= and failed starts | The supervisor waits for the runner's =READY=. A broken image's fault is in the goblin's detail: =test_a_goblin_that_cannot_start_says_why_and_leaves_nothing= |
+| Cleanup | =test_a_shell_goblin_lives_in_a_box= for a stop, =test_a_box_runs_goblins_of_its_own_and_is_collected_after_a_crash= for a crash. Both check processes, directory and cgroup |
+
+*For later steps:*
+
+- =Support::boxlite()= is empty. Step 7 adds =exec= and =attach-clients= there, and takes =onAttach= out of =unsupportedInBox= in =nix/internal/validate.nix=. Steps 8 and 9 take =integration=, =scope= and =allowedScopes= out of it.
+- A launch in a scope or with a dev shell fails, also when it comes from the raid's owner. Step 9 must leave those out and report them instead.
+- After a crash of the supervisor the box's directory stays until =goblins gc=, like other leftovers.
+- The supervisor waits up to 120 s for =READY=, and up to 5 s after the runner's end for the VM to be gone, after killing what is left in its cgroup. If the VM is still there, it leaves the directory to =goblins gc= and logs =box-not-removed=.
+- With a daemon started with =--workspace=, =/workspace= is a disposable copy in a box too.
+
+** 6. Milestone: develop Goblins in a box
+
+*Goal:* edit, build and test this repository inside a box.
+
+Done when:
+
+- The guest has its own Nix daemon and sandboxed builds.
+- =nix develop= and the Cargo build work.
+- The box runs its own Goblins daemon and Bubblewrap goblins.
+- The isolation, exec, terminal and path grant tests pass there. Tests that cannot run are listed with the reason.
+- Start time, memory and disk use are measured, and the defaults are chosen from them.
+
+The user tries it here before the next step. Done on 2026-12-24: it went well.
+
+*Result, 2026-12-23:* all five hold with the jail on, on the host. =just box= opens the example, [[file:../../nix/demo-goblins/box.nix][nix/demo-goblins/box.nix]]; [[file:../guides/BOXLITE.org][the guide]] says how to use it and what does not work yet.
+
+| Done when | Shown by |
+|---|---|
+| Nix | A sandboxed =nix-build= as the goblin's user, through the box's own daemon |
+| =nix develop=, Cargo | Both work in a linked worktree of this repository, granted read-write with its main checkout |
+| Own daemon and goblins | =test_a_box_runs_goblins_of_its_own_and_is_collected_after_a_crash=, with a Goblins package from the host's store. Building =shell-goblins= in the box and running a goblin with it was tried with the jail off |
+| Tests | All 17 of =test_isolation=, =test_exec=, =test_terminals= and =test_path_grants= pass, none skipped, in 3 min 51 s with their builds |
+| Measurements | Below |
+
+*Tests that do not pass in a box:* one of the 41 Rust host tests, =a_mapped_helper_blocked_on_stderr_exits_and_releases_locks_when_its_parent_dies=, fails there every time, because the helper exits before the test expects it to. It passes on the host. The cause is not known; a full pipe behaves the same in both. Tests that need a VM or a Docker engine, such as =test_boxlite= and =test_docker=, were not tried in a box.
+
+*Measured* with the example's 8 processors and 8 GB, on the host, which has 32 processors and 32 GB:
+
+| After | Time | VM's memory on the host | Box's disk |
+|---|---|---|---|
+| Start, through the daemon | 3.9 s | 0.4 GB | 0.7 GB |
+| First =nix develop= | 15 s | 1.4 to 1.9 GB | 0.9 to 1.0 GB |
+| Second =nix develop= | 2.7 s | 1.4 GB | 1.0 GB |
+| Clean Cargo build, =target/= in the workspace | 90 to 94 s | 3.9 to 4.1 GB | 1.1 to 1.2 GB |
+| Clean Cargo build, =target/= on the box's disk | 46 to 50 s | 5.1 GB | 2.4 to 2.6 GB |
+| The 17 Python tests, with their builds | 3 min 51 s | 7.7 GB | 7.2 GB |
+
+*Chosen from that:*
+
+- *Dev shell:* it comes with the example's box, as store paths from the host. Without it the first =nix develop= took 8 min 36 s, partly beside another busy box, and wrote 7 GB: the pinned Emacs packages are in no binary cache. The closure is 4.4 GB in 343 paths, which the host has anyway for its own dev shell. It needs no new code: a file in =injectedFiles= that names a store path brings what it depends on.
+- *Disk:* the default is 40 GB instead of 10. Boxes with 10, 40 and 100 GB all start in 3.1 to 3.5 s and take 687 to 694 MB.
+- *Memory and processors:* the defaults stay 4 GB and 4. The VM takes memory as the guest first uses it, also for cached files, and gives none back before it stops: a box of 16 GB grew to 11.7 GB during =nix develop= without the shared dev shell. The example has 8 GB, since =/tmp= is in memory too.
+- *Ready-made ext4 base:* still left out. It would save under 3 s and about 650 MB of temporary disk per start, but it depends on BoxLite's internal cache, costs 225 MB in the host's store, and has not been tried with the jail on.
+
+*Learned:*
+
+- The VM keeps a descriptor open on the host for every shared file in the guest's cache, and BoxLite's jail limits it to 65536. The tests here need 111000. With none left, the guest gets "Too many open files"; the first run with the jail on stopped responding at the Python tests, and it passed once the limit was raised. The runner now asks for as many as the host's hard limit allows.
+- =dev-goblins= does not build in a box of 8 GB: it compiles Codex, which comes from a binary cache that the box's Nix does not use, and the compiler was killed, probably for lack of memory.
+- Goblins in a box cannot start goblins in =/workspace= or below, since the path is taken in every goblin. The box's shell starts at the working directory's own path, where they can.
+
+*For later steps:*
+
+- The example has =tmux=, because a box has one terminal until step 7. Take it out then.
+- A shared =target/= has no locks between the box and the host. The guide warns about it.
+
+** 7. Exec, attach and Emacs
+
+*Goal:* working in a box feels like working in any other goblin.
+
+Done when:
+
+- Exec works with and without a terminal, and cancelling leaves nothing running.
+- Detach, attach, replay and extra terminals work.
+- Emacs and TRAMP open and save files in the box.
+
+*Result, 2026-12-24:* all three hold with the jail on, on the host. The runner and the guest agent relayed everything since step 4, so =Support::boxlite()= only had to say so.
+
+| Done when | Shown by, in =test_boxlite= |
+|---|---|
+| Exec | =test_commands_and_terminals_in_a_box=: output, errors, binary data, exit codes, directory and resizes. A killed client and =sessions.kill_execs= leave none of the command's processes, even those that ignore the hangup |
+| Terminals | The same test detaches, reattaches with the old screen, and closes an extra terminal with what it started. =test_a_server_in_a_box_starts_a_client_for_each_attachment_until_the_box_dies= covers =onAttach= and =onDetach= |
+| Emacs | The first test also runs Emacs: a file shared with the host, one on the box's own disk, a process that ends with Emacs' own, and =$EDITOR= in the box |
+
+*From the user's trial:* a goblin's screen was drawn over the old text in the terminal, because a redraw expects an empty screen. It affected Bubblewrap goblins too. The command line now moves that text to the scrollback first, in =libs/api/src/terminal.rs=.
+
+*For later steps:*
+
+- A box's processes do not show on the host, so tests must look for them with an exec in the box.
+- The Emacs test runs Emacs in batch mode, without Ghostel. Terminals in Ghostel buffers were not tried with a box.
+- =onAttach= works, which the agent goblins of step 8 need. Their =integration= is still refused.
+
+** 8. Claude and Codex in a box
+
+*Goal:* both agents run with their usual configuration, skills and login.
+
+Done when:
+
+- Both start, finish a real task, exchange messages, get inbox notifications and ask the user questions.
+- Resuming a conversation works.
+- Requests the box cannot honour are refused clearly.
+- The agents' own databases are safe from the missing file locks.
+
+*Result, 2026-12-24:* shown with the jail on, on the host. =just emacs-daemon= has the example =box-codex=, in [[file:../../nix/demo-goblins/box-codex.nix][nix/demo-goblins/box-codex.nix]]; [[file:../guides/BOXLITE.org][the guide]] says what differs from a Bubblewrap goblin.
+
+| Done when | Shown by |
+|---|---|
+| Work, messages, notifications, questions | =test_agents_in_boxes_work_with_messages_questions_and_resume= in =test_boxlite=, with the fake agents. With the user's login, a message woke the real Claude and the real Codex, and both ran two commands, replied and asked the user a question |
+| Resuming | The same test with the fake agents, and =test_codex_keeps_its_databases_in_the_box_and_its_conversations_on_the_host= with the real Codex and a scripted model. That test is opt-in, like the other tests of the real agents. Both real agents, with the user's login, also remembered the task in a new box |
+| Refusals | The first test asks for a package, Docker, a port and a host command. The command line blamed an outdated daemon for some of them, and now says =not supported by this sandbox= |
+| Databases | The Codex test finds its databases in the box, and none in the shared folder |
+
+*Learned:*
+
+- Codex's =sqlite_home= moves only its databases, and =log_dir= the one with its logs. In =config.toml= they go before =CODEX_SQLITE_HOME=, so the launcher sets them on the command line. Codex fills new ones from the conversation files, so the box and the host list each other's conversations, even while both run. With 1500 conversations of 0.5 MB, the first start took 2.6 s and the next 0.1 s. The launcher waits up to 60 s for Codex's server in a box, instead of 10.
+- Names, goals and queued messages are only in the databases. The adapter names a resumed conversation after the goblin when it has no name.
+- Codex refuses to open a conversation that another process has open, with a file lock. That does not work across the box and the host.
+- Codex's memories folder is written from its database, so a second database would remove what the first one wrote. The launcher turns memories off in a box.
+- Claude Code 2.1.353 has no database, and locks by creating folders, which works across the box and the host. It needed no change.
+- Both agents save the login by renaming a file, so the whole folder is shared. The user's logins worked in the box, but renewing one there was not seen.
+
+*For later steps:*
+
+- The status offered port requests by the setting alone. It now asks the runtime too.
+- Agents in a box get the skill =goblins-box= instead of those for packages, Docker, ports, dev shells and Nix. Change it when a box can do more.
+- A raid's owner in a box that starts members was not tried.
+- The user tests boxes from Emacs, with =just emacs-daemon=, before step 9 starts.
+
+** 9. Scopes and raids across runtimes
+
+*Goal:* box and Bubblewrap goblins work in one raid.
+
+Done when:
+
+- Either kind can start the other.
+- The workspace, including a snapshot, the working directory and path grants carry over to created members with their read-only limits.
+- A box can join a scope for its defaults and storage only, without =Support= claiming shared namespaces. The launch says what was left out, including the scope's devices.
+- Members keep working after the owner exits.
+
+*Result, 2026-12-24:* all four hold with the jail on, on the host. The demo goblins =claude=, =codex= and =goblins-dev= can run =box-codex=, which can run =claude= and =codex=; [[file:../guides/BOXLITE.org][the guide]] says what a box gets in a scope and a raid.
+
+| Done when | Shown by |
+|---|---|
+| Either starts the other | =test_boxes_and_bubblewrap_goblins_share_a_scope_and_a_raid= in =test_boxlite=: a Bubblewrap goblin runs a box, which runs a Bubblewrap goblin |
+| What carries over | The same test, on a server that copies the workspace: the copy, a writable grant with a read-only folder in it, and the working directory. Such a server gives none, so the owner names one of its folders for the box, and the box's member inherits that |
+| Scopes | The same test: the scope's variable, its storage in both directions, and the detail with the devices. =test_a_shell_goblin_lives_in_a_box= is the only member of a temporary scope, whose storage goes with it. A Rust test covers the owner's dev shell and Docker, and a scope the box may not join |
+| After the owner | The first test stops each owner and collects garbage before it looks again |
+
+It adds one box to the tests, for about 6 s.
+
+*Learned:*
+
+- The handoff from a raid's owner already worked for a box. A launch failed only on the scope, dev shell and Docker that came with it.
+- A box is a member of the scope's process like any other, for the storage and so that the scope lives as long as the box.
+- A box does not count for the rule that members of a scope with Docker agree on =allowNix=, so =allow_nix= is null in its =Join=.
+- Nix in a box works with its caches in a scope's storage: =nix run= took 14 s, and 0.06 s the second time. Using them in a box and outside it at the same time was not tried, and the guide advises against it.
+- When a terminal closes, the kernel ends its reader's read before it sends =SIGHUP=. A test that expects the signal needs a program that does not read.
+
+*For later steps:*
+
+- A raid's owner in a sandbox does not see the detail of the box it ran, because its session records have none. The skills say what a box lacks.
+
+** 10. Finish
+
+*Goal:* ready to merge.
+
+Done when:
+
+- The ADR, user guide and API documentation are complete.
+- A fresh =goblins-codex= goblin has reviewed the whole branch, with nothing left open.
+- Current =master= is merged into =boxlite= without conflicts, before the final review and gate.
+- The user has decided whether the merge is a =release:minor= milestone, as the =prepare-pr= skill asks.
+- The merge gate passes in GitHub Actions, with =test_boxlite=. Skipped tests are reported and have been run on the host.
+
+- Done: =test_a_codex_goblin_shares_credentials_and_keeps_host_configuration_private= failed now and then because it read a goblin's variables from disk once, while the server writes them there a moment after it has them. It now waits for them.
+- Done: =docker::tests::a_scope_engine_store_belongs_to_one_controller_and_outlives_it= failed in GitHub's run 51437965241 because a program started by another test of the same process held a copy of the dropped lock for a moment. The Nix packages now run each Rust test in its own process, as =just test-rust= does.
+- Done: the box tests run as a stage of their own, after the other Python tests and in a separate job on GitHub, because starting boxes writes gigabytes.
+- Done: the crates that =packages/vm-runner= depends on are built in a derivation of their own, so a change to our code does not compile BoxLite again.
+- Done: the development shell is in =nix/dev-shell.nix=, which reads no other file of the repository, and GitHub caches it by that file and =flake.lock=.
+
+*Result, 2026-12-24:* done, and a fresh =goblins-codex= goblin has reviewed the whole branch in three rounds, with nothing left open. The merge gate's results are in the pull request.
+
+| Done when | Shown by |
+|---|---|
+| Documentation | [[file:../adr/0028-boxlite-runtime.md][ADR 0028]], [[file:../guides/BOXLITE.org][the guide]] and [[file:../API.org][API.org]], which was checked against the code. It lacked the error for a feature that a box does not have |
+| =master= | =058a0b0=, GitHub's =master= on 2026-12-24, is in the branch since step 4, with merge =805bbf1=. The release job waits for all jobs of the checks workflow, so for the box tests too |
+
+- The example =box-codex= has 8 GB. The default stays 4 GB.
+- Memory and the other box settings work in the Home Manager module as they are, since it hands a goblin's fields to the builders. The check =home-manager= reads the value in the generated manifest, for a plain goblin and for Codex, and that a wrong one is refused. There is no typed option, which would repeat the builder's defaults and limits.
+- =test_an_agent_runs_a_command_on_the_host= can run inside a goblin. It tells the sandbox from the host by a file in the inner goblin's own =/tmp=.
+- The throwaway code of step 1, =prototypes/boxlite=, is removed.
+- The merge is a =release:minor= milestone. The user decided it on 2026-12-24, and the label is on the pull request.
+
+*Fixed after the final review of the whole branch:*
+
+- A goblin that had Docker or a dev shell can be resumed when its configuration has changed to a box. It starts without them, and =resume= says so.
+- A command's exit in a terminal comes after all its output. Linux says that it holds at most 4095 bytes of a terminal's output, so the guest agent now reads until there is no more, instead of asking. The exits of terminals that are still being read when the program ends are sent before the box's end.
+- On GitHub the box tests fail when they cannot run. Before, the stage passed with all of them skipped.
+- An image in =/tmp= is refused with a clear message, and a link there to an image elsewhere works.
+
+*What did not pass in a 4 GB box with 4 processors*, when an agent ran the merge gate of =master= at =15b5f58= there:
+
+- =nix flake check= with 4 jobs ran out of memory. With =--max-jobs 1 --cores 2= it passed.
+- 13 Python tests with scopes or Docker, because the default image has no subordinate user IDs. This is a known limit, in the guide.
+- =test_an_agent_runs_a_command_on_the_host=, for the reason above.
+- =blocked_approved_build_allows_member_launch_and_owner_stop= and =blocked_build_allows_other_approval_and_owner_exit=, Rust host tests in =package_work.rs=, with =blocked package lifecycle timed out=. The cause is not known.
+- =test_edit_a_goblins_files_in_host_emacs= timed out waiting for its goblin in a scope to run, so the missing IDs are the likely cause.
+- =a_mapped_helper_blocked_on_stderr_exits_and_releases_locks_when_its_parent_dies=, as in step 6.
+
+After the merge, open an issue about file locks on shared storage.

@@ -131,6 +131,11 @@ impl Support {
             .into(),
         )
     }
+    /// Besides its terminal and request.sock, what a goblin in a BoxLite box
+    /// has so far.
+    pub fn boxlite() -> Self {
+        Self([Feature::Exec, Feature::AttachClients].into())
+    }
     pub fn has(&self, feature: Feature) -> bool {
         self.0.contains(&feature)
     }

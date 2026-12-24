@@ -9,7 +9,6 @@ use goblins_protocol::Reply;
 use goblins_runtime::Command;
 use goblins_runtime::Event;
 use goblins_runtime::Handoff;
-use goblins_runtime::policy::Support;
 use goblins_unix as unix;
 use std::{
     os::{
@@ -262,6 +261,12 @@ impl Worker {
                         token.check()?;
                         let mut launch = crate::config::launch(&config)?;
                         launch.editor = editor;
+                        // Before the slow evaluation. A resumed goblin may have
+                        // had one before its configuration named a box.
+                        let skip_dev_shell = launch.boxlite.is_some() && dev_shell.is_some();
+                        if skip_dev_shell && recreate.is_none() {
+                            return Err("runtime = \"boxlite\" does not support a dev shell".into());
+                        }
                         let cwd_record = recreate.as_ref().and_then(|r| r.inherited_cwd.clone());
                         if cwd_record.is_none() {
                             launch.cwd = cwd.clone();
@@ -295,7 +300,7 @@ impl Worker {
                         }
                         let replay = recreate.as_ref().map(|r| r.grants.as_slice());
                         session.prepare_binds(&grants, replay)?;
-                        if let Some(reference) = dev_shell {
+                        if let Some(reference) = dev_shell.filter(|_| !skip_dev_shell) {
                             let cwd = dev_shell_cwd(session.launch.cwd.clone())?;
                             let mut evaluator = crate::evaluator::Evaluator::new(
                                 &session.directory,
@@ -322,7 +327,14 @@ impl Worker {
                             )?);
                         }
                         if let Some(recreate) = recreate {
-                            recreated = Some(prepare_recreate(&mut session, recreate)?);
+                            let mut staged = prepare_recreate(&mut session, recreate)?;
+                            if skip_dev_shell {
+                                staged.skipped.push(goblins_runtime::history::Skipped::new(
+                                    "dev shell",
+                                    "a goblin in a box has none",
+                                ));
+                            }
+                            recreated = Some(staged);
                         }
                         session
                     }
@@ -351,8 +363,13 @@ impl Worker {
                 }
                 // A configuration that needs what this sandbox implementation
                 // cannot do fails before anything starts.
-                let support = Support::linux();
-                if let Some(feature) = support.lacks(&session.policy(), session.docker_at_start()) {
+                let support = session.support();
+                let mut needed = session.policy();
+                if session.launch.boxlite.is_some() {
+                    // A box shares no namespaces with its scope.
+                    needed.scope = None;
+                }
+                if let Some(feature) = support.lacks(&needed, session.docker_at_start()) {
                     return Err(format!(
                         "this sandbox does not support {}, which the configuration needs",
                         serde_json::to_value(feature)?.as_str().unwrap_or_default()
@@ -411,16 +428,20 @@ impl Worker {
                         None
                     })
                 };
+                let detail: Vec<_> = [session.left_out(), session.layout_detail.take()]
+                    .into_iter()
+                    .flatten()
+                    .collect();
                 let started = Event::Started {
                     docker_enabled: session.docker_enabled(),
                     policy: Box::new(inheritance.policy()),
                     support,
                     dev_shell: inheritance.dev_shell_summary(),
-                    identity: session.identity.clone().unwrap(),
+                    identity: session.identity.clone(),
                     recreated: recreated.map(Box::new),
                     auto: Box::new(auto),
                     selected_directory,
-                    detail: session.layout_detail.take(),
+                    detail: (!detail.is_empty()).then(|| detail.join("; ")),
                     inherited_cwd: session.cwd_record.clone(),
                     grants: session.grants(),
                 };

@@ -82,7 +82,8 @@ pub(crate) struct Engine {
     /// The goblin's port forwards, from `Started` (ADR 0023).
     ports: Option<crate::ports::Holder>,
     /// The sandbox's process and mount namespace, from `Started`: whose
-    /// processes listening sockets are attributed to.
+    /// processes listening sockets are attributed to. None where the
+    /// runtime has no Linux namespaces.
     identity: Option<(u32, u64)>,
     /// The listener scan running off the control loop, and the requests
     /// waiting for it.
@@ -347,7 +348,7 @@ impl Engine {
                             identity,
                             ..
                         } => {
-                            self.identity = Some((identity.pid, identity.mountns));
+                            self.identity = identity.as_ref().map(|i| (i.pid, i.mountns));
                             self.capabilities = Some(((**policy).clone(), support.clone()));
                             if let Ok(endpoints) = self.worker.endpoints.try_recv() {
                                 let Endpoints {
@@ -1865,13 +1866,13 @@ mod tests {
             policy: Box::new(policy),
             support,
             dev_shell: None,
-            identity: Identity {
+            identity: Some(Identity {
                 pid: 1,
                 helper_userns: 0,
                 mount_owner: 0,
                 source_mountns: 0,
                 mountns: 0,
-            },
+            }),
             recreated: None,
             auto: Box::default(),
             selected_directory: None,

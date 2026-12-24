@@ -107,23 +107,37 @@ fn new_threads_use_native_approval_full_access_and_are_named_before_joining() {
 #[test]
 fn resume_reads_policy_in_the_recorded_directory_and_verifies_repairs() {
     for repaired in [true, false] {
-        scripted(
-            vec![
-                call(
-                    "thread/read",
-                    json!({"threadId":"recorded","includeTurns":false}),
-                    thread("old", "readOnly", "idle"),
-                ),
-                call(
-                    "config/read",
-                    json!({"cwd":"/work"}),
-                    json!({"config":{"approval_policy":"on-failure"}}),
-                ),
-                call(
-                    "thread/resume",
-                    json!({"threadId":"recorded","excludeTurns":true,"approvalPolicy":"on-failure","sandbox":"danger-full-access"}),
-                    thread("old", "readOnly", "idle"),
-                ),
+        // One of them has a name, which stays.
+        let mut resumed = thread("old", "readOnly", "idle");
+        let mut named = vec![];
+        if repaired {
+            resumed["thread"]["name"] = json!("renamed");
+        } else {
+            named.push(call(
+                "thread/name/set",
+                json!({"threadId":"recorded","name":"chief"}),
+                json!({}),
+            ));
+        }
+        let mut calls = vec![
+            call(
+                "thread/read",
+                json!({"threadId":"recorded","includeTurns":false}),
+                thread("old", "readOnly", "idle"),
+            ),
+            call(
+                "config/read",
+                json!({"cwd":"/work"}),
+                json!({"config":{"approval_policy":"on-failure"}}),
+            ),
+            call(
+                "thread/resume",
+                json!({"threadId":"recorded","excludeTurns":true,"approvalPolicy":"on-failure","sandbox":"danger-full-access"}),
+                resumed,
+            ),
+        ];
+        calls.extend(named);
+        calls.extend([
                 call(
                     "thread/settings/update",
                     json!({"threadId":"recorded","approvalPolicy":"on-failure","sandboxPolicy":{"type":"dangerFullAccess"}}),
@@ -142,16 +156,17 @@ fn resume_reads_policy_in_the_recorded_directory_and_verifies_repairs() {
                         "active",
                     ),
                 ),
-            ],
-            |s| {
-                let opened = open(s, Some("recorded"), false, "ignored");
-                if repaired {
-                    assert_eq!(opened.unwrap()["status"]["type"], "active");
-                } else {
-                    assert!(opened.unwrap_err().to_string().contains("did not apply"));
-                }
-            },
-        );
+        ]);
+        scripted(calls, |s| {
+            let opened = open(s, Some("recorded"), false, "chief");
+            if repaired {
+                let opened = opened.unwrap();
+                assert_eq!(opened["status"]["type"], "active");
+                assert_eq!(opened["name"], "renamed");
+            } else {
+                assert!(opened.unwrap_err().to_string().contains("did not apply"));
+            }
+        });
     }
 }
 #[test]

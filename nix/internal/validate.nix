@@ -160,6 +160,37 @@ let
     && builtins.length forward + builtins.length reverse <= 64
     && builtins.all portSpec forward
     && builtins.all reverseSpec reverse;
+  # What a goblin in a box cannot have, by the name of the setting.
+  unsupportedInBox =
+    options:
+    builtins.attrNames (
+      lib.filterAttrs (_: used: used) {
+        allowNix = options.allowNix;
+        allowedDevices = options.allowedDevices != [ ];
+        allowedDomains = options.allowedDomains != null;
+        "docker.enable" = options.docker.enable;
+        "hostCommands.enable" = options.hostCommands.enable;
+        "ports.forward" = options.ports.forward or [ ] != [ ];
+        "ports.reverse" = options.ports.reverse or [ ] != [ ];
+      }
+    );
+  between =
+    low: high: value:
+    builtins.isInt value && value >= low && value <= high;
+  boxOptions =
+    box:
+    builtins.isAttrs box
+    && onlyKeys [ "image" "cpus" "memoryMiB" "diskGB" ] box
+    # BoxLite's guest kernel starts at most 16 processors.
+    && between 1 16 (box.cpus or 1)
+    && between 512 1048576 (box.memoryMiB or 512)
+    && between 1 65536 (box.diskGB or 1)
+    && (
+      !box ? image
+      || lib.isDerivation box.image
+      || builtins.isPath box.image
+      || builtins.isString box.image && lib.hasPrefix "/" box.image
+    );
   pathList = paths: builtins.isList paths && builtins.all builtins.isString paths;
   defaultKeys = [
     "allowedPackages"
@@ -195,6 +226,8 @@ in
     let
       inherit (options)
         binName
+        runtime
+        boxlite
         description
         integration
         allowNix
@@ -386,6 +419,19 @@ in
       ] != [ ]
     then
       fail "env cannot override PATH, HOME, SHELL, USER, LOGNAME or PYTHONNOUSERSITE"
+    else if
+      !builtins.elem runtime [
+        "bubblewrap"
+        "boxlite"
+      ]
+    then
+      fail "runtime must be \"bubblewrap\" or \"boxlite\""
+    else if runtime == "bubblewrap" && boxlite != { } then
+      fail "boxlite needs runtime = \"boxlite\""
+    else if !boxOptions boxlite then
+      fail "boxlite accepts only image (a package or an absolute path), cpus (1-16), memoryMiB (at least 512) and diskGB (at least 1)"
+    else if runtime == "boxlite" && unsupportedInBox options != [ ] then
+      fail "runtime = \"boxlite\" does not support ${lib.concatStringsSep ", " (unsupportedInBox options)}"
     else
       true;
 
