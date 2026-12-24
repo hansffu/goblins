@@ -207,7 +207,8 @@ pub fn run_targets(manifest: &Manifest, name: &str) -> Vec<String> {
     }
 }
 /// Resolve a run target for the scope its owner runs in. It never selects
-/// a scope: a different default scope is ignored.
+/// a scope: a different default scope is ignored. A box that needs no scope
+/// runs without one in place of a scope it may not join.
 pub fn select_inherited(
     manifest: &Manifest,
     name: &str,
@@ -227,6 +228,9 @@ pub fn select_inherited(
             if default.as_deref() != Some(scope)
                 && !config.allowed_scopes.iter().any(|s| s == scope) =>
         {
+            if config.boxlite.is_some() && default.is_none() {
+                return resolve(manifest, name, config, None, env);
+            }
             Err(format!("'{name}' does not allow scope '{scope}'").into())
         }
         _ => resolve(manifest, name, config, scope, env),
@@ -539,6 +543,10 @@ mod tests {
 
     #[test]
     fn run_targets_resolve_for_the_owner_scope() {
+        let boxlite = json!({
+            "runner": "/unused", "guest_agent": "/unused", "image": "/unused",
+            "cpus": 1, "memory_mib": 512, "disk_gb": 1,
+        });
         let goblins = json!({
             // A different default scope is ignored, never followed.
             "member": goblin(json!({
@@ -558,6 +566,11 @@ mod tests {
             "joins": goblin(json!({
                 "allowed_scopes": ["work"], "scopes": {"work": goblin(json!({}))},
             })),
+            "box": goblin(json!({"boxlite": boxlite})),
+            "box-elsewhere": goblin(json!({
+                "boxlite": boxlite,
+                "scope": "other", "scopes": {"other": goblin(json!({}))},
+            })),
         });
         let m = parse(manifest(goblins));
         let member = select_inherited(&m, "member", Some("work"), |_| None).unwrap();
@@ -572,6 +585,9 @@ mod tests {
                 .is_none()
         );
         assert!(select_inherited(&m, "unscoped", None, |_| None).is_ok());
+        // A box runs without the owner's scope, unless it needs one itself.
+        let boxed = select_inherited(&m, "box", Some("work"), |_| None).unwrap();
+        assert!(boxed.selected_scope.is_none());
         for (name, scope, error) in [
             (
                 "elsewhere",
@@ -582,6 +598,11 @@ mod tests {
                 "unscoped",
                 Some("work"),
                 "'unscoped' does not allow scope 'work'",
+            ),
+            (
+                "box-elsewhere",
+                Some("work"),
+                "'box-elsewhere' does not allow scope 'work'",
             ),
             (
                 "required",

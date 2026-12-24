@@ -2,7 +2,7 @@
 
 A goblin normally runs in a Bubblewrap sandbox. With =runtime = "boxlite"= it runs in a box instead: a virtual machine of its own, run by BoxLite. It then has its own Linux kernel, its own Nix, and a disk that it may fill and that is thrown away when it stops. Bubblewrap stays the default, and both kinds run under the same daemon.
 
-Boxes are being built, and this is the first version: a goblin with a shell, Claude, Codex or another program, without scopes. The design is in [[file:../specs/BOXLITE.org][specs/BOXLITE.org]].
+Boxes are being built, and this is the first version: a goblin with a shell, Claude, Codex or another program. The design is in [[file:../specs/BOXLITE.org][specs/BOXLITE.org]].
 
 * Turn it on
 
@@ -96,13 +96,24 @@ Claude Code has no such files. It locks its settings and login by creating folde
 
 What it writes outside the workspace and its =rw= files is gone when it stops, including its Nix store.
 
+* Scopes and raids
+
+A box can join a scope, with =scope= and =allowedScopes= as for any goblin. It gets the scope's defaults (packages, environment and files) and its storage, which it may write to. It does not get the scope's network, processes, Docker engine or devices. The other members cannot reach its servers on =localhost=, nor it theirs.
+
+- File locks do not cross between a box and the other members, so do not share storage between them that relies on locks, such as a Gradle home.
+- A box always has the internet, so it cannot join a scope whose members are offline.
+
+Boxes and Bubblewrap goblins can be in one raid, and either can run the other with =goblin run=. A member gets its owner's workspace, working directory and file grants, with their read-only parts, and keeps them when the owner stops. A box does not get its owner's dev shell or Docker. It joins the owner's scope if its configuration allows that scope; otherwise it runs without one, unless it has a =scope= of its own, which is refused as for other goblins.
+
+A box starts anyway without what it cannot have, and says what was left out, for example =left out, because it runs in a box: scope 'work' (network, processes, Docker engine); the raid owner's dev shell=. =goblins run= prints it before it shows the terminal, Emacs shows it as a message and in the goblin's details, and =goblins list= has it as =detail=.
+
 * What a box does not support yet
 
-These settings are refused when the configuration is built, with a message that names them: =allowNix=, =allowedDevices=, =allowedDomains=, =allowedScopes=, =docker.enable=, =hostCommands.enable=, =ports.forward=, =ports.reverse= and =scope=.
+These settings are refused when the configuration is built, with a message that names them: =allowNix=, =allowedDevices=, =allowedDomains=, =docker.enable=, =hostCommands.enable=, =ports.forward= and =ports.reverse=.
 
 While it runs:
 
-- A launch with a dev shell or in a scope fails, also when the goblin gets it from its raid's owner.
+- A launch with =--dev-shell= fails.
 - =goblins grant= and =goblins revoke= are refused: the files are fixed when the goblin starts.
 - =goblins port= commands for the goblin are refused.
 - The goblin's own requests for packages, Docker, ports and host commands are refused with =not supported by this sandbox=, and those for dev shells and flake apps because it has no dev shell.

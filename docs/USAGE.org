@@ -172,7 +172,7 @@ not applied).
 
 It needs a multi-user Nix install with a running daemon. The socket is =/nix/var/nix/daemon-socket/socket=, or =NIX_DAEMON_SOCKET_PATH= in the server's environment; without one the goblin fails to start. Only the socket is shared, not the rest of =/nix/var= or a custom socket's directory.
 
-=allowNix= requires =allowedDomains = null=: the daemon downloads substitutes and fixed-output derivations over the host network, so an offline goblin with Nix would not be offline. Every goblin that may join a scope with Docker must have the same =allowNix=, because a shared Docker engine's store view comes from its members; other scopes may mix them.
+=allowNix= requires =allowedDomains = null=: the daemon downloads substitutes and fixed-output derivations over the host network, so an offline goblin with Nix would not be offline. Every goblin that may join a scope with Docker, except those in [[file:guides/BOXLITE.org][boxes]], must have the same =allowNix=, because a shared Docker engine's store view comes from its members; other scopes may mix them.
 
 The sandbox's home is private and empty at each start, so Cargo, the Nix fetcher cache and similar caches start empty too. Keep them in scope storage, as the =goblins-dev= demo goblin does (=nix/demo-goblins/scopes.nix=):
 

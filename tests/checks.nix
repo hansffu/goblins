@@ -428,11 +428,14 @@ let
         goblins.bad = mkGoblin (base // { runtime = "boxlite"; } // options);
       })
       [
-        { scope = "work"; }
-        { allowedScopes = [ "work" ]; }
         {
           scope = "work";
           docker.enable = true;
+        }
+        # Its own devices are refused, unlike the scope's.
+        {
+          scope = "work";
+          allowedDevices = [ "/dev/kvm" ];
         }
       ]
   # Over the daemon's 1 MiB manifest limit.
@@ -856,18 +859,46 @@ in
             allowedPackages = [ pkgs.coreutils ] ++ tools;
             env.PS1 = "host-test> ";
             worktrees.enable = false;
+            # Members of raids across the runtimes.
+            allowedScopes = [ "work" ];
+            allowedRunTargets = [ "plain" ];
           }
         );
     in
     mkGoblins {
       # TRAMP's tools and $EDITOR.
       editor.emacs.enable = true;
+      scopes.work = mkScope {
+        persistent = false;
+        docker.enable = true;
+        storage.cache.path = "$HOME/.goblins-test-cache";
+        defaults = {
+          env.FROM_SCOPE = "work";
+          allowedDevices = [ "/dev/kvm" ];
+        };
+      };
       goblins = {
         host = shell {
           cpus = 2;
           memoryMiB = 1024;
           diskGB = 5;
         } [ ];
+        # In a Bubblewrap sandbox. With allowNix, unlike the boxes in its scope.
+        plain = mkGoblin (
+          base
+          // {
+            args = [
+              "--noprofile"
+              "--norc"
+              "-i"
+            ];
+            allowedPackages = [ pkgs.coreutils ];
+            allowNix = true;
+            worktrees.enable = false;
+            allowedScopes = [ "work" ];
+            allowedRunTargets = [ "host" ];
+          }
+        );
         broken = shell { image = brokenBoxImage; } [ ];
         # Has Goblins, to run Bubblewrap goblins in the box.
         nesting = shell { } [ configured ];
@@ -2335,6 +2366,27 @@ in
           )).goblin.boxlite;
       in
       box.cpus == 2 && box.memory_mib == 4096 && box.disk_gb == 40 && box.image == "${vmRunner.image}";
+    # In a scope a box gets the defaults, and names the devices it leaves out.
+    assert
+      let
+        scoped =
+          ((mkGoblin (
+            base
+            // {
+              runtime = "boxlite";
+              allowedScopes = [ "work" ];
+            }
+          )).withScopeDefaults
+            {
+              allowedDevices = [ "/dev/kvm" ];
+              env.FROM_SCOPE = "1";
+              scopeStorage.cache = "$HOME/.cache/work";
+            }
+          ).goblin;
+      in
+      scoped.allowed_devices == [ "/dev/kvm" ]
+      && scoped.env.FROM_SCOPE == "1"
+      && scoped.scope_storage.cache == "$HOME/.cache/work";
     # Addresses as the daemon parses them, the mixed IPv6 form included.
     assert
       (mkGoblin (base // { ports.forward = [ "[::ffff:127.0.0.1]:8080:3000" "[::1]:0:3000" ]; }))

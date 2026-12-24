@@ -48,7 +48,9 @@ selection. Only the host can grant new paths at runtime. A shared Docker engine 
 
 By default a member shares your workspace, working directory, scope, dev shell and Docker
 attachment, but runs its own configuration and access (for example another
-agent type); it gains no access for you. Packages you were approved before you
+agent type); it gains no access for you. A member that runs in a virtual
+machine (a box) does not get the dev shell, Docker, or the scope's network and
+processes. Packages you were approved before you
 ran it are approved for it on request without asking the user; packages you
 get afterwards are not.
 

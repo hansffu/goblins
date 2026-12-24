@@ -446,6 +446,8 @@ pub struct Session {
     /// `launch.shell_args` (a resumed conversation).
     pub(crate) arguments: Option<Vec<String>>,
     pub(crate) layout_detail: Option<String>,
+    /// What this goblin, in a box, does not get from its raid owner.
+    not_inherited: Vec<String>,
     pub(crate) discover: Option<goblins_runtime::launch::Discover>,
     layout: Option<goblins_runtime::launch::LaunchPaths>,
     /// The launch's working directory, opened once and validated: the object
@@ -526,6 +528,7 @@ impl Session {
             recreated: Vec::new(),
             arguments: None,
             layout_detail: None,
+            not_inherited: vec![],
             discover: None,
             layout: None,
             pinned_cwd: None,
@@ -555,7 +558,8 @@ impl Session {
     /// owner handed over: its workspace, scope, working directory, dev shell
     /// and Docker attachment, and a lease on every resources directory the
     /// owner holds, kept for the member's life. Everything else comes from
-    /// its own definition.
+    /// its own definition. A box gets no dev shell or Docker, and no scope
+    /// that its configuration may not join.
     pub(crate) fn member(
         member: Member,
         support: Option<crate::LaunchSupport>,
@@ -599,7 +603,19 @@ impl Session {
             });
         }
         session.delegated = Some(delegated);
-        session.launch.dev_shell = handoff.dev_shell;
+        let in_box = session.launch.boxlite.is_some();
+        if in_box {
+            if let Some(name) = owner_scope.filter(|_| session.launch.scope.is_none()) {
+                session.not_inherited.push(format!("scope '{name}'"));
+            }
+            if handoff.dev_shell.is_some() {
+                session
+                    .not_inherited
+                    .push("the raid owner's dev shell".into());
+            }
+        } else {
+            session.launch.dev_shell = handoff.dev_shell;
+        }
         session.launch.editor = editor;
         if session.launch.scope.is_some() {
             let scope = scope.ok_or("the owner's scope has stopped")?;
@@ -610,7 +626,8 @@ impl Session {
                 &session.cancel,
             )?));
         }
-        let enabled = handoff.docker || session.launch.docker.as_ref().is_some_and(|d| d.enabled);
+        let enabled =
+            handoff.docker && !in_box || session.launch.docker.as_ref().is_some_and(|d| d.enabled);
         session.docker_inherit_enabled = Some(enabled);
         if enabled
             && let Some(client) = session
@@ -940,6 +957,33 @@ impl Session {
             None => Support::linux(),
         }
     }
+    /// The joined scope's storage and where this goblin mounts it.
+    fn scope_mounts(
+        &self,
+        binds: &crate::binds::Plan,
+        private: &[PathBuf],
+    ) -> Result<Vec<(&File, &Path)>> {
+        let (Some(scope), Some(selected)) = (&self.scope, &self.launch.scope) else {
+            return Ok(vec![]);
+        };
+        let mut mounts = vec![];
+        for (name, destination) in &selected.mounts {
+            crate::binds::validate(destination, private)?;
+            if let Some(grant) = binds
+                .destinations()
+                .find(|d| d.starts_with(destination) || destination.starts_with(d))
+            {
+                return Err(format!(
+                    "scope storage '{name}' at {} overlaps file grant {}",
+                    destination.display(),
+                    grant.display()
+                )
+                .into());
+            }
+            mounts.push((scope.storage(name)?, destination.as_path()));
+        }
+        Ok(mounts)
+    }
     pub fn start(&mut self, terminal: Option<OwnedFd>) -> Result<()> {
         let etc = crate::sandbox_etc::launch_mounts(&self.launch)?;
         let private = self.private_paths()?;
@@ -1069,9 +1113,6 @@ impl Session {
         )?;
         listener.set_nonblocking(true)?;
         self.listener = Some(listener);
-        if let Some(config) = self.launch.boxlite.clone() {
-            return self.start_box(&config, &binds, &etc, &initial, terminal);
-        }
         if self.launch.scope.is_some() && self.scope.is_none() {
             self.scope = Some(Arc::new(
                 self.scope_broker
@@ -1079,6 +1120,9 @@ impl Session {
                     .ok_or("scope membership broker unavailable")?
                     .request(&self.launch, &self.cancel)?,
             ));
+        }
+        if let Some(config) = self.launch.boxlite.clone() {
+            return self.start_box(&config, &binds, &private, &etc, &initial, terminal);
         }
         if docker {
             fs::create_dir(self.directory.join("docker-socket"))?;
@@ -1301,28 +1345,14 @@ impl Session {
             args.extend(["--proc", "/proc"].map(String::from));
         }
         // Scope storage is for members only, not the shared engine.
-        if let (Some(scope), Some(selected)) = (&self.scope, &self.launch.scope) {
-            for (name, destination) in &selected.mounts {
-                crate::binds::validate(destination, &private)?;
-                if let Some(grant) = binds
-                    .destinations()
-                    .find(|d| d.starts_with(destination) || destination.starts_with(d))
-                {
-                    return Err(format!(
-                        "scope storage '{name}' at {} overlaps file grant {}",
-                        destination.display(),
-                        grant.display()
-                    )
-                    .into());
-                }
-                let directory = scope.storage(name)?.as_raw_fd();
-                sources.push(directory);
-                args.extend([
-                    "--bind-fd".into(),
-                    directory.to_string(),
-                    destination.display().to_string(),
-                ]);
-            }
+        for (directory, destination) in self.scope_mounts(&binds, &private)? {
+            let directory = directory.as_raw_fd();
+            sources.push(directory);
+            args.extend([
+                "--bind-fd".into(),
+                directory.to_string(),
+                destination.display().to_string(),
+            ]);
         }
         // Eager Docker joins need the complete initial package view too; the
         // shell helper is launched only after the engine is ready.

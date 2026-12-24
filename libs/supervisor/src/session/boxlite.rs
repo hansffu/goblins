@@ -12,10 +12,34 @@ const START: Duration = Duration::from_secs(120);
 const REASON: usize = 400;
 
 impl Session {
+    /// What a goblin in a box did not get of its scope's and its raid owner's.
+    pub(crate) fn left_out(&self) -> Option<String> {
+        self.launch.boxlite.as_ref()?;
+        let mut left = vec![];
+        if let Some(scope) = &self.launch.scope {
+            let mut parts = vec!["network"];
+            if scope.definition.pid {
+                parts.push("processes");
+            }
+            if scope.definition.docker {
+                parts.push("Docker engine");
+            }
+            left.push(format!("scope '{}' ({})", scope.name, parts.join(", ")));
+        }
+        // mkGoblin refuses the goblin's own, so these are the scope's.
+        if !self.launch.allowed_devices.is_empty() {
+            let devices = self.launch.allowed_devices.join(", ");
+            left.push(format!("the scope's devices ({devices})"));
+        }
+        left.extend(self.not_inherited.iter().cloned());
+        (!left.is_empty())
+            .then(|| format!("left out, because it runs in a box: {}", left.join("; ")))
+    }
     pub(super) fn start_box(
         &mut self,
         config: &Boxlite,
         binds: &crate::binds::Plan,
+        private: &[PathBuf],
         etc: &[(PathBuf, PathBuf)],
         store: &BTreeSet<PathBuf>,
         terminal: Option<OwnedFd>,
@@ -29,6 +53,9 @@ impl Session {
         let mut grants = vec![(workspace.try_clone()?, PathBuf::from("/workspace"), false)];
         for mount in binds.mounts() {
             grants.push(mount.docker_grant()?);
+        }
+        for (storage, destination) in self.scope_mounts(binds, private)? {
+            grants.push((storage.try_clone()?, destination.into(), false));
         }
         for (source, destination) in etc {
             binds.check_managed(destination)?;

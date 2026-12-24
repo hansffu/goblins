@@ -172,8 +172,6 @@ let
         "hostCommands.enable" = options.hostCommands.enable;
         "ports.forward" = options.ports.forward or [ ] != [ ];
         "ports.reverse" = options.ports.reverse or [ ] != [ ];
-        scope = options.scope != null;
-        allowedScopes = options.allowedScopes != [ ];
       }
     );
   between =
