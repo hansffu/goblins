@@ -129,6 +129,7 @@ While it runs:
 - =goblins grant= and =goblins revoke= are refused: the files are fixed when the goblin starts.
 - =goblins port= commands for the goblin are refused.
 - The goblin's own requests for packages, Docker, ports and host commands are refused with =not supported by this sandbox=, and those for dev shells and flake apps because it has no dev shell.
+- Goblins that you start inside a box, with a Goblins server of its own there, cannot use scopes or Docker: the default image has no =/etc/subuid=, =/etc/subgid=, =newuidmap= or =newgidmap=. The box itself can join a scope on the host.
 - Every shared file that the box has in its cache is an open file on the host, up to the host's hard limit for a process, usually 524288. A box that reads more shared files than that gets "Too many open files" for them.
 - File locks do not cross between the box and the host, so do not let programs on both sides rely on them for the same files.
 
