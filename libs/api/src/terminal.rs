@@ -60,6 +60,9 @@ pub fn size(fd: RawFd) -> Result<libc::winsize> {
     cvt(unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut s) })?;
     Ok(s)
 }
+/// Set by Emacs for the attach commands in Ghostel terminals of their own, which
+/// have nothing to keep.
+const NEW_TERMINAL: &str = "GOBLINS_NEW_TERMINAL";
 /// What gives a terminal of this height a clean screen: everything on it goes
 /// to the scrollback first. A redraw expects an empty screen.
 pub fn clean_screen(rows: u16) -> Vec<u8> {
@@ -96,7 +99,7 @@ pub fn relay(
 /// Relay the frontend's terminal to `terminal` until the stream ends. The
 /// caller says how to resize what is attached and how to find the outcome,
 /// each with `context`, whatever the caller calls the daemon with. What is on
-/// the frontend's screen moves to its scrollback first.
+/// the frontend's screen moves to its scrollback first, unless it is new.
 ///
 /// A `bridge` relays for a program over pipes instead: standard input and
 /// output are not a terminal and the program resizes through the daemon
@@ -145,7 +148,9 @@ fn relay_io<C>(
     let _output_flags = NonblockingOutput::new(output_fd)?;
     // Nothing to clean where the output is not a terminal.
     let mut to_terminal = match size(output_fd) {
-        Ok(size) if !bridge => clean_screen(size.ws_row),
+        Ok(size) if !bridge && std::env::var_os(NEW_TERMINAL).is_none() => {
+            clean_screen(size.ws_row)
+        }
         _ => vec![],
     };
     let mut to_shell = Vec::<u8>::new();

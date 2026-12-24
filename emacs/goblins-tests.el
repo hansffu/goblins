@@ -6397,6 +6397,17 @@ drops what was typed before it took over the terminal."
 
 (defvar goblins-test--backtrace nil)
 
+(ert-deftest goblins-attach-says-that-its-terminal-is-new ()
+  (let ((goblins-terminal-snapshot nil) marker)
+    (cl-letf (((symbol-function 'ghostel-exec)
+               (lambda (&rest _) (setq marker (getenv "GOBLINS_NEW_TERMINAL")))))
+      (goblins--run-attach nil "goblins" '("attach" "a") nil nil nil nil)
+      (should (equal marker "1"))
+      (setq marker nil)
+      (with-temp-buffer
+        (goblins--bridge-redraw (current-buffer) "goblins" '("attach" "a") nil))
+      (should (equal marker "1")))))
+
 (defun goblins-test-box-live ()
   "Files, a process and an edit in the goblin boxed, which runs in a box."
   (let* ((directory (getenv "GOBLINS_TEST_STATE"))

@@ -151,6 +151,15 @@ class BackgroundTerminalsWorkflow(unittest.TestCase):
             self.assertEqual([line for line in scrollback if line][-31:],
                              [f"old {n}" for n in range(1, 31)] + ["unfinished"])
 
+        with step("Emacs' own new terminals get the redraw alone"):
+            self.assertEqual(self.terminal("detach", "gribble", "app").returncode, 0)
+            person.close()
+            d.wait(lambda: not self.named("app")["attached"])
+            new = Terminal(self.command("attach", "gribble", "app"), env={**os.environ, "GOBLINS_NEW_TERMINAL": "1"})
+            self.addCleanup(new.close)
+            screen_wait(new, lambda text: "<live>" in text)
+            self.assertNotIn(b"\n" * 24, new.buffer)
+
         with step("a full-screen program is redrawn for the next frontend"):
             self.create("--name", "full", "--", "sh", "-c",
                         r'printf "\033[?1049h\033[2J\033[3;5HFULLSCREEN"; exec sleep 600')

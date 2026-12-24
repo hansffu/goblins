@@ -2535,6 +2535,13 @@ Ghostel's own process, or the attach command of a bridged terminal."
   (with-current-buffer (or buffer (current-buffer))
     (or (bound-and-true-p ghostel--process) goblins--bridge)))
 
+(defun goblins--exec-attach (buffer program args identity)
+  "Run PROGRAM with ARGS, an attach command, in BUFFER with `ghostel-exec'.
+IDENTITY is its `ghostel-identity'.  The terminal is new, so the command need
+not move old text to the scrollback."
+  (let ((process-environment (cons "GOBLINS_NEW_TERMINAL=1" process-environment)))
+    (ghostel-exec buffer program args identity)))
+
 (defun goblins--run-attach (buffer program args identity source resize attached)
   "Run PROGRAM with ARGS, a Goblins attach command, as BUFFER's terminal.
 IDENTITY becomes its `ghostel-identity'.  Without `goblins-terminal-snapshot'
@@ -2550,7 +2557,7 @@ has the terminal attached, run again with `ghostel-exec' and a redraw.
 ATTACHED returns the request (METHOD PARAMS TEST) that asks the daemon, and
 TEST is called with its result and returns non-nil while it is attached."
   (if (not goblins-terminal-snapshot)
-      (ghostel-exec buffer program args identity)
+      (goblins--exec-attach buffer program args identity)
     (goblins--require-ghostel t)
     (with-current-buffer
         (ghostel-make-terminal buffer
@@ -2755,7 +2762,7 @@ From a local directory, as the first attach: the buffer may be in a goblin's
       (setq default-directory (expand-file-name "~/"))
       (unwind-protect
           (let ((ghostel-kill-buffer-on-exit nil))
-            (ghostel-exec buffer program args identity))
+            (goblins--exec-attach buffer program args identity))
         (setq default-directory directory)))))
 
 (defcustom goblins-kill-buffer-on-detach t
