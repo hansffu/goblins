@@ -11,7 +11,8 @@ permissions:
 
 jobs:
   # The dev shell compiles Emacs packages, which only our own binary cache may
-  # have. Build it once per flake.lock and flake.nix, not in every stage.
+  # have. Build it once per nix/dev-shell.nix and flake.lock, all it depends
+  # on, not in every stage.
   dev-shell:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -24,7 +25,7 @@ jobs:
           persist-credentials: false
 
       - id: key
-        run: echo "key=dev-shell-${{ hashFiles('flake.nix', 'flake.lock') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=dev-shell-${{ hashFiles('nix/dev-shell.nix', 'flake.lock') }}" >> "$GITHUB_OUTPUT"
 
       - &nix
         uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1

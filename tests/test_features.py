@@ -140,6 +140,16 @@ class FeatureTests(unittest.TestCase):
         shared = " ".join(re.findall(r"^ +checks: (.+)$", workflow, re.MULTILINE)).split()
         self.assertCountEqual(shared, packages)
 
+    def test_ci_caches_the_dev_shell_by_all_it_depends_on(self):
+        # Flake inputs, which flake.lock pins, and no other file.
+        flake = (ROOT / "flake.nix").read_text()
+        self.assertIn("      devShell = import ./nix/dev-shell.nix { inherit nixpkgs ghostty; };\n", flake)
+        shell = (ROOT / "nix/dev-shell.nix").read_text()
+        self.assertTrue(shell.split("\n{ ")[1].startswith("nixpkgs, ghostty }:"))
+        self.assertNotRegex(shell, r"\.\.?/")
+        workflow = (ROOT / ".github/workflows/checks.yml").read_text()
+        self.assertIn("key=dev-shell-${{ hashFiles('nix/dev-shell.nix', 'flake.lock') }}\"", workflow)
+
     def test_ci_publishes_every_package_an_installation_compiles(self):
         checks = (ROOT / "tests/checks.nix").read_text()
         packages = set(re.findall(r"^  ([a-z-]+) = \(?import \.\./(?:packages|features)/", checks, re.MULTILINE))
