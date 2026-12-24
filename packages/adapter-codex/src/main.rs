@@ -440,7 +440,8 @@ fn enforce(server: &mut Server, thread: &str, approval: &Value) -> Result<Value>
 }
 /// Create the goblin's conversation, or load the recorded one, with its
 /// policy. A new one is named at once, which saves it, so the terminal can
-/// resume it before its first turn. Returns the thread.
+/// resume it before its first turn, and so is one that lost its name. Returns
+/// the thread.
 fn open(server: &mut Server, thread: Option<&str>, bypass: bool, name: &str) -> Result<Value> {
     let (mut result, approval) = match thread {
         Some(thread) => {
@@ -458,16 +459,10 @@ fn open(server: &mut Server, thread: Option<&str>, bypass: bool, name: &str) -> 
         }
         None => {
             let approval = approval(server, bypass, None)?;
-            let mut result = server.call(
+            let result = server.call(
                 "thread/start",
                 json!({"approvalPolicy":approval,"sandbox":"danger-full-access"}),
             )?;
-            let id = result["thread"]["id"]
-                .as_str()
-                .ok_or("thread response has no id")?
-                .to_owned();
-            server.call("thread/name/set", json!({"threadId":id,"name":name}))?;
-            result["thread"]["name"] = json!(name);
             (result, approval)
         }
     };
@@ -475,6 +470,11 @@ fn open(server: &mut Server, thread: Option<&str>, bypass: bool, name: &str) -> 
         .as_str()
         .ok_or("thread response has no id")?
         .to_owned();
+    // Codex keeps names in its database, which a goblin in a box starts anew.
+    if thread.is_none() || result["thread"]["name"].is_null() {
+        server.call("thread/name/set", json!({"threadId":id,"name":name}))?;
+        result["thread"]["name"] = json!(name);
+    }
     // A loaded thread can keep its own policy despite the request's.
     if !permitted(&result, &approval) {
         let verified = enforce(server, &id, &approval)?;
