@@ -418,7 +418,6 @@ let
     { allowedDevices = [ "/dev/kvm" ]; }
     { allowedDomains = [ ]; }
     { hostCommands.enable = true; }
-    { onAttach.command = [ "client" ]; }
     { ports.forward = [ "8080" ]; }
     { ports.reverse = [ "5432" ]; }
   ]
@@ -862,6 +861,8 @@ in
         );
     in
     mkGoblins {
+      # TRAMP's tools and $EDITOR.
+      editor.emacs.enable = true;
       goblins = {
         host = shell {
           cpus = 2;

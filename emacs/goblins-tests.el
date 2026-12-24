@@ -6397,6 +6397,54 @@ drops what was typed before it took over the terminal."
 
 (defvar goblins-test--backtrace nil)
 
+(defun goblins-test-box-live ()
+  "Files, a process and an edit in the goblin boxed, which runs in a box."
+  (let* ((directory (getenv "GOBLINS_TEST_STATE"))
+         (goblins-state-directory directory)
+         (goblins-executable (getenv "GOBLINS_APP"))
+         (goblins-editor-approval 'approve)
+         (project (concat "/goblins:boxed:" (getenv "GOBLINS_TEST_PROJECT") "/"))
+         (default-directory temporary-file-directory))
+    (setq server-name "goblins-test"
+          server-socket-dir (getenv "GOBLINS_TEST_SERVER_DIR"))
+    (server-start)
+    ;; A file shared with the host, and a new one on the box's own disk.
+    (with-current-buffer (find-file-noselect (concat project "notes.txt"))
+      (should (equal (buffer-string) "from the host\n"))
+      (goto-char (point-max))
+      (insert "from Emacs\n")
+      (save-buffer))
+    (with-current-buffer (find-file-noselect "/goblins:boxed:~/new.txt")
+      (insert "héllo from Emacs\n")
+      (save-buffer))
+    (should (equal (goblins-test--in directory "boxed" "cat ~/new.txt") "héllo from Emacs\n"))
+    (with-current-buffer (dired-noselect project)
+      (goto-char (point-min))
+      (should (search-forward "notes.txt" nil t)))
+    ;; A process there, which ends with Emacs' own.
+    (let* ((default-directory project)
+           (running (lambda ()
+                      (string-match-p "sleep 6001" (goblins-test--in
+                                                    directory "boxed"
+                                                    "cat /proc/[0-9]*/cmdline | tr '\\0' ' '"))))
+           (process (start-file-process "boxed-sleep" nil "sleep" "6001")))
+      (goblins-test--wait running)
+      (delete-process process)
+      (goblins-test--wait (lambda () (not (funcall running)))))
+    ;; $EDITOR in the box waits until the file is done here.
+    (let ((editor (start-process "boxed-editor" nil goblins-executable "--state-dir" directory
+                                 "exec" "boxed" "--" "sh" "-c" "$EDITOR /tmp/message"))
+          (message "/goblins:boxed:/tmp/message"))
+      (goblins-test--wait (lambda () (get-file-buffer message)))
+      (with-current-buffer (get-file-buffer message)
+        (insert "edited\n")
+        (save-buffer)
+        (should (process-live-p editor))
+        (server-edit))
+      (goblins-test--wait (lambda () (not (process-live-p editor))))
+      (should (eq (process-exit-status editor) 0))
+      (should (equal (goblins-test--in directory "boxed" "cat /tmp/message") "edited\n")))))
+
 (defun goblins-test-tramp-live ()
   "Run the TRAMP scenario, write ok or the failure to the result file, exit."
   (let ((result (getenv "GOBLINS_TEST_RESULT")))

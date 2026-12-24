@@ -17,8 +17,7 @@ import ./shell.nix {
       cpus = 8;
       memoryMiB = 8192;
     };
-    # tmux, because a box has only one terminal so far.
-    allowedPackages = commonTools ++ [ pkgs.tmux ];
+    allowedPackages = commonTools;
     allowedRunTargets = [ ];
     # A box starts with an empty store. What a file names comes along from the
     # host's, so `nix develop` has nothing to download or build.

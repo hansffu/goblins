@@ -21,6 +21,7 @@ import time
 import unittest
 import uuid
 
+import test_emacs
 from box_support import TIMEOUT, WITHOUT_JAIL, Box, alive, read_all, read_until, repaint, set_size
 from build_support import cache_directory, fixture_app, fixture_path
 from daemon_support import Daemon
@@ -493,8 +494,7 @@ print(json.dumps(result))
             box.close()
 
 
-@unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")
-class BoxGoblinTests(unittest.TestCase):
+class BoxGoblins(unittest.TestCase):
     """Goblins in boxes, through the daemon and the supervisor."""
 
     @classmethod
@@ -511,8 +511,16 @@ class BoxGoblinTests(unittest.TestCase):
         self.boxes = self.root / "cache/goblins/boxes"
         self.project = self.root / "project"
         self.project.mkdir()
-        self.d = Daemon(self.app, env=dict(os.environ, XDG_CACHE_HOME=str(self.root / "cache")))
+        self.d = Daemon(self.app, env=dict(os.environ, XDG_CACHE_HOME=str(self.root / "cache"), **self.environment()))
         self.addCleanup(self.d.close)
+
+    def environment(self):
+        """More variables for the daemon."""
+        return {}
+
+    def host(self, *arguments):
+        """The command line of a person on the host."""
+        return [str(self.app), "--state-dir", str(self.d.state), *arguments]
 
     def start(self, name="host", manifest=None, **options):
         """Starts a goblin and returns its record once it runs or has failed."""
@@ -521,9 +529,13 @@ class BoxGoblinTests(unittest.TestCase):
             "cwd": str(self.project), "rows": 24, "cols": 100, **options})["session"]
         return self.d.wait(lambda: (r if (r := self.d.get(session))["state"] != "starting" else None), timeout=90)
 
-    def terminal(self, session):
-        terminal = Terminal([str(self.app), "--state-dir", str(self.d.state), "attach", session])
+    def attach(self, *arguments):
+        terminal = Terminal(self.host(*arguments))
         self.addCleanup(terminal.close)
+        return terminal
+
+    def terminal(self, session):
+        terminal = self.attach("attach", session)
         terminal.expect("host-test> ")
         return terminal
 
@@ -565,6 +577,9 @@ class BoxGoblinTests(unittest.TestCase):
         return Path(f"/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/boxlite",
                     (directory / "box-id").read_text())
 
+
+@unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")
+class BoxGoblinTests(BoxGoblins):
     def test_a_shell_goblin_lives_in_a_box(self):
         d = self.d
         with step("it starts with its files, its settings and the tools of its configuration and image"):
@@ -656,3 +671,157 @@ class BoxGoblinTests(unittest.TestCase):
         self.assertTrue(directory.exists())
         d.cli("gc")
         self.assertFalse(directory.exists() or cgroup.exists())
+
+
+@unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")
+class BoxWorkTests(BoxGoblins):
+    """Commands, terminals and an editor in a box. The other features' tests cover the same for Bubblewrap, and
+    look for the goblin's processes on the host, where a box shows none."""
+
+    def execute(self, *arguments, **options):
+        return subprocess.run(self.host("exec", *arguments), capture_output=True, timeout=30, **options)
+
+    def sleeping(self, marker):
+        """How many `sleep MARKER...` processes the box has."""
+        listing = self.execute("boxed", "--", "sh", "-c", "for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline; echo; "
+                               "done 2> /dev/null").stdout.decode()
+        return sum(line.startswith(f"sleep {marker}") for line in listing.splitlines())
+
+    def listed(self, name):
+        terminals = self.d.rpc.call("terminals.list", {"session": "boxed"})["terminals"]
+        return next((t for t in terminals if t["name"] == name), None)
+
+    def test_commands_and_terminals_in_a_box(self):
+        d = self.d
+        record = self.start(agent_name="boxed")
+        self.assertEqual(record["state"], "running", record)
+
+        with step("a command without a terminal has its own output, errors, directory and exit code"):
+            r = self.execute("-w", "/tmp", "-e", "WORD=1 2", "boxed", "--", "sh", "-c",
+                             'pwd; echo "$WORD"; test -t 0 || echo no-tty; echo err >&2; exit 4')
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (4, b"/tmp\n1 2\nno-tty\n", b"err\n"))
+            data = random.Random(7).randbytes(1_000_000)
+            r = self.execute("boxed", "--", "cat", input=data)
+            self.assertEqual((r.returncode, r.stdout == data), (0, True), r.stderr)
+            r = self.execute("boxed", "--", "no-such-command")
+            self.assertEqual(r.returncode, 127)
+            self.assertIn(b"no-such-command: command not found", r.stderr)
+
+        with step("a command with a terminal follows its size and has its exit code"):
+            shell = self.attach("exec", "-t", "boxed", "--", "bash", "--noprofile", "--norc")
+            shell.send("test -t 0 && echo TTY=yes; stty size\n")
+            shell.expect(r"TTY=yes\n24 100\n")
+            shell.resize(30, 120)
+            shell.send("stty size\n")
+            shell.expect(r"\n30 120\n")
+            shell.send("exit 3\n")
+            self.assertEqual(shell.wait(), 3)
+
+        with step("cancelling leaves nothing running, with and without a terminal"):
+            stubborn = "trap '' HUP TERM; sleep 4001 & sleep 4002; wait"
+            client = subprocess.Popen(self.host("exec", "boxed", "--", "sh", "-c", stubborn))
+            self.addCleanup(client.kill)
+            shell = self.attach("exec", "-t", "boxed", "--", "sh", "-c", stubborn)
+            d.wait(lambda: self.sleeping("400") == 4)
+            client.kill()
+            client.wait()
+            shell.close()
+            d.wait(lambda: self.sleeping("400") == 0)
+            d.wait(lambda: d.get("boxed")["execs"] == 0)
+            # Also what has left the command's process group, but never the goblin's own program.
+            client = subprocess.Popen(self.host("exec", "boxed", "--", "bash", "-c",
+                                                "set -m; sleep 4003 & set +m; sleep 4004"))
+            self.addCleanup(client.kill)
+            d.wait(lambda: self.sleeping("400") == 2)
+            d.rpc.call("sessions.kill_execs", {"session": "boxed"})
+            self.assertEqual(client.wait(10), 128 + signal.SIGHUP)
+            d.wait(lambda: self.sleeping("400") == 0)
+
+        with step("the goblin's own terminal goes on while detached, and is redrawn"):
+            terminal = self.terminal("boxed")
+            terminal.send("kept=before; echo FIRST-$kept\n")
+            terminal.expect("\nFIRST-before\n")
+            terminal.send("goblin detach; sleep 1; echo AWAY-$kept\n")
+            self.assertEqual(terminal.wait(), 0)
+            d.wait(lambda: d.get("boxed")["terminal_detached"])
+            terminal = self.attach("attach", "boxed")
+            terminal.expect(r"\nFIRST-before\n")
+            terminal.expect("AWAY-before\n")
+            self.assertEqual(self.run_in(terminal, 'test "$kept" = before'), 0)
+
+        with step("another terminal keeps its screen between frontends, and closing it ends what it started"):
+            d.cli("terminal", "create", "boxed", "--name", "app", "--", "sh", "-c",
+                  'sleep 4005 & echo UP; while read line; do echo "<$line>"; done')
+            app = self.attach("terminal", "attach", "boxed", "app")
+            app.expect("UP")
+            app.send("hello\n")
+            app.expect("<hello>")
+            d.cli("terminal", "detach", "boxed", "app")
+            app.expect("detached from t1")
+            self.assertEqual(app.wait(), 0)
+            d.wait(lambda: not self.listed("app")["attached"])
+            d.cli("terminal", "send", "boxed", "app", "--text", "away", "--keys", "enter")
+            d.cli("terminal", "wait", "boxed", "app", "--match", "<away>")
+            app = self.attach("terminal", "attach", "boxed", "t1")
+            app.expect(r"UP\nhello\n<hello>\naway\n<away>")
+            self.assertEqual(self.sleeping("4005"), 1)
+            d.cli("terminal", "close", "boxed", "app")
+            d.wait(lambda: self.listed("app") is None)
+            d.wait(lambda: self.sleeping("4005") == 0)
+
+        with step("the goblin makes terminals of its own"):
+            self.assertEqual(self.run_in(
+                terminal, "goblin terminal create --name own -- sh -c 'echo OWN; sleep 4006' && "
+                "goblin terminal wait own --match OWN"), 0)
+            self.assertEqual(self.listed("own")["origin"], "agent")
+
+    def test_a_server_in_a_box_starts_a_client_for_each_attachment(self):
+        config = json.loads(Path(self.d.manifest).read_text())
+        config["goblins"]["host"].update(
+            args=["--noprofile", "--norc", "-c", "echo SERVER_UP; exec sleep 5001"],
+            on_attach={"command": ["sh", "-c", "echo CLIENT=$(stty size | tr ' ' x); exec sleep 5002"],
+                       "timeout": 30, "wait_for": []},
+            on_detach=["sh", "-c", "echo {attach.pid} >> /tmp/detached"])
+        manifest = self.root / "manifest.json"
+        manifest.write_text(json.dumps(config))
+        record = self.start(manifest=manifest, agent_name="boxed")
+        self.assertEqual(record["state"], "running", record)
+        self.d.wait(lambda: "SERVER_UP" in Path(record["server_log"]).read_text())
+        for number in 1, 2:
+            client = self.attach("attach", "boxed")
+            client.expect(r"CLIENT=24x100\n")
+            self.d.wait(lambda: self.sleeping("500") == 2)
+            self.d.cli("detach", "boxed")
+            self.assertEqual(client.wait(), 0)
+            self.d.wait(lambda: self.sleeping("5002") == 0)
+            self.assertEqual(self.sleeping("5001"), 1)
+            self.d.wait(lambda: len(self.execute("boxed", "--", "cat", "/tmp/detached").stdout.split()) == number)
+
+
+@unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")
+class BoxEmacsTests(BoxGoblins):
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which(test_emacs.EMACS):
+            raise unittest.SkipTest("Emacs is not installed")
+        super().setUpClass()
+
+    def environment(self):
+        self.server = Path(tempfile.mkdtemp(prefix="ge-box-"))
+        self.addCleanup(shutil.rmtree, self.server)
+        # The daemon's emacsclient reaches only this test's Emacs, and is its own.
+        return {"EMACS_SOCKET_NAME": str(self.server / "goblins-test"),
+                "PATH": os.path.dirname(shutil.which(test_emacs.EMACS)) + os.pathsep + os.environ["PATH"]}
+
+    def test_emacs_opens_and_saves_files_in_a_box(self):
+        (self.project / "notes.txt").write_text("from the host\n")
+        record = self.start(agent_name="boxed")
+        self.assertEqual(record["state"], "running", record)
+        result = subprocess.run(
+            [test_emacs.EMACS, test_emacs.EMACS_HOME, "--batch", "-Q", "-l", test_emacs.EMACS_INIT,
+             "-l", "goblins-tests", "-f", "goblins-test-box-live"],
+            env={**os.environ, "GOBLINS_APP": str(self.app), "GOBLINS_TEST_STATE": str(self.d.state),
+                 "GOBLINS_TEST_SERVER_DIR": str(self.server), "GOBLINS_TEST_PROJECT": str(self.project)},
+            capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.project / "notes.txt").read_text(), "from the host\nfrom Emacs\n")
