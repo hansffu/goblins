@@ -36,7 +36,7 @@ The host must be x86_64 Linux with cgroup v2, unprivileged user namespaces and =
 
 | Setting in =boxlite= | Meaning |
 |---|---|
-| =image= | The image that the box boots, a package or an absolute path. Defaults to the one that comes with Goblins. See [[file:BOX-IMAGES.org][the image guide]] |
+| =image= | The image that the box boots, a package or an absolute path outside =/tmp=. Defaults to the one that comes with Goblins. See [[file:BOX-IMAGES.org][the image guide]] |
 | =cpus= | Processors, 1 to 16. Defaults to 4 |
 | =memoryMiB= | Memory, at least 512. Defaults to 4096. The host gives it out as the box first uses it, also for cached files, and gets it back when the box stops. =/tmp= in the box is in memory, and holds at most half of it |
 | =diskGB= | The most that the box's disk can hold, at least 1. Defaults to 40. It takes up space only as it fills, but an image larger than this makes it larger |

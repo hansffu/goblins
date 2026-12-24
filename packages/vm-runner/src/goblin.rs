@@ -440,6 +440,9 @@ pub fn run(config: &str, jail: bool) -> Result<i32, Error> {
     };
 
     crate::image::check_layout(&config.image)?;
+    if jail && fs::canonicalize(&config.image)?.starts_with("/tmp") {
+        return Err("the image is in /tmp, which the box replaces; keep it elsewhere".into());
+    }
     let [home, files, store] = ["home", "files", "store"].map(|name| config.directory.join(name));
     for folder in [&home, &files, &store] {
         fs::create_dir_all(folder)?;
