@@ -1422,8 +1422,13 @@ mod tests {
             &slave,
             "\x1b[?2004h\x1b[?1h\x1b]2;building\x1b\\prompt> \x1b[3",
         );
-        terminals.tick(false, &mut events);
-        let before = screen_of(&mut terminals, id).state();
+        // The kernel may hand the second part over a moment after the first.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut before = screen_of(&mut terminals, id).state();
+        while before.0.last().map(String::as_str) != Some("prompt>") && Instant::now() < deadline {
+            terminals.tick(false, &mut events);
+            before = screen_of(&mut terminals, id).state();
+        }
         // The snapshot keeps the size the pane had; the frontend resizes
         // after restoring it, as the pane does.
         let (mut client, snapshot) = attach_snapshot(&mut terminals, id, (30, 100), &mut events);

@@ -79,6 +79,9 @@ _box *args:
     }
     trap cleanup EXIT
     "$goblins" --state-dir "$base/state" server start >/dev/null
+    # It scrolls up when the goblin opens.
+    echo "From another terminal: $goblins --state-dir $base/state list, exec -t NAME, terminal create NAME"
+    echo "In Emacs: GOBLINS_STATE_DIR=$base/state GOBLINS_EXECUTABLE=$goblins just emacs"
     "$goblins" --state-dir "$base/state" run "$@"
 
 # Enter `nix develop` once, then run these commands directly.
