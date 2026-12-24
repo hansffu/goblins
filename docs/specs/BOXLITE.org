@@ -1,6 +1,6 @@
 #+title: BoxLite as a per-goblin runtime
 
-Status: agreed design, steps 1 to 8 done, 2026-12-24. =runtime = "boxlite"= runs a goblin with a program in its terminal, or Claude or Codex, commands, extra terminals and Emacs work in it, and Goblins can be developed in such a box. This is the spec for [[https://github.com/hansffu/goblins/issues/5][issue #5]]. The [[file:BOXLITE-PLAN.org][implementation plan]] splits it into steps. Step 1 showed that BoxLite's host jail and the combined share work, but BoxLite applies its seccomp filter only to a box without a network, which this design cannot use. That is accepted for the first version.
+Status: agreed design, steps 1 to 9 done, 2026-12-24. =runtime = "boxlite"= runs a goblin with a program in its terminal, or Claude or Codex, commands, extra terminals and Emacs work in it, it can join scopes and raids, and Goblins can be developed in such a box. This is the spec for [[https://github.com/hansffu/goblins/issues/5][issue #5]]. The [[file:BOXLITE-PLAN.org][implementation plan]] splits it into steps. Step 1 showed that BoxLite's host jail and the combined share work, but BoxLite applies its seccomp filter only to a box without a network, which this design cannot use. That is accepted for the first version.
 
 * Goal
 
