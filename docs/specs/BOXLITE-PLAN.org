@@ -309,7 +309,7 @@ Done when:
 
 *Learned:*
 
-- Codex reads =CODEX_SQLITE_HOME=, which moves only its databases. It fills new ones from the conversation files, so the box and the host list each other's conversations, even while both run. With 1500 conversations of 0.5 MB, the first start took 2.6 s and the next 0.1 s. The launcher waits up to 60 s for Codex's server in a box, instead of 10.
+- Codex's =sqlite_home= moves only its databases, and =log_dir= the one with its logs. In =config.toml= they go before =CODEX_SQLITE_HOME=, so the launcher sets them on the command line. Codex fills new ones from the conversation files, so the box and the host list each other's conversations, even while both run. With 1500 conversations of 0.5 MB, the first start took 2.6 s and the next 0.1 s. The launcher waits up to 60 s for Codex's server in a box, instead of 10.
 - Names, goals and queued messages are only in the databases. The adapter names a resumed conversation after the goblin when it has no name.
 - Codex refuses to open a conversation that another process has open, with a file lock. That does not work across the box and the host.
 - Codex's memories folder is written from its database, so a second database would remove what the first one wrote. The launcher turns memories off in a box.

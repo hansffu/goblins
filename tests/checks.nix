@@ -994,7 +994,7 @@ in
         # `codex` on PATH runs its own engine with full access.
         grep -Fq -- 'exec "$codex_executable" --sandbox danger-full-access' $launcher/bin/codex
         grep -q -- "-c 'sandbox_mode=\"danger-full-access\"'" $launcher/bin/goblins-codex-server
-        if grep -q -e CODEX_SQLITE_HOME -e memories $launcher/bin/*codex*; then exit 1; fi
+        if grep -q -e sqlite_home -e memories $launcher/bin/*codex*; then exit 1; fi
         # The terminal joins the conversation as it is; the adapter set its policy.
         if grep -Eq -- '--sandbox|--ask-for-approval' $launcher/bin/goblins-codex-attach; then exit 1; fi
       done
@@ -1003,8 +1003,7 @@ in
       grep -q -- "-c 'approval_policy=\"never\"'" ${bypass.codex}/bin/goblins-codex-server
       grep -Fq -- '"''${thread[@]}" --bypass-permissions' ${bypass.codex}/bin/goblins-codex-server
       for program in ${box.entry} $(dirname ${box.entry})/codex; do
-        grep -Fq -- 'export CODEX_SQLITE_HOME=$HOME/.goblins-codex' $program
-        grep -Fq -- '--enable hooks --disable memories' $program
+        grep -Fq -- "--enable hooks -c \"sqlite_home='\$HOME/.goblins-codex'\" -c \"log_dir='\$HOME/.goblins-codex'\" --disable memories" $program
       done
       touch $out
     '';

@@ -66,7 +66,7 @@ The runner mounts each store path into the second folder, so the box sees only t
 
 =mkClaudeGoblin= and =mkCodexGoblin= work in a box with the same launchers, hooks and adapters, which reach the daemon through =request.sock=. The folder with the agent's login, settings and conversations is shared as a whole, because both agents save the login by renaming a new file over the old one, which fails on a file that is shared by itself.
 
-File locks do not cross into the box, so what needs them for more than an append stays there. For Codex that is its SQLite databases: the launcher sets =CODEX_SQLITE_HOME= to a folder in the box's home. Codex builds them again from the conversation files in =CODEX_HOME=, so resuming works in a new box. The launcher also turns off Codex's memories, which Codex writes to the shared folder from its database. Claude Code needs nothing: it locks by creating folders, and has no database.
+File locks do not cross into the box, so what needs them for more than an append stays there. For Codex that is its SQLite databases: the launcher sets Codex's =sqlite_home= and =log_dir= to a folder in the box's home, on the command line, which goes before =config.toml=. Codex builds them again from the conversation files in =CODEX_HOME=, so resuming works in a new box. The launcher also turns off Codex's memories, which Codex writes to the shared folder from its database. Claude Code needs nothing: it locks by creating folders, and has no database.
 
 An agent in a box gets the skill =goblins-box= instead of those for packages, Docker, ports and dev shells.
 

@@ -880,8 +880,11 @@ class BoxAgentTests(BoxGoblins):
     def test_codex_keeps_its_databases_in_the_box_and_its_conversations_on_the_host(self):
         d, codex = self.d, self.home / ".codex"
         (codex / "auth.json").write_text('{"OPENAI_API_KEY":"goblins-test-not-a-real-key"}')
+        # The host's databases may have a folder of their own, which the box leaves alone.
         (codex / "config.toml").write_text('''model = "fixture"
 model_provider = "scripted"
+sqlite_home = "databases"
+log_dir = "databases"
 [model_providers.scripted]
 name = "scripted"
 base_url = "http://127.0.0.1:18765/v1"
