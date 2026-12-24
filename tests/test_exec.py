@@ -93,8 +93,10 @@ class ExecWorkflow(ExecFixture):
             t = Terminal(self.command("-t", "gribble"))
             self.addCleanup(t.close)
             t.send("test -t 0 && echo TTY=yes; stty size; echo $((6*7))\n")
-            t.expect(r"TTY=yes\n24 100\n42\n")
+            t.expect(r"TTY=yes\n24 100\n42\n.*\$ ")
             t.resize(30, 120)
+            # What is typed may overtake the size, for which Bash redraws its prompt.
+            t.expect(r"\$ ")
             t.send("stty size\n")
             t.expect(r"\n30 120\n")
             t.send("exit 3\n")

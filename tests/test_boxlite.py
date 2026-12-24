@@ -684,8 +684,10 @@ class BoxWorkTests(BoxGoblins):
         with step("a command with a terminal follows its size and has its exit code"):
             shell = self.attach("exec", "-t", "boxed", "--", "bash", "--noprofile", "--norc")
             shell.send("test -t 0 && echo TTY=yes; stty size\n")
-            shell.expect(r"TTY=yes\n24 100\n")
+            shell.expect(r"TTY=yes\n24 100\nhost-test> ")
             shell.resize(30, 120)
+            # What is typed may overtake the size, for which Bash redraws its prompt.
+            shell.expect("host-test> ")
             shell.send("stty size\n")
             shell.expect(r"\n30 120\n")
             shell.send("exit 3\n")
