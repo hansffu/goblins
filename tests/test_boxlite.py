@@ -503,6 +503,9 @@ print(json.dumps(result))
 class BoxGoblins(unittest.TestCase):
     """Goblins in boxes, through the daemon and the supervisor."""
 
+    # Whether each goblin works in a copy of the project (server --workspace).
+    copies = False
+
     @classmethod
     def setUpClass(cls):
         require_boxes()
@@ -517,7 +520,8 @@ class BoxGoblins(unittest.TestCase):
         self.boxes = self.root / "cache/goblins/boxes"
         self.project = self.root / "project"
         self.project.mkdir()
-        self.d = Daemon(self.app, env=dict(os.environ, XDG_CACHE_HOME=str(self.root / "cache"), **self.environment()))
+        self.d = Daemon(self.app, env=dict(os.environ, XDG_CACHE_HOME=str(self.root / "cache"), **self.environment()),
+                        workspace=self.project if self.copies else None)
         self.addCleanup(self.d.close)
 
     def environment(self):
@@ -593,10 +597,10 @@ class BoxGoblinTests(BoxGoblins):
             reference.mkdir()
             (reference / "kept").write_text("reference")
             config = json.loads(Path(d.manifest).read_text())
-            config["goblins"]["host"]["binds"]["ro"] = [str(reference)]
+            config["goblins"]["host"]["scopes"]["work"]["binds"]["ro"] = [str(reference)]
             manifest = self.root / "manifest.json"
             manifest.write_text(json.dumps(config))
-            record = self.start(manifest=manifest, agent_name="boxed")
+            record = self.start(manifest=manifest, agent_name="boxed", scope="work")
             self.assertEqual(record["state"], "running", record)
             self.assertIsNone(record["identity"])
             session = record["id"]
@@ -621,8 +625,9 @@ class BoxGoblinTests(BoxGoblins):
                               d.cli("port", *command, check=False).stderr)
             self.assertEqual(self.run_in(terminal, "true"), 0)
 
-        with step("stopping it leaves no process, disk or cgroup"):
+        with step("stopping it leaves no process, disk or cgroup, and ends its temporary scope"):
             [directory] = self.boxes.iterdir()
+            [storage] = (self.root / "cache/goblins/scopes").glob("temporary-*")
             processes, cgroup = self.processes(directory), self.cgroup(directory)
             self.assertGreater(len(processes), 1)
             # A machine that hangs does not end by itself.
@@ -632,6 +637,7 @@ class BoxGoblinTests(BoxGoblins):
             d.cli("stop", session)
             d.wait(lambda: d.get(session)["state"] == "stopped")
             d.wait(lambda: not directory.exists())
+            d.wait(lambda: not storage.exists())
             self.assertEqual(self.running(processes), [])
             self.assertFalse(cgroup.exists())
 
@@ -806,6 +812,8 @@ class BoxWorkTests(BoxGoblins):
 
 @unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")
 class BoxRaidTests(BoxGoblins):
+    copies = True
+
     def sh(self, session, script, check=True):
         result = self.d.cli("exec", session, "--", "sh", "-c", script, check=False)
         if check:
@@ -817,23 +825,29 @@ class BoxRaidTests(BoxGoblins):
         shared, reference = self.root / "shared", self.root / "shared/reference"
         reference.mkdir(parents=True)
         (reference / "kept").write_text("reference")
+        (self.project / "note").write_text("host\n")
         cache = "~/.goblins-test-cache"
-        # What either kind of member has from the goblin that ran it.
-        works = (f'test "$PWD" = {self.project} && test "$FROM_SCOPE" = work && cat /workspace/note {cache}/note &&'
+        # What either kind of member has from the goblin that ran it. The box
+        # is run in a folder of its owner's, and the box's own member inherits it.
+        works = (f'test "$PWD" = {shared} && test "$FROM_SCOPE" = work && cat /workspace/note {cache}/note &&'
                  f" cat {reference}/kept && ! touch {reference}/new 2> /dev/null")
 
         with step("a Bubblewrap goblin runs a box, which has its files and the scope's defaults and storage"):
             owner = self.start("plain", agent_name="owner", scope="work", grants=[
                 {"path": str(shared), "readonly": False}, {"path": str(reference), "readonly": True}])
             self.assertEqual((owner["state"], owner["detail"]), ("running", None), owner)
+            self.assertEqual(self.sh("owner", "cat /workspace/note").stdout, "host\n")
             self.sh("owner", f"echo workspace > /workspace/note; echo storage > {cache}/note")
-            session = d.member(owner["id"], "host", agent_name="boxed", wait=False)["session"]
+            session = json.loads(self.sh("owner", "goblin raid create crew >&2 && "
+                                         f"goblin run host --name boxed --cwd {shared}").stdout)["session"]
             d.wait(lambda: d.get(session)["state"] != "starting", timeout=90)
             boxed = d.get(session)
             self.assertEqual((boxed["state"], boxed["scope"], boxed["identity"]), ("running", "work", None), boxed)
             self.assertEqual(self.sh("boxed", works).stdout, "workspace\nstorage\nreference")
-            self.sh("boxed", f"echo boxed | tee {shared}/new {cache}/new made")
-            self.assertEqual(self.sh("owner", f"cat {shared}/new {cache}/new made").stdout, "boxed\n" * 3)
+            self.sh("boxed", f"echo boxed | tee new {cache}/new /workspace/new")
+            self.assertEqual(self.sh("owner", f"cat {shared}/new {cache}/new /workspace/new").stdout, "boxed\n" * 3)
+            # The workspace is the owner's copy, not the project.
+            self.assertEqual([(p.name, p.read_text()) for p in self.project.iterdir()], [("note", "host\n")])
 
         with step("it says what it does not get of the scope, and is refused Docker"):
             self.assertEqual(boxed["detail"], "left out, because it runs in a box: scope 'work' (network, processes, "
@@ -848,7 +862,7 @@ class BoxRaidTests(BoxGoblins):
             self.assertEqual(self.sh("boxed", works).stdout, "workspace\nstorage\nreference")
 
         with step("a box runs a Bubblewrap goblin, which has the same and outlives it"):
-            d.cli("raid", "set-owner", boxed["raid"]["name"], "boxed")
+            d.cli("raid", "set-owner", "crew", "boxed")
             inner = json.loads(self.sh("boxed", "goblin run plain --name inner").stdout)["session"]
             d.wait(lambda: d.get(inner)["state"] != "starting", timeout=60)
             self.assertEqual((d.get(inner)["state"], d.get(inner)["scope"]), ("running", "work"), d.get(inner))
@@ -856,7 +870,7 @@ class BoxRaidTests(BoxGoblins):
             d.wait(lambda: d.get(session)["state"] == "stopped")
             d.cli("gc")
             self.assertEqual(self.sh("inner", works).stdout, "workspace\nstorage\nreference")
-            self.assertEqual(self.sh("inner", f"cat {shared}/new {cache}/new made").stdout, "boxed\n" * 3)
+            self.assertEqual(self.sh("inner", f"cat {shared}/new {cache}/new /workspace/new").stdout, "boxed\n" * 3)
 
 
 @unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")
