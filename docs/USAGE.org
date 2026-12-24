@@ -896,7 +896,7 @@ When migrating, remove the configured launcher from your package list and any ma
 | =mkClaudeGoblin= | =goblins.NAME= with =kind = "claude";=                         |
 | =mkScope=        | =scopes.NAME=                                                  |
 
-Keep the other fields from the examples in this guide. You can supply =pkg= and =allowedPackages= from your own package set or flake inputs. Set =editor.emacs.enable=, =editor.emacs.command=, =worktrees.directory= and =secrets.file= directly under =programs.goblins=. The module installs the CLI from the same flake revision as the manifest generator and mount helper.
+Keep the other fields from the examples in this guide. You can supply =pkg= and =allowedPackages= from your own package set or flake inputs. For a goblin in a virtual machine, set =runtime= and =boxlite=, for example =boxlite.memoryMiB=, as in [[file:guides/BOXLITE.org::*Turn it on][the guide to boxes]]. Set =editor.emacs.enable=, =editor.emacs.command=, =worktrees.directory= and =secrets.file= directly under =programs.goblins=. The module installs the CLI from the same flake revision as the manifest generator and mount helper.
 
 Home Manager manages =goblins/manifest.json= under =xdg.configHome=, and =goblins/config.toml= when you set =secrets.file=. Keep secret values out of declarations because the manifest is stored in the Nix store. Unset =GOBLINS_MANIFEST= to let the CLI discover the managed file.
 

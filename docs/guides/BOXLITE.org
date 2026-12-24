@@ -20,6 +20,16 @@ goblins.boxed = mkGoblin {
 };
 #+end_src
 
+With the Home Manager module, the same settings go under the goblin's name, for each =kind=:
+
+#+begin_src nix
+programs.goblins.goblins.boxed-claude = {
+  kind = "claude";
+  runtime = "boxlite";
+  boxlite.memoryMiB = 8192;
+};
+#+end_src
+
 =goblins run boxed= starts it like any other goblin. It takes a few seconds, most of them to unpack the image.
 
 The host must be x86_64 Linux with cgroup v2, unprivileged user namespaces and =/dev/kvm= that you may open.

@@ -644,6 +644,27 @@ in
           };
         }
       );
+      boxes =
+        memoryMiB:
+        (evaluate {
+          enable = true;
+          goblins =
+            builtins.mapAttrs
+              (
+                _: goblin:
+                goblin
+                // {
+                  runtime = "boxlite";
+                  boxlite = { inherit memoryMiB; };
+                }
+              )
+              {
+                generic = base;
+                codex = codex // {
+                  kind = "codex";
+                };
+              };
+        }).xdg.configFile."goblins/manifest.json".source;
     in
     assert disabled.home.packages == [ ] && disabled.xdg.configFile == { };
     assert enabled.home.packages == [ goblinsLib.builders.host ];
@@ -660,7 +681,11 @@ in
       ) == {
         secrets.file = "$HOME/keys/goblins.gpg";
       };
-    expected;
+    assert !(builtins.tryEval (boxes 100).drvPath).success;
+    pkgs.runCommand "home-manager" { nativeBuildInputs = [ pkgs.jq ]; } ''
+      jq -e '[.goblins[].boxlite.memory_mib] == [6144, 6144]' ${boxes 6144}
+      ln -s ${expected} $out
+    '';
 
   # Each runnable Rust package builds with only its listed library sources.
   rust-supervisor-bwrap = import ../packages/supervisor-bwrap { inherit pkgs ghostty-vt; };
