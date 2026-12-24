@@ -386,6 +386,14 @@ Done when:
 - Memory and the other box settings work in the Home Manager module as they are, since it hands a goblin's fields to the builders. The check =home-manager= reads the value in the generated manifest, for a plain goblin and for Codex, and that a wrong one is refused. There is no typed option, which would repeat the builder's defaults and limits.
 - =test_an_agent_runs_a_command_on_the_host= can run inside a goblin. It tells the sandbox from the host by a file in the inner goblin's own =/tmp=.
 - The throwaway code of step 1, =prototypes/boxlite=, is removed.
+- The merge is a =release:minor= milestone. The user decided it on 2026-12-24, and the label is on the pull request.
+
+*Fixed after the final review of the whole branch:*
+
+- A goblin that had Docker or a dev shell can be resumed when its configuration has changed to a box. It starts without them, and =resume= says so.
+- A command's exit in a terminal comes after all its output. Linux says that it holds at most 4095 bytes of a terminal's output, so the guest agent now reads until there is no more, instead of asking.
+- On GitHub the box tests fail when they cannot run. Before, the stage passed with all of them skipped.
+- An image in =/tmp= is refused with a clear message.
 
 *What did not pass in a 4 GB box with 4 processors*, when an agent ran the merge gate of =master= at =15b5f58= there:
 
