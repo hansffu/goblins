@@ -96,23 +96,46 @@ jobs:
           primary-key: ${{ needs.dev-shell.outputs.cache-key }}
           save: false
 
+      # The box runner's dependencies are large and seldom change, so they have
+      # an entry of their own. Its key is their store path, which names all they
+      # are built from. The stages do not get them.
+      - id: dependencies
+        if: matrix.group == 'boxes' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          path=$(nix eval --raw .#checks.x86_64-linux.vm-runner.dependencies)
+          echo "path=$path" >> "$GITHUB_OUTPUT"
+
+      - id: dependencies-cache
+        if: steps.dependencies.outputs.path
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/nix-dependencies
+          key: ${{ steps.dependencies.outputs.path }}
+
       - name: Build and export the packages
         if: steps.cache.outputs.cache-hit != 'true'
         env:
           CHECKS: ${{ matrix.checks }}
+          NEW_DEPENDENCIES: ${{ steps.dependencies-cache.outputs.cache-hit != 'true' && steps.dependencies.outputs.path || '' }}
         run: |
-          mkdir -p /tmp/nix-packages
+          mkdir -p /tmp/nix-packages /tmp/nix-dependencies
           outputs=$(xargs printf '.#checks.x86_64-linux.%s\n' <<< "$CHECKS" |
             xargs nix build --no-link --print-out-paths --print-build-logs \
-              --max-jobs 2 --option extra-substituters "file:///tmp/nix-packages?trusted=true")
+              --max-jobs 2 --option extra-substituters \
+              "file:///tmp/nix-packages?trusted=true file:///tmp/nix-dependencies?trusted=true")
           # Export afresh, so that the cache holds only current packages.
           rm -r /tmp/nix-packages
           xargs nix copy --to "file:///tmp/nix-packages?compression=zstd" <<< "$outputs"
+          if [ -n "$NEW_DEPENDENCIES" ]; then
+            nix copy --to "file:///tmp/nix-dependencies?compression=zstd" .#checks.x86_64-linux.vm-runner.dependencies
+          fi
           # What a public cache has signed can be fetched from there.
-          grep -l '^Sig: ' /tmp/nix-packages/*.narinfo | while read -r info; do
-            rm "/tmp/nix-packages/$(sed -n 's/^URL: //p' "$info")" "$info"
+          for cache in /tmp/nix-packages /tmp/nix-dependencies; do
+            grep -ls '^Sig: ' "$cache"/*.narinfo | while read -r info; do
+              rm "$cache/$(sed -n 's/^URL: //p' "$info")" "$info"
+            done
           done
-          du -sh /tmp/nix-packages
+          du -sh /tmp/nix-packages /tmp/nix-dependencies
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
