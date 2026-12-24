@@ -4,7 +4,7 @@
 //!
 //! Its input ends when the goblin must stop, it writes READY to its output once
 //! the goblin runs, and its exit code is that of the goblin's program.
-use crate::{Error, share, terminal, vm};
+use crate::{Error, exit_code, share, terminal, vm};
 use boxlite::{BoxCommand, BoxliteRuntime, LiteBox, NetworkSpec};
 use futures::StreamExt;
 use goblins_init::{Command, Event};
@@ -12,6 +12,7 @@ use goblins_tunnel::{FromGuest, OnDrop, Size, Start, ToGuest, Tunnel, send_init}
 use goblins_unix as unix;
 use serde::Deserialize;
 use std::{
+    cell::Cell,
     collections::HashMap,
     fs::{self, File},
     io::{self, Read, Write},
@@ -35,7 +36,8 @@ const PORT: u16 = 41000;
 const CONNECTIONS: usize = 128;
 /// How long the rest of the output may take once the program has ended.
 const DRAIN: Duration = Duration::from_secs(5);
-/// How long an orderly stop may take. The VM ends with the runner in any case.
+/// How long an orderly stop may take, until the process has exited. The VM ends
+/// with the runner in any case.
 const STOP: Duration = Duration::from_millis(1500);
 
 #[derive(Deserialize)]
@@ -334,6 +336,7 @@ async fn boot(
     host: Host,
     ready: File,
     jail: bool,
+    started: &Cell<bool>,
 ) -> Result<i32, Error> {
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     let mut options = vm::options(&config.image, jail);
@@ -352,6 +355,7 @@ async fn boot(
     // For the supervisor's cleanup, which may have to do without the runner.
     fs::write(config.directory.join("box-id"), vm.id().to_string())?;
     let vm = vm::start(vm).await?;
+    started.set(true);
 
     let client = config.client.to_string_lossy().into_owned();
     let mut arguments = vec![
@@ -454,11 +458,24 @@ pub fn run(config: &str, jail: bool) -> Result<i32, Error> {
     });
     tokio::runtime::Runtime::new()?.block_on(async {
         let runtime = vm::runtime(home)?;
+        let started = Cell::new(false);
         let result = tokio::select! {
-            result = boot(&runtime, config, host, ready, jail) => result,
+            result = boot(&runtime, config, host, ready, jail, &started) => result,
             _ = stop => Err("stopped".into()),
         };
-        let _ = tokio::time::timeout(STOP, runtime.shutdown(Some(1))).await;
-        result
+        let code = exit_code(result);
+        if !started.get() {
+            // BoxLite would wait for the disks it is making and then remove
+            // them, which the caller does.
+            unsafe { libc::_exit(code) }
+        }
+        // BoxLite and Tokio also stop things when they are dropped and when the
+        // process exits.
+        thread::spawn(move || {
+            thread::sleep(STOP);
+            unsafe { libc::_exit(code) }
+        });
+        let _ = runtime.shutdown(Some(1)).await;
+        Ok(code)
     })
 }

@@ -46,6 +46,14 @@ fn try_image(image: &str, home: &str, command: &[String], jail: bool) -> Result<
     })
 }
 
+/// Reports an error, if there is one.
+fn exit_code(result: Result<i32, Error>) -> i32 {
+    result.unwrap_or_else(|error| {
+        eprintln!("goblins-vm-runner: {error}");
+        1
+    })
+}
+
 fn main() -> ExitCode {
     let mut arguments: Vec<_> = std::env::args().skip(1).collect();
     let jail = arguments
@@ -66,11 +74,5 @@ fn main() -> ExitCode {
         }
     };
     // Exit without waiting for threads that still relay.
-    std::process::exit(match result {
-        Ok(code) => code,
-        Err(error) => {
-            eprintln!("goblins-vm-runner: {error}");
-            1
-        }
-    })
+    std::process::exit(exit_code(result))
 }

@@ -30,6 +30,10 @@ def cases(suite):
             yield test
 
 
+def without(suite, modules):
+    return unittest.TestSuite(test for test in cases(suite) if type(test).__module__ not in modules)
+
+
 def cargo_environment():
     # Keep debug assertions, omit debug symbols. Use the same profile for the
     # actor binaries, test binaries and Python runner so Cargo can reuse them.

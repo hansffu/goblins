@@ -249,6 +249,12 @@ class RunnerTests(unittest.TestCase):
                 result = self.run_runner("--jobs", str(jobs), name, name + ".Probe.test_probe")
                 self.assertIn("Ran 1 test", result.stdout + result.stderr)
 
+    def test_a_module_can_be_left_out(self):
+        self.module("probe_kept", "pass")
+        self.module("probe_left_out", "self.fail()")
+        result = self.run_runner("--jobs", "2", "--without", "probe_left_out", "probe_kept", "probe_left_out")
+        self.assertIn("Ran 1 test", result.stdout)
+
     def test_compile_failures_show_rust_diagnostics_in_both_build_entry_points(self):
         crate = self.directory / "broken"
         (crate / "src").mkdir(parents=True)

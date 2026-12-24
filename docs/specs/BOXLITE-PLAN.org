@@ -153,9 +153,9 @@ Done when:
 | Terminal | =test_a_terminal_follows_resizes_and_repaints=, =test_closing_a_terminal_hangs_up_its_command= |
 | Exit codes and signals | =test_exit_codes_signals_and_failed_starts_are_exact=, =test_signals_and_cancellation_reach_a_command=, =test_the_program_ends_the_box_with_its_exit_code_after_all_output= |
 | Separate, binary output | =test_binary_output_and_errors_stay_apart_and_intact=, =test_input_that_is_ready_and_closed_before_the_start_arrives=, =test_output_from_before_an_exit_is_there_when_the_exit_is_reported= |
-| =request.sock= | =test_each_connection_to_the_request_socket_gets_one_on_the_host=, with 150 connections, of which 64 at a time |
-| Slow reader | =test_a_slow_reader_stops_the_writer_and_nothing_else=, =test_a_reader_that_stopped_does_not_keep_the_box=, and the unit tests of =goblins-tunnel= |
-| Losing the tunnel | =test_losing_the_box_ends_the_runner_and_all_it_started=, =test_stopping_or_killing_the_runner_leaves_nothing_running= |
+| =request.sock= | =test_each_connection_to_the_request_socket_gets_one_on_the_host=, with 70 connections, ten at a time |
+| Slow reader | =test_a_slow_reader_stops_the_writer_and_nothing_else= and the unit tests of =goblins-tunnel= |
+| Losing the tunnel | =test_a_server_in_a_box_starts_a_client_for_each_attachment_until_the_box_dies=, =test_a_box_that_is_still_starting_stops_in_time= |
 | Host loopback | =test_the_hosts_loopback_is_out_of_reach_but_not_the_internet=, also through =host.boxlite.internal= |
 
 *Learned, and corrected in the spec:*
@@ -171,7 +171,7 @@ Done when:
 - The configuration is a JSON file; =Config= in =packages/vm-runner/src/goblin.rs= describes it. The runner's input ending means stop, =READY= on its output means that the goblin runs, and its errors are the log. It exits with the program's exit code, or 1 if the box failed or was stopped.
 - The supervisor must provide the store paths, with the guest agent and the client among them, and what =nix-store --dump-db= says about them.
 - The box's =directory= must be on disk and not in =/tmp=. The supervisor removes it, and BoxLite's empty cgroup, after checking that the VM is gone.
-- After the program ends, the runner waits at most 5 s for the rest of the output to be read. An orderly stop takes at most 1.5 s.
+- After the program ends, the runner waits at most 5 s for the rest of the output to be read. An orderly stop takes at most 1.5 s, also when BoxLite still waits for something. A box that is still starting has nothing to stop in order, so the runner exits at once: BoxLite would first wait for the disk that it is making.
 - An exec's exit is reported once the output from before it has been read, so a reader that never reads delays it, also for a terminal.
 - File descriptors cannot cross =request.sock=. The client in the sandbox passes none today.
 - The supervisor must never pass =--without-jail=. In a goblin, =GOBLINS_TEST_BOX_WITHOUT_JAIL=1= runs the tests that do not need the jail.
@@ -196,7 +196,7 @@ Done when:
 | Refused settings | The check =goblins-api= refuses each one, and the message names it. A dev shell is refused before launch: =test_a_goblin_that_cannot_start_says_why_and_leaves_nothing= |
 | Path grants | =test_a_shell_goblin_lives_in_a_box=, which also covers the host's port commands |
 | =Started= and failed starts | The supervisor waits for the runner's =READY=. A broken image's fault is in the goblin's detail: =test_a_goblin_that_cannot_start_says_why_and_leaves_nothing= |
-| Cleanup | =test_a_shell_goblin_lives_in_a_box= for a stop, =test_garbage_collection_removes_a_box_whose_supervisor_died= for a crash. Both check processes, directory and cgroup |
+| Cleanup | =test_a_shell_goblin_lives_in_a_box= for a stop, =test_a_box_runs_goblins_of_its_own_and_is_collected_after_a_crash= for a crash. Both check processes, directory and cgroup |
 
 *For later steps:*
 
@@ -226,7 +226,7 @@ The user tries it here before the next step. Done on 2026-12-24: it went well.
 |---|---|
 | Nix | A sandboxed =nix-build= as the goblin's user, through the box's own daemon |
 | =nix develop=, Cargo | Both work in a linked worktree of this repository, granted read-write with its main checkout |
-| Own daemon and goblins | =test_a_box_runs_goblins_of_its_own=, with a Goblins package from the host's store. Building =shell-goblins= in the box and running a goblin with it was tried with the jail off |
+| Own daemon and goblins | =test_a_box_runs_goblins_of_its_own_and_is_collected_after_a_crash=, with a Goblins package from the host's store. Building =shell-goblins= in the box and running a goblin with it was tried with the jail off |
 | Tests | All 17 of =test_isolation=, =test_exec=, =test_terminals= and =test_path_grants= pass, none skipped, in 3 min 51 s with their builds |
 | Measurements | Below |
 
@@ -276,8 +276,8 @@ Done when:
 | Done when | Shown by, in =test_boxlite= |
 |---|---|
 | Exec | =test_commands_and_terminals_in_a_box=: output, errors, binary data, exit codes, directory and resizes. A killed client and =sessions.kill_execs= leave none of the command's processes, even those that ignore the hangup |
-| Terminals | The same test detaches, reattaches with the old screen, and closes an extra terminal with what it started. =test_a_server_in_a_box_starts_a_client_for_each_attachment= covers =onAttach= and =onDetach= |
-| Emacs | =test_emacs_opens_and_saves_files_in_a_box=: a file shared with the host, one on the box's own disk, a process that ends with Emacs' own, and =$EDITOR= in the box |
+| Terminals | The same test detaches, reattaches with the old screen, and closes an extra terminal with what it started. =test_a_server_in_a_box_starts_a_client_for_each_attachment_until_the_box_dies= covers =onAttach= and =onDetach= |
+| Emacs | The first test also runs Emacs: a file shared with the host, one on the box's own disk, a process that ends with Emacs' own, and =$EDITOR= in the box |
 
 *From the user's trial:* a goblin's screen was drawn over the old text in the terminal, because a redraw expects an empty screen. It affected Bubblewrap goblins too. The command line now moves that text to the scrollback first, in =libs/api/src/terminal.rs=.
 
@@ -348,5 +348,8 @@ Done when:
 
 - Done: =test_a_codex_goblin_shares_credentials_and_keeps_host_configuration_private= failed now and then because it read a goblin's variables from disk once, while the server writes them there a moment after it has them. It now waits for them.
 - Done: =docker::tests::a_scope_engine_store_belongs_to_one_controller_and_outlives_it= failed in GitHub's run 51437965241 because a program started by another test of the same process held a copy of the dropped lock for a moment. The Nix packages now run each Rust test in its own process, as =just test-rust= does.
+- Done: the box tests run as a stage of their own, after the other Python tests and in a separate job on GitHub, because starting boxes writes gigabytes.
+- Done: the crates that =packages/vm-runner= depends on are built in a derivation of their own, so a change to our code does not compile BoxLite again.
+- Done: the development shell is in =nix/dev-shell.nix=, which reads no other file of the repository, and GitHub caches it by that file and =flake.lock=.
 
 After the merge, open an issue about file locks on shared storage.
