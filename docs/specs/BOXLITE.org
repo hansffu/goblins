@@ -1,6 +1,6 @@
 #+title: BoxLite as a per-goblin runtime
 
-Status: agreed design, steps 1 to 9 done, 2026-12-24. =runtime = "boxlite"= runs a goblin with a program in its terminal, or Claude or Codex, commands, extra terminals and Emacs work in it, it can join scopes and raids, and Goblins can be developed in such a box. This is the spec for [[https://github.com/hansffu/goblins/issues/5][issue #5]]. The [[file:BOXLITE-PLAN.org][implementation plan]] splits it into steps. Step 1 showed that BoxLite's host jail and the combined share work, but BoxLite applies its seccomp filter only to a box without a network, which this design cannot use. That is accepted for the first version.
+Status: implemented, 2026-12-24. [[file:../adr/0028-boxlite-runtime.md][ADR 0028]] records the decision. =runtime = "boxlite"= runs a goblin with a program in its terminal, or Claude or Codex, commands, extra terminals and Emacs work in it, it can join scopes and raids, and Goblins can be developed in such a box. This is the spec for [[https://github.com/hansffu/goblins/issues/5][issue #5]]. The [[file:BOXLITE-PLAN.org][implementation plan]] has the steps and their results. Step 1 showed that BoxLite's host jail and the combined share work, but BoxLite applies its seccomp filter only to a box without a network, which this design cannot use. That is accepted for the first version.
 
 * Goal
 
@@ -60,7 +60,7 @@ A shell script from the runner, =setup.sh=, sets up mounts, Nix, devices and the
 
 BoxLite's default VM engine failed to boot with three shared folders, so a box uses two: the combined tree of grants, and a read-only set of Nix store paths.
 
-The runner mounts each store path into the second folder, so the box sees only those. The guest has its own Nix database and daemon, and a writable store on the box's disk, into which the setup bind-mounts each shared path. An overlay above the shared folder does not work: virtiofs shows each host mount as an automount, and overlayfs refuses those with =EREMOTE=. Every shared store path must be registered in the guest's database, including those from the image. The supervisor gives the runner the paths and what =nix-store --dump-db= says about them. It never uses the host's Nix daemon, so [[file:../adr/0011-nix-in-a-goblin.md][ADR 0011]] still holds.
+The runner mounts each store path into the second folder, so the box sees only those. The guest has its own Nix database and daemon, and a writable store on the box's disk, into which the setup bind-mounts each shared path. An overlay above the shared folder does not work: virtiofs shows each host mount as an automount, and overlayfs refuses those with =EREMOTE=. Every shared store path must be registered in the guest's database, including those from the image. The exception is a store path outside the goblin's packages that a configured folder links to: the box gets only that path and not what it depends on, as in Bubblewrap, so it cannot be registered. The box's Nix cannot build or fetch that same path. The supervisor gives the runner the paths and what =nix-store --dump-db= says about them. It never uses the host's Nix daemon, so [[file:../adr/0011-nix-in-a-goblin.md][ADR 0011]] still holds.
 
 ** Agents
 
@@ -88,7 +88,7 @@ BoxLite 0.17.4 under real KVM, with its host jail and seccomp filter *off*, beca
 
 | Check | Result |
 |---|---|
-| Nested Bubblewrap, multi-UID maps, tmpfs and overlay mounts in user namespaces | Work |
+| Nested Bubblewrap, multi-UID maps, tmpfs and overlay mounts in user namespaces | The guest's kernel supports them. Multi-UID maps also need =newuidmap=, =newgidmap= and subordinate IDs, which the default image does not have |
 | Nix in the guest, sandboxed build | Works |
 | Building Goblins in the guest | Works |
 | =test_exec=, =test_isolation=, =test_terminals=, =test_path_grants= in the guest | All 17 pass with every shared store path registered |
@@ -102,6 +102,8 @@ Step 6 repeated the build and those tests with the jail on; see the plan. Step 8
 
 * What to watch out for
 
+- Goblins started inside a box cannot use scopes or Docker, because the default image has no =/etc/subuid=, =/etc/subgid=, =newuidmap= or =newgidmap=. This is a known limit, and nothing is built for it. The box itself can join a scope on the host.
+- The default of 4 GB is too little for heavy Nix builds, such as Goblins' own flake check with 4 jobs.
 - The release archive's =bwrap=, =debugfs= and =mke2fs= need their interpreter patched for NixOS. =BOXLITE_RUNTIME_DIR= points BoxLite at the result.
 - =boxlite-runtime-v0.17.4-linux-x64-gnu.tar.gz= has SHA-256 =bf668de7d3465e178b52ec30b585ea69c7f70426fb1923ef3f901cd22273825c=.
 - =rootfs_path= takes a local OCI layout directory with one platform, not a plain root filesystem or a =docker save= archive.
@@ -126,7 +128,7 @@ Step 6 repeated the build and those tests with the jail on; see the plan. Step 8
 - *BoxLite's native VM engine.* It is experimental and needs its own kernel.
 - *A general remote runtime layer.* Goblins in Kubernetes is an idea for later. Nothing is built for it now.
 
-If step 1 fails, the fallback to consider is microvm.nix with Cloud Hypervisor.
+The fallback, had step 1 failed, was microvm.nix with Cloud Hypervisor.
 
 * Out of scope
 

@@ -148,19 +148,40 @@ impl Agent {
     }
 }
 
-/// Pass on goblins-init's events until it ends.
-fn events(tunnel: &Tunnel, init: &OwnedFd, outputs: &Mutex<HashMap<u64, Vec<u32>>>) {
+/// Pass on goblins-init's events until it ends, and all of them by then.
+fn events(tunnel: &Arc<Tunnel>, init: &OwnedFd, outputs: &Mutex<HashMap<u64, Vec<u32>>>) {
     let mut buffer = vec![0; goblins_init::MAX_MESSAGE];
+    // Exits of terminals whose output is still being read.
+    let exits = Arc::new(Mutex::new(HashMap::new()));
     while let Ok((n @ 1.., _)) = goblins_init::receive(init.as_raw_fd(), &mut buffer, 0) {
         let Ok(event) = serde_json::from_slice(&buffer[..n]) else {
             continue;
         };
         let mut written = vec![];
         if let Event::Exited { id, .. } | Event::Failed { id, .. } = event {
-            for channel in outputs.lock().unwrap().remove(&id).unwrap_or_default() {
+            let channels = outputs.lock().unwrap().remove(&id).unwrap_or_default();
+            // A terminal has one, and its slow reader holds up only its own exit.
+            if let [output] = channels[..] {
+                exits.lock().unwrap().insert(id, (event, output));
+                let (tunnel, exits) = (tunnel.clone(), exits.clone());
+                thread::spawn(move || {
+                    let written = vec![(output, tunnel.written_to_source(output))];
+                    let mut exits = exits.lock().unwrap();
+                    if let Some((event, _)) = exits.remove(&id) {
+                        let _ = tunnel.message(&FromGuest::Init { event, written });
+                    }
+                });
+                continue;
+            }
+            for channel in channels {
                 written.push((channel, tunnel.written_to_source(channel)));
             }
         }
+        let _ = tunnel.message(&FromGuest::Init { event, written });
+    }
+    // The programs are gone, so the runner can wait for the end of the output.
+    for (_, (event, output)) in exits.lock().unwrap().drain() {
+        let written = vec![(output, u64::MAX)];
         let _ = tunnel.message(&FromGuest::Init { event, written });
     }
 }

@@ -1594,6 +1594,9 @@ impl Session {
     /// Attach Docker before the agent starts, as an inheriting child does:
     /// the client is an initial package, so no live grant is needed.
     pub(crate) fn attach_docker_at_start(&mut self) -> Result<()> {
+        if self.launch.boxlite.is_some() {
+            return Err("a goblin in a box has no Docker".into());
+        }
         match &self.launch.scope {
             Some(scope) if scope.definition.docker => (),
             Some(scope) => {

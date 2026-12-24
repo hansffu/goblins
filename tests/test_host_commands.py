@@ -100,11 +100,14 @@ class HostCommandWorkflow(HostCommandFixture):
             self.assertIn("Host commands: available after approval", self.run_in(terminal, "goblin status")[0])
 
         with step("an approved command runs on the host and streams its output and exit code"):
+            # Only in the goblin's private /tmp. The tests may run in a goblin
+            # themselves, so what every goblin has does not tell the two apart.
+            inside = f"/tmp/inside-{session}"
             (self.project / "job.sh").write_text(
                 'echo out; echo err >&2; pwd; echo "JOB=$GOBLINS_HOST_JOB"; echo "EXTRA=$EXTRA"\n'
-                "test -e /run/goblins/request.sock && echo IN-SANDBOX || echo ON-HOST\n"
+                f"test -e {inside} && echo IN-SANDBOX || echo ON-HOST\n"
                 'echo made-on-host > from-host; cat from-sandbox; echo "TMP=${TMPDIR-unset}"; exit 3\n')
-            marker = self.send(terminal, "echo made-in-sandbox > from-sandbox; goblin host run --name 'host test' "
+            marker = self.send(terminal, f"echo made-in-sandbox > from-sandbox; touch {inside} && goblin host run --name 'host test' "
                                          "--reason 'host test' --env EXTRA='a b' -- bash job.sh")
             record = self.pending(session)
             self.assertEqual(record["kind"], "host-command")

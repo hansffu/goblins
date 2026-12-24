@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import random
+import select
 import shutil
 import signal
 import socket
@@ -22,6 +23,7 @@ import unittest
 import uuid
 
 import test_emacs
+import test_history
 from box_support import TIMEOUT, WITHOUT_JAIL, Box, alive, read_all, read_until, repaint, set_size
 from build_support import cache_directory, fixture_app, fixture_path
 from daemon_support import Daemon
@@ -47,10 +49,12 @@ def check(name):
 
 
 def require_boxes():
+    # On GitHub they must run: a stage whose tests are all skipped passes.
+    missing = RuntimeError if os.environ.get("CI") else unittest.SkipTest
     if not os.access("/dev/kvm", os.R_OK | os.W_OK):
-        raise unittest.SkipTest("needs access to /dev/kvm")
+        raise missing("needs access to /dev/kvm")
     if not WITHOUT_JAIL and subprocess.run([*OFFLINE, "true"], capture_output=True).returncode:
-        raise unittest.SkipTest("needs user namespaces")
+        raise missing("needs user namespaces")
 
 
 class BoxImageTests(unittest.TestCase):
@@ -258,6 +262,16 @@ class GoblinInABoxTests(BoxTests):
             self.shared.send("cancel", id=command.id, everything=True)
             for fd in command.fds:
                 os.close(fd)
+        # A terminal, of whose output the kernel says that it holds at most 4095 bytes.
+        for _ in range(20):
+            command = self.shared.spawn("sh", "-c", "trap '' HUP; sleep 100 & printf %8000d 7", terminal=(24, 80))
+            command.ended()
+            [master], output = command.fds, b""
+            while select.select([master], [], [], 0)[0]:
+                output += os.read(master, 65536)
+            self.assertEqual(len(output), 8000)
+            self.shared.send("cancel", id=command.id, everything=True)
+            os.close(master)
 
     def test_each_connection_to_the_request_socket_gets_one_on_the_host(self):
         # More in all than the 64 that may be open at a time, so each must be released.
@@ -358,10 +372,13 @@ class BoxLifetimeTests(BoxTests):
             processes = box.processes()
             exec_left = box.spawn("sleep", "100")
             box.event(exec_left.id, ("spawned",))
+            shell_left = box.spawn("sh", "-c", "printf %8000d 7; sleep 100", terminal=(24, 80))
+            box.event(shell_left.id, ("spawned",))
             os.write(box.input, b"42\n")
             self.assertEqual(len(read_all(box.output)), 3_000_000)
             self.assertEqual(box.runner.wait(10), 42)
-            self.assertEqual(exec_left.ended()["params"]["signal"], signal.SIGHUP)
+            for left in exec_left, shell_left:
+                self.assertEqual(left.ended()["params"]["signal"], signal.SIGHUP)
             self.assert_gone(processes)
         finally:
             box.close()
@@ -465,7 +482,7 @@ class BoxGoblins(unittest.TestCase):
         self.project = self.root / "project"
         self.project.mkdir()
         self.d = Daemon(self.app, env=dict(os.environ, XDG_CACHE_HOME=str(self.root / "cache"), **self.environment()),
-                        workspace=self.project if self.copies else None)
+                        workspace=self.project if self.copies else None, state_home=self.root / "state")
         self.addCleanup(self.d.close)
 
     def environment(self):
@@ -534,6 +551,15 @@ class BoxGoblins(unittest.TestCase):
 
 @unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")
 class BoxGoblinTests(BoxGoblins):
+    def environment(self):
+        # Of a goblin that was not in a box when it last ran.
+        store = self.root / "state/goblins/sessions"
+        store.mkdir(parents=True, mode=0o700)
+        (store / "old.json").write_text(json.dumps(test_history.record(
+            "old", configuration="nesting", scope="work", cwd=str(self.project), dev_shell=str(self.project),
+            docker_enabled=True, updated=int(time.time() * 1000))))
+        return {}
+
     def test_a_shell_goblin_lives_in_a_box(self):
         d = self.d
         with step("it starts with its files, its settings and the tools of its configuration and image"):
@@ -587,8 +613,10 @@ class BoxGoblinTests(BoxGoblins):
 
     def test_a_box_runs_goblins_of_its_own_and_is_collected_after_a_crash(self):
         d = self.d
-        record = self.start("nesting")
+        session = json.loads(d.cli("resume", "--detached", "old").stdout)["session"]
+        record = d.wait(lambda: (r if (r := d.get(session))["state"] != "starting" else None), timeout=90)
         self.assertEqual(record["state"], "running", record)
+        self.assertEqual([item["name"] for item in record["skipped"]], ["docker", "dev shell"])
         terminal = self.terminal(record["id"])
         # By its path: in a goblin, `goblins` is another name for the sandbox's client.
         goblins = check("named-goblins") / "bin/goblins"

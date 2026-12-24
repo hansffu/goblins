@@ -585,6 +585,18 @@ fn a_resumed_goblin_attaches_docker_at_start_only_in_a_scope_that_enables_it() {
         assert!(!session.docker_at_start());
         assert!(session.launch.initial_packages.is_empty());
     }
+    // Nor in a box, which its configuration may not have named before.
+    let mut boxed = launch(Some(true));
+    boxed.boxlite = Some(
+        serde_json::from_value(json!({
+            "runner": "/unused", "guest_agent": "/unused", "image": "/unused",
+            "cpus": 1, "memory_mib": 512, "disk_gb": 1,
+        }))
+        .unwrap(),
+    );
+    let mut session = Session::new(boxed, None, Cancel::default()).unwrap();
+    assert!(session.attach_docker_at_start().is_err());
+    assert!(!session.docker_at_start());
     // In a Docker scope the client is an initial package, so the engine is
     // there before the first command, with no live grant.
     let mut session = Session::new(launch(Some(true)), None, Cancel::default()).unwrap();

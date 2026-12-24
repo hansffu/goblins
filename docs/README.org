@@ -21,7 +21,7 @@ The [[file:../README.org][top-level README]] is for users. This directory holds 
 | [[file:specs/SANDBOX-ACCESS.org][specs/SANDBOX-ACCESS.org]]     | =goblins exec=, TRAMP and the sandbox editor                            |
 | [[file:specs/CHILDREN-AND-RAIDS.org][specs/CHILDREN-AND-RAIDS.org]] | Child configurations and raids                                          |
 | [[file:specs/TEST-SUITE-SPEEDUP.org][specs/TEST-SUITE-SPEEDUP.org]] | Measured test-suite timings and the proposed plan to shorten the gate |
-| [[file:specs/BOXLITE.org][specs/BOXLITE.org]] | Agreed design for goblins in BoxLite VMs, with its [[file:specs/BOXLITE-PLAN.org][implementation plan]] |
+| [[file:specs/BOXLITE.org][specs/BOXLITE.org]] | Design of goblins in BoxLite VMs, with its [[file:specs/BOXLITE-PLAN.org][implementation plan]] |
 | [[file:specs/TODO.org][specs/TODO.org]]               | Open work                                                               |
 | [[file:proposals/README.org][proposals/]]                   | Undecided proposals and ideas that need planning before implementation  |
 | [[file:adr/][adr/]]                         | Architecture decision records                                           |
@@ -46,6 +46,7 @@ Accepted decisions:
 - [[file:adr/0018-per-goblin-supervisors.md][ADR 0018]]: supervisor processes own runtime, relay, terminals and scoped capabilities
 - [[file:adr/0020-catalogue-from-the-pinned-store-path.md][ADR 0020]]: the pinned catalogue is imported from its store path in restricted evaluation
 - [[file:adr/0023-port-forwarding.md][ADR 0023]]: port forwards between the host and goblins, admitted by the daemon and relayed by the supervisor
+- [[file:adr/0028-boxlite-runtime.md][ADR 0028]]: BoxLite as a second runtime, chosen per goblin
 
 * Build and run from a checkout
 
