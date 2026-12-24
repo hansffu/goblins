@@ -20,6 +20,11 @@ Never fake a pass: do not remove assertions, disable cases or add retries, and p
 
 Run one test runner at a time per checkout and cache. This applies across the whole raid: members share the checkout and cache, so coordinate through daemon messages before starting a runner. Other agents using the same checkout count too.
 
+A Bubblewrap sandbox cannot create namespaces, even with `bwrap` on `PATH`, so tests that start goblins need another place to run:
+
+- A raid member with the `boxlite` runtime, if `goblin targets` has one (its description says so), can build and run `test_isolation`, `test_exec`, `test_terminals` and `test_path_grants`. It shares the workspace but no file locks, so it must set `CARGO_TARGET_DIR` and `GOBLINS_TEST_CACHE` to folders on its own disk, such as `~/target` and `~/test-cache`, instead of using the shared `target/`. Heavy Nix builds need 8 GB of memory, or fewer jobs at a time. See [Develop Goblins in a box](docs/guides/BOXLITE.org#develop-goblins-in-a-box).
+- The host, with `goblin host run`, is for tests that need scopes, Docker or `boxlite` itself, for `just test-merge`, and for the tests above when there is no such member. Always pass `--timeout`. Tests must start their Goblins server with its own `--state-dir`, as the test helpers do.
+
 Keep `tests/features.toml` current when adding tests or features; `just test-feature-check` finds unmapped tests and stale selectors.
 
 ## Documentation
