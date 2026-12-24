@@ -7884,7 +7884,21 @@ its `goblins-project-dev-shell', which `dev-shell-asked' records as
             (goblins--launch "/tmp/goblins-test" "claude" "/m.json" "/src" nil nil)
             (should (equal (mapcar #'car calls) '(sessions.start)))
             (should-not (buffer-local-value 'goblins--launch-waiters
-                                            (get-buffer " *goblins-test-launch*"))))
+                                            (get-buffer " *goblins-test-launch*")))
+            ;; What a box left out is shown once it runs.
+            (with-current-buffer " *goblins-test-launch*"
+              (setq calls nil goblins--snapshot nil)
+              (goblins--launch "/tmp/goblins-test" "claude" "/m.json" "/src" nil nil)
+              (setq goblins--snapshot '(:sessions [(:id "s1" :agent_name "snikk" :state "running"
+                                                        :detail "left out: Docker")]))
+              (let (said)
+                (cl-letf (((symbol-function 'message)
+                           (lambda (format &rest arguments)
+                             (setq said (apply #'format-message format arguments)))))
+                  (goblins--run-launch-waiters))
+                (should (equal said "Goblin snikk: left out: Docker")))
+              (should (equal (mapcar #'car calls) '(sessions.start)))
+              (should-not goblins--launch-waiters)))
         (kill-buffer " *goblins-test-launch*")))))
 
 (ert-deftest goblins-a-remote-sidebar-runs-on-its-machine ()

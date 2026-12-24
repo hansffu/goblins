@@ -14571,8 +14571,11 @@
           "x-rust-field-name": "pasta"
         },
         "allow_nix": {
-          "type": "boolean",
-          "x-rust-type": "bool",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "x-rust-type": "Option<bool>",
           "x-rust-field-name": "allow_nix"
         }
       },

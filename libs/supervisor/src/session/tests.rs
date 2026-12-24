@@ -628,3 +628,87 @@ fn goblins_storage_cannot_be_snapshotted_or_bound() {
     assert!(private.contains(&crate::scope_storage::root(false).unwrap()));
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_box_leaves_out_what_it_cannot_take_from_its_owner_and_scope() {
+    let root = unix::temp_directory().unwrap();
+    let goblin = |extra: Value| {
+        let mut value = json!({
+            "allow_nix": false, "entry": "/unused", "posix_shell": "/unused",
+            "initial_packages": [], "initial_roots": "/unused", "binds": {"rw": [], "ro": []},
+            "bwrap": "/unused", "pasta": "/unused", "args": [], "env": {},
+            "client_package": "/unused", "helper": "/unused", "flake": "unused",
+        });
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        value
+    };
+    let boxlite = json!({
+        "runner": "/unused", "guest_agent": "/unused", "image": "/unused",
+        "cpus": 1, "memory_mib": 512, "disk_gb": 1,
+    });
+    let manifest = root.join("manifest.json");
+    std::fs::write(
+        &manifest,
+        json!({
+            "api": 6, "helper_api": 7,
+            "scopes": {"work": {"persistent": false, "pid": true, "docker": true}},
+            "goblins": {"box": goblin(json!({"boxlite": boxlite})), "plain": goblin(json!({}))},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let dev_shell: goblins_runtime::devshell::DevShell = serde_json::from_value(json!({
+        "reference": "/flake", "path": "/flake", "attr": "default", "generation": 1,
+        "source": "/unused", "flake": "/unused", "lock": {}, "profile": "/unused",
+        "variables": [], "script": "", "summary": {"packages": {}, "env": {}, "derivation": ""},
+    }))
+    .unwrap();
+    let mut owner = Inheritance::fixture("owner", &[]);
+    Arc::make_mut(&mut owner.launch).dev_shell = Some(dev_shell);
+    owner.set_docker(true);
+    let member = |configuration: &str, owner_scope: Option<&str>| {
+        Session::member(
+            Member {
+                handoff: owner.handoff().unwrap(),
+                scope: None,
+                owner_scope,
+                protected_paths: vec![],
+                manifest: &manifest,
+                configuration,
+                arguments: None,
+            },
+            None,
+            Cancel::default(),
+            unix::temp_directory().unwrap(),
+        )
+        .unwrap()
+    };
+    let mut boxed = member("box", Some("work"));
+    assert!(boxed.launch.dev_shell.is_none() && !boxed.docker_at_start());
+    assert_eq!(
+        boxed.left_out().unwrap(),
+        "left out, because it runs in a box: scope 'work'; the raid owner's dev shell"
+    );
+    // In a scope it gets the storage, and says what it does not get.
+    boxed.not_inherited.clear();
+    assert_eq!(boxed.left_out(), None);
+    boxed.launch.scope = Some(goblins_runtime::config::Scope {
+        name: "work".into(),
+        definition: serde_json::from_value(json!({"persistent": false, "pid": false})).unwrap(),
+        mounts: BTreeMap::new(),
+    });
+    boxed.launch.allowed_devices = vec!["/dev/kvm".into()];
+    assert_eq!(
+        boxed.left_out().unwrap(),
+        "left out, because it runs in a box: scope 'work' (network); the scope's devices (/dev/kvm)"
+    );
+    // A Bubblewrap goblin takes both.
+    let plain = member("plain", None);
+    assert!(plain.launch.dev_shell.is_some() && plain.docker_at_start());
+    assert_eq!(plain.left_out(), None);
+    drop((boxed, plain));
+    std::fs::remove_dir_all(root).unwrap();
+}

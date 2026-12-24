@@ -355,7 +355,12 @@ impl Worker {
                 // A configuration that needs what this sandbox implementation
                 // cannot do fails before anything starts.
                 let support = session.support();
-                if let Some(feature) = support.lacks(&session.policy(), session.docker_at_start()) {
+                let mut needed = session.policy();
+                if session.launch.boxlite.is_some() {
+                    // A box shares no namespaces with its scope.
+                    needed.scope = None;
+                }
+                if let Some(feature) = support.lacks(&needed, session.docker_at_start()) {
                     return Err(format!(
                         "this sandbox does not support {}, which the configuration needs",
                         serde_json::to_value(feature)?.as_str().unwrap_or_default()
@@ -414,6 +419,10 @@ impl Worker {
                         None
                     })
                 };
+                let detail: Vec<_> = [session.left_out(), session.layout_detail.take()]
+                    .into_iter()
+                    .flatten()
+                    .collect();
                 let started = Event::Started {
                     docker_enabled: session.docker_enabled(),
                     policy: Box::new(inheritance.policy()),
@@ -423,7 +432,7 @@ impl Worker {
                     recreated: recreated.map(Box::new),
                     auto: Box::new(auto),
                     selected_directory,
-                    detail: session.layout_detail.take(),
+                    detail: (!detail.is_empty()).then(|| detail.join("; ")),
                     inherited_cwd: session.cwd_record.clone(),
                     grants: session.grants(),
                 };

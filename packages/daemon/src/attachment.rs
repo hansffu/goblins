@@ -69,7 +69,16 @@ pub fn run(state: PathBuf, start: Start, detatched: bool) -> Result<i32> {
         return Ok(0);
     }
     let attach = launch.attach.as_deref().ok_or("missing attach path")?;
-    relay(control, &launch.session, attach, None)
+    let terminal = handshake(&launch.session, attach, None, None)?;
+    // It runs now, perhaps without something that its launch asked for.
+    let record =
+        control.call_typed::<contract::host::SessionsGet>(contract::SessionSelectorParams {
+            session: launch.session.clone(),
+        })?;
+    if let Some(detail) = record.detail.as_deref() {
+        eprintln!("{}", goblins_protocol::plain_text(detail));
+    }
+    bridge(control, &launch.session, terminal, false)
 }
 
 /// `goblins resume`: recreate a recorded goblin from the current manifest,
@@ -203,19 +212,22 @@ fn target(
 /// Attach to the goblin whose `attach.sock` is at `attach`: a hello with
 /// this terminal's size, or a snapshot bridge at that size.
 fn relay(
-    mut control: Client,
+    control: Client,
     session: &str,
     attach: &Path,
     snapshot: Option<(u16, u16)>,
 ) -> Result<i32> {
     let terminal = handshake(session, attach, None, snapshot)?;
+    bridge(control, session, terminal, snapshot.is_some())
+}
+fn bridge(mut control: Client, session: &str, terminal: UnixStream, snapshot: bool) -> Result<i32> {
     goblins_protocol::terminal::relay(
         terminal,
         session,
         |method, params| control.call(method, params),
         &STOP,
         &RESIZE,
-        snapshot.is_some(),
+        snapshot,
     )
 }
 

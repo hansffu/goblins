@@ -9,11 +9,17 @@ This sandbox is a virtual machine with its own Linux kernel and its own Nix.
   `nix develop` and `nix run` work too, without asking anyone. `nixpkgs#…` and
   `<nixpkgs>` are the current nixpkgs-unstable, downloaded on first use.
 - Bubblewrap and other namespace tools work here.
-- Only the workspace and the files that `goblin status` lists as `rw` grants
-  are the host's. Everything else, including `/nix/store` and `/tmp`, is gone
+- Only the workspace, the files that `goblin status` lists as `rw` grants and
+  a scope's storage are the host's. Everything else, including `/nix/store` and `/tmp`, is gone
   when the goblin stops. Keep results in the workspace.
 - File locks do not reach the host. Do not build or test in a folder that a
   program outside this sandbox is using at the same time.
+- If `goblin status` names a scope, you have its files and storage, which other
+  goblins share. You do not have its network, processes or Docker engine: a
+  server on another member's `localhost` is out of reach, and so is yours for
+  them. You do not have your raid owner's dev shell or Docker either.
+- You can run raid members with `goblin run` as usual. They share your
+  workspace and files, but not this sandbox's Nix store or `/tmp`.
 
 Goblins refuses these here, with "not supported by this sandbox" or because
 there is no dev shell:

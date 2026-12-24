@@ -1,6 +1,6 @@
 #+title: BoxLite as a per-goblin runtime
 
-Status: agreed design, steps 1 to 8 done, 2026-12-24. =runtime = "boxlite"= runs a goblin with a program in its terminal, or Claude or Codex, commands, extra terminals and Emacs work in it, and Goblins can be developed in such a box. This is the spec for [[https://github.com/hansffu/goblins/issues/5][issue #5]]. The [[file:BOXLITE-PLAN.org][implementation plan]] splits it into steps. Step 1 showed that BoxLite's host jail and the combined share work, but BoxLite applies its seccomp filter only to a box without a network, which this design cannot use. That is accepted for the first version.
+Status: agreed design, steps 1 to 9 done, 2026-12-24. =runtime = "boxlite"= runs a goblin with a program in its terminal, or Claude or Codex, commands, extra terminals and Emacs work in it, it can join scopes and raids, and Goblins can be developed in such a box. This is the spec for [[https://github.com/hansffu/goblins/issues/5][issue #5]]. The [[file:BOXLITE-PLAN.org][implementation plan]] splits it into steps. Step 1 showed that BoxLite's host jail and the combined share work, but BoxLite applies its seccomp filter only to a box without a network, which this design cannot use. That is accepted for the first version.
 
 * Goal
 
@@ -12,7 +12,7 @@ The first milestone is developing Goblins inside such a box. Its image has Nix, 
 
 - *Disk.* The box's disk, including its Nix store, is thrown away when the goblin stops. A persistent cache can come later.
 - *Docker.* Docker in the box comes later. Bubblewrap must work there. Other features may be missing as long as the general workflow works, since the merge gate runs in GitHub Actions.
-- *Scopes.* In a scope, a box gets the scope's defaults (environment, packages and files) and its storage, but not its network, processes or Docker engine. The launch says what was left out. A member is not refused because its raid owner has a scope, Docker or a dev shell.
+- *Scopes.* In a scope, a box gets the scope's defaults (environment, packages and files) and its storage, but not its network, processes or Docker engine. The launch says what was left out. A member is not refused because its raid owner has a scope, Docker or a dev shell. If its configuration may not join the owner's scope, it runs without one, unless it needs a scope of its own.
 - *Shared storage.* A box gets full read and write access. File locks do not cross the VM boundary; that risk is accepted, because the first version will not be used for Gradle. An issue about it is opened after the merge.
 - *Images.* The image is configurable, but must meet a small documented contract, in [[file:../guides/BOX-IMAGES.org][the image guide]]. A default built with Nix ships with Goblins.
 - *BoxLite.* Its prebuilt release is used, pinned by hash. Building it from source can come later.
@@ -33,7 +33,7 @@ daemon                                     small changes
 
 =Session::start= in =libs/supervisor/src/session.rs= chooses the launch path from the configuration. There is no second supervisor: terminals, logs, the relay, leases and agent handling are not about Bubblewrap, and would have to be duplicated. The runner's process is what the supervisor watches for exit.
 
-=Support= comes from the runtime in use, through =Session::support=, which answers =Support::linux()= or =Support::boxlite()=. A box has =exec= and =attach-clients=; terminals need no feature. It refuses Docker, dev shells, ports, host commands, live path grants, extra devices, =allowNix= and offline mode. The exception is what a raid owner or scope would pass on, which is left out and reported. Devices need care here: =mkGoblin= merges a scope's =allowedDevices= into the goblin's own, so a goblin's own nonempty list is refused before that merge, and the scope's devices are left out. Until step 9 a box refuses to join a scope at all.
+=Support= comes from the runtime in use, through =Session::support=, which answers =Support::linux()= or =Support::boxlite()=. A box has =exec= and =attach-clients=; terminals need no feature. It refuses Docker, dev shells, ports, host commands, live path grants, extra devices, =allowNix= and offline mode. The exception is what a raid owner or scope would pass on, which is left out and reported. Devices need care here: =mkGoblin= merges a scope's =allowedDevices= into the goblin's own, so a goblin's own nonempty list is refused before that merge, and the scope's devices are left out. The manifest still names them for a box, so that the launch can say so. =Support= does not claim =scopes= or =shared-pid= for a box in a scope: the supervisor asks for neither. What was left out is in the =detail= of =Started=, which the session's record, =goblins run= and Emacs show.
 
 ** Runner
 
@@ -73,6 +73,10 @@ An agent in a box gets the skill =goblins-box= instead of those for packages, Do
 ** Daemon
 
 The supervisor sends =Started= when a sandbox is up. Its =identity= holds a process ID and Linux namespace IDs, and is null for a runtime that has none. The daemon keeps its own started flag, so a missing =identity= does not mean that the launch failed. The IDs are never invented. A box sends =Started= only when its guest agent reports that mounts, Nix and =request.sock= are ready.
+
+** Scopes
+
+A box is a member of the scope's process like others, and holds it and its storage until the box is gone. It ignores the namespaces it is offered, and registers none of its own. The storage folders are grants for the runner. A box does not count for the rule that members of a scope with Docker have the same =allowNix=, since it never uses the engine. It does count for the rule about =allowedDomains=: a box is always online, so it cannot join an offline scope.
 
 ** Raids
 

@@ -225,7 +225,18 @@ let
       "mkGoblin: launchOptions of '${binName}' exceed 16 KiB in the configuration manifest";
     {
       # mkGoblins renders one configuration per scope the goblin may join.
-      withScopeDefaults = defaults: mkGoblin (withDefaults defaults options);
+      # A box gets none of the scope's devices: its manifest names them, so
+      # that the launch can say so.
+      withScopeDefaults =
+        defaults:
+        let
+          devices = lib.unique (defaults.allowedDevices or [ ]);
+          value = mkGoblin (withDefaults (removeAttrs defaults [ "allowedDevices" ]) options);
+        in
+        if inBox && devices != [ ] then
+          value // { goblin = value.goblin // { allowed_devices = devices; }; }
+        else
+          mkGoblin (withDefaults defaults options);
       goblin = {
         allow_nix = allowNix;
         entry = "${pkg}/bin/${binName}";

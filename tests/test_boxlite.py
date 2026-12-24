@@ -198,7 +198,8 @@ class GoblinInABoxTests(BoxTests):
         self.assertEqual(command.ended()["params"], {"id": command.id, "code": 4, "signal": None})
 
     def test_closing_a_terminal_hangs_up_its_command(self):
-        command = self.shared.spawn("cat", terminal=(24, 80))
+        # One that reads its terminal may end by itself: the kernel ends the read before it sends the signal.
+        command = self.shared.spawn("sleep", "infinity", terminal=(24, 80))
         self.shared.event(command.id, ("spawned",))
         os.close(command.fds[0])
         self.assertEqual(command.ended()["params"]["signal"], signal.SIGHUP)
@@ -446,6 +447,9 @@ print(json.dumps(result))
 class BoxGoblins(unittest.TestCase):
     """Goblins in boxes, through the daemon and the supervisor."""
 
+    # Whether each goblin works in a copy of the project (server --workspace).
+    copies = False
+
     @classmethod
     def setUpClass(cls):
         require_boxes()
@@ -460,7 +464,8 @@ class BoxGoblins(unittest.TestCase):
         self.boxes = self.root / "cache/goblins/boxes"
         self.project = self.root / "project"
         self.project.mkdir()
-        self.d = Daemon(self.app, env=dict(os.environ, XDG_CACHE_HOME=str(self.root / "cache"), **self.environment()))
+        self.d = Daemon(self.app, env=dict(os.environ, XDG_CACHE_HOME=str(self.root / "cache"), **self.environment()),
+                        workspace=self.project if self.copies else None)
         self.addCleanup(self.d.close)
 
     def environment(self):
@@ -536,10 +541,10 @@ class BoxGoblinTests(BoxGoblins):
             reference.mkdir()
             (reference / "kept").write_text("reference")
             config = json.loads(Path(d.manifest).read_text())
-            config["goblins"]["host"]["binds"]["ro"] = [str(reference)]
+            config["goblins"]["host"]["scopes"]["work"]["binds"]["ro"] = [str(reference)]
             manifest = self.root / "manifest.json"
             manifest.write_text(json.dumps(config))
-            record = self.start(manifest=manifest, agent_name="boxed")
+            record = self.start(manifest=manifest, agent_name="boxed", scope="work")
             self.assertEqual(record["state"], "running", record)
             self.assertIsNone(record["identity"])
             session = record["id"]
@@ -564,8 +569,9 @@ class BoxGoblinTests(BoxGoblins):
                               d.cli("port", *command, check=False).stderr)
             self.assertEqual(self.run_in(terminal, "true"), 0)
 
-        with step("stopping it leaves no process, disk or cgroup"):
+        with step("stopping it leaves no process, disk or cgroup, and ends its temporary scope"):
             [directory] = self.boxes.iterdir()
+            [storage] = (self.root / "cache/goblins/scopes").glob("temporary-*")
             processes, cgroup = self.processes(directory), self.cgroup(directory)
             self.assertGreater(len(processes), 1)
             # A machine that hangs does not end by itself.
@@ -575,6 +581,7 @@ class BoxGoblinTests(BoxGoblins):
             d.cli("stop", session)
             d.wait(lambda: d.get(session)["state"] == "stopped")
             d.wait(lambda: not directory.exists())
+            d.wait(lambda: not storage.exists())
             self.assertEqual(self.running(processes), [])
             self.assertFalse(cgroup.exists())
 
@@ -677,8 +684,10 @@ class BoxWorkTests(BoxGoblins):
         with step("a command with a terminal follows its size and has its exit code"):
             shell = self.attach("exec", "-t", "boxed", "--", "bash", "--noprofile", "--norc")
             shell.send("test -t 0 && echo TTY=yes; stty size\n")
-            shell.expect(r"TTY=yes\n24 100\n")
+            shell.expect(r"TTY=yes\n24 100\nhost-test> ")
             shell.resize(30, 120)
+            # What is typed may overtake the size, for which Bash redraws its prompt.
+            shell.expect("host-test> ")
             shell.send("stty size\n")
             shell.expect(r"\n30 120\n")
             shell.send("exit 3\n")
@@ -770,6 +779,66 @@ class BoxWorkTests(BoxGoblins):
         os.kill(self.machine(directory), signal.SIGKILL)
         self.d.wait(lambda: self.d.get("boxed")["state"] in ("stopped", "failed"))
         self.d.wait(lambda: not self.running(processes) and not directory.exists())
+
+
+@unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")
+class BoxRaidTests(BoxGoblins):
+    copies = True
+
+    def sh(self, session, script):
+        result = self.d.cli("exec", session, "--", "sh", "-c", script, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result
+
+    def test_boxes_and_bubblewrap_goblins_share_a_scope_and_a_raid(self):
+        d = self.d
+        shared, reference = self.root / "shared", self.root / "shared/reference"
+        reference.mkdir(parents=True)
+        (reference / "kept").write_text("reference")
+        (self.project / "note").write_text("host\n")
+        cache = "~/.goblins-test-cache"
+        # What either kind of member has from the goblin that ran it. The box
+        # is run in a folder of its owner's, and the box's own member inherits it.
+        works = (f'test "$PWD" = {shared} && test "$FROM_SCOPE" = work && cat /workspace/note {cache}/note &&'
+                 f" cat {reference}/kept && ! touch {reference}/new 2> /dev/null")
+
+        with step("a Bubblewrap goblin runs a box, which has its files and the scope's defaults and storage"):
+            owner = self.start("plain", agent_name="owner", scope="work", grants=[
+                {"path": str(shared), "readonly": False}, {"path": str(reference), "readonly": True}])
+            self.assertEqual((owner["state"], owner["detail"]), ("running", None), owner)
+            self.assertEqual(self.sh("owner", "cat /workspace/note").stdout, "host\n")
+            self.sh("owner", f"echo workspace > /workspace/note; echo storage > {cache}/note")
+            session = json.loads(self.sh("owner", "goblin raid create crew >&2 && "
+                                         f"goblin run host --name boxed --cwd {shared}").stdout)["session"]
+            d.wait(lambda: d.get(session)["state"] != "starting", timeout=90)
+            boxed = d.get(session)
+            self.assertEqual((boxed["state"], boxed["scope"], boxed["identity"]), ("running", "work", None), boxed)
+            self.assertEqual(self.sh("boxed", works).stdout, "workspace\nstorage\nreference")
+            self.sh("boxed", f"echo boxed | tee new {cache}/new /workspace/new")
+            self.assertEqual(self.sh("owner", f"cat {shared}/new {cache}/new /workspace/new").stdout, "boxed\n" * 3)
+            # The workspace is the owner's copy, not the project.
+            self.assertEqual([(p.name, p.read_text()) for p in self.project.iterdir()], [("note", "host\n")])
+
+        with step("it says what it does not get of the scope"):
+            self.assertEqual(boxed["detail"], "left out, because it runs in a box: scope 'work' (network, processes, "
+                                              "Docker engine); the scope's devices (/dev/kvm)")
+
+        with step("it works on after its owner stopped"):
+            d.cli("stop", "owner")
+            d.wait(lambda: d.get(owner["id"])["state"] == "stopped")
+            d.cli("gc")
+            self.assertEqual(self.sh("boxed", works).stdout, "workspace\nstorage\nreference")
+
+        with step("a box runs a Bubblewrap goblin, which has the same and outlives it"):
+            d.cli("raid", "set-owner", "crew", "boxed")
+            inner = json.loads(self.sh("boxed", "goblin run plain --name inner").stdout)["session"]
+            d.wait(lambda: d.get(inner)["state"] != "starting", timeout=60)
+            self.assertEqual((d.get(inner)["state"], d.get(inner)["scope"]), ("running", "work"), d.get(inner))
+            d.cli("stop", "boxed")
+            d.wait(lambda: d.get(session)["state"] == "stopped")
+            d.cli("gc")
+            self.assertEqual(self.sh("inner", works).stdout, "workspace\nstorage\nreference")
+            self.assertEqual(self.sh("inner", f"cat {shared}/new {cache}/new /workspace/new").stdout, "boxed\n" * 3)
 
 
 @unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")

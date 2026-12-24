@@ -2998,7 +2998,8 @@ paths on the daemon's machine.  DISPLAY shows the terminal, whose buffer is
 returned.  The goblin is stopped again if the terminal fails.  SETTINGS is
 as for `goblins--launch-parameters', and its :prompt, when set, is sent to
 the goblin as its first message once it runs; a goblin that stops or fails
-before running gets none, and Emacs says so."
+before running gets none, and Emacs says so.  Emacs also shows what the
+server has to say about a goblin that runs, such as what a box left out."
   (with-current-buffer (goblins--connect daemon)
     (let* ((launch (goblins--start-session
                     (current-buffer)
@@ -3013,17 +3014,23 @@ before running gets none, and Emacs says so."
                (ignore-errors
                  (goblins--rpc-sync goblins--connection 'sessions.stop (list :session session) :timeout 3))
                (signal (car err) (cdr err))))))
-      (when-let* ((prompt (plist-get settings :prompt)))
-        (goblins--when-started
-         session
-         (lambda (record)
-           (if (equal (plist-get record :state) "running")
-               (goblins--rpc-sync goblins--connection 'messages.send
-                                (list :key (goblins--launch-key) :to session :body prompt)
-                                :timeout 3)
-             (message "Goblin %s %s before running; its first prompt was not sent"
-                      (goblins--safe (plist-get record :agent_name))
-                      (goblins--safe (plist-get record :state)))))))
+      (goblins--when-started
+       session
+       (lambda (record)
+         (let ((running (equal (plist-get record :state) "running"))
+               (prompt (plist-get settings :prompt))
+               (detail (plist-get record :detail)))
+           (when (and running (stringp detail))
+             (message "Goblin %s: %s" (goblins--safe (plist-get record :agent_name))
+                      (goblins--safe detail)))
+           (when prompt
+             (if running
+                 (goblins--rpc-sync goblins--connection 'messages.send
+                                  (list :key (goblins--launch-key) :to session :body prompt)
+                                  :timeout 3)
+               (message "Goblin %s %s before running; its first prompt was not sent"
+                        (goblins--safe (plist-get record :agent_name))
+                        (goblins--safe (plist-get record :state))))))))
       buffer)))
 
 (defun goblins--status-needs-server ()

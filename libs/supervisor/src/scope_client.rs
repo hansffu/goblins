@@ -242,7 +242,8 @@ impl Client {
                 bwrap: launch.bwrap.clone(),
                 helper: launch.helper.clone(),
                 pasta: launch.pasta.clone(),
-                allow_nix: launch.allow_nix,
+                // A box never uses the scope's Docker engine.
+                allow_nix: launch.boxlite.is_none().then_some(launch.allow_nix),
             }),
             vec![],
             cancel,

@@ -334,6 +334,29 @@ Done when:
 - A box can join a scope for its defaults and storage only, without =Support= claiming shared namespaces. The launch says what was left out, including the scope's devices.
 - Members keep working after the owner exits.
 
+*Result, 2026-12-24:* all four hold with the jail on, on the host. The demo goblins =claude=, =codex= and =goblins-dev= can run =box-codex=, which can run =claude= and =codex=; [[file:../guides/BOXLITE.org][the guide]] says what a box gets in a scope and a raid.
+
+| Done when | Shown by |
+|---|---|
+| Either starts the other | =test_boxes_and_bubblewrap_goblins_share_a_scope_and_a_raid= in =test_boxlite=: a Bubblewrap goblin runs a box, which runs a Bubblewrap goblin |
+| What carries over | The same test, on a server that copies the workspace: the copy, a writable grant with a read-only folder in it, and the working directory. Such a server gives none, so the owner names one of its folders for the box, and the box's member inherits that |
+| Scopes | The same test: the scope's variable, its storage in both directions, and the detail with the devices. =test_a_shell_goblin_lives_in_a_box= is the only member of a temporary scope, whose storage goes with it. A Rust test covers the owner's dev shell and Docker, and a scope the box may not join |
+| After the owner | The first test stops each owner and collects garbage before it looks again |
+
+It adds one box to the tests, for about 6 s.
+
+*Learned:*
+
+- The handoff from a raid's owner already worked for a box. A launch failed only on the scope, dev shell and Docker that came with it.
+- A box is a member of the scope's process like any other, for the storage and so that the scope lives as long as the box.
+- A box does not count for the rule that members of a scope with Docker agree on =allowNix=, so =allow_nix= is null in its =Join=.
+- Nix in a box works with its caches in a scope's storage: =nix run= took 14 s, and 0.06 s the second time. Using them in a box and outside it at the same time was not tried, and the guide advises against it.
+- When a terminal closes, the kernel ends its reader's read before it sends =SIGHUP=. A test that expects the signal needs a program that does not read.
+
+*For later steps:*
+
+- A raid's owner in a sandbox does not see the detail of the box it ran, because its session records have none. The skills say what a box lacks.
+
 ** 10. Finish
 
 *Goal:* ready to merge.

@@ -11,4 +11,13 @@ mkCodexGoblin {
   description = "Codex in a virtual machine";
   runtime = "boxlite";
   allowedPackages = commonTools ++ [ pkgs.fish ];
+  # Those of the other agents.
+  allowedScopes = [
+    "goblins-dev"
+    "dev"
+  ];
+  allowedRunTargets = [
+    "claude"
+    "codex"
+  ];
 }
