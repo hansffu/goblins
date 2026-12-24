@@ -149,19 +149,33 @@ impl Agent {
 }
 
 /// Pass on goblins-init's events until it ends.
-fn events(tunnel: &Tunnel, init: &OwnedFd, outputs: &Mutex<HashMap<u64, Vec<u32>>>) {
+fn events(tunnel: &Arc<Tunnel>, init: &OwnedFd, outputs: &Mutex<HashMap<u64, Vec<u32>>>) {
     let mut buffer = vec![0; goblins_init::MAX_MESSAGE];
     while let Ok((n @ 1.., _)) = goblins_init::receive(init.as_raw_fd(), &mut buffer, 0) {
         let Ok(event) = serde_json::from_slice(&buffer[..n]) else {
             continue;
         };
-        let mut written = vec![];
-        if let Event::Exited { id, .. } | Event::Failed { id, .. } = event {
-            for channel in outputs.lock().unwrap().remove(&id).unwrap_or_default() {
-                written.push((channel, tunnel.written_to_source(channel)));
+        let exited = matches!(event, Event::Exited { .. });
+        let channels = match event {
+            Event::Exited { id, .. } | Event::Failed { id, .. } => {
+                outputs.lock().unwrap().remove(&id).unwrap_or_default()
             }
+            _ => vec![],
+        };
+        let tunnel = tunnel.clone();
+        let send = move || {
+            let written = channels
+                .into_iter()
+                .map(|channel| (channel, tunnel.written_to_source(channel)))
+                .collect();
+            let _ = tunnel.message(&FromGuest::Init { event, written });
+        };
+        // A terminal's slow reader holds up only its own exit.
+        if exited {
+            thread::spawn(send);
+        } else {
+            send();
         }
-        let _ = tunnel.message(&FromGuest::Init { event, written });
     }
 }
 

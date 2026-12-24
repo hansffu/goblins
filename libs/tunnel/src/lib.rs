@@ -14,12 +14,14 @@ use std::{
     os::fd::{AsFd, AsRawFd, OwnedFd, RawFd},
     sync::{Arc, Condvar, Mutex, MutexGuard},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// Bytes a channel may have under way.
 pub const WINDOW: usize = 256 * 1024;
 const CHUNK: usize = 32 * 1024;
+/// More than Linux holds of a terminal's output, which is about 12 KiB.
+const TERMINAL: u64 = 64 * 1024;
 /// A message holds at most a goblin's arguments and environment.
 const MAX_MESSAGE: usize = 1024 * 1024;
 
@@ -259,20 +261,42 @@ impl Tunnel {
     }
 
     /// All that was written to a channel's source so far, sent or not, or the
-    /// maximum once it has ended: its receiver then waits for the end.
+    /// maximum once it has ended: its receiver then waits for the end. For a
+    /// terminal this waits until that much has been read, since the kernel does
+    /// not say how much it holds.
     pub fn written_to_source(&self, channel: u32) -> u64 {
-        let Some(source) = self
-            .channels()
-            .senders
-            .get(&channel)
-            .map(|s| s.source.clone())
-        else {
-            return u64::MAX;
-        };
-        let read = source.read.lock().unwrap();
-        let mut waiting: libc::c_int = 0;
-        unsafe { libc::ioctl(source.fd.as_fd().as_raw_fd(), libc::FIONREAD, &mut waiting) };
-        *read + waiting as u64
+        let mut most = None;
+        loop {
+            let Some(source) = self
+                .channels()
+                .senders
+                .get(&channel)
+                .map(|s| s.source.clone())
+            else {
+                return u64::MAX;
+            };
+            let fd = source.fd.as_fd().as_raw_fd();
+            let read = source.read.lock().unwrap();
+            if unsafe { libc::isatty(fd) } == 0 {
+                let mut waiting: libc::c_int = 0;
+                unsafe { libc::ioctl(fd, libc::FIONREAD, &mut waiting) };
+                return *read + waiting as u64;
+            }
+            let mut ready = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            unsafe { libc::poll(&mut ready, 1, 0) };
+            // Another process may go on writing.
+            let most = *most.get_or_insert(*read + TERMINAL);
+            if ready.revents & libc::POLLIN == 0 || *read >= most {
+                return *read;
+            }
+            drop(read);
+            drop(source);
+            thread::sleep(Duration::from_millis(2));
+        }
     }
 
     /// Write what arrives on `channel` to `sink`, from a thread of its own.
@@ -602,6 +626,25 @@ mod tests {
         assert_eq!(from.written_to_source(1), u64::MAX);
         output.read_exact(&mut vec![0; 200_000]).unwrap();
         assert!(to.wait_written(1, u64::MAX, None));
+    }
+
+    #[test]
+    fn a_terminals_output_from_before_an_exit_is_counted_in_full() {
+        let (from, to, _end) = tunnels();
+        let (master, slave) = unix::pty(24, 80).unwrap();
+        let (_output, sink) = UnixStream::pair().unwrap();
+        to.receive(1, sink, ());
+        from.prepare(1, master, ()).unwrap();
+        // More than the kernel says that it holds. The slave stays open, as in
+        // a background process.
+        let mut slave = File::from(slave);
+        slave.write_all(&[7; 8000]).unwrap();
+        let counter = from.clone();
+        let count = thread::spawn(move || counter.written_to_source(1));
+        thread::sleep(Duration::from_millis(20));
+        assert!(!count.is_finished());
+        from.open(1);
+        assert_eq!(count.join().unwrap(), 8000);
     }
 
     #[test]

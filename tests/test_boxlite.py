@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import random
+import select
 import shutil
 import signal
 import socket
@@ -259,6 +260,16 @@ class GoblinInABoxTests(BoxTests):
             self.shared.send("cancel", id=command.id, everything=True)
             for fd in command.fds:
                 os.close(fd)
+        # A terminal, of whose output the kernel says that it holds at most 4095 bytes.
+        for _ in range(20):
+            command = self.shared.spawn("sh", "-c", "trap '' HUP; sleep 100 & printf %8000d 7", terminal=(24, 80))
+            command.ended()
+            [master], output = command.fds, b""
+            while select.select([master], [], [], 0)[0]:
+                output += os.read(master, 65536)
+            self.assertEqual(len(output), 8000)
+            self.shared.send("cancel", id=command.id, everything=True)
+            os.close(master)
 
     def test_each_connection_to_the_request_socket_gets_one_on_the_host(self):
         # More in all than the 64 that may be open at a time, so each must be released.
