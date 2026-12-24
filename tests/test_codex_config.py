@@ -113,6 +113,8 @@ class CodexConfigTests(unittest.TestCase):
         # Goblins installs no hooks of its own.
         self.assertNotIn("hooks", self.settings)
         self.assertEqual(self.manifest["goblins"]["codex"]["args"], ["-c", 'model="literal $(false) {model}"'])
+        # Otherwise the idle agent claims the message at once.
+        self.pause(owner)
         self.d.rpc.call("messages.send", {"key":"task", "to":owner, "body":"private message body"})
         self.assertEqual(self.sandbox(owner, "inbox.status", {})["queued"],1)
         self.assertIsNone(self.sandbox(owner, "inbox.status", {})["claim"])
@@ -227,6 +229,23 @@ class CodexConfigTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
+    def pause(self, receiver):
+        """Pause delivery, and wait until the adapter does it."""
+        def paused_and_quiescent():
+            # Pause writes controls; only a later observer snapshot applies it.
+            status = self.adapter_status(receiver)
+            if (status is None or status.get("paused") is not True or status.get("agent_state") != "idle"
+                    or "diagnostic" not in status or status["diagnostic"] is not None):
+                return False
+            thread, threads = status.get("thread_id"), status.get("threads")
+            if not isinstance(thread, str) or not thread or not isinstance(threads, dict) or thread not in threads:
+                return False
+            delivery = threads[thread]
+            return (isinstance(delivery, dict) and "pending" in delivery and delivery["pending"] is None
+                    and delivery.get("uncertain") is False)
+        self.local(receiver, "pause")
+        self.d.wait(paused_and_quiescent)
+
     def thread(self, receiver):
         """The adapter's conversation, or None until it writes its first status."""
         status = self.adapter_status(receiver)
@@ -267,24 +286,9 @@ class CodexConfigTests(unittest.TestCase):
 
     def test_a_codex_goblin_handles_its_inbox_and_resumes_its_conversation(self):
         receiver = self.d.start("notifier", agent_name="receiver")["session"]
-        def paused_and_quiescent():
-            # Pause writes controls; only a later observer snapshot applies it.
-            status = self.adapter_status(receiver)
-            if (status is None or status.get("paused") is not True or status.get("agent_state") != "idle"
-                    or "diagnostic" not in status or status["diagnostic"] is not None):
-                return None
-            thread, threads = status.get("thread_id"), status.get("threads")
-            if not isinstance(thread, str) or not thread or not isinstance(threads, dict) or thread not in threads:
-                return None
-            delivery = threads[thread]
-            if (not isinstance(delivery, dict) or "pending" not in delivery
-                    or delivery["pending"] is not None or delivery.get("uncertain") is not False):
-                return None
-            return status
         with step('pause delivery, queue a message, and resume while detached'):
             self.d.wait(lambda: self.d.get(receiver)["agent_state"] == "idle")
-            self.local(receiver, "pause")
-            self.d.wait(paused_and_quiescent)
+            self.pause(receiver)
             self.d.rpc.call("messages.send", {"key":"wake", "to":receiver, "body":"private inbox content"})
             self.assertEqual(self.sandbox(receiver,"inbox.status",{})["queued"],1)
             self.local(receiver,"resume")
@@ -325,8 +329,7 @@ class CodexConfigTests(unittest.TestCase):
             self.d.wait(lambda: self.d.rpc.call("inbox.status",{})["queued"] == 5)
         with step('handle a message by hand while paused'):
             # Messages are handled by hand while delivery is paused.
-            self.local(receiver, "pause")
-            self.d.wait(paused_and_quiescent)
+            self.pause(receiver)
             inbox = self.sandbox(receiver, "inbox.status", {})
             self.assertEqual((inbox["queued"], inbox["claim"], inbox["head"]), (0, None, None))
             manual = self.d.rpc.call("messages.send",{"key":"manual","to":receiver,"body":"manual fallback"})
