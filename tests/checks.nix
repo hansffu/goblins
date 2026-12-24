@@ -894,10 +894,7 @@ in
   installation-without-boxlite =
     let
       closure = pkgs.closureInfo {
-        rootPaths = [
-          goblinsLib.builders.host
-          devGoblins
-        ];
+        rootPaths = [ goblinsLib.builders.host ];
       };
     in
     pkgs.runCommand "goblins-installation-without-boxlite" { } ''
@@ -937,8 +934,9 @@ in
     pkgs.runCommand "goblins-demo-run-targets" { nativeBuildInputs = [ pkgs.jq ]; }
       ''
         jq -e '.goblins as $g
-          | ($g | keys) == ["claude", "codex", "goblins-dev", "shell"]
-          and all($g[]; .allowed_run_targets == ["claude", "codex"])
+          | ($g | keys) == ["box-codex", "claude", "codex", "goblins-dev", "shell"]
+          and $g["box-codex"].boxlite != null
+          and all($g | del(.["box-codex"])[]; .allowed_run_targets == ["claude", "codex"])
           and $g.shell.scope == "dev"
           and ($g.claude.scopes | has("dev")) and ($g.codex.scopes | has("dev"))
           and all($g.codex | ., .scopes[]; .allowed_devices == ["/dev/kvm"])

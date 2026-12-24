@@ -110,7 +110,7 @@ Done when:
 | Default image | =nix build .#box-image=. =test_boxlite= boots it with the jail on, in a network namespace with no network. |
 | Contract | [[file:../guides/BOX-IMAGES.org][The image guide]]. The layout is checked on the host before the box boots, and common mistakes in the rest in the box. An image with three faults is refused with a line for each. |
 | Licences | [[file:../../packages/vm-runner/NOTICE.md][NOTICE.md]] and the licence texts are in the runtime's =share/doc=. |
-| Ordinary installations | The check =installation-without-boxlite= looks for BoxLite, the runner and the image in the closures of =goblins= and =dev-goblins=. |
+| Ordinary installations | The check =installation-without-boxlite= looks for BoxLite, the runner and the image in the closure of =goblins=. Until step 8 it also covered =dev-goblins=, which has =box-codex= since. |
 
 *Image and start time:* the image is a 75 MB gzip layer, 207 MB unpacked, with 82 store paths. A box starts in 2.6 to 2.7 s with the jail on, on the host, and in 2.6 to 3.0 s without it, in a goblin. Nearly all of that is spent unpacking the image. The VM itself boots in about 0.15 s.
 
@@ -298,7 +298,7 @@ Done when:
 - Requests the box cannot honour are refused clearly.
 - The agents' own databases are safe from the missing file locks.
 
-*Result, 2026-12-24:* shown with the jail on, on the host. =just box-claude= and =just box-codex= open the examples in [[file:../../nix/demo-goblins/box-agents.nix][nix/demo-goblins/box-agents.nix]]; [[file:../guides/BOXLITE.org][the guide]] says what differs from a Bubblewrap goblin.
+*Result, 2026-12-24:* shown with the jail on, on the host. =just emacs-daemon= has the example =box-codex=, in [[file:../../nix/demo-goblins/box-codex.nix][nix/demo-goblins/box-codex.nix]]; [[file:../guides/BOXLITE.org][the guide]] says what differs from a Bubblewrap goblin.
 
 | Done when | Shown by |
 |---|---|
@@ -321,7 +321,7 @@ Done when:
 - The status offered port requests by the setting alone. It now asks the runtime too.
 - Agents in a box get the skill =goblins-box= instead of those for packages, Docker, ports, dev shells and Nix. Change it when a box can do more.
 - A raid's owner in a box that starts members was not tried.
-- The user tests boxes from Emacs, with =just emacs-box=, before step 9 starts.
+- The user tests boxes from Emacs, with =just emacs-daemon=, before step 9 starts.
 
 ** 9. Scopes and raids across runtimes
 

@@ -23,31 +23,13 @@ emacs *args:
 # directory.
 [positional-arguments]
 emacs-daemon *args:
-    @"{{just_executable()}}" --justfile "{{justfile()}}" _emacs dev-goblins "$@"
-
-# The same with the goblins in BoxLite boxes: box, box-codex and box-claude
-# (docs/guides/BOXLITE.org). Their history stays out of yours, and the boxes
-# end with Emacs.
-[positional-arguments]
-emacs-box *args:
-    @"{{just_executable()}}" --justfile "{{justfile()}}" _emacs box-goblins "$@"
-
-[positional-arguments]
-_emacs package *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    shift
     base=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/goblins-dev.XXXXXX")
     export GOBLINS_STATE_DIR=$base/state
     unset GOBLINS_MANIFEST
-    goblins=$(nix build --out-link "$base/package" --print-out-paths .#{{package}})/bin/goblins
+    goblins=$(nix build --out-link "$base/package" --print-out-paths .#dev-goblins)/bin/goblins
     export GOBLINS_EXECUTABLE=$goblins
-    if [[ {{package}} == box-goblins ]]; then
-      # Only for the server: Emacs keeps your own XDG_STATE_HOME.
-      GOBLINS_EXECUTABLE=$base/goblins
-      printf '#!/bin/sh\nexport XDG_STATE_HOME=%q\nexec %q "$@"\n' "$base/history" "$goblins" >"$GOBLINS_EXECUTABLE"
-      chmod +x "$GOBLINS_EXECUTABLE"
-    fi
     # Keep the directory when the server did not stop: it is how to reach it.
     cleanup() {
       if "$goblins" --state-dir "$GOBLINS_STATE_DIR" server stop >/dev/null; then
@@ -68,23 +50,6 @@ _emacs package *args:
 [no-cd]
 [positional-arguments]
 box *args:
-    @"{{just_executable()}}" --justfile "{{justfile()}}" _box box "$@"
-
-# The same with Codex, with your Codex login, settings and conversations.
-[no-cd]
-[positional-arguments]
-box-codex *args:
-    @"{{just_executable()}}" --justfile "{{justfile()}}" _box box-codex "$@"
-
-# The same with Claude Code.
-[no-cd]
-[positional-arguments]
-box-claude *args:
-    @"{{just_executable()}}" --justfile "{{justfile()}}" _box box-claude "$@"
-
-[no-cd]
-[positional-arguments]
-_box *args:
     #!/usr/bin/env bash
     set -euo pipefail
     base=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/goblins-box.XXXXXX")
@@ -103,10 +68,10 @@ _box *args:
     }
     trap cleanup EXIT
     "$goblins" --state-dir "$base/state" server start >/dev/null
-    # It scrolls up when the goblin opens.
+    # It scrolls up when the shell opens.
     echo "From another terminal: $goblins --state-dir $base/state list, exec -t NAME, terminal create NAME"
     echo "In Emacs: GOBLINS_STATE_DIR=$base/state GOBLINS_EXECUTABLE=$goblins just emacs"
-    "$goblins" --state-dir "$base/state" run "$@"
+    "$goblins" --state-dir "$base/state" run box "$@"
 
 # Enter `nix develop` once, then run these commands directly.
 # Rust, Python and Emacs suites run one after another.
