@@ -372,10 +372,13 @@ class BoxLifetimeTests(BoxTests):
             processes = box.processes()
             exec_left = box.spawn("sleep", "100")
             box.event(exec_left.id, ("spawned",))
+            shell_left = box.spawn("sh", "-c", "printf %8000d 7; sleep 100", terminal=(24, 80))
+            box.event(shell_left.id, ("spawned",))
             os.write(box.input, b"42\n")
             self.assertEqual(len(read_all(box.output)), 3_000_000)
             self.assertEqual(box.runner.wait(10), 42)
-            self.assertEqual(exec_left.ended()["params"]["signal"], signal.SIGHUP)
+            for left in exec_left, shell_left:
+                self.assertEqual(left.ended()["params"]["signal"], signal.SIGHUP)
             self.assert_gone(processes)
         finally:
             box.close()
