@@ -315,16 +315,24 @@ until request=$(docker-goblins rpc permissions.list '{"state": "pending"}' |
 docker-goblins rpc permissions.decide "$request"
 wait $asked
 
-test -z "$(member docker ps -aq; member docker images -q; member docker volume ls -q)"
-if member docker -H "$DOCKER_HOST" version; then exit 1; fi
+containers=$(member docker ps -aq)
+images=$(member docker images -q)
+volumes=$(member docker volume ls -q)
+test -z "$containers$images$volumes"
+if refused=$(member docker -H "$DOCKER_HOST" version 2>&1); then exit 1; fi
+case $refused in *docker/docker.sock*"no such file or directory"*) ;; *) echo "$refused"; exit 1 ;; esac
 member docker load -i "$PWD/image.tar.gz"
-if member docker run --rm --mount type=bind,src=/run/goblins/docker,dst=/direct goblins-test true; then exit 1; fi
+if refused=$(member docker run --rm --mount type=bind,src=/run/goblins/docker,dst=/direct goblins-test true 2>&1)
+then exit 1; fi
+case $refused in *"bind source path does not exist"*) ;; *) echo "$refused"; exit 1 ;; esac
 member docker run -d --name own -v own:/srv -p 127.0.0.1:18080:8080 goblins-test sh -c '
   echo inner > /srv/page; exec httpd -f -p 8080 -h /srv'
 fetch="curl --silent --fail --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:18080/page"
 test "$(member $fetch)" = inner
 test "$($fetch | head -1)" = built
-test -z "$(docker ps -aq --filter name=own; docker volume ls -q --filter name=own)"
+containers=$(docker ps -aq --filter name=own)
+volumes=$(docker volume ls -q --filter name=own)
+test -z "$containers$volumes"
 """
 
 
@@ -343,15 +351,18 @@ print(*filter(None, ThreadPoolExecutor(20).map(attempt, sys.argv[1:])))
 
 
 # Runs in a privileged container with the box's /.goblins as /shared: says what the host shares with the box, and tries to
-# change what the box may only read, after it made the mounts writable. Argument: the read-only folder.
+# change what the box may only read, after it made the mounts writable. Arguments: a read-only folder with a file `kept`,
+# and the name of a file in the store, both made for this.
 CHANGE_SHARED = """
 set -eu
 echo $(cat /sys/fs/virtiofs/*/tag | sort)
-for shared in "/shared/files$1" /shared/store/*-docker-goblins; do
-  mount -o remount,rw "$shared"
-  awk -v path="$shared" '$2 == path { print substr($4, 1, 3) }' /proc/mounts
-  if touch "$shared/new" || chmod 700 "$shared" || rm -r "$shared"/*; then echo "changed $shared"; fi
-done
+change() {
+  mount -o remount,rw "$1"
+  awk -v path="$1" '$2 == path { print substr($4, 1, 3) }' /proc/mounts
+  if echo bad > "$2" || chmod 600 "$2" || rm -f "$2"; then echo "changed $2"; fi
+}
+change "/shared/files$1" "/shared/files$1/kept"
+change /shared/store "/shared/store/$2"
 find /shared/files -name secret
 """
 
@@ -1165,10 +1176,15 @@ class BoxDockerTests(BoxDockerGoblins):
         (self.project / "compose.yaml").write_text(
             COMPOSE.replace("UID:GID", f"{os.getuid()}:{os.getgid()}").replace("REFERENCE", str(reference)))
         (self.project / "inner").write_text(INNER_ENGINE)
+        # A file in the store that only this test has.
+        files = self.etc(disposable=str(self.root))
+        stored = Path(files["disposable"])
+        config = json.loads(Path(d.manifest).read_text())["goblins"]["engines"]
+        manifest = self.manifest("engines", sandbox_etc={**config["sandbox_etc"], **files})
         page = "python3 -c 'import urllib.request as r; print(r.urlopen(\"http://127.0.0.1:18080/page\").read().decode())'"
 
         with step("a person runs the box and starts an application with Compose"):
-            terminal = self.attach("run", "engines", "--name", "boxed", "--ro", str(reference))
+            terminal = self.attach("run", "engines", "--runtime", str(manifest), "--name", "boxed", "--ro", str(reference))
             terminal.expect("host-test> ")
             self.assertEqual(self.run_in(terminal, "{ docker load -i image.tar.gz && docker compose up -d --build; }"
                                                    " > compose.log 2>&1"), 0, (self.project / "compose.log").read_text())
@@ -1180,7 +1196,7 @@ class BoxDockerTests(BoxDockerGoblins):
             self.assertEqual(self.run_in(terminal, "sh inner > inner.log 2>&1"), 0,
                              (self.project / "inner.log").read_text())
 
-        self.assert_privileged_containers_stay_in_the_box(reference)
+        self.assert_privileged_containers_stay_in_the_box(reference, stored)
         self.assert_ports_stay_in_the_box()
 
         with step("each engine goes on after the other ended"):
@@ -1196,16 +1212,17 @@ class BoxDockerTests(BoxDockerGoblins):
             self.assertEqual(self.sh("docker-goblins exec inner -- curl --silent --fail http://127.0.0.1:18080/page").stdout,
                              "inner\n")
 
-    def assert_privileged_containers_stay_in_the_box(self, reference):
+    def assert_privileged_containers_stay_in_the_box(self, reference, stored):
         with step("a privileged container changes nothing that the box may only read, and finds no more of the host's files"):
             (self.root / "secret").write_text("not for the box")
             (self.project / "change").write_text(CHANGE_SHARED)
             result = self.sh("docker run --rm --privileged -v /.goblins:/shared -v $PWD/change:/change goblins-test"
-                             f" sh /change {reference}")
+                             f" sh /change {reference} {stored.name}")
             # The files, the store, and BoxLite's two: the box's own folder and an empty one.
             self.assertEqual(result.stdout, "/dev/root BoxLiteShared uservol0 uservol1\nrw,\nrw,\n", result.stderr)
             self.assertEqual(result.stderr.count("Read-only file system"), 6, result.stderr)
             self.assertEqual([(p.name, p.read_text()) for p in reference.iterdir()], [("kept", "reference\n")])
+            self.assertEqual(stored.read_text(), str(self.root))
 
         with step("what containers write to the workspace is the person's, whoever wrote it"):
             for name, user in ("as-root", "0:0"), ("as-agent", f"{os.getuid()}:{os.getgid()}"):
@@ -1218,8 +1235,10 @@ class BoxDockerTests(BoxDockerGoblins):
         with step("published ports reach neither the host nor another box, and containers not the host's loopback"):
             (self.project / "connect.py").write_text(CONNECT)
             self.assertEqual(self.start("docker", agent_name="other")["state"], "running")
+            with socket.create_server(("127.0.0.1", 0)) as server:
+                wide = server.getsockname()[1]  # free on the host, where nothing may answer on it
             serve = "docker run -d --name wide -p {}:8080 goblins-test httpd -f -p 8080 -h /bin"
-            self.sh(serve.format(18081))
+            self.sh(serve.format(wide))
             self.sh("docker load -i image.tar.gz && " + serve.format(18082), "other")
             # Every box has the same address of its own, and the same ones for what is outside it.
             own = "127.0.0.1", "192.168.127.2"
@@ -1228,7 +1247,7 @@ class BoxDockerTests(BoxDockerGoblins):
             def places(hosts, *ports):
                 return " ".join(f"{host}/{port}" for port in ports for host in hosts)
 
-            for session, port in ("boxed", 18081), ("other", 18082):
+            for session, port in ("boxed", wide), ("other", 18082):
                 self.d.wait(lambda: self.sh(f"python3 connect.py {places(own, port)}", session).stdout
                             == places(own, port) + "\n")
             with socket.create_server(("127.0.0.1", 0)) as server:
@@ -1236,10 +1255,10 @@ class BoxDockerTests(BoxDockerGoblins):
                 for network in "host", "bridge":
                     reached = self.sh(f"docker run --rm --network {network} -v /nix/store:/nix/store:ro -v $PWD:/work"
                                       " goblins-test $(readlink -f $(command -v python3)) /work/connect.py"
-                                      f" {places(own, 18082)} {places(outside, port, 18082)}")
-                    self.assertEqual(reached.stdout, "\n", network)
-            self.assertEqual(self.sh(f"python3 connect.py {places(own + outside, 18080, 18081)}", "other").stdout, "\n")
-            here = subprocess.run([sys.executable, "-c", CONNECT, *places(("127.0.0.1", "::1"), 18080, 18081).split()],
+                                      f" {places(own[1:], wide)} {places(own, 18082)} {places(outside, port, 18082)}")
+                    self.assertEqual(reached.stdout, places(own[1:], wide) + "\n", network)
+            self.assertEqual(self.sh(f"python3 connect.py {places(own + outside, 18080, wide)}", "other").stdout, "\n")
+            here = subprocess.run([sys.executable, "-c", CONNECT, *places(("127.0.0.1", "::1"), wide).split()],
                                   capture_output=True, text=True, check=True)
             self.assertEqual(here.stdout, "\n")
             self.sh("docker rm -f wide")
