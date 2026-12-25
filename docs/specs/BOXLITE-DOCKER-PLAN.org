@@ -60,7 +60,7 @@ Done when a fresh default box passes the probes and container smoke and prior Bo
 - *Cost.* Five jailed boots each of the old and new runner and image, in turn on the same machine, took 2.76 s and 2.95 s on average for the whole of =goblins-vm-runner IMAGE HOME /bin/true=. The image's closure grew from 111.1 to 116.0 MiB, and the runner's from 143.5 to 143.6 MiB. The Bubblewrap-only closure still holds nothing of BoxLite.
 - *Left for step 2.* The nested smoke test has one goblin and one container. Compose, builds, several members and the scope and Docker suites have not run in a guest.
 
-** TODO 2. Run real nested scopes and Docker inside the guest
+** DONE 2. Run real nested scopes and Docker inside the guest
 
 Goal: make a box a usable development host for the project's own scope and Docker integration suites without a bundled direct engine.
 
@@ -71,6 +71,18 @@ Goal: make a box a usable development host for the project's own scope and Docke
 - Update the old kernel and scope limitations in [[file:BOXLITE.org][the BoxLite spec]] and add a dated follow-up to [[file:../adr/0028-boxlite-runtime.md][ADR 0028]] preserving the original decision.
 
 Done when ordinary scope and Docker cases and the mapped-helper test pass in a fresh VM with direct Docker off, and the host covers the boxes stage. Show that the outer host scope contributes no engine or socket. Record opt-in exclusions and any remaining checks that really need the host.
+
+*Result, 2026-12-25: done.* The scope and Docker tests pass unchanged in a fresh jailed box, and no production code had to change. Code in =7914f86=, =c5b7d59= and =790d044=, guides in =2001f82=.
+
+- *Regression.* =test_a_box_runs_goblins_of_its_own_and_is_collected_after_a_crash= now starts two offline members of one scope in the box. One asks for Docker, which is approved on the box's own server, loads a local image and runs a container as another user. The other fetches a file from its published port over the scope's network. The test checks a bind from the virtiofs workspace, its ownership on the host, a refused write to a read-only folder, a refused bind of a file that was not granted, and that engine and storage are gone after both stopped. The box itself is in a host scope with Docker, and the test checks that it has no engine, socket or =DOCKER_HOST= from there.
+- *Guest stages.* =just test-in-box= runs them, on =790d044= with the firmware of step 1 (=0df5b722…=), 8 processors and 8 GB: Rust 90 s with 991 tests, packages 47 s, Rust host 148 s with 41 tests, Python 104 s with 18 tests of which 4 were skipped. All stages passed. The box's disk had 38 GB free before and 32 GB after. The run on =2001f82=, before the review fixes, had the same results. =a_mapped_helper_blocked_on_stderr_exits_and_releases_locks_when_its_parent_dies= passes since the box has subordinate IDs. =blocked_approved_build_allows_member_launch_and_owner_stop= and =blocked_build_allows_other_approval_and_owner_exit= passed too, so there was nothing to compare with =b2f4e96=.
+- *Skipped, all opt-in:* =test_compose_with_online_networking=, =test_testcontainers_postgres_and_ryuk= and =test_gradle_members_share_a_home_without_lock_timeouts= (slow tier), and =test_the_docker_suite_passes_through_a_host_command=. Step 4 covers them.
+- *Found.* Docker refuses storage in =/tmp=, which is in memory in a box, so the Docker tests need =TMPDIR= on the disk. Its path must be short, because of the tests' sockets. The guide and =AGENTS.md= say so.
+- *Ownership.* On a virtiofs folder, a container's root cannot give a file to another ID (=EINVAL=), and a container with another user cannot create a file even in a folder with mode 777 (=EPERM=). Volumes work.
+- *Boxes stage.* =python3 tests/run.py test_boxlite= on the host, as an ordinary user with KVM and the jail: 26 tests in 48 s, 25 passed and one skipped, the opt-in =test_codex_keeps_its_databases_in_the_box_and_its_conversations_on_the_host=. That was before the review fixes, which changed only the regression test in it; that one passed again on =790d044=.
+- *Left for step 4.* The host scope had no running engine in these tests, so a box beside a running outer engine is still to be tested.
+- *Left out.* =just test-plan= selected =full=, because the =justfile=, =tests/checks.nix= and =tests/features.toml= changed. As the rules above say, only the runs here were made, with =just test-feature-check=, the box demo's build and the Nix checks =installation-without-boxlite=, =skill-selection=, =sandbox-cli-name=, =host-manifest= and =goblin-record=, which passed.
+- *Still needs the host:* =test_boxlite=, for KVM.
 
 ** TODO 3. Start the opt-in rootful engine at guest boot
 

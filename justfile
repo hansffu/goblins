@@ -73,6 +73,25 @@ box *args:
     echo "In Emacs: GOBLINS_STATE_DIR=$base/state GOBLINS_EXECUTABLE=$goblins just emacs"
     "$goblins" --state-dir "$base/state" run box "$@"
 
+# Run the scope and Docker tests inside a fresh box, on a checkout of its own of
+# what is committed here (docs/guides/BOXLITE.org). The logs go to target/in-box.
+test-in-box:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    base=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/goblins-box.XXXXXX")
+    export XDG_STATE_HOME=$base/history
+    unset GOBLINS_MANIFEST
+    package=$(nix build --out-link "$base/package" --print-out-paths .#box-goblins)
+    goblins=("$package/bin/goblins" --state-dir "$base/state")
+    trap '"${goblins[@]}" server stop >/dev/null && rm -rf "$base"' EXIT
+    "${goblins[@]}" server start >/dev/null
+    "${goblins[@]}" run box --name tests --detached >/dev/null
+    for _ in {1..100}; do
+      "${goblins[@]}" exec tests -- true 2>/dev/null && break
+      sleep 0.5
+    done
+    "${goblins[@]}" exec tests -- bash tests/in-box.sh
+
 # Enter `nix develop` once, then run these commands directly.
 # Rust, Python and Emacs suites run one after another.
 test: test-rust test-python test-emacs

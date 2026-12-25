@@ -42,3 +42,7 @@ Every start unpacks the image, which takes about three seconds and 700 MB of tem
 Goblins started inside a box cannot use scopes or Docker, because the default image has no subordinate user IDs. The box itself can join a scope on the host.
 
 Features of a goblin now depend on its runtime, so a client must use what the goblin reports and must not take a missing `identity` for a goblin that failed to start.
+
+## Follow-up, 2026-12-25
+
+The paragraph above about scopes and Docker inside a box no longer holds. The runtime now boots BoxLite's Docker kernel, with bridges, packet filtering and NAT, and the default image has the mapping helpers and subordinate IDs. Goblins that a server inside the box starts can use scopes and their rootless Docker engines, with the same code and policies as on the host, and the scope and Docker tests pass there unchanged. The decision stands: a box still gets no engine from the host, and does not join the network, processes or Docker engine of a scope there. The design is [BOXLITE-DOCKER.org](../specs/BOXLITE-DOCKER.org).
