@@ -72,7 +72,7 @@ nix build .#checks.x86_64-linux.shell-goblins -o /tmp/goblins   # Goblins in the
 
 - The dev shell comes from the host's store, and so do the sources of the flake's inputs, as they were when the example was built. After a change to =flake.lock= the box downloads and builds what is new, which it does again in the next box.
 - The tests of scopes and Docker need =TMPDIR= on the box's disk, because =/tmp= is in memory and Docker refuses to keep its data there. Set it inside the dev shell and keep it short, as above: =nix develop= adds a folder of its own to it, and paths of Unix sockets must stay below 108 characters.
-- =test_boxlite= needs KVM, which this box does not have. The box of [[*Run every test in a box][box-tests]] does. The opt-in tests with Gradle, Compose, Testcontainers and nested host commands are skipped as on the host, unless you ask for them as below.
+- =test_boxlite= needs KVM, which this box does not have. The box of [[*Run every test in a box][box-codex]] does. The opt-in tests with Gradle, Compose, Testcontainers and nested host commands are skipped as on the host, unless you ask for them as below.
 - For more shells in the box, and to use it from Emacs, scroll up in its terminal: before the shell starts, =just box= prints how to reach its server from another terminal, for example with =goblins --state-dir DIR exec -t NAME=.
 - =dev-goblins= does not build with this much memory: its Codex comes from a binary cache that the box's Nix does not use, so the box would compile it.
 - =target/= is in the workspace, so it is there for the next box, and the host uses the same one. File locks do not reach the other side: do not build or test in a checkout from the box and the host at the same time. A clean build takes 90 s there and 46 s on the box's own disk, which =export CARGO_TARGET_DIR=~/target= chooses; it is gone with the box.
@@ -84,16 +84,16 @@ export GOBLINS_TESTCONTAINERS_CLASSPATH=$(ls -d $PWD/target/testcontainers/*.jar
 nix develop -c just test-in-box slow host-docker
 #+end_src
 
-=just test-in-box full= runs the whole merge gate, =just test-merge=, once in a fresh box with the settings of =box-tests= below. It is for checking that box from the host. =target/in-box/summary= has the commit, the result of each stage and every skipped test with its reason. While it runs, =target/in-box/merge.log= shows how far it is, and =target/in-box/usage= the box's memory and disk every 10 s.
+=just test-in-box full= runs the whole merge gate, =just test-merge=, once in a fresh box with the settings of =box-codex= below. It is for checking that box from the host. =target/in-box/summary= has the commit, the result of each stage and every skipped test with its reason. While it runs, =target/in-box/merge.log= shows how far it is, and =target/in-box/usage= the box's memory and disk every 10 s.
 
 To bring other things along, name them in a file among =injectedFiles=, as the example does with the dev shell: a store path in its text comes to the box with all it depends on.
 
 ** Run every test in a box
 
-=box-tests= in =dev-goblins= is Codex in a box that can run every test itself, also those that start boxes, without commands on the host. =claude=, =codex= and =goblins-dev= can run it as a raid member:
+=box-codex= in =dev-goblins= has [[*Docker in the box][its own Docker engine]] and can run the full suite, including tests that start other boxes, without requesting host commands. =claude=, =codex= and =goblins-dev= can run it as a raid member:
 
 #+begin_src sh
-goblin run box-tests --name tester
+goblin run box-codex --name tester
 goblin send tester --message "Run nix develop -c just test-merge and report what failed and what was skipped."
 #+end_src
 
@@ -109,18 +109,20 @@ nix develop -c just test-merge
 - It takes no part in a scope, so its caches for Cargo and Nix are its own. A raid owner in a scope can still run it, and it says that it left the scope out.
 - Its Nix copies from the [[*The host's store as a cache][host's store]] first, and then from the binary caches that GitHub Actions uses. What none of them has it builds, again in each new box.
 
-An installed Goblins needs a version with =boxlite.nestedVirtualization= and =boxlite.hostNixCache=, for its server and its box runner alike, and a goblin with the same settings. The flake has them as =lib.x86_64-linux.testBox=:
+An installed Goblins needs a version with =boxlite.nestedVirtualization= and =boxlite.hostNixCache=, for its server and its box runner alike, and a goblin with the same settings. The flake provides the test settings in =lib.x86_64-linux.testBox=. The demo also enables Docker, which gives the agent root access in the VM.
 
 #+begin_src nix
-goblins.box-tests = mkCodexGoblin (
-  inputs.goblins.lib.x86_64-linux.testBox
-  // {
+goblins.box-codex = let
+  testBox = inputs.goblins.lib.x86_64-linux.testBox;
+in mkCodexGoblin (
+  testBox // {
+    boxlite = testBox.boxlite // { docker = true; };
     description = "Codex in a virtual machine that runs every test of Goblins itself";
   }
 );
 goblins.codex = mkCodexGoblin {
   # For each goblin that may run it.
-  allowedRunTargets = [ "box-tests" ];
+  allowedRunTargets = [ "box-codex" ];
 };
 #+end_src
 
@@ -242,7 +244,7 @@ The host must have nested KVM on: =cat /sys/module/kvm_{intel,amd}/parameters/ne
 
 * The host's store as a cache
 
-A new box starts with an almost empty Nix store. With =boxlite.hostNixCache = true= its Nix first looks in the host's store for what it needs, and copies it from there instead of downloading or building it. =box-tests= and =just test-in-box full= have it on.
+A new box starts with an almost empty Nix store. With =boxlite.hostNixCache = true= its Nix first looks in the host's store for what it needs, and copies it from there instead of downloading or building it. =box-codex= and =just test-in-box full= have it on.
 
 #+begin_src nix
 goblins.builder = mkGoblin {
@@ -275,7 +277,7 @@ Goblins that you start in a box, on a Goblins server of its own, work as on the 
 
 A box can join a scope, with =scope= and =allowedScopes= as for any goblin. It gets the scope's defaults (packages, environment and files) and its storage, which it may write to. It does not get the scope's network, processes, Docker engine or devices. The other members cannot reach its servers on =localhost=, nor it theirs.
 
-- File locks do not cross between a box and the other members. Caches such as =~/.cargo=, =~/.cache/nix= and a Gradle home rely on them, so do not use the same one in a box and outside it at the same time. That includes =box-codex= in the =goblins-dev= scope, whose storage holds the first two.
+- File locks do not cross between a box and the other members. Caches such as =~/.cargo=, =~/.cache/nix= and a Gradle home rely on them, so do not use the same one in a box and outside it at the same time. The =goblins-dev= scope stores the first two, so =box-codex= leaves that scope out.
 - A box always has the internet, so it cannot join a scope whose members are offline.
 
 Boxes and Bubblewrap goblins can be in one raid, and either can run the other with =goblin run=. A member gets its owner's workspace, working directory and file grants, with their read-only parts, and keeps them when the owner stops. A box does not get its owner's dev shell or Docker. It joins the owner's scope if its configuration allows that scope; otherwise it runs without one, unless it has a =scope= of its own, which is refused as for other goblins.

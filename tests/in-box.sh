@@ -1,7 +1,7 @@
 # Runs the scope and Docker feature tasks in a box, or the Python tests of the tasks named as arguments, for
 # `just test-in-box`. The checkout, Cargo's output and the test cache are on the box's own disk, because file locks do
 # not reach the host. The stage with boxes is left out: that box has no KVM. With `full` the box is that of the goblin
-# box-tests, and runs the merge gate.
+# box-codex, and runs the merge gate.
 set -euo pipefail
 logs=$PWD/target/in-box
 rm -rf "$logs"
