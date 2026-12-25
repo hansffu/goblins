@@ -467,6 +467,9 @@ pub fn run(config: &str, jail: bool) -> Result<i32, Error> {
     unix::cvt(unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 4u32) } as i32)?;
     let mut lifetime = File::from(io::stdin().as_fd().try_clone_to_owned()?);
     let ready = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+    // The supervisor reads the log once this is closed, so not before an error
+    // is in it: only when the process exits.
+    std::mem::forget(ready.try_clone()?);
     unix::cvt(unsafe { libc::dup2(File::open("/dev/null")?.as_raw_fd(), 0) })?;
     unix::cvt(unsafe { libc::dup2(2, 1) })?;
     let host = Host {
