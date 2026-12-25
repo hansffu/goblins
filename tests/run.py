@@ -20,11 +20,11 @@ from support import HERE, cargo_artifacts, cases, without
 # The live Emacs tests have their own init directory and sockets. Docker
 # workflows use private daemons, networks and storage, including for crashes.
 # Keep each class fixture together and isolate the nested host suite, external
-# tools and GC from the pool.
+# tools, GC and the box in a box from the pool.
 EXCLUSIVE_MODULES = {"test_cleanup"}
 EXCLUSIVE_CLASSES = {
-    "test_host_commands.HostDockerAcceptance", "test_docker.DockerSlowTier",
-    "test_scopes.ScopeSlowTier",
+    "test_boxlite.BoxInABoxTests", "test_docker.DockerSlowTier",
+    "test_host_commands.HostDockerAcceptance", "test_scopes.ScopeSlowTier",
 }
 CLASS_GROUPED_MODULES = {
     "test_boxlite", "test_devshell", "test_docker", "test_emacs", "test_exec", "test_history",
