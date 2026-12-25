@@ -279,7 +279,9 @@ class HostDockerAcceptance(unittest.TestCase):
         terminal = Terminal([str(app), "--state-dir", str(d.state), "attach", session])
         self.addCleanup(terminal.close)
         terminal.expect(PROMPT, timeout=60)
-        terminal.send("goblin host run --name job --reason 'Docker tests' -- nix develop -c python3 -m unittest "
+        terminal.send("goblin host run --name job --reason 'Docker tests' -- nix develop -c env "
+                      # As for these tests. In a box, Docker cannot keep its data in /tmp.
+                      f"TMPDIR={tempfile.gettempdir()} python3 -m unittest "
                       "discover -s tests -p test_docker.py -v; printf '\\nACCEPTANCE=%s\\n' $?\n")
         d.decide(d.wait(lambda: next(iter(d.permissions(session=session, state="pending")), None)), True)
         result = terminal.expect(r"([\s\S]*)\nACCEPTANCE=(\d+)\n", timeout=1800)

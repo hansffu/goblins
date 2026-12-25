@@ -177,6 +177,13 @@ checks = []
 paths = []
 env = { GOBLINS_TEST_SLOW = "1" }
 
+[features.host-docker]
+description = "Opt-in: the Docker suite run from a goblin through an approved host command"
+python = ["test_host_commands.HostDockerAcceptance"]
+checks = []
+paths = []
+env = { GOBLINS_TEST_HOST_DOCKER = "1" }
+
 [features.docs]
 description = "Documentation review; no runtime checks until the merge gate"
 python = []
