@@ -31,18 +31,18 @@ echo "agent:x:$gid:" >> /etc/group
 helpers=/usr/libexec/goblins
 if [ -d "$helpers" ]; then
   mkdir -p /usr/bin
-  chown 0:0 / /etc /usr /usr/bin
-  chmod go-w / /etc /usr /usr/bin
+  chown 0:0 / /etc /etc/passwd /etc/group /usr /usr/bin
+  chmod go-w / /etc /etc/passwd /etc/group /usr /usr/bin
   for kind in uid gid; do
-    if [ $kind = uid ]; then accounts=/etc/passwd; else accounts=/etc/group; fi
     ranges=/etc/sub$kind
     [ -e "$ranges" ] || : > "$ranges"
-    start=$(subordinate_ids "$accounts" "$ranges" "$uid")
-    echo "agent:$start:65536" >> "$ranges"
+    start=$(subordinate_ids "$ranges" "$uid" /etc/passwd /etc/group)
+    # By number, because the image may have another name for the same user.
+    echo "$uid:$start:65536" >> "$ranges"
     chown 0:0 "$ranges"
     chmod 644 "$ranges"
     helper=/usr/bin/new${kind}map
-    cp --remove-destination "$helpers/new${kind}map" "$helper"
+    cp -T --remove-destination "$helpers/new${kind}map" "$helper"
     # In this order: a change of owner takes the set-user-ID bit away.
     chown 0:0 "$helper"
     chmod 4755 "$helper"

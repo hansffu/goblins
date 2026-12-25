@@ -172,7 +172,7 @@ import os, subprocess, sys, tempfile
 status = open("/proc/self/status").read()
 for kind in "CapInh", "CapPrm", "CapEff", "CapAmb":
     assert int(status.partition(kind + ":")[2].split()[0], 16) == 0, status
-for path in "/usr/bin/newuidmap", "/usr/bin/newgidmap", "/etc/subuid", "/etc/subgid":
+for path in "/usr/bin/newuidmap", "/usr/bin/newgidmap", "/etc/subuid", "/etc/subgid", "/etc/passwd", "/etc/group":
     assert not os.access(path, os.W_OK) and not os.access(os.path.dirname(path), os.W_OK), path
 ready, go = os.pipe(), os.pipe()
 child = os.fork()
@@ -192,7 +192,7 @@ if child == 0:
 os.read(ready[0], 1)
 for kind, own in ("uid", os.getuid()), ("gid", os.getgid()):
     [(name, start, count)] = [line.split(":") for line in open("/etc/sub" + kind).read().split()]
-    assert (name, count) == ("agent", "65536")
+    assert (name, count) == (str(os.getuid()), "65536")
     command = [f"/usr/bin/new{kind}map", str(child), "0", str(own), "1", "1", start]
     refused = subprocess.run([*command, "65537"], capture_output=True)
     assert refused.returncode and not open(f"/proc/{child}/{kind}_map").read(), refused
@@ -418,8 +418,11 @@ class GoblinInABoxTests(BoxTests):
     def test_the_box_can_have_what_docker_needs_in_a_user_namespace(self):
         kernel = self.shared.run("cat", "/proc/config.gz")[1]
         self.assertEqual(gzip.decompress(kernel).decode(), (check("box-goblin") / "kernel-config").read_text())
+        start = 100000
+        for own in sorted((os.getuid(), os.getgid())):  # the first range that holds neither
+            start = own + 1 if start <= own < start + 65536 else start
         maps = self.shared.python(NAMESPACE, DOCKER_NEEDS).splitlines()
-        self.assertEqual(maps, [f"0 {own} 1 1 100000 65536" for own in (os.getuid(), os.getgid())])
+        self.assertEqual(maps, [f"0 {own} 1 1 {start} 65536" for own in (os.getuid(), os.getgid())])
 
 
 class BoxLifetimeTests(BoxTests):

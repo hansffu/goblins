@@ -492,16 +492,17 @@ pub fn run(config: &str, jail: bool) -> Result<i32, Error> {
 mod tests {
     use std::{fs, process::Command};
 
-    /// The first subordinate ID beside these accounts and ranges, or the reason
+    /// The first subordinate ID beside these users and ranges, or the reason
     /// that there is none. The goblin's user is 1000.
-    fn subordinate_ids(name: &str, accounts: &str, ranges: &str) -> Result<String, String> {
+    fn subordinate_ids(name: &str, users: &str, ranges: &str) -> Result<String, String> {
         let dir = std::env::temp_dir().join(format!("vm-runner-{name}-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("accounts"), accounts).unwrap();
+        fs::write(dir.join("users"), users).unwrap();
+        fs::write(dir.join("groups"), "root:x:0:\nteam:x:300000:\n").unwrap();
         fs::write(dir.join("ranges"), ranges).unwrap();
         let script = concat!(
             include_str!("subordinate-ids.sh"),
-            "subordinate_ids accounts ranges 1000"
+            "subordinate_ids ranges 1000 users groups"
         );
         let output = Command::new("/bin/sh")
             .args(["-euc", script])
@@ -520,11 +521,14 @@ mod tests {
     #[test]
     fn subordinate_ids_overlap_no_account_or_range() {
         let agent = "root:x:0:0::/:/bin/sh\nagent:x:1000:1000::/:/bin/sh\n";
-        for (accounts, ranges, start) in [
+        for (users, ranges, start) in [
             (agent, "", "100000"),
             // The goblin's own ID, and one just past the range.
             ("agent:x:100000:100000::/:/bin/sh\n", "", "100001"),
             ("agent:x:165536:165536::/:/bin/sh\n", "", "100000"),
+            // A group that only its user names, and one after a range.
+            ("web:x:500:100010::/:/bin/false\n", "", "100011"),
+            (agent, "a:100000:150000\n", "300001"),
             // Ranges in any order, the last of which leads into the first.
             (
                 agent,
@@ -532,8 +536,8 @@ mod tests {
                 "231072",
             ),
         ] {
-            let found = subordinate_ids("free", accounts, ranges);
-            assert_eq!(found.as_deref(), Ok(start), "{accounts}{ranges}");
+            let found = subordinate_ids("free", users, ranges);
+            assert_eq!(found.as_deref(), Ok(start), "{users}{ranges}");
         }
     }
 
@@ -542,10 +546,13 @@ mod tests {
         for (ranges, problem) in [
             ("agent:0:65536\n", "already has a range"),
             ("1000:0:65536\n", "already has a range"),
+            ("dev:200000:65536\n", "already has a range"),
+            ("a:100000:65536", "does not end with a newline"),
             ("a:many:65536\n", "not NAME:START:COUNT: a:many:65536"),
             ("a:0:4294967295\n", "leave no 65536 IDs"),
         ] {
-            let error = subordinate_ids("unsafe", "agent:x:1000:1000::/:/bin/sh\n", ranges);
+            let users = "dev:x:1000:1000::/:/bin/sh\nagent:x:1000:1000::/:/bin/sh\n";
+            let error = subordinate_ids("unsafe", users, ranges);
             assert!(error.as_ref().unwrap_err().contains(problem), "{error:?}");
         }
     }
