@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import signal
 import tempfile
 import time
@@ -281,11 +282,13 @@ class HostDockerAcceptance(unittest.TestCase):
         terminal.expect(PROMPT, timeout=60)
         terminal.send("goblin host run --name job --reason 'Docker tests' -- nix develop -c env "
                       # As for these tests. In a box, Docker cannot keep its data in /tmp.
-                      f"TMPDIR={tempfile.gettempdir()} python3 -m unittest "
+                      f"{shlex.quote('TMPDIR=' + tempfile.gettempdir())} python3 -m unittest "
                       "discover -s tests -p test_docker.py -v; printf '\\nACCEPTANCE=%s\\n' $?\n")
         d.decide(d.wait(lambda: next(iter(d.permissions(session=session, state="pending")), None)), True)
         result = terminal.expect(r"([\s\S]*)\nACCEPTANCE=(\d+)\n", timeout=1800)
         self.assertEqual(result[2], b"0", result[1].decode(errors="replace")[-6000:])
+        # What ran and what was skipped there, for this test's log.
+        print(*re.findall(r"^.*(?: \.\.\. |^Ran |^OK).*$", result[1].decode(errors="replace"), re.MULTILINE), sep="\n")
         # The tests' own daemons never touched this one.
         self.assertEqual(d.get(session)["state"], "running")
         self.assertEqual(len(d.rpc.call("sessions.list", {})), 1)

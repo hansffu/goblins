@@ -14,7 +14,7 @@ export CARGO_TARGET_DIR=~/target GOBLINS_TEST_CACHE=~/test-cache
 mkdir ~/tmp
 { echo "$(git rev-parse HEAD) on Linux $(uname -r)"; df -h ~; } | tee "$logs/summary"
 result=0
-stages="packages python"
+stages=python
 if [ $# = 0 ]; then
   set -- scopes docker
   stages="rust packages rust-host python"
