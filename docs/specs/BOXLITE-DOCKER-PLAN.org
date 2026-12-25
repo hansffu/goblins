@@ -19,7 +19,7 @@ goblin run goblins-claude --name "box-docker-$step" --cwd "$worktree" -o model=o
 
 * Verification rules for every step
 
-Run inside the Git-backed =nix develop=. Plan with =just test-plan --changed BASE= against the integration tip used for the step. Run all affected features together in one =just test-feature FEATURE...= invocation before review, including =full= when selected. The evidence below is additional to the repository's selections. Keep =tests/features.toml= current and run =just test-feature-check=. Update the relevant guides in the same commit as behaviour. If an RPC contract changes, first revisit the design and update =docs/API.org= and the schemas and generated readers together.
+Run inside the Git-backed =nix develop=. Plan with =just test-plan --changed BASE= against the integration tip used for the step. During the steps, run only the tests narrowly relevant to the change, together in one invocation, for example =python3 tests/run.py test_boxlite= and the Nix checks of the packages that changed. Do not run =full= or tests of the Bubblewrap implementation that the step does not touch, even when =just test-plan= selects them, as it does for every change to =tests/checks.nix=. The user decided this on 2026-12-25. It takes precedence over the selections in =AGENTS.md= until all steps are done; the merge gate on the final candidate stays required. Record what =just test-plan= selected and what was left out. Take measurements separately from test runs. Keep =tests/features.toml= current and run =just test-feature-check=. Update the relevant guides in the same commit as behaviour. If an RPC contract changes, first revisit the design and update =docs/API.org= and the schemas and generated readers together.
 
 Coordinate the runner through the daemon before starting it. Run one at a time per checkout and cache across the raid. Use a normal Linux user with KVM, user namespaces and the jail enabled for outer VM tests. From a Bubblewrap goblin use an approved =goblin host run= with an explicit timeout or a capable CI runner. Give each server its own =--state-dir=. Never test by weakening the jail, using host Docker or dropping existing assertions.
 
@@ -34,13 +34,13 @@ nix develop -c just test-feature scopes docker --stage rust-host
 nix develop -c just test-feature scopes docker --stage python
 #+end_src
 
-These separate inner probes supplement the required combined feature run on a capable host. Run each stage even if an earlier one fails and preserve each exit status. The =boxes= stage includes =test_boxlite.BoxRaidTests= and runs on the KVM host as part of the combined selection. Never treat a missing guest KVM device as successful coverage.
+These separate inner probes supplement the targeted run on a capable host. Run each stage even if an earlier one fails and preserve each exit status. The =boxes= stage includes =test_boxlite.BoxRaidTests= and runs on the KVM host as part of the targeted run. Never treat a missing guest KVM device as successful coverage.
 
 Record the exact revision, firmware digest, commands, environment, duration, passes, failures, skips and blocker for each missing check. Keep results outside the disposable guest. Distinguish the ordinary Docker suite, opt-in nested host-command acceptance, slow Compose and Testcontainers. A targeted pass never replaces the merge gate.
 
 * Steps
 
-** TODO 1. Boot a Docker-capable guest and prove identity mapping
+** DONE 1. Boot a Docker-capable guest and prove identity mapping
 
 Goal: give the default VM the kernel and account support required by both consumers. The ID mappings are for nested scopes only. This is the feasibility decision for the rest of the project.
 
@@ -51,6 +51,14 @@ Goal: give the default VM the kernel and account support required by both consum
 - Before the feasibility decision, use the existing nested scope engine and local test image to serve a file from a container on the default bridge. Publish its port on scope loopback and fetch the expected contents from the scope with no registry access.
 
 Done when a fresh default box passes the probes and container smoke and prior BoxLite checks, a legacy custom image boots, and no VM or mount survives the cleanup cases. If a supported firmware path or safe mapping cannot be demonstrated, stop and report the evidence before building around it.
+
+*Result, 2026-12-25: go.* A jailed box runs the pinned Docker kernel, and a goblin nested in it, without a network, served a file from a container on the default bridge through a published port. Code in =977a71b= and =b14b542=.
+
+- *Firmware.* The prebuilt runtime takes the replacement: BoxLite's jail stages the =libkrunfw.*= file beside the shim, and the shim loads it from there. The archive has the SHA-256 in the specification, and the library in it =0df5b7229b45bcc68f70c8225a2aba42ea2188105d243366491c7f6a267b7ee8=. No source build was needed. In the guest =/proc/config.gz= equals the archive's =kernel.config=, which a test checks. The kernel's configuration patch is in libkrunfw's =e0c706d=, not in the tag =v5.4.0=, so the notices name that commit.
+- *Identities.* An image asks for the helpers and ranges with the folder =/usr/libexec/goblins=, as [[file:../guides/BOX-IMAGES.org][the image guide]] describes. Unit tests of the setup script cover an agent ID inside the preferred range, ranges in any order, and refused layouts. In the VM both maps are exactly =0 ID 1= and =1 100000 65536=, and one more ID is refused.
+- *Tests.* =python3 tests/run.py test_boxlite= on the host, as an ordinary user with KVM and the jail: 26 tests in 35 s, 25 passed, one skipped (=test_codex_keeps_its_databases_in_the_box_and_its_conversations_on_the_host=, opt-in with =real-agents=). It ran just before the commits, on the same tree. The runner's 5 unit tests and the Nix checks =installation-without-boxlite=, =skill-selection=, =sandbox-cli-name=, =host-manifest= and =goblin-record= passed, as did =just test-feature-check=. =just test-plan= selected =full=, because =tests/checks.nix= changed. It was left out as the rules above say: a run was started and cancelled while it compiled, so it gave no result.
+- *Cost.* Five jailed boots each of the old and new runner and image, in turn on the same machine, took 2.76 s and 2.95 s on average for the whole of =goblins-vm-runner IMAGE HOME /bin/true=. The image's closure grew from 111.1 to 116.0 MiB, and the runner's from 143.5 to 143.6 MiB. The Bubblewrap-only closure still holds nothing of BoxLite.
+- *Left for step 2.* The nested smoke test has one goblin and one container. Compose, builds, several members and the scope and Docker suites have not run in a guest.
 
 ** TODO 2. Run real nested scopes and Docker inside the guest
 
