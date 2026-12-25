@@ -45,5 +45,6 @@ df -h ~ | tee -a "$logs/summary"
 if [ -e "$logs/merge.log" ]; then
   { grep -E '^skipped |: (PASS|FAIL) ' "$logs/merge.log" || true; } | tee -a "$logs/summary"
 fi
-cp -r ~/test-cache/last-run "$logs/python"
+# A gate that failed before the Python tests has none; its log says why.
+[ ! -e ~/test-cache/last-run ] || cp -r ~/test-cache/last-run "$logs/python"
 exit $result

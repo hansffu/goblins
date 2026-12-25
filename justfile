@@ -85,15 +85,27 @@ test-in-box *features:
     base=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/goblins-box.XXXXXX")
     export XDG_STATE_HOME=$base/history
     unset GOBLINS_MANIFEST
+    # Those of an earlier run, also if the box does not start.
+    rm -rf target/in-box
     configuration=box
     if [ "$*" = full ]; then configuration=tests; fi
     package=$(nix build --out-link "$base/package" --print-out-paths .#box-goblins)
     goblins=("$package/bin/goblins" --state-dir "$base/state")
     trap '"${goblins[@]}" server stop >/dev/null && rm -rf "$base"' EXIT
     "${goblins[@]}" server start >/dev/null
-    "${goblins[@]}" run "$configuration" --name tests --detached >/dev/null
-    for _ in {1..100}; do
-      "${goblins[@]}" exec tests -- true 2>/dev/null && break
+    session=$("${goblins[@]}" run "$configuration" --name tests --detached | jq -r .session)
+    # Longer than the supervisor waits for a box.
+    state=starting deadline=$((SECONDS + 150))
+    until "${goblins[@]}" exec "$session" -- true 2>/dev/null; do
+      record=$("${goblins[@]}" list | jq -c --arg id "$session" '.[] | select(.id == $id)')
+      state=$(jq -r .state <<< "$record")
+      if [ "$state" != starting ] && [ "$state" != running ]; then
+        echo "The box did not start: $(jq -r .detail <<< "$record")" >&2
+        exit 1
+      elif [ $SECONDS -gt $deadline ]; then
+        echo "The box was not ready after 150 s; it is $state" >&2
+        exit 1
+      fi
       sleep 0.5
     done
     "${goblins[@]}" exec -e "GOBLINS_TESTCONTAINERS_CLASSPATH=${GOBLINS_TESTCONTAINERS_CLASSPATH-}" \
