@@ -947,22 +947,6 @@ class BoxGoblinTests(BoxGoblins):
         d.cli("gc")
         self.assertFalse(directory.exists() or cgroup.exists())
 
-    @unittest.skipUnless(NESTED_KVM or os.environ.get("GOBLINS_TEST_BOX"), "needs nested KVM on the host")
-    def test_a_box_with_nested_virtualization_runs_a_jailed_box_of_its_own(self):
-        record = self.start("virtual")
-        self.assertEqual(record["state"], "running", record)
-        inner = "inner-box ~/inner /bin/sh -c 'id -u; test ! -e /dev/kvm'"
-        self.assertEqual(self.run_in(self.terminal(record["id"]), f"id -un > seen; {inner} >> seen 2> inner.log"), 0,
-                         (self.project / "inner.log").read_text())
-        self.assertEqual((self.project / "seen").read_text(), "agent\n0\n")
-
-        self.d.cli("stop", record["id"])
-        self.d.wait(lambda: self.d.get(record["id"])["state"] == "stopped")
-        self.d.wait_record_released(self.d.record(record["id"])["id"])
-        again = json.loads(self.d.cli("resume", "--detached", record["id"]).stdout)["session"]
-        self.d.wait(lambda: self.d.get(again)["state"] == "running", timeout=90)
-        self.assertEqual(self.run_in(self.terminal(again), "test -r /dev/kvm -a -w /dev/kvm"), 0)
-
     def test_a_goblin_that_cannot_start_says_why_and_leaves_nothing(self):
         failed = self.start("broken")
         self.assertEqual(failed["state"], "failed", failed)
@@ -980,6 +964,28 @@ class BoxGoblinTests(BoxGoblins):
         failed = self.start(dev_shell=str(self.project))
         self.assertEqual(failed["state"], "failed", failed)
         self.assertIn('runtime = "boxlite" does not support a dev shell', failed["detail"])
+
+
+@unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")
+class BoxInABoxTests(BoxGoblins):
+    """Runs alone (run.py): BoxLite gives a box 30 seconds to boot, which the inner one exceeded on GitHub's four
+    processors with other boxes beside it."""
+
+    @unittest.skipUnless(NESTED_KVM or os.environ.get("GOBLINS_TEST_BOX"), "needs nested KVM on the host")
+    def test_a_box_with_nested_virtualization_runs_a_jailed_box_of_its_own(self):
+        record = self.start("virtual")
+        self.assertEqual(record["state"], "running", record)
+        inner = "inner-box ~/inner /bin/sh -c 'id -u; test ! -e /dev/kvm'"
+        self.assertEqual(self.run_in(self.terminal(record["id"]), f"id -un > seen; {inner} >> seen 2> inner.log"), 0,
+                         (self.project / "inner.log").read_text())
+        self.assertEqual((self.project / "seen").read_text(), "agent\n0\n")
+
+        self.d.cli("stop", record["id"])
+        self.d.wait(lambda: self.d.get(record["id"])["state"] == "stopped")
+        self.d.wait_record_released(self.d.record(record["id"])["id"])
+        again = json.loads(self.d.cli("resume", "--detached", record["id"]).stdout)["session"]
+        self.d.wait(lambda: self.d.get(again)["state"] == "running", timeout=90)
+        self.assertEqual(self.run_in(self.terminal(again), "test -r /dev/kvm -a -w /dev/kvm"), 0)
 
 
 @unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")
