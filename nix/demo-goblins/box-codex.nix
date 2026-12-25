@@ -3,26 +3,21 @@
   mkCodexGoblin,
   commonTools,
   codex,
+  demoBox,
 }:
 # Codex in a BoxLite box, with your login, settings and conversations. See
 # docs/guides/BOXLITE.org.
-mkCodexGoblin {
-  pkg = codex;
-  description = "Codex in a virtual machine, with a Docker engine of its own (runtime boxlite); it can also run Goblins inside, with scopes and their Docker";
-  runtime = "boxlite";
-  boxlite = {
-    memoryMiB = 8192;
-    # The agent is root in its machine through Docker's socket.
-    docker = true;
-  };
-  allowedPackages = commonTools ++ [ pkgs.fish ];
-  # Those of the other agents.
-  allowedScopes = [
-    "goblins-dev"
-    "dev"
-  ];
-  allowedRunTargets = [
-    "claude"
-    "codex"
-  ];
-}
+mkCodexGoblin (
+  demoBox
+  // {
+    pkg = codex;
+    description = "Codex in a virtual machine with Docker, nested KVM and the host Nix cache (runtime boxlite). Runs every test with nix develop -c just test-merge without host commands.";
+    allowedPackages = commonTools ++ [ pkgs.fish ];
+    # A scoped owner can launch this box without sharing its Cargo and Nix caches.
+    allowedScopes = [ ];
+    allowedRunTargets = [
+      "claude"
+      "codex"
+    ];
+  }
+)

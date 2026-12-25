@@ -1141,19 +1141,20 @@ in
   '';
   # Every demo goblin may start the agents, also the dev package's shell in
   # its dev scope, and no goblin may start goblins-dev. The agents may start
-  # box-codex too, which may join their scopes.
+  # box-codex too, which keeps its caches outside their scopes.
   demo-run-targets =
     pkgs.runCommand "goblins-demo-run-targets" { nativeBuildInputs = [ pkgs.jq ]; }
       ''
         jq -e '.goblins as $g
-          | ($g | keys) == ["box-codex", "box-tests", "claude", "codex", "goblins-dev", "shell"]
-          and ($g | map_values(select(.boxlite.nested_virtualization)) | keys) == ["box-tests"]
-          and ($g | map_values(select(.boxlite.host_nix_cache)) | keys) == ["box-tests"]
-          and ($g["box-tests"] | .allowed_scopes == [] and .scope == null)
-          and $g["box-codex"].boxlite != null
+          | ($g | keys) == ["box-codex", "claude", "codex", "goblins-dev", "shell"]
+          and ($g | map_values(select(.boxlite.nested_virtualization)) | keys) == ["box-codex"]
+          and ($g | map_values(select(.boxlite.host_nix_cache)) | keys) == ["box-codex"]
+          and ($g["box-codex"] | .allowed_scopes == [] and .scope == null)
+          and ($g["box-codex"] | .boxlite.docker != null and .env.GOBLINS_TEST_BOX == "1"
+            and .env.DOCKER_HOST == "unix:///run/goblins/docker/docker.sock" and (.host_commands | not))
           and all($g | (.shell, .["box-codex"]); .allowed_run_targets == ["claude", "codex"])
-          and all($g | (.claude, .codex, .["goblins-dev"]); .allowed_run_targets == ["claude", "codex", "box-codex", "box-tests"])
-          and all($g | (.claude, .codex, .["box-codex"]); .allowed_scopes == ["goblins-dev", "dev"])
+          and all($g | (.claude, .codex, .["goblins-dev"]); .allowed_run_targets == ["claude", "codex", "box-codex"])
+          and all($g | (.claude, .codex); .allowed_scopes == ["goblins-dev", "dev"])
           and $g.shell.scope == "dev"
           and ($g.claude.scopes | has("dev")) and ($g.codex.scopes | has("dev"))
           and all($g.codex | ., .scopes[]; .allowed_devices == ["/dev/kvm"])

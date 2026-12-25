@@ -8,7 +8,7 @@ Install Goblins with Home Manager or NixOS (see [[file:../README.org::*Install][
 nix shell .#dev-goblins
 goblins server start
 #+end_src
-The =codex= demo in =dev-goblins= (including =just emacs-daemon=) requests =/dev/kvm= for Android emulators. The device must exist for this demo to start, and the daemon user needs permission to use it. =box-codex=, Codex in a virtual machine, needs it too, and =box-tests=, which [[file:guides/BOXLITE.org::*Run every test in a box][runs every test of Goblins]], needs nested KVM.
+The =codex= demo in =dev-goblins= (including =just emacs-daemon=) requests =/dev/kvm= for Android emulators. The device must exist for this demo to start, and the daemon user needs permission to use it. =box-codex=, the [[file:guides/BOXLITE.org::*Run every test in a box][Codex demo that runs the full test suite]], needs nested KVM and has its own Docker engine.
 
 
 The ordinary-user server starts in the background and survives closing this

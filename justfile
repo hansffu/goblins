@@ -77,7 +77,7 @@ box *args:
 # what is committed here (docs/guides/BOXLITE.org). The logs go to target/in-box.
 # With arguments, the Python tests of those feature tasks instead, for example
 # `just test-in-box slow host-docker`. `just test-in-box full` runs the whole
-# merge gate instead, in the box of the goblin box-tests, which needs nested KVM.
+# merge gate instead, in the box of the goblin box-codex, which needs nested KVM.
 [positional-arguments]
 test-in-box *features:
     #!/usr/bin/env bash
