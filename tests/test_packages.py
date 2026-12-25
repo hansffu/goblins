@@ -10,6 +10,8 @@ import subprocess
 import termios
 import unittest
 
+import pyte
+
 from build_support import fixture_app
 from daemon_support import Daemon
 from support import command, step
@@ -161,16 +163,24 @@ class PackageApprovalWorkflow(unittest.TestCase):
 
         with step("a one-shot run prints all output and exits successfully"):
             config = json.loads(Path(d.manifest).read_text())
+            # The last row is not full, or the marker's own line would look like a wrap.
             config["goblins"]["shell"]["args"] = ["--no-config", "-c",
-                "string repeat -n 50000 x; printf 'FINAL-MARKER\\n'"]
+                "string repeat -n 50050 x; printf 'FINAL-MARKER\\n'"]
             path = Path(d.temp.name) / "one-shot.json"
             path.write_text(json.dumps(config))
             one_shot = Terminal([d.binary, "--runtime", str(path), "--state-dir", str(d.state),
                                  "run", "shell"], env=d.env)
             self.addCleanup(one_shot.close)
+            # Read it as a terminal shows it: a redraw may print the character
+            # under the cursor again to restore a pending wrap.
+            screen = one_shot.screen = pyte.HistoryScreen(100, 24, history=1000)
+            one_shot.parser = pyte.ByteStream(screen)
+            screen_wait(one_shot, lambda text: screen.cursor.x == 0 and
+                        text.split("\n")[screen.cursor.y - 1].rstrip() == "FINAL-MARKER", timeout=60)
+            rows = ["".join(line[x].data for x in range(100)) for line in screen.history.top] + screen.display
             # The empty lines moved what the terminal showed to its scrollback.
-            output = one_shot.expect(r"^\n*(x+)\nFINAL-MARKER\n", timeout=60)
-            self.assertEqual(output.group(1), b"x" * 50000)
+            shown = "\n".join(row.rstrip() for row in rows).strip("\n").split("\n")
+            self.assertEqual(shown, ["x" * 100] * 500 + ["x" * 50, "FINAL-MARKER"])
             self.assertEqual(one_shot.wait(), 0)
 
 
