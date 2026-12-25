@@ -11,7 +11,7 @@
 import ./shell.nix {
   inherit pkgs mkGoblin;
   options = {
-    description = "A shell in a virtual machine, for developing Goblins";
+    description = "A shell in a virtual machine, for developing Goblins, also its scopes and Docker";
     runtime = "boxlite";
     boxlite = {
       cpus = 8;
