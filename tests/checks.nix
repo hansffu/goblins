@@ -430,6 +430,7 @@ let
     { boxlite.memoryMiB = 100; }
     { boxlite.diskGB = 0; }
     { boxlite.docker = "yes"; }
+    { boxlite.nestedVirtualization = "yes"; }
     {
       boxlite.docker = true;
       env.DOCKER_HOST = "tcp://192.0.2.1:2375";
@@ -1008,6 +1009,19 @@ in
           nestedDocker
           pkgs.jq
         ];
+        # Runs a box in the box.
+        virtual =
+          shell
+            {
+              nestedVirtualization = true;
+              memoryMiB = 3072;
+              diskGB = 10;
+            }
+            [
+              (pkgs.writeShellScriptBin "inner-box" ''
+                exec ${vmRunner}/bin/goblins-vm-runner ${vmRunner.image} "$@"
+              '')
+            ];
         # With Docker of its own.
         docker = shell {
           docker = true;
@@ -2530,7 +2544,8 @@ in
       && box.memory_mib == 4096
       && box.disk_gb == 40
       && box.image == "${vmRunner.image}"
-      && !(box ? docker);
+      && !(box ? docker)
+      && !(box ? nested_virtualization);
     # Docker in a box: its client comes before another one, and only then is
     # any of it in the box.
     assert

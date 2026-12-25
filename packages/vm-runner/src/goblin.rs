@@ -7,7 +7,9 @@
 //! box's Docker did not start, READY is followed by the exit code of the program
 //! that starts it.
 use crate::{Error, exit_code, share, terminal, vm};
-use boxlite::{BoxCommand, BoxliteRuntime, LiteBox, NetworkSpec};
+use boxlite::{
+    BoxCommand, BoxliteRuntime, LiteBox, NetworkSpec, experimental::nested_virtualization,
+};
 use futures::StreamExt;
 use goblins_init::{Command, Event};
 use goblins_tunnel::{FromGuest, OnDrop, Size, Start, ToGuest, Tunnel, send_init};
@@ -78,6 +80,9 @@ pub struct Config {
     client: PathBuf,
     /// The program that starts Docker for the goblin's user, also among them.
     docker: Option<PathBuf>,
+    /// Whether the guest gets a /dev/kvm of its own.
+    #[serde(default)]
+    nested_virtualization: bool,
 
     argv: Vec<String>,
     cwd: String,
@@ -368,6 +373,9 @@ async fn boot(
         vm::folder(&config.directory.join("files"), "/.goblins/files", false),
         vm::folder(&config.directory.join("store"), "/.goblins/store", true),
     ];
+    if config.nested_virtualization {
+        nested_virtualization::configure(&mut options);
+    }
     let vm = runtime.create(options, None).await?;
     // For the supervisor's cleanup, which may have to do without the runner.
     fs::write(config.directory.join("box-id"), vm.id().to_string())?;
@@ -492,7 +500,7 @@ pub fn run(config: &str, jail: bool) -> Result<i32, Error> {
         let _ = stopped.send(());
     });
     tokio::runtime::Runtime::new()?.block_on(async {
-        let runtime = vm::runtime(home)?;
+        let runtime = vm::runtime(home, config.nested_virtualization)?;
         let started = Cell::new(false);
         let result = tokio::select! {
             result = boot(&runtime, config, host, ready, jail, &started) => result,

@@ -180,8 +180,9 @@ let
   boxOptions =
     box:
     builtins.isAttrs box
-    && onlyKeys [ "image" "cpus" "memoryMiB" "diskGB" "docker" ] box
+    && onlyKeys [ "image" "cpus" "memoryMiB" "diskGB" "docker" "nestedVirtualization" ] box
     && builtins.isBool (box.docker or false)
+    && builtins.isBool (box.nestedVirtualization or false)
     # BoxLite's guest kernel starts at most 16 processors.
     && between 1 16 (box.cpus or 1)
     && between 512 1048576 (box.memoryMiB or 512)
@@ -430,7 +431,7 @@ in
     else if runtime == "bubblewrap" && boxlite != { } then
       fail "boxlite needs runtime = \"boxlite\""
     else if !boxOptions boxlite then
-      fail "boxlite accepts only image (a package or an absolute path), cpus (1-16), memoryMiB (at least 512), diskGB (at least 1) and docker (boolean)"
+      fail "boxlite accepts only image (a package or an absolute path), cpus (1-16), memoryMiB (at least 512), diskGB (at least 1), docker (boolean) and nestedVirtualization (boolean)"
     else if runtime == "boxlite" && unsupportedInBox options != [ ] then
       fail "runtime = \"boxlite\" does not support ${lib.concatStringsSep ", " (unsupportedInBox options)}"
     else if

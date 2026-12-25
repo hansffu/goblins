@@ -41,6 +41,7 @@ The host must be x86_64 Linux with cgroup v2, unprivileged user namespaces and =
 | =memoryMiB= | Memory, at least 512. Defaults to 4096. The host gives it out as the box first uses it, also for cached files, and gets it back when the box stops. =/tmp= in the box is in memory, and holds at most half of it |
 | =diskGB= | The most that the box's disk can hold, at least 1. Defaults to 40. It takes up space only as it fills, but an image larger than this makes it larger |
 | =docker= | =true= gives the box a Docker engine of its own; see [[*Docker in the box][Docker in the box]]. Defaults to =false= |
+| =nestedVirtualization= | =true= lets the goblin run virtual machines in the box; see [[*Virtual machines in the box][Virtual machines in the box]]. Defaults to =false= |
 
 The default of 4 GB is too little for heavy Nix builds. Goblins' own =nix flake check= with 4 jobs ran out of memory with it. Give the box more memory, or run fewer jobs at a time: =nix flake check --max-jobs 1 --cores 2= passed.
 
@@ -214,5 +215,27 @@ While it runs:
 The goblin fails with the end of the runner's log as its detail, for example =image contract: /bin/mount is missing=. It never starts without BoxLite's jail.
 
 * Where its disk is
+
+* Virtual machines in the box
+
+With =boxlite.nestedVirtualization = true= the box has a =/dev/kvm=, which the goblin's user may open. Programs there can run virtual machines with hardware acceleration, and Goblins there can start boxes.
+
+#+begin_src nix
+goblins.machines = mkGoblin {
+  pkg = pkgs.bashInteractive;
+  binName = "bash";
+  runtime = "boxlite";
+  boxlite = {
+    nestedVirtualization = true;
+    memoryMiB = 8192;
+  };
+};
+#+end_src
+
+The host must have nested KVM on: =cat /sys/module/kvm_{intel,amd}/parameters/nested= shows =Y= or =1= for its processor. If the host is a virtual machine itself, its own host must allow it too. Goblins changes no settings of the host. Without nested KVM the goblin does not start, and says =this host cannot run the box= and that nested virtualization is not supported on this host. It never runs without it or with emulation instead.
+
+- *It is the box's own.* =/dev/kvm= comes from the box's kernel, never from the host, and the box stays in BoxLite's jail. Still, the goblin reaches more of the host's KVM than without it, in code that has had more security bugs. Turn it on only for goblins that need it.
+- *Limits.* The virtual machines inside share the box's processors, memory and disk.
+- *BoxLite calls it a release candidate,* so it may change with a new version of BoxLite.
 
 Each running box has a directory in =$XDG_CACHE_HOME/goblins/boxes= (default =~/.cache/goblins/boxes=), which must be on a disk and not in =/tmp=. It holds the unpacked image, about 700 MB with the default one, and what the goblin writes. Goblins removes it when the goblin stops. After a crash, =goblins gc= does, once the virtual machine is gone.
