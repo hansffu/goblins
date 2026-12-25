@@ -26,6 +26,29 @@ ln -s "$client/bin" /run/goblins/bin
 echo "agent:x:$uid:$gid::$home:/bin/sh" >> /etc/passwd
 echo "agent:x:$gid:" >> /etc/group
 
+# The image asks for ID maps in the box with this folder. This comes before the
+# files below, which the goblin's user may be able to write to.
+helpers=/usr/libexec/goblins
+if [ -d "$helpers" ]; then
+  mkdir -p /usr/bin
+  chown 0:0 / /etc /etc/passwd /etc/group /usr /usr/bin
+  chmod go-w / /etc /etc/passwd /etc/group /usr /usr/bin
+  for kind in uid gid; do
+    ranges=/etc/sub$kind
+    [ -e "$ranges" ] || : > "$ranges"
+    start=$(subordinate_ids "$ranges" "$uid" /etc/passwd /etc/group)
+    # By number, because the image may have another name for the same user.
+    echo "$uid:$start:65536" >> "$ranges"
+    chown 0:0 "$ranges"
+    chmod 644 "$ranges"
+    helper=/usr/bin/new${kind}map
+    cp -T --remove-destination "$helpers/new${kind}map" "$helper"
+    # In this order: a change of owner takes the set-user-ID bit away.
+    chown 0:0 "$helper"
+    chmod 4755 "$helper"
+  done
+fi
+
 # Like mkdir -p, but what is new in the home belongs to the goblin's user.
 make() {
   if [ -d "${1:-/}" ]; then return; fi

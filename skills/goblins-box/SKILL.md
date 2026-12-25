@@ -8,10 +8,9 @@ This sandbox is a virtual machine with its own Linux kernel and its own Nix.
 - A missing tool: `nix shell nixpkgs#jq -c jq …`. Ordinary `nix build`,
   `nix develop` and `nix run` work too, without asking anyone. `nixpkgs#…` and
   `<nixpkgs>` are the current nixpkgs-unstable, downloaded on first use.
-- Bubblewrap and other namespace tools work here, except with several user IDs:
-  the default image has no `newuidmap` or `/etc/subuid`. So rootless Docker and
-  Podman do not work, nor do scopes for goblins you start on a Goblins server
-  of your own in here.
+- Bubblewrap and other namespace tools work here. If `/usr/bin/newuidmap` is
+  there, as in the default image, goblins you start on a Goblins server of your
+  own in here can also use scopes and their Docker engines.
 - Only the workspace, the files that `goblin status` lists as `rw` grants and
   a scope's storage are the host's. Everything else, including `/nix/store` and `/tmp`, is gone
   when the goblin stops. Keep results in the workspace.
