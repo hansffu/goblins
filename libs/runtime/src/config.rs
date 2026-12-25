@@ -119,6 +119,9 @@ pub struct Boxlite {
     /// Whether the box gets a /dev/kvm of its own, for virtual machines in it.
     #[serde(default)]
     pub nested_virtualization: bool,
+    /// Whether the box's Nix may copy valid paths from the host's store.
+    #[serde(default)]
+    pub host_nix_cache: bool,
 }
 /// A launch option a raid owner picks with `goblin run -o NAME=CHOICE`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -431,6 +431,7 @@ let
     { boxlite.diskGB = 0; }
     { boxlite.docker = "yes"; }
     { boxlite.nestedVirtualization = "yes"; }
+    { boxlite.hostNixCache = "yes"; }
     {
       boxlite.docker = true;
       env.DOCKER_HOST = "tcp://192.0.2.1:2375";
@@ -1039,6 +1040,13 @@ in
           pkgs.jq
           pkgs.python3
         ];
+        # Copies from the host's store. Its Docker gives the test root in the box.
+        cached = shell {
+          docker = true;
+          hostNixCache = true;
+          memoryMiB = 2048;
+          diskGB = 10;
+        } [ ];
         # Testcontainers for Java.
         docker-java = shell {
           docker = true;
@@ -2547,7 +2555,8 @@ in
       && box.disk_gb == 40
       && box.image == "${vmRunner.image}"
       && !(box ? docker)
-      && !(box ? nested_virtualization);
+      && !(box ? nested_virtualization)
+      && !(box ? host_nix_cache);
     # Docker in a box: its client comes before another one, and only then is
     # any of it in the box.
     assert

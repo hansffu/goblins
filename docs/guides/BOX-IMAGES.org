@@ -18,6 +18,8 @@ In the image:
 | A group =nixbld= with members, which are users in =/etc/passwd= | Nix builds as these users |
 | =/etc/passwd= and =/etc/group= as regular files, not links | Goblins adds the goblin's user, =agent=, to them |
 
+With =boxlite.hostNixCache= the image's Nix must also be able to use [[file:BOXLITE.org::*The host's store as a cache][the host's store]].
+
 The image's entrypoint, command and user are not used. Its environment is. For Bubblewrap goblins in the box, also include =bwrap=.
 
 ** Scopes inside the box

@@ -372,6 +372,27 @@ find /shared/files -name secret
 """
 
 
+# Two store paths, the second of which names the first. NAME makes them unknown to any cache.
+CACHED = """
+let
+  build = name: text: derivation {
+    inherit name;
+    system = "x86_64-linux";
+    builder = "/bin/sh";
+    args = [ "-c" "echo ${text} > $out" ];
+  };
+in
+build "goblins-cached" "${build "goblins-cached-reference" "NAME"}"
+"""
+
+# A box's Nix settings from its goblin's configuration.
+NIX_CONF = """\
+build-users-group = nixbld
+experimental-features = nix-command flakes
+extra-trusted-public-keys = goblins-test-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g=
+"""
+
+
 # Asks Docker for its version as an SDK does, without the CLI.
 DOCKER_API = """
 import http.client, json, os, socket
@@ -852,6 +873,9 @@ class BoxGoblinTests(BoxGoblins):
             self.assertEqual((reference / "kept").read_text(), "reference")
             self.assertEqual(self.run_in(terminal, "goblin status > /dev/null"), 0)
             self.assertEqual(self.run_in(terminal, "test ! -e /dev/kvm"), 0, "only on request")
+            self.assertEqual(self.run_in(terminal, "test ! -e /run/goblins/host-store.sock &&"
+                                         " nix config show substituters > caches"), 0, "only on request")
+            self.assertEqual((self.project / "caches").read_text(), "https://cache.nixos.org/\n")
 
         with step("path grants and port commands are refused with a clear message, and it runs on"):
             self.assertIn("a goblin in a BoxLite box gets its files when it starts",
@@ -1214,6 +1238,85 @@ class BoxDockerTests(BoxDockerGoblins):
             os.kill(runner, signal.SIGKILL)
             d.wait(lambda: d.get(again)["state"] in ("stopped", "failed"))
             d.wait(lambda: not self.running(processes) and not directory.exists())
+
+    def store_servers(self):
+        """The process IDs of what reads the host's store for this daemon's goblins: children of its supervisors."""
+        found = []
+        for path in Path("/proc").glob("[0-9]*"):
+            with suppress(OSError):
+                parent, grandparent = (path / "stat").read_text().rsplit(")", 1)[1].split()[1], None
+                if (path / "cmdline").read_bytes().split(b"\0")[1:] == [b"--serve", b""]:
+                    grandparent = Path(f"/proc/{parent}/stat").read_text().rsplit(")", 1)[1].split()[1]
+                if grandparent == str(self.d.process.pid):
+                    found.append(int(path.name))
+        return found
+
+    def test_a_box_copies_from_the_hosts_store_and_cannot_change_it(self):
+        d = self.d
+        shutil.copyfile(check("docker-test-image"), self.project / "image.tar.gz")
+        (self.project / "cached.nix").write_text(CACHED.replace("NAME", uuid.uuid4().hex))
+        (self.project / "missing.nix").write_text(CACHED.replace("NAME", uuid.uuid4().hex))
+        config = json.loads(Path(d.manifest).read_text())["goblins"]["cached"]
+        settings = self.etc(settings=NIX_CONF)["settings"]
+        manifest = self.manifest("cached", sandbox_etc={**config["sandbox_etc"], "nix/nix.conf": settings})
+        record = self.start("cached", manifest=manifest, agent_name="boxed")
+        self.assertEqual((record["state"], record["detail"]), ("running", None), record)
+
+        with step("its Nix has the host's store beside the caches and keys that it had"):
+            caches = self.sh("nix config show substituters").stdout.split()
+            self.assertEqual(caches[0], "https://cache.nixos.org/")
+            [store] = caches[1:]
+            self.assertTrue(store.startswith("ssh://localhost?"), store)
+            self.assertIn("goblins-test-1:", self.sh("nix config show trusted-public-keys").stdout)
+            self.assertEqual(self.sh("nix config show require-sigs").stdout, "true\n")
+            self.assertEqual(Path(settings).read_text(), NIX_CONF)
+
+        with step("it copies what only the host has, with its references, without building"):
+            built = subprocess.run(["nix-build", "--no-out-link", self.project / "cached.nix"], check=True,
+                                   capture_output=True, text=True).stdout.strip()
+            reference = Path(built).read_text().strip()
+            self.sh(f"test ! -e {built} && test ! -e {reference}")
+            copied = self.sh("nix-build --no-out-link --max-jobs 0 cached.nix")
+            self.assertEqual(copied.stdout, built + "\n")
+            for path in built, reference:
+                self.assertIn(f"copying path '{path}' from 'ssh://localhost'", copied.stderr)
+            self.assertEqual(self.sh(f"nix-store --verify-path {built} {reference}; nix-store -q --references {built};"
+                                     f" cat {built}").stdout, f"{reference}\n{reference}\n")
+
+        with step("it builds what the host does not have, and the host does not get it"):
+            missing = self.sh("nix-build --no-out-link missing.nix").stdout.strip()
+            self.assertFalse(Path(missing).exists())
+
+        agent = f"{config['boxlite']['guest_agent']}/bin/goblins-guest-agent"
+        root = "docker run {} --privileged -v /:/box goblins-test chroot /box /bin/sh -c '{}'"
+        self.sh("docker load -i image.tar.gz")
+        with step("only root reaches the host's store, and cannot write to it"):
+            refused = self.sh(f"{agent} --serve < /dev/null", check=False)
+            self.assertEqual(refused.returncode, 1)
+            self.assertIn("Permission denied", refused.stderr)
+            pushed = self.sh(root.format("--rm", f'/bin/nix copy --no-check-sigs --to "{store}" {missing}'), check=False)
+            self.assertNotEqual(pushed.returncode, 0)
+            self.assertFalse(Path(missing).exists())
+            log = d.state / record["id"] / "resources/host-store.log"
+            self.assertIn("importing paths is not allowed", log.read_text())
+
+        with step("the host's processes end with their connections, and with the runner"):
+            d.wait(lambda: not self.store_servers())
+            held = f"sleep 1000 | {agent} --serve"
+            self.sh(root.format("-d --name held", held))
+            [server] = d.wait(self.store_servers)
+            names = {entry.partition(b"=")[0] for entry in Path(f"/proc/{server}/environ").read_bytes().split(b"\0")}
+            self.assertLessEqual(names, {b"", b"PATH", b"NIX_REMOTE", b"NIX_DAEMON_SOCKET_PATH"})
+            self.sh("docker rm -f held")
+            d.wait(lambda: not self.store_servers())
+            self.sh(root.format("-d", held))
+            [server] = d.wait(self.store_servers)
+            [directory] = self.boxes.iterdir()
+            [runner] = [pid for pid in self.processes(directory)
+                        if b"--goblin" in Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")]
+            os.kill(runner, signal.SIGKILL)
+            d.wait(lambda: not Path(f"/proc/{server}").exists())
+            d.wait(lambda: d.get(record["id"])["state"] in ("stopped", "failed"))
 
     def test_an_application_and_an_inner_engine_run_side_by_side(self):
         d = self.d

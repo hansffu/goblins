@@ -52,3 +52,7 @@ The paragraph above about scopes and Docker inside a box no longer holds. The ru
 A box can also have a Docker engine for the goblin itself, with `boxlite.docker`, off by default. Guest root starts nixpkgs' unpatched, rootful `dockerd` while the box is set up, and the goblin reaches it through a socket in the guest. The virtual machine is the boundary, so the goblin may become root in it, which the socket amounts to. The rootless engine with Goblins' patch stays with scopes, where the kernel is shared.
 
 The engine belongs to the box and not to Goblins: it has no approval, lease, record or RPC, `goblin enable-docker` and `docker.enable` keep their meaning, and it ends with the machine. If it does not start, the box runs without it and the launch says why.
+
+## Follow-up, 2026-12-25: the host's store as a cache
+
+A box can copy valid paths from the host's store on request, with `boxlite.hostNixCache`, off by default. The supervisor starts Nix's own `nix-store --serve`, which can only read, for each connection from the guest's Nix that the runner relays. The daemon does not take part. The guest still gets neither the host's store nor its daemon's socket, and cannot make the host build, fetch or keep anything. In return the box can read every valid store path whose name it knows, and trusts those paths without a signature.
