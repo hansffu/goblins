@@ -14,14 +14,19 @@ This sandbox is a virtual machine with its own Linux kernel and its own Nix.
   and `TMPDIR` off `/tmp`, which is in memory. In a folder shared from the
   host, containers cannot change a file's owner or write as another user than
   root: use a Docker volume.
-- If `DOCKER_HOST` is set, this sandbox has a Docker engine of its own, with
-  Compose and `docker build`. Just use it: `docker info` shows whether it runs,
-  and `/run/goblins/docker-log/dockerd.log` why not. Nobody can start it again
-  in here, so tell the human if it is down. It gives you root in this virtual
-  machine; do not use that to get around a refusal. Images, containers and
-  volumes are gone when the goblin stops, and published ports are on this
-  sandbox's `localhost` only. If `DOCKER_HOST` is not set, the human can turn it
-  on with `boxlite.docker = true`.
+- If `DOCKER_HOST` is `unix:///run/goblins/docker/docker.sock`, this sandbox has
+  a Docker engine of its own, with Compose and `docker build`. `docker info`
+  shows whether it runs, and `/run/goblins/docker-log/dockerd.log` why not.
+  Nobody can start it again in here, so tell the human if it is down. It gives
+  you root in this virtual machine; do not use that to get around a refusal.
+  Images, containers and volumes are gone when the goblin stops, and published
+  ports are on this sandbox's `localhost` only.
+- Any other Docker endpoint may be a remote engine that others use: another
+  `DOCKER_HOST`, `docker --host` or `--context`, or, without `DOCKER_HOST`,
+  `DOCKER_CONTEXT` or the context that `docker context show` names. None of the
+  above holds there: what you start or remove may be lasting and shared, so use
+  it only if the human gave it to you for the task. With no endpoint at all, the
+  human can turn on this sandbox's own engine with `boxlite.docker = true`.
 - Only the workspace, the files that `goblin status` lists as `rw` grants and
   a scope's storage are the host's. Everything else, including `/nix/store` and `/tmp`, is gone
   when the goblin stops. Keep results in the workspace.

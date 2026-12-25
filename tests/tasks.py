@@ -75,6 +75,8 @@ def recommend(paths, data):
         matches = []
         module = Path(path).stem if path.startswith("tests/test_") and path.endswith(".py") else None
         for name, feature in data["features"].items():
+            if feature.get("env"):
+                continue  # Opt-in: only for those who name it.
             if any(fnmatch.fnmatchcase(path, pattern) for pattern in feature["paths"]) or module and any(
                     selector == module or selector.startswith(module + ".") for selector in feature["python"]):
                 matches.append(name)

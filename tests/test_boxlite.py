@@ -589,6 +589,11 @@ class BoxLifetimeTests(BoxTests):
         box = self.box(["TOOLS/bin/sleep", "100"], image="legacy-box-image")
         try:
             box.python("import os\nfor path in '/usr/bin/newuidmap', '/etc/subuid': assert not os.path.exists(path)")
+            # The image's files end without a newline.
+            for file, last in ("passwd", "nobody:x:65534:65534:nobody:/var/empty:/bin/false"), ("group", "nogroup:x:65534:"):
+                lines = box.python(f"print(open('/etc/{file}').read())").splitlines()
+                self.assertEqual(lines[-3], last)
+                self.assertTrue(lines[-2].startswith("agent:x:"), lines)
         finally:
             box.close()
 
@@ -731,6 +736,23 @@ class BoxGoblins(unittest.TestCase):
             "key": uuid.uuid4().hex, "name": name, "configuration": str(manifest or self.d.manifest),
             "cwd": str(self.project), "rows": 24, "cols": 100, **options})["session"]
         return self.d.wait(lambda: (r if (r := self.d.get(session))["state"] != "starting" else None), timeout=90)
+
+    def manifest(self, name, **changes):
+        """The fixture's manifest, with changes to one goblin."""
+        config = json.loads(Path(self.d.manifest).read_text())
+        config["goblins"][name].update(changes)
+        manifest = self.root / f"{name}.json"
+        manifest.write_text(json.dumps(config))
+        return manifest
+
+    def etc(self, **files):
+        """Files for a manifest's sandbox_etc."""
+        paths = {}
+        for name, text in files.items():
+            (self.root / name).write_text(text)
+            paths[name] = subprocess.run(["nix-store", "--add", self.root / name], check=True, capture_output=True,
+                                         text=True).stdout.strip()
+        return paths
 
     def attach(self, *arguments):
         terminal = Terminal(self.host(*arguments), cwd=self.project)
@@ -897,6 +919,12 @@ class BoxGoblinTests(BoxGoblins):
                        "/etc/subuid must be a regular file", "/usr/libexec/goblins/newgidmap is missing"):
             self.assertIn("image contract: " + reason, failed["detail"])
         self.d.wait(lambda: not list(self.boxes.iterdir()))
+        # The service's user would be in the range that the goblin's user gets.
+        accounts = self.etc(passwd="root:x:0:0::/root:/bin/sh\nservice:x:100010:100010::/:/bin/sh\n")
+        failed = self.start(manifest=self.manifest("host", sandbox_etc=accounts))
+        self.assertEqual(failed["state"], "failed", failed)
+        self.assertIn("/etc/passwd cannot be shared with this box", failed["detail"])
+        self.d.wait(lambda: not list(self.boxes.iterdir()))
         failed = self.start(dev_shell=str(self.project))
         self.assertEqual(failed["state"], "failed", failed)
         self.assertIn('runtime = "boxlite" does not support a dev shell', failed["detail"])
@@ -1050,7 +1078,8 @@ class BoxWorkTests(BoxGoblins):
         [directory] = self.boxes.iterdir()
         processes = self.processes(directory)
         os.kill(self.machine(directory), signal.SIGKILL)
-        self.d.wait(lambda: self.d.get("boxed")["state"] in ("stopped", "failed"))
+        # By its ID: a name finds only a live goblin.
+        self.d.wait(lambda: self.d.get(record["id"])["state"] in ("stopped", "failed"))
         self.d.wait(lambda: not self.running(processes) and not directory.exists())
 
 
@@ -1065,14 +1094,6 @@ class BoxDockerGoblins(BoxGoblins):
 @unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")
 class BoxDockerTests(BoxDockerGoblins):
     """boxlite.docker: a Docker engine for the user of the box."""
-
-    def manifest(self, name, **changes):
-        """The fixture's manifest, with changes to one goblin."""
-        config = json.loads(Path(self.d.manifest).read_text())
-        config["goblins"][name].update(changes)
-        manifest = self.root / f"{name}.json"
-        manifest.write_text(json.dumps(config))
-        return manifest
 
     def test_docker_serves_the_whole_box_until_it_ends(self):
         d = self.d
@@ -1201,8 +1222,11 @@ class BoxDockerTests(BoxDockerGoblins):
 
         with step("each engine goes on after the other ended"):
             self.sh("docker-goblins stop inner")
+            # Its name is taken until it has ended.
+            d.wait(lambda: self.sh("docker-goblins rpc sessions.get '{\"session\": \"inner\"}'", check=False).returncode)
             self.assertEqual(self.sh(page).stdout, "built\nreference\nstored\n\n")
-            self.sh("sh inner > inner.log 2>&1")
+            self.assertEqual(self.sh("sh inner > inner.log 2>&1", check=False).returncode, 0,
+                             (self.project / "inner.log").read_text())
             self.sh("docker compose down --volumes")
             self.assertEqual(self.sh("docker ps -aq; docker volume ls -q; docker network ls -q --filter type=custom").stdout,
                              "")
@@ -1301,24 +1325,16 @@ class BoxDockerTests(BoxDockerGoblins):
             self.assertEqual((d.get(inner)["state"], d.get(inner)["docker_enabled"]), ("running", False), d.get(inner))
             self.sh("test ! -e /run/goblins/docker", "member")
 
-    def etc(self, **files):
-        """Files for a manifest's sandbox_etc."""
-        paths = {}
-        for name, text in files.items():
-            (self.root / name).write_text(text)
-            paths[name] = subprocess.run(["nix-store", "--add", self.root / name], check=True, capture_output=True,
-                                         text=True).stdout.strip()
-        return paths
-
     def test_docker_that_does_not_start_leaves_the_box_usable(self):
         gid = os.getgid()
-        shared = self.manifest("docker", sandbox_etc=self.etc(
+        # An image without ID maps leaves its accounts to the configuration.
+        shared = self.manifest("docker-legacy", sandbox_etc=self.etc(
             group=f"root:x:0:\nagent:x:{gid}:\nstaff:x:{gid}:nixbld1\nnixbld:x:30000:nixbld1\n"))
         for name, manifest, problem, logged in (
-                ("docker", shared, "the group of your user has other members in the box",
+                ("docker-legacy", shared, "the group of your user has other members in the box",
                  f"Docker was not started: nixbld1 is also in the group {gid}"),
                 ("docker-ends", None, "its daemon ended", "dockerd ended with exit code 1"),
-                ("docker-hangs", None, "its daemon did not answer in time", "")):
+                ("docker-hangs", None, "its daemon did not answer in time", "tried for")):
             with self.subTest(name=name, problem=problem):
                 notice = (f"Docker did not start in the box: {problem}; "
                           "see /run/goblins/docker-log/dockerd.log there")
@@ -1336,8 +1352,14 @@ class BoxDockerTests(BoxDockerGoblins):
                         record = self.start(name, manifest=manifest)
                     self.assertEqual(record["detail"], notice, record)
                 self.assertEqual(record["state"], "running", record)
-                self.assertIn(logged, self.sh("cat /run/goblins/docker-log/dockerd.log", record["id"]).stdout)
-                self.assertIn("/run/goblins/docker/docker.sock", self.sh("docker ps", record["id"], check=False).stderr)
+                log = self.sh("cat /run/goblins/docker-log/dockerd.log", record["id"]).stdout
+                self.assertIn(logged, log)
+                if name == "docker-hangs":
+                    # The last try ended with the time to wait, not after its own 5 s.
+                    self.assertLess(max(float(line.split()[2]) for line in log.splitlines()), 4, log)
+                else:
+                    self.assertIn("/run/goblins/docker/docker.sock",
+                                  self.sh("docker ps", record["id"], check=False).stderr)
                 self.d.cli("stop", record["id"])
                 self.d.wait(lambda: not list(self.boxes.iterdir()))
 

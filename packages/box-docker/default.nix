@@ -55,6 +55,14 @@ script.overrideAttrs (old: {
     # The image's own agent is not the goblin's user.
     expect agent 'root:x:0:0::/:/bin/sh\nagent:x:2000:2000::/:/bin/sh\nagent:x:1000:1000::/:/bin/sh\n' \
       'staff:x:1000:agent\nagent:x:1000:\n'
+    # The runner adds the user to an image's file whose last line has no newline.
+    source ${../vm-runner/src/managed-files.sh}
+    printf 'root:x:0:0::/:/bin/sh\nweb:x:33:33::/:/bin/sh' > passwd
+    printf 'staff:x:1000:web' > group
+    append passwd agent:x:1000:1000::/:/bin/sh
+    append group agent:x:1000:
+    expect web "$(cat passwd)" "$(cat group)"
+    [ "$(tail -n 1 group)" = agent:x:1000: ]
     # The last line may have no newline.
     expect web "''${own}web:x:33:33::/:/bin/sh" 'staff:x:1000:web'
   '';

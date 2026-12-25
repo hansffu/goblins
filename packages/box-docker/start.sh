@@ -52,9 +52,13 @@ cd /
 daemon < /dev/null > /dev/null 2>&1 &
 
 end=$((SECONDS + SECONDS_TO_WAIT))
-until setpriv --reuid "$uid" --regid "$gid" --clear-groups timeout 5 \
-  env -i "$CLIENT" --host "unix://$sockets/docker.sock" version > /dev/null 2>&1; do
+while left=$((end - SECONDS)) && [ $left -gt 0 ]; do
+  # A daemon that takes the connection may still not answer.
+  if setpriv --reuid "$uid" --regid "$gid" --clear-groups timeout $((left < 5 ? left : 5)) \
+    env -i "$CLIENT" --host "unix://$sockets/docker.sock" version > /dev/null 2>&1; then
+    exit 0
+  fi
   if [ -e "$ended" ]; then exit 11; fi
-  if [ $SECONDS -ge $end ]; then exit 12; fi
   sleep 0.1
 done
+exit 12
