@@ -127,7 +127,14 @@
         ghostty
         llm-agents
       ];
-      testBox = import ./nix/demo-goblins/test-box.nix { inherit pkgs devShell sources; };
+      testBox = import ./nix/demo-goblins/test-box.nix {
+        inherit
+          pkgs
+          nixpkgs
+          devShell
+          sources
+          ;
+      };
       devShell = import ./nix/dev-shell.nix { inherit nixpkgs ghostty; };
     in
     {

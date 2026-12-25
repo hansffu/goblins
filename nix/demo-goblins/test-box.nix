@@ -1,5 +1,6 @@
 {
   pkgs,
+  nixpkgs,
   # The flake's dev shell, and its inputs' sources that evaluating it needs.
   devShell,
   sources,
@@ -22,11 +23,13 @@
       [ "${devShell.inputDerivation}" ] ++ map toString sources
     );
     # The image's settings, and the binary caches that GitHub Actions uses:
-    # without them the box would compile Codex.
+    # without them the box would compile Codex. <nixpkgs> is the pinned source:
+    # the restricted evaluation of a package request resolves it too, and the
+    # image's flake:nixpkgs is a download for each test with a cache of its own.
     "nix/nix.conf" = ''
       build-users-group = nixbld
       experimental-features = nix-command flakes
-      nix-path = nixpkgs=flake:nixpkgs
+      nix-path = nixpkgs=${nixpkgs}
       sandbox = true
       sandbox-fallback = false
       extra-substituters = https://cache.numtide.com https://ghostty.cachix.org https://hansffu.cachix.org
