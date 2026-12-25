@@ -583,4 +583,30 @@ mod tests {
             assert!(error.as_ref().unwrap_err().contains(problem), "{error:?}");
         }
     }
+
+    #[test]
+    fn files_that_hide_managed_ones_are_refused() {
+        let script = concat!(include_str!("managed-files.sh"), "keep_managed \"$@\"");
+        for (path, hidden) in [
+            ("/etc/passwd", Some("/etc/passwd")),
+            ("/etc/subgid", Some("/etc/subgid")),
+            ("/usr/bin/newuidmap", Some("/usr/bin/newuidmap")),
+            ("/etc", Some("/etc/passwd")),
+            ("/usr", Some("/usr/bin/newuidmap")),
+            ("/etc/passwd-", None),
+            ("/etc/codex/config.toml", None),
+            ("/usr/local", None),
+        ] {
+            let output = Command::new("/bin/sh")
+                .args(["-euc", script, "setup", "/workspace", path])
+                .output()
+                .unwrap();
+            let error = String::from_utf8(output.stderr).unwrap();
+            match hidden {
+                Some(hidden) => assert!(error.contains(hidden), "{path}: {error}"),
+                None => assert_eq!(error, "", "{path}"),
+            }
+            assert_eq!(output.status.success(), hidden.is_none(), "{path}");
+        }
+    }
 }

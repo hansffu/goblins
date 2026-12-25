@@ -30,6 +30,7 @@ append /etc/group "agent:x:$gid:"
 # files below, which the goblin's user may be able to write to.
 helpers=/usr/libexec/goblins
 if [ -d "$helpers" ]; then
+  keep_managed "$@"
   mkdir -p /usr/bin
   chown 0:0 / /etc /etc/passwd /etc/group /usr /usr/bin
   chmod go-w / /etc /etc/passwd /etc/group /usr /usr/bin

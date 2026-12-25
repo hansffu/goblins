@@ -737,6 +737,23 @@ class BoxGoblins(unittest.TestCase):
             "cwd": str(self.project), "rows": 24, "cols": 100, **options})["session"]
         return self.d.wait(lambda: (r if (r := self.d.get(session))["state"] != "starting" else None), timeout=90)
 
+    def manifest(self, name, **changes):
+        """The fixture's manifest, with changes to one goblin."""
+        config = json.loads(Path(self.d.manifest).read_text())
+        config["goblins"][name].update(changes)
+        manifest = self.root / f"{name}.json"
+        manifest.write_text(json.dumps(config))
+        return manifest
+
+    def etc(self, **files):
+        """Files for a manifest's sandbox_etc."""
+        paths = {}
+        for name, text in files.items():
+            (self.root / name).write_text(text)
+            paths[name] = subprocess.run(["nix-store", "--add", self.root / name], check=True, capture_output=True,
+                                         text=True).stdout.strip()
+        return paths
+
     def attach(self, *arguments):
         terminal = Terminal(self.host(*arguments), cwd=self.project)
         self.addCleanup(terminal.close)
@@ -901,6 +918,12 @@ class BoxGoblinTests(BoxGoblins):
                        "/nix/store/00000000000000000000000000000000-unregistered is not registered",
                        "/etc/subuid must be a regular file", "/usr/libexec/goblins/newgidmap is missing"):
             self.assertIn("image contract: " + reason, failed["detail"])
+        self.d.wait(lambda: not list(self.boxes.iterdir()))
+        # The service's user would be in the range that the goblin's user gets.
+        accounts = self.etc(passwd="root:x:0:0::/root:/bin/sh\nservice:x:100010:100010::/:/bin/sh\n")
+        failed = self.start(manifest=self.manifest("host", sandbox_etc=accounts))
+        self.assertEqual(failed["state"], "failed", failed)
+        self.assertIn("/etc/passwd cannot be shared with this box", failed["detail"])
         self.d.wait(lambda: not list(self.boxes.iterdir()))
         failed = self.start(dev_shell=str(self.project))
         self.assertEqual(failed["state"], "failed", failed)
@@ -1070,14 +1093,6 @@ class BoxDockerGoblins(BoxGoblins):
 @unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")
 class BoxDockerTests(BoxDockerGoblins):
     """boxlite.docker: a Docker engine for the user of the box."""
-
-    def manifest(self, name, **changes):
-        """The fixture's manifest, with changes to one goblin."""
-        config = json.loads(Path(self.d.manifest).read_text())
-        config["goblins"][name].update(changes)
-        manifest = self.root / f"{name}.json"
-        manifest.write_text(json.dumps(config))
-        return manifest
 
     def test_docker_serves_the_whole_box_until_it_ends(self):
         d = self.d
@@ -1306,21 +1321,13 @@ class BoxDockerTests(BoxDockerGoblins):
             self.assertEqual((d.get(inner)["state"], d.get(inner)["docker_enabled"]), ("running", False), d.get(inner))
             self.sh("test ! -e /run/goblins/docker", "member")
 
-    def etc(self, **files):
-        """Files for a manifest's sandbox_etc."""
-        paths = {}
-        for name, text in files.items():
-            (self.root / name).write_text(text)
-            paths[name] = subprocess.run(["nix-store", "--add", self.root / name], check=True, capture_output=True,
-                                         text=True).stdout.strip()
-        return paths
-
     def test_docker_that_does_not_start_leaves_the_box_usable(self):
         gid = os.getgid()
-        shared = self.manifest("docker", sandbox_etc=self.etc(
+        # An image without ID maps leaves its accounts to the configuration.
+        shared = self.manifest("docker-legacy", sandbox_etc=self.etc(
             group=f"root:x:0:\nagent:x:{gid}:\nstaff:x:{gid}:nixbld1\nnixbld:x:30000:nixbld1\n"))
         for name, manifest, problem, logged in (
-                ("docker", shared, "the group of your user has other members in the box",
+                ("docker-legacy", shared, "the group of your user has other members in the box",
                  f"Docker was not started: nixbld1 is also in the group {gid}"),
                 ("docker-ends", None, "its daemon ended", "dockerd ended with exit code 1"),
                 ("docker-hangs", None, "its daemon did not answer in time", "")):
