@@ -1038,8 +1038,27 @@ in
         } [ ];
         docker-ends = withDocker { dockerd = "${pkgs.coreutils}/bin/false"; };
         docker-hangs = withDocker {
-          dockerd = pkgs.writeShellScript "hanging-dockerd" "exec ${pkgs.coreutils}/bin/sleep 5003";
-          seconds = 1;
+          # Takes connections and never answers. Its log says for how long
+          # clients have tried by the time that each gives up.
+          dockerd = pkgs.writeShellScript "hanging-dockerd" ''
+            exec ${pkgs.python3}/bin/python3 -uc '
+            import os, socket, time
+            path = "/run/goblins/docker/docker.sock"
+            server = socket.socket(socket.AF_UNIX)
+            server.bind(path)
+            os.chmod(path, 0o666)
+            server.listen()
+            first = None
+            while True:
+                client = server.accept()[0]
+                first = first or time.monotonic()
+                while client.recv(4096):
+                    pass
+                print("tried for", round(time.monotonic() - first, 1), "s")
+            '
+          '';
+          # Less than the 5 s that one try may take.
+          seconds = 3;
         };
         # Agents, with tests/fake_*.py and with the real Codex.
         claude = mkClaudeGoblin {

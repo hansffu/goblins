@@ -1330,7 +1330,7 @@ class BoxDockerTests(BoxDockerGoblins):
                 ("docker-legacy", shared, "the group of your user has other members in the box",
                  f"Docker was not started: nixbld1 is also in the group {gid}"),
                 ("docker-ends", None, "its daemon ended", "dockerd ended with exit code 1"),
-                ("docker-hangs", None, "its daemon did not answer in time", "")):
+                ("docker-hangs", None, "its daemon did not answer in time", "tried for")):
             with self.subTest(name=name, problem=problem):
                 notice = (f"Docker did not start in the box: {problem}; "
                           "see /run/goblins/docker-log/dockerd.log there")
@@ -1348,8 +1348,14 @@ class BoxDockerTests(BoxDockerGoblins):
                         record = self.start(name, manifest=manifest)
                     self.assertEqual(record["detail"], notice, record)
                 self.assertEqual(record["state"], "running", record)
-                self.assertIn(logged, self.sh("cat /run/goblins/docker-log/dockerd.log", record["id"]).stdout)
-                self.assertIn("/run/goblins/docker/docker.sock", self.sh("docker ps", record["id"], check=False).stderr)
+                log = self.sh("cat /run/goblins/docker-log/dockerd.log", record["id"]).stdout
+                self.assertIn(logged, log)
+                if name == "docker-hangs":
+                    # The last try ended with the time to wait, not after its own 5 s.
+                    self.assertLess(max(float(line.split()[2]) for line in log.splitlines()), 4, log)
+                else:
+                    self.assertIn("/run/goblins/docker/docker.sock",
+                                  self.sh("docker ps", record["id"], check=False).stderr)
                 self.d.cli("stop", record["id"])
                 self.d.wait(lambda: not list(self.boxes.iterdir()))
 
