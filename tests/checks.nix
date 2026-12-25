@@ -1148,6 +1148,7 @@ in
         jq -e '.goblins as $g
           | ($g | keys) == ["box-codex", "box-tests", "claude", "codex", "goblins-dev", "shell"]
           and ($g | map_values(select(.boxlite.nested_virtualization)) | keys) == ["box-tests"]
+          and ($g | map_values(select(.boxlite.host_nix_cache)) | keys) == ["box-tests"]
           and ($g["box-tests"] | .allowed_scopes == [] and .scope == null)
           and $g["box-codex"].boxlite != null
           and all($g | (.shell, .["box-codex"]); .allowed_run_targets == ["claude", "codex"])

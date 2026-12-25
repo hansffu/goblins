@@ -106,9 +106,9 @@ nix develop -c just test-merge
 - The host needs [[*Virtual machines in the box][nested KVM]]. The box has 4 processors, and may take 8 GB of memory and 40 GB of disk. A new box has the dev shell, but none of Goblins' own packages, so the first run builds for a while before the tests that need them start.
 - It has =GOBLINS_TEST_BOX=1= in its environment. With it the dev shell sets =CARGO_TARGET_DIR=, =GOBLINS_TEST_CACHE= and =TMPDIR= to =~/target=, =~/test-cache= and =~/tmp=, on the box's own disk, and the Python tests, the boxes and the packaged smoke tests run with 4 workers. The Rust tests and the Nix checks use as many threads and jobs as elsewhere. Tests that need KVM or user namespaces then fail instead of being skipped when those are missing.
 - It takes no part in a scope, so its caches for Cargo and Nix are its own. A raid owner in a scope can still run it, and it says that it left the scope out.
-- It uses the binary caches that GitHub Actions uses. What they do not have it builds, again in each new box.
+- Its Nix copies from the [[*The host's store as a cache][host's store]] first, and then from the binary caches that GitHub Actions uses. What none of them has it builds, again in each new box.
 
-An installed Goblins needs a version with =boxlite.nestedVirtualization=, for its server and its box runner alike, and a goblin with the same settings. The flake has them as =lib.x86_64-linux.testBox=:
+An installed Goblins needs a version with =boxlite.nestedVirtualization= and =boxlite.hostNixCache=, for its server and its box runner alike, and a goblin with the same settings. The flake has them as =lib.x86_64-linux.testBox=:
 
 #+begin_src nix
 goblins.box-tests = mkCodexGoblin (
@@ -241,7 +241,7 @@ The host must have nested KVM on: =cat /sys/module/kvm_{intel,amd}/parameters/ne
 
 * The host's store as a cache
 
-A new box starts with an almost empty Nix store. With =boxlite.hostNixCache = true= its Nix first looks in the host's store for what it needs, and copies it from there instead of downloading or building it.
+A new box starts with an almost empty Nix store. With =boxlite.hostNixCache = true= its Nix first looks in the host's store for what it needs, and copies it from there instead of downloading or building it. =box-tests= and =just test-in-box full= have it on.
 
 #+begin_src nix
 goblins.builder = mkGoblin {
