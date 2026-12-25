@@ -428,10 +428,15 @@ impl Worker {
                         None
                     })
                 };
-                let detail: Vec<_> = [session.left_out(), session.layout_detail.take()]
-                    .into_iter()
-                    .flatten()
-                    .collect();
+                // The daemon cuts a long detail off at its end.
+                let detail: Vec<_> = [
+                    session.box_problem.take(),
+                    session.left_out(),
+                    session.layout_detail.take(),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
                 let started = Event::Started {
                     docker_enabled: session.docker_enabled(),
                     policy: Box::new(inheritance.policy()),

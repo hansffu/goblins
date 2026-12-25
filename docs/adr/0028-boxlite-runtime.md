@@ -46,3 +46,9 @@ Features of a goblin now depend on its runtime, so a client must use what the go
 ## Follow-up, 2026-12-25
 
 The paragraph above about scopes and Docker inside a box no longer holds. The runtime now boots BoxLite's Docker kernel, with bridges, packet filtering and NAT, and the default image has the mapping helpers and subordinate IDs. Goblins that a server inside the box starts can use scopes and their rootless Docker engines, with the same code and policies as on the host, and the scope and Docker tests pass there unchanged. The decision stands: a box still gets no engine from the host, and does not join the network, processes or Docker engine of a scope there. The design is [BOXLITE-DOCKER.org](../specs/BOXLITE-DOCKER.org).
+
+## Follow-up, 2026-12-25: Docker for the box's user
+
+A box can also have a Docker engine for the goblin itself, with `boxlite.docker`, off by default. Guest root starts nixpkgs' unpatched, rootful `dockerd` while the box is set up, and the goblin reaches it through a socket in the guest. The virtual machine is the boundary, so the goblin may become root in it, which the socket amounts to. The rootless engine with Goblins' patch stays with scopes, where the kernel is shared.
+
+The engine belongs to the box and not to Goblins: it has no approval, lease, record or RPC, `goblin enable-docker` and `docker.enable` keep their meaning, and it ends with the machine. If it does not start, the box runs without it and the launch says why.

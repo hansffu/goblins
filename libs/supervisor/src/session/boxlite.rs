@@ -11,6 +11,21 @@ const START: Duration = Duration::from_secs(120);
 /// daemon shows 512 characters of an error.
 const REASON: usize = 400;
 
+/// Why the box runs without the Docker of its configuration, from the exit code
+/// of the program that starts it (packages/box-docker/start.sh).
+fn docker_problem(code: &str) -> String {
+    let problem = match code {
+        "10" => "the group of your user has other members in the box",
+        "11" => "its daemon ended",
+        "12" => "its daemon did not answer in time",
+        // It may have failed before it had a log.
+        _ => return "Docker did not start in the box: it could not be set up".into(),
+    };
+    format!(
+        "Docker did not start in the box: {problem}; see /run/goblins/docker-log/dockerd.log there"
+    )
+}
+
 impl Session {
     /// What a goblin in a box did not get of its scope's and its raid owner's.
     pub(crate) fn left_out(&self) -> Option<String> {
@@ -101,6 +116,7 @@ impl Session {
             "request_socket": self.directory.join("request.sock"),
             "guest_agent": config.guest_agent,
             "client": self.launch.client_package,
+            "docker": config.docker,
             "argv": argv,
             "cwd": cwd.unwrap_or(Path::new("/workspace")),
             // The image's own tools come last.
@@ -138,7 +154,8 @@ impl Session {
 
         let reply = process::helper_line(&mut File::from(reply), START, &self.cancel);
         match reply {
-            Ok(line) if line == "READY" => {
+            Ok(line) if line == "READY" || line.starts_with("READY ") => {
+                self.box_problem = line.strip_prefix("READY ").map(docker_problem);
                 self.event("started", json!({"box": directory}));
                 Ok(())
             }
@@ -150,6 +167,18 @@ impl Session {
                 let reason: String = log.chars().skip(skipped).collect();
                 Err(format!("the box did not start ({error}): {}", reason.trim()).into())
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_docker_that_got_as_far_as_its_log_points_to_it() {
+        for (code, log) in [("1", false), ("10", true), ("11", true), ("12", true)] {
+            assert_eq!(docker_problem(code).contains("dockerd.log"), log, "{code}");
         }
     }
 }

@@ -180,7 +180,8 @@ let
   boxOptions =
     box:
     builtins.isAttrs box
-    && onlyKeys [ "image" "cpus" "memoryMiB" "diskGB" ] box
+    && onlyKeys [ "image" "cpus" "memoryMiB" "diskGB" "docker" ] box
+    && builtins.isBool (box.docker or false)
     # BoxLite's guest kernel starts at most 16 processors.
     && between 1 16 (box.cpus or 1)
     && between 512 1048576 (box.memoryMiB or 512)
@@ -429,9 +430,19 @@ in
     else if runtime == "bubblewrap" && boxlite != { } then
       fail "boxlite needs runtime = \"boxlite\""
     else if !boxOptions boxlite then
-      fail "boxlite accepts only image (a package or an absolute path), cpus (1-16), memoryMiB (at least 512) and diskGB (at least 1)"
+      fail "boxlite accepts only image (a package or an absolute path), cpus (1-16), memoryMiB (at least 512), diskGB (at least 1) and docker (boolean)"
     else if runtime == "boxlite" && unsupportedInBox options != [ ] then
       fail "runtime = \"boxlite\" does not support ${lib.concatStringsSep ", " (unsupportedInBox options)}"
+    else if
+      boxlite.docker or false
+      && lib.intersectLists (builtins.attrNames env) [
+        "DOCKER_CONTEXT"
+        "DOCKER_HOST"
+        "DOCKER_TLS"
+        "DOCKER_TLS_VERIFY"
+      ] != [ ]
+    then
+      fail "boxlite.docker sets DOCKER_HOST to the box's own engine, so env cannot set DOCKER_HOST, DOCKER_CONTEXT, DOCKER_TLS or DOCKER_TLS_VERIFY"
     else
       true;
 
