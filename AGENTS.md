@@ -47,6 +47,8 @@ Send the reviewer the diff, the intent and the files to check against. Verify ea
 
 ## Commits
 
+Sign off every commit, including merge commits. Use `git commit --signoff` and `git merge --signoff` so each commit message includes a `Signed-off-by` trailer. After resolving merge conflicts, finish with `git commit --signoff`.
+
 Commit each logical change on its own; a change the user asks for after review is a new change, with its own review and commit.
 
 ## Responses to the user
