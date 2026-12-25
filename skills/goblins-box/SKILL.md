@@ -14,6 +14,14 @@ This sandbox is a virtual machine with its own Linux kernel and its own Nix.
   and `TMPDIR` off `/tmp`, which is in memory. In a folder shared from the
   host, containers cannot change a file's owner or write as another user than
   root: use a Docker volume.
+- If `DOCKER_HOST` is set, this sandbox has a Docker engine of its own, with
+  Compose and `docker build`. Just use it: `docker info` shows whether it runs,
+  and `/run/goblins/docker-log/dockerd.log` why not. Nobody can start it again
+  in here, so tell the human if it is down. It gives you root in this virtual
+  machine; do not use that to get around a refusal. Images, containers and
+  volumes are gone when the goblin stops, and published ports are on this
+  sandbox's `localhost` only. If `DOCKER_HOST` is not set, the human can turn it
+  on with `boxlite.docker = true`.
 - Only the workspace, the files that `goblin status` lists as `rw` grants and
   a scope's storage are the host's. Everything else, including `/nix/store` and `/tmp`, is gone
   when the goblin stops. Keep results in the workspace.
@@ -28,7 +36,8 @@ This sandbox is a virtual machine with its own Linux kernel and its own Nix.
 
 Goblins refuses these here, with "not supported by this sandbox" or because
 there is no dev shell:
-`goblin request-package`, `goblin enable-docker`, `goblin request-port`,
+`goblin request-package`, `goblin enable-docker` (which is for the host's
+engines, not for the one in here), `goblin request-port`,
 `goblin devshell`, `goblin flake run` and `goblin host run`. It cannot get
 more files from the host either. Asking again does not help: use Nix, or tell
 the human what is missing.

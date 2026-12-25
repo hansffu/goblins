@@ -84,7 +84,7 @@ Done when ordinary scope and Docker cases and the mapped-helper test pass in a f
 - *Left out.* =just test-plan= selected =full=, because the =justfile=, =tests/checks.nix= and =tests/features.toml= changed. As the rules above say, only the runs here were made, with =just test-feature-check=, the box demo's build and the Nix checks =installation-without-boxlite=, =skill-selection=, =sandbox-cli-name=, =host-manifest= and =goblin-record=, which passed.
 - *Still needs the host:* =test_boxlite=, for KVM.
 
-** TODO 3. Start the opt-in rootful engine at guest boot
+** DONE 3. Start the opt-in rootful engine at guest boot
 
 Goal: a developer can enable =boxlite.docker= and use Docker directly from the first command through the lifetime of the box.
 
@@ -95,6 +95,21 @@ Goal: a developer can enable =boxlite.docker= and use Docker directly from the f
 - Document the guest-root authority of socket access, opt-in configuration, CLI and Emacs use, direct SDK connections, endpoint semantics, resource limits, diagnostics and data lifetime in the BoxLite guide. Update the skill and provide a runnable example. Reconcile the managed engine scope in =docs/specs/BOXLITE.org= and the follow-up to ADR 0028.
 
 Done when a fresh enabled box has one guest-root daemon ready for agent tools without warm-up or a host scope, startup failure leaves other box commands usable, and a resumed box starts empty. Verify disabled boxes start no daemon and outer attachment remains unsupported.
+
+*Result, 2026-12-25: done.* =boxlite.docker = true= starts nixpkgs' unpatched, rootful Docker 29.10.1 while the box is set up. Code, tests and guides in =425addd= and the review fixes after it.
+
+- *How.* =packages/box-docker= has the program that the runner starts as guest root after =setup.sh=, with its own tools rather than the image's. It checks the group, starts =dockerd= with a clean environment and a fixed configuration, and waits up to 30 s until =docker version= works as the goblin's user. A failure is its exit code, which the runner adds to =READY= and the supervisor turns into the warning in =Started.detail=. It comes before the other notices, because the daemon shortens a long detail at its end.
+- *Log.* =/run/goblins/docker-log/dockerd.log= belongs to the goblin's user with mode 600, in a folder of root's, and not to the group: the group is the very thing that is shared when the start is refused. It is rotated at 5 MB, with one older file. Containers use Docker's =local= log driver, which rotates too.
+- *Tests.* =python3 tests/run.py -j 4 test_boxlite= on =425addd=, on the host as an ordinary user with KVM and the jail: 29 tests in 66 s, 28 passed and one skipped, the opt-in =test_codex_keeps_its_databases_in_the_box_and_its_conversations_on_the_host=. The tests need a user whose primary group is not 30000, that of the default image's Nix builders, for which Docker is refused. The user here was 1000:1000. The three new ones in =BoxDockerTests= cover an API request before any CLI use, overlay storage on cgroup v2, a build, a volume and a published port, an enforced memory limit, denial to a Nix builder's IDs, =sessions.kill_execs=, a closed terminal, an =onAttach= client that detached, daemon death with running containers, stop and resume with an empty engine, a killed runner, the three startup failures (shared group, daemon ended, no answer) with the CLI's warning, and an image without ID maps where the user has a second name. The group check has cases of its own in the build of =packages/box-docker=.
+- *After the review fixes,* on =03f83bc=: =BoxDockerTests= passed again on the host, 3 tests with none skipped, with Docker's data and log below =/run/goblins=. The =session= unit tests (17) and the Nix checks =box-docker=, =goblins-api= and =skill-selection= passed. The rest of =test_boxlite= was not run again, because the fixes change only what happens with =boxlite.docker=.
+- *Emacs* shows =detail= of any goblin and has an ERT test for that already; none was added or run.
+- *Nix checks* =goblins-api=, =box-docker=, =installation-without-boxlite=, =skill-selection=, =sandbox-cli-name=, =host-manifest=, =goblin-record=, =demo-run-targets= and =home-manager= passed, and =just test-feature-check=. =goblins-api= checks the default, refused types, runtimes and variables, the order of the clients, and that a box without the option has none of it.
+- *Rust.* The unit tests of =goblins-runtime= for =config= (19) and of =goblins-supervisor= for =session= (16, 21 host tests ignored) passed.
+- *Cost.* Without the jail, three boots each in turn, until the goblin ran: 3.8 to 4.1 s without Docker, and 5.3 to 5.4 s with it, but one took 9.6 s. Nine more with Docker took 5.2 to 5.4 s, so the cause of the slow one is not known. The extra 4 s fit a readiness check that ran into its limit of 5 s. Two seconds after the start the guest used about 180 MB without Docker and 240 to 260 MB with it. The program's closure is 845 MB, much of it shared with other packages. The default image is unchanged.
+- *Limits.* =--memory=, =--cpus= and =--pids-limit= reach the container's cgroup, and the first was seen to be enforced. The kernel cannot limit swap, and the box has none. The kernel lacks the =addrtype= match for IPv6, so Docker sets up no IPv6 packet filtering and logs a warning.
+- *Demo.* =box-codex= has the option on. =nix/demo-goblins/box.nix=, which =just test-in-box= uses, keeps it off.
+- *Left for step 4.* Compose with an application, Testcontainers and Ryuk, both engines at once, a running engine in an outer scope, and the VM boundary from a privileged container. Nothing here pulled from a registry.
+- *Left out.* =just test-plan= selected =full=, because shared code changed. As the rules above say, only the runs here were made.
 
 ** TODO 4. Verify applications, independent engines and the VM boundary
 
