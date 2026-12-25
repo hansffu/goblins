@@ -61,15 +61,20 @@ In the box:
 nix develop                                  # about 15 s the first time, then 3 s
 cargo build --locked --workspace
 python3 tests/run.py -j 8 test_isolation test_exec test_terminals test_path_grants
+mkdir -p ~/tmp; TMPDIR=~/tmp python3 tests/run.py -j 4 test_scopes test_docker
 nix build .#checks.x86_64-linux.shell-goblins -o /tmp/goblins   # Goblins in the box, about 5 min
 /tmp/goblins/bin/goblins server start
 /tmp/goblins/bin/goblins run shell                              # a Bubblewrap goblin
 #+end_src
 
 - The dev shell comes from the host's store, and so do the sources of the flake's inputs, as they were when the example was built. After a change to =flake.lock= the box downloads and builds what is new, which it does again in the next box.
+- The tests of scopes and Docker need =TMPDIR= on the box's disk, because =/tmp= is in memory and Docker refuses to keep its data there. Set it inside the dev shell and keep it short, as above: =nix develop= adds a folder of its own to it, and paths of Unix sockets must stay below 108 characters.
+- =test_boxlite= is for the host, because a box has no KVM. The opt-in tests with Gradle, Compose, Testcontainers and nested host commands are skipped as on the host.
 - For more shells in the box, and to use it from Emacs, scroll up in its terminal: before the shell starts, =just box= prints how to reach its server from another terminal, for example with =goblins --state-dir DIR exec -t NAME=.
 - =dev-goblins= does not build with this much memory: its Codex comes from a binary cache that the box's Nix does not use, so the box would compile it.
 - =target/= is in the workspace, so it is there for the next box, and the host uses the same one. File locks do not reach the other side: do not build or test in a checkout from the box and the host at the same time. A clean build takes 90 s there and 46 s on the box's own disk, which =export CARGO_TARGET_DIR=~/target= chooses; it is gone with the box.
+
+On the host, =nix develop -c just test-in-box scopes docker= runs the Rust, package, Rust host and Python stages of those [[file:../FEATURES.org][feature tasks]] in a fresh box, on a clone of what is committed. It shows the exit code of each stage and leaves the logs in =target/in-box=.
 
 To bring other things along, name them in a file among =injectedFiles=, as the example does with the dev shell: a store path in its text comes to the box with all it depends on.
 
@@ -105,9 +110,17 @@ Claude Code has no such files. It locks its settings and login by creating folde
 - Commands, terminals and editors as in any other goblin: =goblins exec=, detaching and attaching, extra terminals with =goblins terminal=, =onAttach=, and files and shells in Emacs under =/goblins:NAME:=, also from [[file:EDITOR.org][=$EDITOR= in the goblin]].
 - The image's tools, after the configuration's own in =PATH=. Among them is Nix with a store in the box: the goblin builds and installs what it wants there, without asking. Nothing of it reaches the host's store. =nixpkgs#…= and =<nixpkgs>=, as in =nix-shell -p=, are the current =nixpkgs-unstable=, which each box downloads when it first uses it. =NIX_PATH= in =env= changes =<nixpkgs>=.
 - The internet, but not the services on the host's loopback.
-- A Linux kernel with bridges, packet filtering and NAT, and in the default image the helpers and IDs for user namespaces. Goblins that you start inside the box, with a Goblins server of its own there, can use scopes and their Docker engines. Your own image needs [[file:BOX-IMAGES.org][a folder that asks for the helpers]].
+- A Linux kernel with bridges, packet filtering and NAT, and in the default image the helpers and IDs for user namespaces. Goblins that you start inside the box, with a Goblins server of its own there, can use scopes and their Docker engines; see [[*Scopes and Docker inside the box][below]]. Your own image needs [[file:BOX-IMAGES.org][a folder that asks for the helpers]].
 
 What it writes outside the workspace and its =rw= files is gone when it stops, including its Nix store.
+
+* Scopes and Docker inside the box
+
+Goblins that you start in a box, on a Goblins server of its own, work as on the host: they share the network and storage of their scope, ask for its Docker engine with =goblin enable-docker=, and you approve it with that server's =goblins tui= in the box. The engine is rootless. It ends with the last member, and everything of it with the box. It has nothing to do with a scope that the box itself is in, whose engine the box does not get. The box's own shell has no engine.
+
+- Docker's data must be on the box's disk, as it is by default in =~/.cache=. A server with =XDG_CACHE_HOME= in =/tmp=, which is in memory, or in a shared folder is the wrong place for it.
+- In a folder shared from the host, what a container writes as its root belongs to you, on the host too. A container cannot give a file there to another user, and one that runs as another user cannot create files there, not even in a folder that anyone may write to. Use a Docker volume for databases and others that need it.
+- What the box may only read, containers cannot write either.
 
 * Scopes and raids
 

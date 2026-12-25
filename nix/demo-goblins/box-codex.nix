@@ -8,7 +8,7 @@
 # docs/guides/BOXLITE.org.
 mkCodexGoblin {
   pkg = codex;
-  description = "Codex in a virtual machine";
+  description = "Codex in a virtual machine, which can run Goblins of its own with scopes and Docker (runtime boxlite)";
   runtime = "boxlite";
   boxlite.memoryMiB = 8192;
   allowedPackages = commonTools ++ [ pkgs.fish ];

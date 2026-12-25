@@ -10,7 +10,10 @@ This sandbox is a virtual machine with its own Linux kernel and its own Nix.
   `<nixpkgs>` are the current nixpkgs-unstable, downloaded on first use.
 - Bubblewrap and other namespace tools work here. If `/usr/bin/newuidmap` is
   there, as in the default image, goblins you start on a Goblins server of your
-  own in here can also use scopes and their Docker engines.
+  own in here can also use scopes and their Docker engines. Keep Docker's data
+  and `TMPDIR` off `/tmp`, which is in memory. In a folder shared from the
+  host, containers cannot change a file's owner or write as another user than
+  root: use a Docker volume.
 - Only the workspace, the files that `goblin status` lists as `rw` grants and
   a scope's storage are the host's. Everything else, including `/nix/store` and `/tmp`, is gone
   when the goblin stops. Keep results in the workspace.

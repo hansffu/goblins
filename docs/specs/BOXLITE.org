@@ -11,7 +11,7 @@ The first milestone is developing Goblins inside such a box. Its image has Nix, 
 * Decisions
 
 - *Disk.* The box's disk, including its Nix store, is thrown away when the goblin stops. A persistent cache can come later.
-- *Docker.* Docker in the box comes later. Bubblewrap must work there. Other features may be missing as long as the general workflow works, since the merge gate runs in GitHub Actions.
+- *Docker.* A box has no managed Docker engine. Goblins started inside it can use scopes and their rootless engines, since steps 1 and 2 of [[file:BOXLITE-DOCKER-PLAN.org][guest-local Docker]]. Bubblewrap must work there. Other features may be missing as long as the general workflow works, since the merge gate runs in GitHub Actions.
 - *Scopes.* In a scope, a box gets the scope's defaults (environment, packages and files) and its storage, but not its network, processes or Docker engine. The launch says what was left out. A member is not refused because its raid owner has a scope, Docker or a dev shell. If its configuration may not join the owner's scope, it runs without one, unless it needs a scope of its own.
 - *Shared storage.* A box gets full read and write access. File locks do not cross the VM boundary; that risk is accepted, because the first version will not be used for Gradle. An issue about it is opened after the merge.
 - *Images.* The image is configurable, but must meet a small documented contract, in [[file:../guides/BOX-IMAGES.org][the image guide]]. A default built with Nix ships with Goblins.
@@ -91,6 +91,7 @@ BoxLite 0.17.4 under real KVM, with its host jail and seccomp filter *off*, beca
 | Nested Bubblewrap, multi-UID maps, tmpfs and overlay mounts in user namespaces | The guest's kernel supports them. Multi-UID maps also need =newuidmap=, =newgidmap= and subordinate IDs, which the default image did not have then |
 | Nix in the guest, sandboxed build | Works |
 | Building Goblins in the guest | Works |
+| =test_scopes=, =test_docker= and the Rust host tests in the guest | All pass since step 2 of [[file:BOXLITE-DOCKER-PLAN.org][guest-local Docker]], unchanged, with =TMPDIR= on the disk |
 | =test_exec=, =test_isolation=, =test_terminals=, =test_path_grants= in the guest | All 17 pass with every shared store path registered |
 | Rust host tests in the guest | Ran through without failures |
 | Small box start | 1–2 s |
@@ -112,6 +113,7 @@ Step 6 repeated the build and those tests with the jail on; see the plan. Step 8
 - Layers must be plain or gzip-compressed. BoxLite does not read zstd.
 - Set the box's user to the goblin's UID and GID. With the default root user, the goblin's user cannot write to shared folders. Root commands for setup still work.
 - The VM's process keeps a descriptor open for every shared file in the guest's cache. BoxLite's jail allows 65536, fewer than a dev shell has files, so the runner raises the limit to the host's hard one. Beyond it the guest gets "Too many open files".
+- On a shared folder the guest cannot change the owner of a file (=EINVAL=), and only root and the goblin's own user can create one there (others get =EPERM=). Containers with other users need a volume.
 - A Unix socket on a shared folder is visible in the guest but cannot be connected to.
 - BoxLite 0.17.4 leaves out its seccomp filter when a box has a network, because its network code runs in the VM's process. It only logs a warning. The tunnel needs the network, so the VM's process has the jail's namespaces, no effective capabilities and =no_new_privs=, but no syscall filter.
 - The tunnel needs outbound networking, which is why offline mode is refused. An empty =allow_net= means open, not closed.
@@ -132,4 +134,4 @@ The fallback, had step 1 failed, was microvm.nix with Cloud Hypervisor.
 
 * Out of scope
 
-Live package grants, dev shells, flake execution, access to the host's Nix daemon, shared PID and network namespaces, managed Docker engines, macOS and distribution outside Nix.
+Live package grants, dev shells, flake execution, access to the host's Nix daemon, shared PID and network namespaces, managed Docker engines for the box itself, macOS and distribution outside Nix.
