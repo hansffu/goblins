@@ -11,6 +11,8 @@
   runtime = "boxlite";
   boxlite = {
     nestedVirtualization = true;
+    # Before the caches below, for what the host has built or fetched already.
+    hostNixCache = true;
     # Four jobs in the 4 GB default ran out of memory.
     memoryMiB = 8192;
   };

@@ -34,10 +34,11 @@ let
       # Bubblewrap sandbox. See docs/guides/BOXLITE.org.
       runtime ? "bubblewrap",
       # The virtual machine: { image, cpus ? 4, memoryMiB ? 4096, diskGB ? 40,
-      # docker ? false, nestedVirtualization ? false }. image is an OCI layout
-      # directory; see docs/guides/BOX-IMAGES.org. docker starts a Docker engine in
-      # the machine, which gives the goblin root there. nestedVirtualization gives
-      # the machine a /dev/kvm of its own.
+      # docker ? false, nestedVirtualization ? false, hostNixCache ? false }. image
+      # is an OCI layout directory; see docs/guides/BOX-IMAGES.org. docker starts a
+      # Docker engine in the machine, which gives the goblin root there.
+      # nestedVirtualization gives the machine a /dev/kvm of its own. hostNixCache
+      # lets its Nix copy what the host's store has, but not change it.
       boxlite ? { },
       allowedPackages ? commonTools,
       args ? [ ],
@@ -130,6 +131,7 @@ let
         diskGB = 40;
         docker = false;
         nestedVirtualization = false;
+        hostNixCache = false;
       }
       // boxlite;
       dockerInBox = inBox && boxOptions.docker;
@@ -320,7 +322,8 @@ let
         }
         # Omitted when off, as launch_options is.
         // lib.optionalAttrs dockerInBox { docker = "${boxDocker}/bin/goblins-box-docker"; }
-        // lib.optionalAttrs boxOptions.nestedVirtualization { nested_virtualization = true; };
+        // lib.optionalAttrs boxOptions.nestedVirtualization { nested_virtualization = true; }
+        // lib.optionalAttrs boxOptions.hostNixCache { host_nix_cache = true; };
       };
     };
 in

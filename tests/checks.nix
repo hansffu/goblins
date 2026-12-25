@@ -431,6 +431,7 @@ let
     { boxlite.diskGB = 0; }
     { boxlite.docker = "yes"; }
     { boxlite.nestedVirtualization = "yes"; }
+    { boxlite.hostNixCache = "yes"; }
     {
       boxlite.docker = true;
       env.DOCKER_HOST = "tcp://192.0.2.1:2375";
@@ -1039,6 +1040,13 @@ in
           pkgs.jq
           pkgs.python3
         ];
+        # Copies from the host's store. Its Docker gives the test root in the box.
+        cached = shell {
+          docker = true;
+          hostNixCache = true;
+          memoryMiB = 2048;
+          diskGB = 10;
+        } [ ];
         # Testcontainers for Java.
         docker-java = shell {
           docker = true;
@@ -1140,6 +1148,7 @@ in
         jq -e '.goblins as $g
           | ($g | keys) == ["box-codex", "box-tests", "claude", "codex", "goblins-dev", "shell"]
           and ($g | map_values(select(.boxlite.nested_virtualization)) | keys) == ["box-tests"]
+          and ($g | map_values(select(.boxlite.host_nix_cache)) | keys) == ["box-tests"]
           and ($g["box-tests"] | .allowed_scopes == [] and .scope == null)
           and $g["box-codex"].boxlite != null
           and all($g | (.shell, .["box-codex"]); .allowed_run_targets == ["claude", "codex"])
@@ -2547,7 +2556,8 @@ in
       && box.disk_gb == 40
       && box.image == "${vmRunner.image}"
       && !(box ? docker)
-      && !(box ? nested_virtualization);
+      && !(box ? nested_virtualization)
+      && !(box ? host_nix_cache);
     # Docker in a box: its client comes before another one, and only then is
     # any of it in the box.
     assert

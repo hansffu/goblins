@@ -1,9 +1,10 @@
 # Sets up a goblin's box, as root: Nix with the shared store paths, the goblin's
 # user and its files. Arguments: UID, GID, home, the package with Goblins' client,
-# then each path to mount from the shared files.
+# the URL of the host's store or nothing, then each path to mount from the shared
+# files.
 set -eu
-uid=$1 gid=$2 home=$3 client=$4
-shift 4
+uid=$1 gid=$2 home=$3 client=$4 host_store=$5
+shift 5
 
 # Each path gets its own mount. An overlay above them does not work: virtiofs
 # shows each as an automount, and overlayfs refuses to enter those.
@@ -67,6 +68,20 @@ for path; do
   fi
   mount --bind "/.goblins/files$path" "$path"
 done
+
+# In the file itself, because a client that adds a cache sends the daemon its
+# whole list. The file may be the host's, so a copy goes over it.
+if [ -n "$host_store" ]; then
+  conf=/etc/nix/nix.conf
+  mkdir -p /etc/nix
+  [ -e "$conf" ] || : > "$conf"
+  {
+    cat "$conf"
+    printf '\nextra-substituters = %s\n' "$host_store"
+  } > /run/goblins/nix.conf
+  chmod 644 /run/goblins/nix.conf
+  mount --bind /run/goblins/nix.conf "$conf"
+fi
 
 nix-daemon < /dev/null > /var/log/nix-daemon.log 2>&1 &
 tries=0

@@ -96,6 +96,15 @@ impl Session {
             (in_r, out_w)
         };
         let (init_control, init_peer) = goblins_init::pair()?;
+        // Without this end the runner has nothing to ask.
+        let host_store = if config.host_nix_cache {
+            let log = File::create(self.directory.join("host-store.log"))?;
+            let (service, runner) = crate::host_store::HostStore::start(log)?;
+            self.host_store = Some(service);
+            Some(runner)
+        } else {
+            None
+        };
         let mut argv = vec![self.launch.shell.display().to_string()];
         argv.extend_from_slice(self.arguments.as_ref().unwrap_or(&self.launch.shell_args));
         let cwd = self.launch.cwd.as_deref();
@@ -118,6 +127,7 @@ impl Session {
             "client": self.launch.client_package,
             "docker": config.docker,
             "nested_virtualization": config.nested_virtualization,
+            "host_store": host_store.as_ref().map(AsRawFd::as_raw_fd),
             "argv": argv,
             "cwd": cwd.unwrap_or(Path::new("/workspace")),
             // The image's own tools come last.
@@ -143,6 +153,7 @@ impl Session {
             input.as_raw_fd(),
             output.as_raw_fd(),
         ];
+        keep.extend(host_store.as_ref().map(AsRawFd::as_raw_fd));
         keep.extend(grants.iter().map(|(file, _, _)| file.as_raw_fd()));
         // The runner serves the box's files, so it keeps the higher limit.
         inherit(&mut command, keep, None);
@@ -151,7 +162,7 @@ impl Session {
         self.control = Some(init_control);
         self.helper_input = Some(File::from(held));
         // Ours of the descriptors that the runner has now.
-        drop((command, init_peer, input, output, grants));
+        drop((command, init_peer, input, output, grants, host_store));
 
         let reply = process::helper_line(&mut File::from(reply), START, &self.cancel);
         match reply {

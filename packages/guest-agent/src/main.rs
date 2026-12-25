@@ -3,24 +3,39 @@
 //! request.sock to the runner over one connection. The runner ends the box
 //! when this program or that connection ends. See docs/specs/BOXLITE.org.
 use goblins_init::{Command as InitCommand, Event};
-use goblins_tunnel::{FromGuest, OnDrop, Size, Start, ToGuest, Tunnel, send_init};
+use goblins_tunnel::{FromGuest, OnDrop, Service, Size, Start, ToGuest, Tunnel, send_init};
 use goblins_unix as unix;
 use std::{
     collections::HashMap,
-    fs, io,
-    net::TcpListener,
+    fs::{self, File},
+    io::{self, Read, Write},
+    net::{Shutdown, TcpListener},
     os::{
-        fd::{AsRawFd, OwnedFd},
-        unix::{fs::PermissionsExt, net::UnixListener, process::CommandExt},
+        fd::{AsFd, AsRawFd, OwnedFd},
+        unix::{
+            fs::PermissionsExt,
+            net::{UnixListener, UnixStream},
+            process::CommandExt,
+        },
     },
     process::{Child, Command, ExitCode, Stdio},
-    sync::{Arc, Condvar, Mutex, Weak},
+    sync::{
+        Arc, Condvar, Mutex, Weak,
+        atomic::{AtomicU32, Ordering},
+    },
     thread,
 };
 
 const REQUEST_SOCKET: &str = "/run/goblins/request.sock";
 /// Connections to request.sock at a time. Others wait to be accepted.
 const CONNECTIONS: usize = 64;
+/// For the guest's Nix daemon, which is root. The box's nix.conf has this
+/// program as the `nix-store --serve` of a store (packages/vm-runner/src/goblin.rs).
+const HOST_STORE: &str = "/run/goblins/host-store.sock";
+/// The same for this socket, but others are closed: Nix then asks its next cache,
+/// and a client that has one keeps it for as long as it builds. Each has a
+/// process on the host, and each Nix client one (packages/vm-runner/src/goblin.rs).
+const STORE_CONNECTIONS: usize = 16;
 
 /// The descriptors of a program: a PTY, or pipes.
 struct Streams {
@@ -220,20 +235,30 @@ fn start(tunnel: &Arc<Tunnel>, start: Start, control: OwnedFd) -> io::Result<(Ch
     ))
 }
 
-/// Give each connection to request.sock one to the host's.
-fn accept(tunnel: &Arc<Tunnel>, listener: &UnixListener) -> io::Result<()> {
+/// Give each connection to a socket here one to the service on the host, and at
+/// most `limit` at a time. More wait for the requests, and are closed for the store.
+fn accept(
+    tunnel: &Arc<Tunnel>,
+    listener: &UnixListener,
+    service: Service,
+    limit: usize,
+    next_channel: &AtomicU32,
+) -> io::Result<()> {
     let open = Arc::new((Mutex::new(0), Condvar::new()));
-    // The runner chooses even channels, this program odd ones.
-    for channel in (1..).step_by(4) {
+    loop {
+        let (stream, _) = listener.accept()?;
         let mut count = open.0.lock().unwrap();
-        while *count == CONNECTIONS {
+        if *count == limit && service == Service::HostStore {
+            continue;
+        }
+        while *count == limit {
             count = open.1.wait(count).unwrap();
         }
         *count += 1;
         drop(count);
-        let (stream, _) = listener.accept()?;
         let socket = Arc::new(OwnedFd::from(stream));
-        let (from_guest, to_guest) = (channel, channel + 2);
+        let from_guest = next_channel.fetch_add(4, Ordering::Relaxed);
+        let to_guest = from_guest + 2;
         // Dropped once both directions are over.
         let open = open.clone();
         let permit = Arc::new(OnDrop(move || {
@@ -248,12 +273,40 @@ fn accept(tunnel: &Arc<Tunnel>, listener: &UnixListener) -> io::Result<()> {
         };
         tunnel.receive(to_guest, socket.clone(), (hang_up, permit.clone()));
         tunnel.message(&FromGuest::Connect {
+            service,
             from_guest,
             to_guest,
         })?;
         tunnel.send(from_guest, socket, permit)?;
     }
-    Ok(())
+}
+
+/// Not io::copy: from a socket to a pipe that uses splice, which holds the pipe
+/// while it waits for the socket, so what is in it already cannot be read.
+fn pass_on(mut from: impl Read, mut to: impl Write) -> io::Result<()> {
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        match from.read(&mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(n) => to.write_all(&buffer[..n])?,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Be `nix-store --serve` for the guest's Nix: the one on the host answers.
+fn serve() -> io::Result<()> {
+    let host = UnixStream::connect(HOST_STORE)?;
+    let requests = host.try_clone()?;
+    // Not io::stdout, which would hold back what does not end in a newline.
+    let input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+    let output = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+    thread::spawn(move || {
+        let _ = pass_on(input, &requests);
+        let _ = requests.shutdown(Shutdown::Write);
+    });
+    pass_on(host, output)
 }
 
 fn run(port: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -278,6 +331,13 @@ fn run(port: &str) -> Result<(), Box<dyn std::error::Error>> {
         let requests = UnixListener::bind(REQUEST_SOCKET)?;
         fs::set_permissions(REQUEST_SOCKET, fs::Permissions::from_mode(0o600))?;
         std::os::unix::fs::chown(REQUEST_SOCKET, Some(goblin.uid), Some(goblin.gid))?;
+        let store = if goblin.host_store {
+            let store = UnixListener::bind(HOST_STORE)?;
+            fs::set_permissions(HOST_STORE, fs::Permissions::from_mode(0o600))?;
+            Some(store)
+        } else {
+            None
+        };
         let owner = (goblin.uid, goblin.gid);
         let input = goblin.input;
         let (init, peer) = goblins_init::pair()?;
@@ -291,8 +351,16 @@ fn run(port: &str) -> Result<(), Box<dyn std::error::Error>> {
             outputs: Arc::clone(&outputs),
         });
         tunnel.message(&FromGuest::Ready)?;
-        let accepting = tunnel.clone();
-        thread::spawn(move || accept(&accepting, &requests));
+        // The runner chooses even channels, this program odd ones.
+        let next_channel = Arc::new(AtomicU32::new(1));
+        let listeners = [
+            Some((requests, Service::Requests, CONNECTIONS)),
+            store.map(|store| (store, Service::HostStore, STORE_CONNECTIONS)),
+        ];
+        for (listener, service, limit) in listeners.into_iter().flatten() {
+            let (tunnel, next_channel) = (tunnel.clone(), next_channel.clone());
+            thread::spawn(move || accept(&tunnel, &listener, service, limit, &next_channel));
+        }
         let tunnel = tunnel.clone();
         thread::spawn(move || {
             events(&tunnel, &init, &outputs);
@@ -307,9 +375,19 @@ fn run(port: &str) -> Result<(), Box<dyn std::error::Error>> {
 
 fn main() -> ExitCode {
     let Some(port) = std::env::args().nth(1) else {
-        eprintln!("usage: goblins-guest-agent PORT");
+        eprintln!("usage: goblins-guest-agent PORT | --serve");
         return ExitCode::from(2);
     };
+    // Nix also passes --write, which the supervisor does not.
+    if port == "--serve" {
+        return match serve() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("goblins-guest-agent: cannot reach the host's store: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let Err(error) = run(&port) {
         eprintln!("goblins-guest-agent: {error}");
     }

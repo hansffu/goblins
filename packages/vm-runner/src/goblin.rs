@@ -12,7 +12,7 @@ use boxlite::{
 };
 use futures::StreamExt;
 use goblins_init::{Command, Event};
-use goblins_tunnel::{FromGuest, OnDrop, Size, Start, ToGuest, Tunnel, send_init};
+use goblins_tunnel::{FromGuest, OnDrop, Service, Size, Start, ToGuest, Tunnel, send_init};
 use goblins_unix as unix;
 use serde::Deserialize;
 use std::{
@@ -24,7 +24,7 @@ use std::{
         fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd},
         unix::net::UnixStream,
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU32, Ordering},
@@ -36,7 +36,7 @@ use tokio::sync::oneshot;
 
 /// Where the guest agent listens until the runner has connected.
 const PORT: u16 = 41000;
-/// Connections to request.sock at a time. The guest agent opens at most half.
+/// Connections to each service at a time. The guest agent opens at most half.
 const CONNECTIONS: usize = 128;
 /// How long the rest of the output may take once the program has ended.
 const DRAIN: Duration = Duration::from_secs(5);
@@ -73,6 +73,10 @@ pub struct Config {
     input: RawFd,
     output: RawFd,
     request_socket: PathBuf,
+    /// Another, if the guest's Nix may read the host's store: the supervisor
+    /// serves each socket that it gets over this one.
+    #[serde(default)]
+    host_store: Option<RawFd>,
 
     /// Packages among the store paths: the agent for the guest, and the client
     /// that goes to /run/goblins/bin.
@@ -105,6 +109,7 @@ struct Host {
     input: OwnedFd,
     output: OwnedFd,
     request_socket: OwnedFd,
+    store: Option<OwnedFd>,
 }
 
 /// A program's streams, ready to be relayed once the guest knows of them.
@@ -125,6 +130,21 @@ struct Relay {
     exits: Mutex<Vec<thread::JoinHandle<()>>>,
     next_channel: AtomicU32,
     connections: Arc<()>,
+    /// The channel to the supervisor for the host's store, and the connections
+    /// to it, if the guest may have any.
+    store: Option<(OwnedFd, Arc<()>)>,
+}
+
+/// The store that the guest's Nix asks first. For the host `localhost` Nix runs
+/// the program itself, without SSH. Host paths may lack a signature, so this
+/// store is trusted, and only this one. A Nix client keeps its connections until
+/// it ends, and the guest agent accepts only so many, so each gets one.
+fn host_store_url(guest_agent: &Path) -> String {
+    let program = guest_agent.join("bin/goblins-guest-agent");
+    format!(
+        "ssh://localhost?max-connections=1&priority=10&remote-program={}&trusted=true",
+        program.display()
+    )
 }
 
 impl Relay {
@@ -244,16 +264,39 @@ impl Relay {
         Ok(())
     }
 
-    /// Give a connection in the guest one of its own to the host's socket.
-    fn connect(self: &Arc<Self>, from_guest: u32, to_guest: u32) -> io::Result<()> {
-        let permit = self.connections.clone();
+    /// Give a connection in the guest one of its own to the service.
+    fn connect(
+        self: &Arc<Self>,
+        service: Service,
+        from_guest: u32,
+        to_guest: u32,
+    ) -> io::Result<()> {
+        let store = self.store.as_ref();
+        let permit = match service {
+            Service::Requests => self.connections.clone(),
+            Service::HostStore => store
+                .map(|store| store.1.clone())
+                .ok_or_else(|| io::Error::other("the guest may not read the host's store"))?,
+        };
         if Arc::strong_count(&permit) > CONNECTIONS {
             return Err(io::Error::other("the guest opened too many connections"));
         }
-        let path = format!("/proc/self/fd/{}", self.request_socket.as_raw_fd());
         // A socket without a peer looks to the guest like one that was closed.
-        let socket =
-            UnixStream::connect(path).or_else(|_| UnixStream::pair().map(|pair| pair.0))?;
+        let (mut socket, peer) = UnixStream::pair()?;
+        match service {
+            Service::Requests => {
+                let path = format!("/proc/self/fd/{}", self.request_socket.as_raw_fd());
+                if let Ok(connected) = UnixStream::connect(path) {
+                    socket = connected;
+                }
+            }
+            Service::HostStore => {
+                if let Some((supervisor, _)) = store {
+                    let _ = send_init(supervisor.as_raw_fd(), &[0], &[peer.as_raw_fd()]);
+                }
+            }
+        }
+        drop(peer);
         let socket = Arc::new(OwnedFd::from(socket));
         self.tunnel.receive(from_guest, socket.clone(), {
             let socket = socket.clone();
@@ -295,6 +338,7 @@ fn relay(
         exits: Mutex::default(),
         next_channel: AtomicU32::new(2),
         connections: Arc::new(()),
+        store: host.store.map(|store| (store, Arc::new(()))),
     });
     let tty = unsafe { libc::isatty(host.input.as_raw_fd()) } == 1;
     let attached = relay.attach(tty, host.input, vec![host.output])?;
@@ -326,9 +370,10 @@ fn relay(
             }
             FromGuest::Init { event, written } => relay.guest_event(event, written)?,
             FromGuest::Connect {
+                service,
                 from_guest,
                 to_guest,
-            } => relay.connect(from_guest, to_guest)?,
+            } => relay.connect(service, from_guest, to_guest)?,
             FromGuest::Ended { code: ended } => {
                 code = Some(ended);
                 // The rest of the output may still be on its way.
@@ -383,6 +428,8 @@ async fn boot(
     started.set(true);
 
     let client = config.client.to_string_lossy().into_owned();
+    let store = host.store.as_ref();
+    let store = store.map(|_| host_store_url(&config.guest_agent));
     let mut arguments = vec![
         "-c".into(),
         SETUP.into(),
@@ -391,6 +438,7 @@ async fn boot(
         gid.to_string(),
         config.home,
         client,
+        store.unwrap_or_default(),
     ];
     for path in share::outermost(&config.grants) {
         arguments.push(path.to_str().ok_or("a grant's path is not UTF-8")?.into());
@@ -446,6 +494,7 @@ async fn boot(
         terminal: None,
         input: 0,
         output: 0,
+        host_store: host.store.is_some(),
     };
     let (ended, end) = oneshot::channel();
     thread::spawn(move || ended.send(relay(stream, host, start, ready, answer)));
@@ -478,6 +527,7 @@ pub fn run(config: &str, jail: bool) -> Result<i32, Error> {
         output: passed(config.output)?,
         // Its folder may be in /tmp, which the namespace replaces.
         request_socket: share::open(&config.request_socket)?,
+        store: config.host_store.map(passed).transpose()?,
     };
 
     crate::image::check_layout(&config.image)?;

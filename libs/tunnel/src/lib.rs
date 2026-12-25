@@ -47,6 +47,8 @@ pub struct Start {
     pub terminal: Option<Size>,
     pub input: u32,
     pub output: u32,
+    /// Whether the guest's Nix may ask for the host's store paths.
+    pub host_store: bool,
 }
 
 /// Runner → guest agent.
@@ -66,6 +68,15 @@ pub enum ToGuest {
     Resize { input: u32, size: Size },
 }
 
+/// What a connection in the guest leads to on the host.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Service {
+    /// The goblin's request.sock.
+    Requests,
+    /// The supervisor's service for reading the host's store, if the box may.
+    HostStore,
+}
+
 /// Guest agent → runner.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FromGuest {
@@ -77,8 +88,12 @@ pub enum FromGuest {
         event: Event,
         written: Vec<(u32, u64)>,
     },
-    /// Something connected to request.sock.
-    Connect { from_guest: u32, to_guest: u32 },
+    /// Something connected to a socket of the guest agent.
+    Connect {
+        service: Service,
+        from_guest: u32,
+        to_guest: u32,
+    },
     /// goblins-init ended with this exit code. Output may still follow.
     Ended { code: i32 },
 }

@@ -88,7 +88,7 @@ fn canonical_store_output(path: &Path) -> bool {
 
 /// Pass the descriptors in `keep` to `command`, with this limit on descriptors
 /// if there is one, and have the command end with this thread.
-fn inherit(
+pub(crate) fn inherit(
     command: &mut Command,
     keep: Vec<std::os::fd::RawFd>,
     descriptors: Option<libc::rlimit>,
@@ -407,6 +407,8 @@ pub struct Session {
     helper: Option<Child>,
     /// The box's disk, removed once the box has ended.
     box_storage: Option<crate::boxes::Storage>,
+    /// Reads the host's store for the box, if its configuration asks for that.
+    host_store: Option<crate::host_store::HostStore>,
     network: Option<crate::network::Network>,
     /// Configured port mappings, listening once the daemon admitted them;
     /// taken by the event pump when the goblin started (ADR 0023).
@@ -504,6 +506,7 @@ impl Session {
             control: None,
             helper: None,
             box_storage: None,
+            host_store: None,
             network: None,
             scope: None,
             scope_broker: None,
@@ -2266,6 +2269,7 @@ impl Session {
                 let _ = helper.wait();
             }
         }
+        self.host_store.take();
         // Before this session lets go of what the box used.
         if let Some(storage) = self.box_storage.take()
             && let Err(error) = storage.remove()

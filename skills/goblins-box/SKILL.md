@@ -9,6 +9,9 @@ This sandbox is a virtual machine with its own Linux kernel and its own Nix.
   `nix develop` and `nix run` work too, without asking anyone. `nixpkgs#…` and
   `<nixpkgs>` are by default the current nixpkgs-unstable, downloaded on first
   use. `nix config show nix-path` shows whether `<nixpkgs>` is another one.
+- If `nix config show substituters` lists `ssh://localhost?…`, Nix here copies
+  what the host's store already has before it downloads or builds. It works by
+  itself, and nothing can be written to the host's store.
 - Bubblewrap and other namespace tools work here. If `/usr/bin/newuidmap` is
   there, as in the default image, goblins you start on a Goblins server of your
   own in here can also use scopes and their Docker engines. Keep Docker's data

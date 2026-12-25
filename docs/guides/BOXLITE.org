@@ -42,6 +42,7 @@ The host must be x86_64 Linux with cgroup v2, unprivileged user namespaces and =
 | =diskGB= | The most that the box's disk can hold, at least 1. Defaults to 40. It takes up space only as it fills, but an image larger than this makes it larger |
 | =docker= | =true= gives the box a Docker engine of its own; see [[*Docker in the box][Docker in the box]]. Defaults to =false= |
 | =nestedVirtualization= | =true= lets the goblin run virtual machines in the box; see [[*Virtual machines in the box][Virtual machines in the box]]. Defaults to =false= |
+| =hostNixCache= | =true= lets the box's Nix copy what the host's store already has; see [[*The host's store as a cache][The host's store as a cache]]. Defaults to =false= |
 
 The default of 4 GB is too little for heavy Nix builds. Goblins' own =nix flake check= with 4 jobs ran out of memory with it. Give the box more memory, or run fewer jobs at a time: =nix flake check --max-jobs 1 --cores 2= passed.
 
@@ -106,9 +107,9 @@ nix develop -c just test-merge
 - It has =GOBLINS_TEST_BOX=1= in its environment. With it the dev shell sets =CARGO_TARGET_DIR=, =GOBLINS_TEST_CACHE= and =TMPDIR= to =~/target=, =~/test-cache= and =~/tmp=, on the box's own disk, and the Python tests, the boxes and the packaged smoke tests run with 4 workers. The Rust tests and the Nix checks use as many threads and jobs as elsewhere. Tests that need KVM or user namespaces then fail instead of being skipped when those are missing.
 - =<nixpkgs>= in it is the flake's pinned nixpkgs, which the box has from the start. =nixpkgs#…= is still the current =nixpkgs-unstable=, a download.
 - It takes no part in a scope, so its caches for Cargo and Nix are its own. A raid owner in a scope can still run it, and it says that it left the scope out.
-- It uses the binary caches that GitHub Actions uses. What they do not have it builds, again in each new box.
+- Its Nix copies from the [[*The host's store as a cache][host's store]] first, and then from the binary caches that GitHub Actions uses. What none of them has it builds, again in each new box.
 
-An installed Goblins needs a version with =boxlite.nestedVirtualization=, for its server and its box runner alike, and a goblin with the same settings. The flake has them as =lib.x86_64-linux.testBox=:
+An installed Goblins needs a version with =boxlite.nestedVirtualization= and =boxlite.hostNixCache=, for its server and its box runner alike, and a goblin with the same settings. The flake has them as =lib.x86_64-linux.testBox=:
 
 #+begin_src nix
 goblins.box-tests = mkCodexGoblin (
@@ -238,6 +239,29 @@ The host must have nested KVM on: =cat /sys/module/kvm_{intel,amd}/parameters/ne
 - *It is the box's own.* =/dev/kvm= comes from the box's kernel, never from the host, and the box stays in BoxLite's jail. Still, the goblin reaches more of the host's KVM than without it, in code that has had more security bugs. Turn it on only for goblins that need it.
 - *Limits.* The virtual machines inside share the box's processors, memory and disk.
 - *BoxLite calls it a release candidate,* so it may change with a new version of BoxLite.
+
+* The host's store as a cache
+
+A new box starts with an almost empty Nix store. With =boxlite.hostNixCache = true= its Nix first looks in the host's store for what it needs, and copies it from there instead of downloading or building it. =box-tests= and =just test-in-box full= have it on.
+
+#+begin_src nix
+goblins.builder = mkGoblin {
+  pkg = pkgs.bashInteractive;
+  binName = "bash";
+  runtime = "boxlite";
+  boxlite.hostNixCache = true;
+};
+#+end_src
+
+There is nothing to set up on the host or in the box. Ordinary =nix build= and =nix develop= use it, and =nix config show substituters= in the box lists it as =ssh://localhost?…=; no SSH is involved. The caches and keys of the image, or of your own =nix/nix.conf= in =injectedFiles=, stay as they are and are asked next. The box keeps a store and database of its own.
+
+- *The host only answers.* The box cannot add to the host's store, or have the host build or download anything. What the host does not have, the box gets elsewhere.
+- *What the box can read.* Any valid path in the host's store whose full name it knows, and the names of what that path refers to. That includes =.drv= files and what you built from private sources. It cannot list the store. Leave it off for a goblin that must not see such things, and do not keep secrets in the Nix store, which every user of the host can read anyway.
+- *What the box trusts.* It accepts the host's paths without a signature, since what you build yourself has none. That holds for this one cache; paths from the others still need a signature by a trusted key.
+- *Version.* The installed Goblins must know =hostNixCache=; an older one refuses a configuration that sets it. Without the option the configuration is as before.
+- *Garbage collection.* The box does not protect paths on the host. If the host collects one between the box's question and the copy, that copy fails. Nix then tries the other caches; if none has the path, the build may fail, and you can run it again.
+- *Many at once.* The first 16 Nix commands that run in the box at the same time can use the host's store. Others say =cannot connect to 'localhost'= and use the other caches.
+- *Your own image* needs a Nix that runs a store's =remote-program= itself for =ssh://localhost=, as the 2.35 in the default image does. Nix does not document that.
 
 * Scopes and Docker inside the box
 
