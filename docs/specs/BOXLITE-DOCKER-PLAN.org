@@ -28,8 +28,13 @@ For inner runs use a new box built from the step's candidate. Use a guest-local 
 #+begin_src sh
 export CARGO_TARGET_DIR="$HOME/target"
 export GOBLINS_TEST_CACHE="$HOME/test-cache"
-nix develop -c just test-feature scopes docker
+nix develop -c just test-feature scopes docker --stage rust
+nix develop -c just test-feature scopes docker --stage packages
+nix develop -c just test-feature scopes docker --stage rust-host
+nix develop -c just test-feature scopes docker --stage python
 #+end_src
+
+These separate inner probes supplement the required combined feature run on a capable host. Run each stage even if an earlier one fails and preserve each exit status. The =boxes= stage includes =test_boxlite.BoxRaidTests= and runs on the KVM host as part of the combined selection. Never treat a missing guest KVM device as successful coverage.
 
 Record the exact revision, firmware digest, commands, environment, duration, passes, failures, skips and blocker for each missing check. Keep results outside the disposable guest. Distinguish the ordinary Docker suite, opt-in nested host-command acceptance, slow Compose and Testcontainers. A targeted pass never replaces the merge gate.
 
@@ -43,31 +48,34 @@ Goal: give the default VM the kernel and account support required by both consum
 - In =packages/vm-runner/image.nix= and =src/setup.sh= under that package, provide the two privileged helpers and safe subordinate ranges per the spec. Keep custom images compatible and document opt-in in =docs/guides/BOX-IMAGES.org=. Test an overlapping agent ID and existing allocations.
 - Extend =tests/test_boxlite.py= and the image fixtures. From the ordinary agent create a real multi-ID namespace, verify both maps, refused extra IDs, switching user and group, a writable overlay on private storage, a bridge and veth, packet filtering and NAT rules in a disposable network namespace. Verify effective capabilities are dropped for the agent.
 - Retain the offline boot, Nix build, read-only grants, host-loopback, jail and teardown checks. Inspect the Bubblewrap-only closure. Record comparable boot and closure measurements.
+- Before the feasibility decision, use the existing nested scope engine and local test image to serve a file from a container on the default bridge. Publish its port on scope loopback and fetch the expected contents from the scope with no registry access.
 
-Done when a fresh default box passes the probes and prior BoxLite checks, a legacy custom image boots, and no VM or mount survives the cleanup cases. If a supported firmware path or safe mapping cannot be demonstrated, stop and report the evidence before building around it.
+Done when a fresh default box passes the probes and container smoke and prior BoxLite checks, a legacy custom image boots, and no VM or mount survives the cleanup cases. If a supported firmware path or safe mapping cannot be demonstrated, stop and report the evidence before building around it.
 
 ** TODO 2. Run real nested scopes and Docker inside the guest
 
 Goal: make a box a usable development host for the project's own scope and Docker integration suites without a bundled direct engine.
 
 - Start from the development box in =nix/demo-goblins/box.nix=. Add a bounded integration case using the existing box harness and a packaged inner Goblins fixture. Run the inner server as the agent with its own state. Start two Bubblewrap members, demonstrate shared scope networking, activate Docker, load a local image, run a non-root process, publish a service and release the engine. No downloads in this regression case.
-- Run the full existing =scopes docker= feature selection separately inside the candidate VM. Diagnose failures against =libs/supervisor/src/docker.rs=, =packages/mount-helper/src/docker.rs=, =tests/test_scopes.py= and =tests/test_docker.py=. Prefer fixing the guest platform. Preserve existing production policies and the unmodified assertions for offline traffic, grants, cgroups, engine restarts and cleanup.
+- Run the guest stages of =scopes docker= as described above. Diagnose failures against =libs/supervisor/src/docker.rs=, =packages/mount-helper/src/docker.rs=, =tests/test_scopes.py= and =tests/test_docker.py=. Prefer fixing the guest platform. Preserve existing production policies and the unmodified assertions for offline traffic, grants, cgroups, engine restarts and cleanup.
 - Exercise inner work on private storage and a real virtiofs workspace. Verify mapped-root file ownership, read-only denial and no access beyond grants. Record any subordinate ownership limitations. Update =docs/guides/BOXLITE.org=, =skills/goblins-box/SKILL.md=, target descriptions and =AGENTS.md= so developers can choose a capable runner accurately.
+- Check the [[file:BOXLITE-PLAN.org][previous guest failures]]. Require =a_mapped_helper_blocked_on_stderr_exits_and_releases_locks_when_its_parent_dies= to pass. If =blocked_approved_build_allows_member_launch_and_owner_stop= or =blocked_build_allows_other_approval_and_owner_exit= fails, compare against =b2f4e96= under equivalent guest conditions. Record the evidence and keep the failing stage red. Investigate new regressions before proceeding.
+- Update the old kernel and scope limitations in [[file:BOXLITE.org][the BoxLite spec]] and add a dated follow-up to [[file:../adr/0028-boxlite-runtime.md][ADR 0028]] preserving the original decision.
 
-Done when both feature suites run in a fresh VM with direct Docker off and ordinary scope and Docker cases pass. Show that the outer host scope contributes no engine or socket. Record opt-in exclusions and any remaining checks that really need the host.
+Done when ordinary scope and Docker cases and the mapped-helper test pass in a fresh VM with direct Docker off, and the host covers the boxes stage. Show that the outer host scope contributes no engine or socket. Record opt-in exclusions and any remaining checks that really need the host.
 
 ** TODO 3. Deliver the opt-in engine, CLI and lifecycle
 
 Goal: a developer can enable =boxlite.docker= and use Docker directly from the first command through the lifetime of the box.
 
 - Implement the option in =nix/internal/validate.nix= and =nix/builders/mk-goblin.nix=. Test defaults, type and runtime errors, conflicts, package ordering, custom images and closure size. Keep existing host Docker policy, records and request handling intact.
-- Package the guest launcher and upstream rootless tools. Connect the option to the agent environment through the existing box launch path. Check =libs/supervisor/src/session/boxlite.rs=, =packages/vm-runner/src/setup.sh= and =packages/guest-agent/src/main.rs= for where to reserve private paths and cleanly stop the process. Keep all engine execution unprivileged. Verify RootlessKit networking, overlay storage, cgroups and the build plugin with the pinned packages.
-- Implement the lifecycle in the spec, including concurrent first calls, bounded startup errors, crash recovery and terminal independence. Test from the initial shell, =goblins exec= and an extra terminal. Test a missing prerequisite, an engine crash, normal stop, forced runner exit and resume. Demonstrate a local build and container, private volumes and a published port. Ensure another VM cannot see them.
-- Document configuration, CLI and Emacs use, =docker info= before SDK use, endpoint semantics, diagnostics, disk use and data lifetime in the BoxLite guide. Update the skill and provide a runnable example.
+- Package the guest launcher and upstream rootless tools. Connect the option to the agent environment through the existing box launch path. Check =libs/supervisor/src/session/boxlite.rs=, =packages/vm-runner/src/setup.sh= and =packages/guest-agent/src/main.rs= for where to reserve private paths and start the agent-owned launcher outside exec keepers. Rely on existing VM teardown. Keep all engine execution unprivileged. Verify RootlessKit networking, overlay storage and the build plugin. Probe Docker and Compose CPU and memory limits and document actual enforcement and warnings in the guide.
+- Implement the lifecycle in the spec, including concurrent first calls, bounded startup errors, a clear restart-the-box diagnostic after killing dockerd with a container running, and clean startup in a new VM. Test from the initial shell, =goblins exec= and an extra terminal. Start Docker from an exec, invoke =sessions.kill_execs= and verify a new exec reaches the same running container. Repeat for an =onAttach= disconnect. Test a missing prerequisite, normal stop, forced runner exit and resume. Demonstrate a local build and container, private volumes and a published port. Ensure another VM cannot see them.
+- Document configuration, CLI and Emacs use, =docker info= before SDK use, endpoint semantics, diagnostics, disk use and data lifetime in the BoxLite guide. Update the skill and provide a runnable example. Reconcile the managed engine scope in =docs/specs/BOXLITE.org= and the follow-up to ADR 0028.
 
 Done when concurrent calls use exactly one agent-owned daemon, a later exec still works after the first shell closes, failure is actionable and a fresh box starts empty. Verify direct Docker without a host scope, disabled behaviour and unchanged host attachment refusal.
 
-** TODO 4. Prove real application workflows and isolation together
+** TODO 4. Verify applications, independent engines and the VM boundary
 
 Goal: ship repeatable coverage of tools developers use and of the interaction between the two engines.
 
@@ -76,7 +84,7 @@ Goal: ship repeatable coverage of tools developers use and of the interaction be
 - Run direct and nested engines simultaneously in one VM. Check independent sockets, container lists, volumes and shutdown. Use a second box and host listener to verify port isolation in both directions, including the host-loopback policy. Test a raid handoff and a box joining a Docker-enabled outer scope. The direct engine must stay local and skipped outer attachments must still be reported.
 - Add durable regression cases to the feature map, keeping registry access opt-in. Update the guide's troubleshooting and tested limitations. Record measured startup, resource use and test results and reconcile the specification with actual behaviour.
 
-Done when the workflows and cross-engine isolation pass on the candidate, the guide's commands reproduce the results and integration skips are accounted for. Missing external prerequisites must be reported before release.
+Done when the workflows, engine independence and VM boundary checks pass on the candidate, the guide's commands reproduce the results and integration skips are accounted for. Missing external prerequisites must be reported before release.
 
 * Full review and release
 

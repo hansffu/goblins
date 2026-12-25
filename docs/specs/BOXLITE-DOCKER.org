@@ -16,6 +16,12 @@ The first two can coexist. The inner server owns its own state directory and soc
 
 Out of scope are nested KVM, Kubernetes, sharing engines across boxes, host port publication, persistent engine storage, a host permission flow for local Docker and changing the privileges of Bubblewrap goblins. The host still needs KVM and the normal BoxLite jail prerequisites to boot the outer VM.
 
+** What isolation means here
+
+The VM and its host jail separate the guest from the host and other boxes. File grants and networking deliberately cross that boundary. Tests verify that a container sees only the host files already made available to the VM, read-only shares stay read-only and publishing a guest port creates no host listener.
+
+Inside one VM, separate engines keep their own sockets, containers, volumes and lifetimes. This prevents one workflow from accidentally managing the other. The agent that runs both engines can deliberately access both. Containers on one engine follow ordinary Docker rules, including shared networks and bind mounts. There is no new security guarantee between containers or against the box user.
+
 * What we know
 
 On the original 6.12.87 guest, an unprivileged user namespace and a Bubblewrap process worked. The guest had cgroup v2, overlayfs in =/proc/filesystems= and =/dev/net/tun=. The =agent= process had =NoNewPrivs: 0= and the private ext4 root allowed setuid. Neither mapping helper nor either subordinate ID file was present. A temporary user and network namespace could create a veth pair. A bridge returned “Unknown device type”, nftables returned “Protocol not supported” and legacy iptables had no NAT table. These observations explain why an image-only change is insufficient.
@@ -28,7 +34,7 @@ The [[https://github.com/boxlite-ai/libkrunfw/blob/e0647fa7a3932c4570fb2c0fd483b
 
 Use one pinned Docker-capable x86_64 guest firmware for the BoxLite runtime, including boxes with no bundled Docker client. Scopes and user-installed tools need the same facilities. Keep the existing shim, VM engine and jail where possible. Verify which library the VM actually loads. If packaging the matching shared library fails, use the upstream build-time firmware selection with pinned inputs. Keep the matching licence texts, source references, changes and build instructions with the runtime. Keep the Bubblewrap-only closure free of BoxLite.
 
-Keep the current guest privilege setting for setup, host jail, share allowlist, read-only enforcement, host-loopback filtering and lack of forwarded ports. Exercise these controls with the new kernel, including from a container. Preserve the existing CPU, memory and disk limits. Measure the image and runtime size change and cold boot time on the same machine. A regression in isolation blocks rollout.
+Keep the current guest privilege setting for setup, host jail, share allowlist, read-only enforcement, host-loopback filtering and lack of forwarded ports. Exercise these controls with the new kernel, including from a container. Preserve the VM’s existing CPU, memory and disk limits. Per-container limits are optional. Rootless Docker may ignore them without cgroup delegation. Measure the image and runtime size change and cold boot time on the same machine. A regression in isolation blocks rollout.
 
 ** Guest identities
 
@@ -80,9 +86,9 @@ Prefer upstream rootless Docker with RootlessKit and its supported userspace net
 
 Use a short private runtime directory owned by the agent with mode 0700, a user-only Unix socket and a separate data directory on guest ext4. Reserve paths outside home, scope storage, file grants, the Nix store and shared caches. Keep layers, build cache, named volumes, runtime locks, PID information and logs private. Use a bounded log or rotation. Never listen on a Docker TCP endpoint.
 
-Serialise first use with a guest-local lock. Check the API before starting anything. One caller starts a detached process as the agent, with its own process group, closed terminal and control descriptors and a known environment. Other callers wait for that same engine. Release startup locks on every exit. Verify readiness with a bounded API probe. Return a nonzero status, the cause and a log location on failure. Clean up only processes and stale socket files owned by this launch. Avoid killing an unrelated process by PID. After a crash a later invocation may start the engine again using the same data. Do not retry a failed user command.
+Start a small unprivileged launcher for the lifetime of an enabled box outside all exec keepers. It owns the engine. A CLI invocation requests activation through a private guest channel. The launcher serialises concurrent requests, starts one engine with a known environment and no inherited terminal or control descriptors, and checks API readiness within a bounded time. Never replay a user command. Keep the engine independent of the first caller even when =sessions.kill_execs= cancels whole exec trees or an =onAttach= client disconnects. Preserve existing cancellation semantics.
 
-Closing a terminal or finishing =goblins exec= must leave the engine available to the next command. On normal stop terminate it within the existing shutdown budget. Runner death or a forced stop must leave no VM, host listener or engine behind. A new VM gets no old sockets, images or volumes. Workspace writes and writes to other writable grants retain their existing persistence.
+On launch failure or engine death, fail subsequent managed requests promptly with a cause, log location and instructions to restart the box. Leave other box commands usable. Surviving shims may still hold mounts, so never start a replacement on the same data root or adopt or kill unknown processes. No engine data recovery is promised. Existing box teardown ends the engine and its descendants within the normal shutdown budget. Verify it leaves no resources behind. Runner death or a forced stop must leave no VM, host listener or engine behind. A new VM gets no old sockets, images or volumes. Workspace writes and writes to other writable grants retain their existing persistence.
 
 ** Files and networking
 
