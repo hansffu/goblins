@@ -5,6 +5,7 @@ Run on a host with /dev/kvm and user namespaces, which BoxLite's jail needs. In 
 with GOBLINS_TEST_BOX_WITHOUT_JAIL=1; see box_support.py.
 """
 from contextlib import suppress
+import gzip
 import hashlib
 import json
 import os
@@ -164,14 +165,68 @@ print(*sorted(answered), sep=", ")
 """
 
 
+# Makes a user namespace with the goblin's user as root and its 65536 other IDs, and in it what Docker needs. Prints
+# the maps of the namespace.
+NAMESPACE = """
+import os, subprocess, sys, tempfile
+status = open("/proc/self/status").read()
+for kind in "CapInh", "CapPrm", "CapEff", "CapAmb":
+    assert int(status.partition(kind + ":")[2].split()[0], 16) == 0, status
+for path in "/usr/bin/newuidmap", "/usr/bin/newgidmap", "/etc/subuid", "/etc/subgid":
+    assert not os.access(path, os.W_OK) and not os.access(os.path.dirname(path), os.W_OK), path
+ready, go = os.pipe(), os.pipe()
+child = os.fork()
+if child == 0:
+    os.unshare(os.CLONE_NEWUSER)
+    os.write(ready[1], b"1")
+    assert os.read(go[0], 1) == b"1"
+    if os.fork() == 0:
+        os.setgroups([])
+        os.setresgid(70, 70, 70)
+        os.setresuid(65536, 65536, 65536)
+        assert (os.getresgid(), os.getresuid()) == ((70,) * 3, (65536,) * 3)
+        os._exit(0)
+    assert os.wait()[1] == 0
+    os.chdir(tempfile.mkdtemp(dir=os.environ["HOME"]))
+    os.execv("/bin/unshare", ["unshare", "--mount", "--net", "sh", "-euc", sys.argv[1]])
+os.read(ready[0], 1)
+for kind, own in ("uid", os.getuid()), ("gid", os.getgid()):
+    [(name, start, count)] = [line.split(":") for line in open("/etc/sub" + kind).read().split()]
+    assert (name, count) == ("agent", "65536")
+    command = [f"/usr/bin/new{kind}map", str(child), "0", str(own), "1", "1", start]
+    refused = subprocess.run([*command, "65537"], capture_output=True)
+    assert refused.returncode and not open(f"/proc/{child}/{kind}_map").read(), refused
+    subprocess.run([*command, count], check=True)
+    print(*open(f"/proc/{child}/{kind}_map").read().split())
+os.write(go[1], b"1")
+sys.exit(os.waitpid(child, 0)[1] != 0)
+"""
+DOCKER_NEEDS = """
+mkdir lower upper work merged
+echo lower > lower/file
+/bin/mount -t overlay overlay -o lowerdir=lower,upperdir=upper,workdir=work merged
+echo upper > merged/file
+chown 70:70 merged/file
+test "$(cat lower/file upper/file; stat -c %u:%g upper/file)" = "lower
+upper
+70:70"
+ip link add bridge0 type bridge
+ip link add veth0 type veth peer name veth1
+ip link set veth0 master bridge0
+iptables -A FORWARD -i bridge0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+iptables -t nat -A POSTROUTING -s 172.17.0.0/16 ! -o bridge0 -j MASQUERADE
+iptables -t nat -A PREROUTING -m addrtype --dst-type LOCAL -p tcp --dport 80 -j DNAT --to-destination 172.17.0.2:80
+"""
+
+
 class BoxTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         require_boxes()
 
     @classmethod
-    def box(cls, argv, **options):
-        return Box(check("vm-runner") / "bin/goblins-vm-runner", check("box-goblin"), check("box-image").resolve(),
+    def box(cls, argv, image="box-image", **options):
+        return Box(check("vm-runner") / "bin/goblins-vm-runner", check("box-goblin"), check(image).resolve(),
                    argv, **options)
 
 
@@ -360,7 +415,21 @@ class GoblinInABoxTests(BoxTests):
         self.assertEqual(ended["code"], 0, errors.decode())
 
 
+    def test_the_box_can_have_what_docker_needs_in_a_user_namespace(self):
+        kernel = self.shared.run("cat", "/proc/config.gz")[1]
+        self.assertEqual(gzip.decompress(kernel).decode(), (check("box-goblin") / "kernel-config").read_text())
+        maps = self.shared.python(NAMESPACE, DOCKER_NEEDS).splitlines()
+        self.assertEqual(maps, [f"0 {own} 1 1 100000 65536" for own in (os.getuid(), os.getgid())])
+
+
 class BoxLifetimeTests(BoxTests):
+    def test_an_image_that_does_not_ask_for_id_maps_still_boots(self):
+        box = self.box(["TOOLS/bin/sleep", "100"], image="legacy-box-image")
+        try:
+            box.python("import os\nfor path in '/usr/bin/newuidmap', '/etc/subuid': assert not os.path.exists(path)")
+        finally:
+            box.close()
+
     def assert_gone(self, processes):
         end = time.monotonic() + 5
         while (left := alive(processes)) and time.monotonic() < end:
@@ -627,6 +696,21 @@ class BoxGoblinTests(BoxGoblins):
             terminal, f"until {goblins} exec inner -- true 2> /dev/null; do sleep 0.1; done; {goblins} exec inner --"
             " sh -c 'test ! -e /.goblins && echo $GOBLIN_MARKER' > inner"), 0)
         self.assertEqual((self.project / "inner").read_text(), "utility\n")
+
+        # One has a Docker engine and no network. It loads the image from the project, and gets a file from the
+        # container by its published port.
+        shutil.copyfile(check("docker-test-image"), self.project / "image.tar.gz")
+        self.assertEqual(self.run_in(terminal, "docker-goblins run engine --name engine --detached"), 0)
+        serve = "mkdir /srv; echo from the container > /srv/file; exec httpd -f -p 8080 -h /srv"
+        (self.project / "serve").write_text(
+            "set -e\ndocker load -i image.tar.gz\n"
+            f"docker run -d -p 127.0.0.1:18082:8080 goblins-test sh -c '{serve}'\n"
+            "curl --silent --fail --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:18082/file > served\n")
+        self.assertEqual(self.run_in(
+            terminal, f"until {goblins} exec engine -- true 2> /dev/null; do sleep 0.1; done;"
+            f" {goblins} exec engine -- sh serve > serve.log 2>&1"), 0,
+            (self.project / "serve.log").read_text() if (self.project / "serve.log").exists() else "")
+        self.assertEqual((self.project / "served").read_text(), "from the container\n")
         self.assertEqual(self.run_in(terminal, f"{goblins} server stop"), 0)
 
         # Its supervisor dies, and garbage collection removes the box.
@@ -650,7 +734,8 @@ class BoxGoblinTests(BoxGoblins):
         failed = self.start("broken")
         self.assertEqual(failed["state"], "failed", failed)
         for reason in ("/bin/mount is missing", "/etc/passwd must be a regular file",
-                       "/nix/store/00000000000000000000000000000000-unregistered is not registered"):
+                       "/nix/store/00000000000000000000000000000000-unregistered is not registered",
+                       "/etc/subuid must be a regular file", "/usr/libexec/goblins/newgidmap is missing"):
             self.assertIn("image contract: " + reason, failed["detail"])
         self.d.wait(lambda: not list(self.boxes.iterdir()))
         failed = self.start(dev_shell=str(self.project))

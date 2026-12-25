@@ -6,6 +6,11 @@
 # directory. It must meet the contract in docs/guides/BOX-IMAGES.org. extraCommands
 # run in the image's root at the end, for the tests' broken image.
 let
+  # With this folder the image asks Goblins to set the box up for scopes inside
+  # it. The rest of shadow stays out.
+  idMapHelpers = pkgs.runCommand "goblins-box-id-map-helpers" { } ''
+    install -Dm555 -t "$out/usr/libexec/goblins" ${pkgs.shadow}/bin/new{u,g}idmap
+  '';
   root = pkgs.buildEnv {
     name = "goblins-box-root";
     paths = [
@@ -13,12 +18,14 @@ let
       pkgs.bubblewrap
       pkgs.cacert
       pkgs.coreutils
+      idMapHelpers
       pkgs.nix
       pkgs.util-linuxMinimal
     ];
     pathsToLink = [
       "/bin"
       "/etc/ssl"
+      "/usr/libexec"
     ];
   };
   builders = map (i: "nixbld${toString i}") (pkgs.lib.range 1 32);
@@ -30,7 +37,7 @@ let
     includeNixDB = true;
     compressor = "none";
     extraCommands = ''
-      chmod u+w etc
+      chmod u+w etc usr
       mkdir -p etc/nix root usr/bin var/empty
       mkdir -m 1777 tmp
       ln -s ${pkgs.coreutils}/bin/env usr/bin/env

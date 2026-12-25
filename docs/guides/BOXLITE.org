@@ -105,6 +105,7 @@ Claude Code has no such files. It locks its settings and login by creating folde
 - Commands, terminals and editors as in any other goblin: =goblins exec=, detaching and attaching, extra terminals with =goblins terminal=, =onAttach=, and files and shells in Emacs under =/goblins:NAME:=, also from [[file:EDITOR.org][=$EDITOR= in the goblin]].
 - The image's tools, after the configuration's own in =PATH=. Among them is Nix with a store in the box: the goblin builds and installs what it wants there, without asking. Nothing of it reaches the host's store. =nixpkgs#…= and =<nixpkgs>=, as in =nix-shell -p=, are the current =nixpkgs-unstable=, which each box downloads when it first uses it. =NIX_PATH= in =env= changes =<nixpkgs>=.
 - The internet, but not the services on the host's loopback.
+- A Linux kernel with bridges, packet filtering and NAT, and in the default image the helpers and IDs for user namespaces. Goblins that you start inside the box, with a Goblins server of its own there, can use scopes and their Docker engines. Your own image needs [[file:BOX-IMAGES.org][a folder that asks for the helpers]].
 
 What it writes outside the workspace and its =rw= files is gone when it stops, including its Nix store.
 
@@ -129,7 +130,6 @@ While it runs:
 - =goblins grant= and =goblins revoke= are refused: the files are fixed when the goblin starts.
 - =goblins port= commands for the goblin are refused.
 - The goblin's own requests for packages, Docker, ports and host commands are refused with =not supported by this sandbox=, and those for dev shells and flake apps because it has no dev shell.
-- Goblins that you start inside a box, with a Goblins server of its own there, cannot use scopes or Docker: the default image has no =/etc/subuid=, =/etc/subgid=, =newuidmap= or =newgidmap=. The box itself can join a scope on the host.
 - Every shared file that the box has in its cache is an open file on the host, up to the host's hard limit for a process, usually 524288. A box that reads more shared files than that gets "Too many open files" for them.
 - A file or folder that a configuration folder links to in =/nix/store=, as Home Manager does for settings, can be read, but the box's Nix does not know it. Building or fetching that same path in the box fails.
 - File locks do not cross between the box and the host, so do not let programs on both sides rely on them for the same files.

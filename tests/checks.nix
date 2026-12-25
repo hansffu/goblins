@@ -68,6 +68,9 @@ let
       mv etc/passwd etc/real-passwd
       ln -s real-passwd etc/passwd
       mkdir nix/store/00000000000000000000000000000000-unregistered
+      chmod u+w usr/libexec/goblins
+      rm usr/libexec/goblins/newgidmap
+      ln -s passwd etc/subuid
     '';
   };
   rejected = configuration: !(builtins.tryEval (mkGoblins configuration).config.drvPath).success;
@@ -847,6 +850,8 @@ in
         paths = [
           pkgs.bashInteractive
           pkgs.coreutils
+          pkgs.iproute2
+          pkgs.iptables
           pkgs.nix
           pkgs.python3
         ];
@@ -855,6 +860,7 @@ in
     in
     pkgs.linkFarm "goblins-box-goblin" {
       inherit agent client tools;
+      kernel-config = "${vmRunner.runtime}/share/doc/boxlite-runtime/libkrunfw/kernel.config";
       closure = pkgs.closureInfo {
         rootPaths = [
           agent
@@ -866,6 +872,13 @@ in
   # Breaks the image contract: a missing tool, a passwd file that is a link and
   # a store path that the image's Nix database does not know.
   broken-box-image = brokenBoxImage;
+  # Like images made before a box could have scopes inside it.
+  legacy-box-image = vmRunner.makeImage {
+    extraCommands = ''
+      chmod -R u+w usr/libexec
+      rm -r usr/libexec
+    '';
+  };
   # Goblins in boxes, started by the daemon (tests/test_boxlite.py).
   box-goblins =
     let
@@ -889,6 +902,34 @@ in
             allowedRunTargets = [ "plain" ];
           }
         );
+      # A goblin with its scope's Docker engine and no network, for a box.
+      nestedDocker = pkgs.writeShellScriptBin "docker-goblins" ''
+        exec ${
+          mkGoblins {
+            scopes.nested = mkScope {
+              persistent = false;
+              docker.enable = true;
+            };
+            goblins.engine = mkGoblin (
+              base
+              // {
+                args = [
+                  "--noprofile"
+                  "--norc"
+                  "-i"
+                ];
+                allowedPackages = [
+                  pkgs.coreutils
+                  pkgs.curl
+                ];
+                scope = "nested";
+                docker.enable = true;
+                allowedDomains = [ ];
+              }
+            );
+          }
+        }/bin/goblins "$@"
+      '';
     in
     mkGoblins {
       # TRAMP's tools and $EDITOR.
@@ -926,7 +967,10 @@ in
         );
         broken = shell { image = brokenBoxImage; } [ ];
         # Has Goblins, to run Bubblewrap goblins in the box.
-        nesting = shell { } [ configured ];
+        nesting = shell { } [
+          configured
+          nestedDocker
+        ];
         # Agents, with tests/fake_*.py and with the real Codex.
         claude = mkClaudeGoblin {
           pkg = claudeFake;
