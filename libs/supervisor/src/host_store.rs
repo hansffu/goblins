@@ -3,15 +3,12 @@
 //! own server for reading the store answers on it. Neither the runner nor the
 //! guest has a say in how that server runs, and it has no address: only who
 //! holds the other end of the channel can ask for one.
-use crate::Result;
+use crate::{Result, session::inherit};
 use goblins_unix as unix;
 use std::{
     fs::File,
-    io,
-    os::{
-        fd::{AsRawFd, OwnedFd},
-        unix::process::CommandExt,
-    },
+    io::{self, Read, Write},
+    os::fd::{AsRawFd, OwnedFd},
     process::{Child, Command},
     thread::JoinHandle,
 };
@@ -19,6 +16,8 @@ use std::{
 /// Servers at a time. Connections beyond that are closed at once. The guest agent
 /// opens at most half, since a server may end a little after its connection.
 const SERVERS: usize = 32;
+/// How much of the servers' errors is kept. The guest can cause any number.
+const LOG: usize = 64 * 1024;
 
 /// Dropping it ends the servers.
 pub(crate) struct HostStore {
@@ -46,9 +45,10 @@ impl HostStore {
     ) -> Result<(Self, OwnedFd)> {
         let (channel, runner) = goblins_init::pair()?;
         let requests = channel.try_clone()?;
+        let errors = unix::pipe()?;
         let thread = std::thread::Builder::new()
             .name("host-store".into())
-            .spawn(move || answer(&requests, server, limit, &log))?;
+            .spawn(move || answer(&requests, server, limit, errors, log))?;
         let thread = Some(thread);
         Ok((Self { channel, thread }, runner))
     }
@@ -62,13 +62,22 @@ impl Drop for HostStore {
     }
 }
 
-fn answer(channel: &OwnedFd, server: impl Fn() -> Command, limit: usize, log: &File) {
+fn answer(
+    channel: &OwnedFd,
+    server: impl Fn() -> Command,
+    limit: usize,
+    (errors, stderr): (OwnedFd, OwnedFd),
+    mut log: File,
+) {
+    let mut errors = File::from(errors);
+    let (mut buffer, mut room) = ([0; 4096], LOG);
     let mut servers: Vec<(Child, OwnedFd)> = vec![];
     loop {
-        let fds = [channel].into_iter().chain(servers.iter().map(|s| &s.1));
+        let fds = [channel.as_raw_fd(), errors.as_raw_fd()].into_iter();
+        let fds = fds.chain(servers.iter().map(|s| s.1.as_raw_fd()));
         let mut ready: Vec<_> = fds
             .map(|fd| libc::pollfd {
-                fd: fd.as_raw_fd(),
+                fd,
                 events: libc::POLLIN,
                 revents: 0,
             })
@@ -80,6 +89,12 @@ fn answer(channel: &OwnedFd, server: impl Fn() -> Command, limit: usize, log: &F
             break;
         }
         servers.retain_mut(|(child, _)| matches!(child.try_wait(), Ok(None)));
+        if ready[1].revents != 0 {
+            // Read all of it, so that no server waits to write more.
+            let read = errors.read(&mut buffer).unwrap_or(0).min(room);
+            let _ = log.write_all(&buffer[..read]);
+            room -= read;
+        }
         if ready[0].revents == 0 {
             continue;
         }
@@ -89,7 +104,7 @@ fn answer(channel: &OwnedFd, server: impl Fn() -> Command, limit: usize, log: &F
         for socket in sockets {
             if servers.len() < limit {
                 // A failure closes the socket, and the guest's Nix asks elsewhere.
-                match start(server(), socket, log) {
+                match start(server(), socket, &stderr) {
                     Ok(server) => servers.push(server),
                     Err(error) => eprintln!("cannot serve the host's store: {error}"),
                 }
@@ -103,7 +118,7 @@ fn answer(channel: &OwnedFd, server: impl Fn() -> Command, limit: usize, log: &F
 }
 
 /// Start a server on `socket`, with nothing else of the supervisor's.
-fn start(mut command: Command, socket: OwnedFd, log: &File) -> io::Result<(Child, OwnedFd)> {
+fn start(mut command: Command, socket: OwnedFd, stderr: &OwnedFd) -> io::Result<(Child, OwnedFd)> {
     command.env_clear();
     for name in ["PATH", "NIX_REMOTE", "NIX_DAEMON_SOCKET_PATH"] {
         if let Some(value) = std::env::var_os(name) {
@@ -113,14 +128,9 @@ fn start(mut command: Command, socket: OwnedFd, log: &File) -> io::Result<(Child
     command
         .stdin(socket.try_clone()?)
         .stdout(socket)
-        .stderr(log.try_clone()?);
-    unsafe {
-        command.pre_exec(|| {
-            // The thread that starts it stays until the servers have ended.
-            unix::cvt(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL))?;
-            unix::cvt(libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 4u32) as i32).map(drop)
-        });
-    }
+        .stderr(stderr.try_clone()?);
+    // It dies with this thread, which stays until the servers have ended.
+    inherit(&mut command, vec![], None);
     let mut child = command.spawn()?;
     let ended = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id(), 0) as i32 };
     unix::owned(ended)
@@ -134,16 +144,19 @@ fn start(mut command: Command, socket: OwnedFd, log: &File) -> io::Result<(Child
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        io::{Read, Write},
-        os::unix::net::UnixStream,
-        time::Duration,
-    };
+    use std::{os::unix::net::UnixStream, time::Duration};
 
     #[test]
-    fn servers_are_bounded_and_end_with_their_connection_or_the_channel() {
-        let log = File::create("/dev/null").unwrap();
-        let (store, runner) = HostStore::serve(|| Command::new("cat"), 2, log).unwrap();
+    fn servers_and_their_log_are_bounded_and_end_with_their_connection_or_the_channel() {
+        let directory = unix::temp_directory().unwrap();
+        let path = directory.join("log");
+        let server = || {
+            let mut command = Command::new("sh");
+            command.args(["-c", "head -c 50000 /dev/zero >&2; exec cat"]);
+            command
+        };
+        let log = File::create(&path).unwrap();
+        let (store, runner) = HostStore::serve(server, 2, log).unwrap();
         let connect = || {
             let (socket, server) = UnixStream::pair().unwrap();
             socket
@@ -170,5 +183,8 @@ mod tests {
         assert!(answers(third.as_mut().unwrap()));
         drop(store);
         assert!(!answers(&mut second) && !answers(&mut third.unwrap()));
+        // The third still answered with the log full.
+        assert_eq!(std::fs::metadata(path).unwrap().len(), LOG as u64);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

@@ -259,6 +259,7 @@ There is nothing to set up on the host or in the box. Ordinary =nix build= and =
 - *What the box trusts.* It accepts the host's paths without a signature, since what you build yourself has none. That holds for this one cache; paths from the others still need a signature by a trusted key.
 - *Version.* The installed Goblins must know =hostNixCache=; an older one refuses a configuration that sets it. Without the option the configuration is as before.
 - *Garbage collection.* The box does not protect paths on the host. If the host collects one between the box's question and the copy, that copy fails. Nix then tries the other caches; if none has the path, the build may fail, and you can run it again.
+- *Many at once.* The first 16 Nix commands that run in the box at the same time can use the host's store. Others say =cannot connect to 'localhost'= and use the other caches.
 - *Your own image* needs a Nix that runs a store's =remote-program= itself for =ssh://localhost=, as the 2.35 in the default image does. Nix does not document that.
 
 * Scopes and Docker inside the box

@@ -138,11 +138,11 @@ struct Relay {
 /// The store that the guest's Nix asks first. For the host `localhost` Nix runs
 /// the program itself, without SSH. Host paths may lack a signature, so this
 /// store is trusted, and only this one. A Nix client keeps its connections until
-/// it ends, so with few of them more clients fit (the guest agent's limit).
+/// it ends, and the guest agent accepts only so many, so each gets one.
 fn host_store_url(guest_agent: &Path) -> String {
     let program = guest_agent.join("bin/goblins-guest-agent");
     format!(
-        "ssh://localhost?max-connections=2&priority=10&remote-program={}&trusted=true",
+        "ssh://localhost?max-connections=1&priority=10&remote-program={}&trusted=true",
         program.display()
     )
 }

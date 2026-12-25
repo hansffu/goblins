@@ -88,7 +88,7 @@ fn canonical_store_output(path: &Path) -> bool {
 
 /// Pass the descriptors in `keep` to `command`, with this limit on descriptors
 /// if there is one, and have the command end with this thread.
-fn inherit(
+pub(crate) fn inherit(
     command: &mut Command,
     keep: Vec<std::os::fd::RawFd>,
     descriptors: Option<libc::rlimit>,

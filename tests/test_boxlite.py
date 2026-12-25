@@ -1256,6 +1256,7 @@ class BoxDockerTests(BoxDockerGoblins):
         shutil.copyfile(check("docker-test-image"), self.project / "image.tar.gz")
         (self.project / "cached.nix").write_text(CACHED.replace("NAME", uuid.uuid4().hex))
         (self.project / "missing.nix").write_text(CACHED.replace("NAME", uuid.uuid4().hex))
+        (self.project / "crowded.nix").write_text(CACHED.replace("NAME", uuid.uuid4().hex))
         config = json.loads(Path(d.manifest).read_text())["goblins"]["cached"]
         settings = self.etc(settings=NIX_CONF)["settings"]
         manifest = self.manifest("cached", sandbox_etc={**config["sandbox_etc"], "nix/nix.conf": settings})
@@ -1298,7 +1299,14 @@ class BoxDockerTests(BoxDockerGoblins):
             self.assertNotEqual(pushed.returncode, 0)
             self.assertFalse(Path(missing).exists())
             log = d.state / record["id"] / "resources/host-store.log"
-            self.assertIn("importing paths is not allowed", log.read_text())
+            d.wait(lambda: "importing paths is not allowed" in log.read_text())
+
+        with step("a Nix that finds no free connection goes on without the host's store"):
+            self.sh(root.format("-d --name crowd", f"for i in $(seq 16); do sleep 1000 | {agent} --serve & done; wait"))
+            d.wait(lambda: len(self.store_servers()) == 16)
+            self.assertIn("cannot connect to 'localhost'", self.sh("nix-build --no-out-link crowded.nix").stderr)
+            self.assertEqual(len(self.store_servers()), 16)
+            self.sh("docker rm -f crowd")
 
         with step("the host's processes end with their connections, and with the runner"):
             d.wait(lambda: not self.store_servers())

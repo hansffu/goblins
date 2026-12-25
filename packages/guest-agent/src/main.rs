@@ -32,8 +32,9 @@ const CONNECTIONS: usize = 64;
 /// For the guest's Nix daemon, which is root. The box's nix.conf has this
 /// program as the `nix-store --serve` of a store (packages/vm-runner/src/goblin.rs).
 const HOST_STORE: &str = "/run/goblins/host-store.sock";
-/// The same for this socket. Each has a process on the host. A Nix client opens at
-/// most two (packages/vm-runner/src/goblin.rs), so eight clients fit.
+/// The same for this socket, but others are closed: Nix then asks its next cache,
+/// and a client that has one keeps it for as long as it builds. Each has a
+/// process on the host, and each Nix client one (packages/vm-runner/src/goblin.rs).
 const STORE_CONNECTIONS: usize = 16;
 
 /// The descriptors of a program: a PTY, or pipes.
@@ -235,7 +236,7 @@ fn start(tunnel: &Arc<Tunnel>, start: Start, control: OwnedFd) -> io::Result<(Ch
 }
 
 /// Give each connection to a socket here one to the service on the host, and at
-/// most `limit` at a time.
+/// most `limit` at a time. More wait for the requests, and are closed for the store.
 fn accept(
     tunnel: &Arc<Tunnel>,
     listener: &UnixListener,
@@ -245,13 +246,16 @@ fn accept(
 ) -> io::Result<()> {
     let open = Arc::new((Mutex::new(0), Condvar::new()));
     loop {
+        let (stream, _) = listener.accept()?;
         let mut count = open.0.lock().unwrap();
+        if *count == limit && service == Service::HostStore {
+            continue;
+        }
         while *count == limit {
             count = open.1.wait(count).unwrap();
         }
         *count += 1;
         drop(count);
-        let (stream, _) = listener.accept()?;
         let socket = Arc::new(OwnedFd::from(stream));
         let from_guest = next_channel.fetch_add(4, Ordering::Relaxed);
         let to_guest = from_guest + 2;
