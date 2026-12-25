@@ -11,7 +11,7 @@ The first milestone is developing Goblins inside such a box. Its image has Nix, 
 * Decisions
 
 - *Disk.* The box's disk, including its Nix store, is thrown away when the goblin stops. A persistent cache can come later.
-- *Docker.* A box has no managed Docker engine. Goblins started inside it can use scopes and their rootless engines, since steps 1 and 2 of [[file:BOXLITE-DOCKER-PLAN.org][guest-local Docker]]. Bubblewrap must work there. Other features may be missing as long as the general workflow works, since the merge gate runs in GitHub Actions.
+- *Docker.* A box gets no Docker engine from the host. With =boxlite.docker= it has one of its own for its user, started as root in the guest while the box is set up, since step 3 of [[file:BOXLITE-DOCKER-PLAN.org][guest-local Docker]]. Goblins started inside it can use scopes and their rootless engines, since steps 1 and 2 of the same plan. Bubblewrap must work there. Other features may be missing as long as the general workflow works, since the merge gate runs in GitHub Actions.
 - *Scopes.* In a scope, a box gets the scope's defaults (environment, packages and files) and its storage, but not its network, processes or Docker engine. The launch says what was left out. A member is not refused because its raid owner has a scope, Docker or a dev shell. If its configuration may not join the owner's scope, it runs without one, unless it needs a scope of its own.
 - *Shared storage.* A box gets full read and write access. File locks do not cross the VM boundary; that risk is accepted, because the first version will not be used for Gradle. An issue about it is opened after the merge.
 - *Images.* The image is configurable, but must meet a small documented contract, in [[file:../guides/BOX-IMAGES.org][the image guide]]. A default built with Nix ships with Goblins.
@@ -134,4 +134,4 @@ The fallback, had step 1 failed, was microvm.nix with Cloud Hypervisor.
 
 * Out of scope
 
-Live package grants, dev shells, flake execution, access to the host's Nix daemon, shared PID and network namespaces, managed Docker engines for the box itself, macOS and distribution outside Nix.
+Live package grants, dev shells, flake execution, access to the host's Nix daemon, shared PID and network namespaces, the host's Docker engines for a box, macOS and distribution outside Nix.

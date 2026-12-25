@@ -113,6 +113,9 @@ pub struct Boxlite {
     pub cpus: u32,
     pub memory_mib: u32,
     pub disk_gb: u64,
+    /// The program that starts Docker in the box for the goblin's user.
+    #[serde(default)]
+    pub docker: Option<PathBuf>,
 }
 /// A launch option a raid owner picks with `goblin run -o NAME=CHOICE`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

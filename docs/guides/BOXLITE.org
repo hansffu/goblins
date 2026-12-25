@@ -40,6 +40,7 @@ The host must be x86_64 Linux with cgroup v2, unprivileged user namespaces and =
 | =cpus= | Processors, 1 to 16. Defaults to 4 |
 | =memoryMiB= | Memory, at least 512. Defaults to 4096. The host gives it out as the box first uses it, also for cached files, and gets it back when the box stops. =/tmp= in the box is in memory, and holds at most half of it |
 | =diskGB= | The most that the box's disk can hold, at least 1. Defaults to 40. It takes up space only as it fills, but an image larger than this makes it larger |
+| =docker= | =true= gives the box a Docker engine of its own; see [[*Docker in the box][Docker in the box]]. Defaults to =false= |
 
 The default of 4 GB is too little for heavy Nix builds. Goblins' own =nix flake check= with 4 jobs ran out of memory with it. Give the box more memory, or run fewer jobs at a time: =nix flake check --max-jobs 1 --cores 2= passed.
 
@@ -114,9 +115,62 @@ Claude Code has no such files. It locks its settings and login by creating folde
 
 What it writes outside the workspace and its =rw= files is gone when it stops, including its Nix store.
 
+* Docker in the box
+
+With =boxlite.docker = true= the box has a Docker engine for the goblin itself: =docker=, =docker build=, Compose, and libraries such as Testcontainers.
+
+#+begin_src nix
+goblins.app = mkGoblin {
+  pkg = pkgs.bashInteractive;
+  binName = "bash";
+  runtime = "boxlite";
+  boxlite = {
+    docker = true;
+    memoryMiB = 8192;
+  };
+};
+#+end_src
+
+#+begin_src sh
+docker info                # is it there?
+docker build -t sample .
+docker run --rm -p 127.0.0.1:8080:8080 sample
+docker compose up -d
+docker compose down
+#+end_src
+
+There is nothing to approve or start. The engine starts with the box, before the goblin's own program, so the first command can use it. =DOCKER_HOST= names its socket, =/run/goblins/docker/docker.sock=, in the goblin's own terminal, in =goblins exec= and =goblins terminal=, and in shells and commands that Emacs runs under =/goblins:NAME:=. A program that uses that variable needs no other setting. The demo goblin =box-codex= has it on: start it from =just emacs-daemon= with =M-x goblins-run=, or look at [[file:../../nix/demo-goblins/box-codex.nix][nix/demo-goblins/box-codex.nix]].
+
+*It gives the goblin root in its box.* Whoever can use the socket of this ordinary, rootful Docker can read and change everything in the virtual machine: its processes, credentials and Nix daemon, and all files shared with it. Turn it on only for a goblin that you trust with all that. The goblin's shell keeps your user ID. The box still has only the files and network it was given: what it may only read stays read-only for a privileged container too, because the host enforces that.
+
+- *Not the engine of a scope.* =goblin enable-docker=, =docker.enable= and what Goblins shows as a goblin's Docker are about engines on the host, which a box cannot use. They say the same whether the box has its own engine or not, so check that with =docker info=. A box in a scope with Docker still says that the scope's engine was left out. Goblins that you start inside the box do not get this engine either; they have [[*Scopes and Docker inside the box][those of their own scopes]].
+- *Settings.* =env= cannot set =DOCKER_HOST=, =DOCKER_CONTEXT=, =DOCKER_TLS= or =DOCKER_TLS_VERIFY= together with =docker=. The Docker client that comes with it is used before one in =allowedPackages=.
+- *Data.* Images, containers, volumes and the build cache are in =/var/lib/docker= on the box's disk, within =diskGB=, and are gone when the box stops. A resumed goblin starts with an empty engine. What containers write to the workspace and other =rw= folders stays.
+- *Ports.* A published port is on the box's own =localhost=, not on the host's.
+- *Limits.* All containers together have the box's processors, memory and disk. Limits for one container, such as =--memory=, =--cpus= and =--pids-limit=, work, but there is no swap to limit.
+- *Files.* The advice on shared folders [[*Scopes and Docker inside the box][below]] holds here too: use a volume for databases.
+- *Cost.* The box starts about 1.5 s later, and the idle engine uses about 70 MB of its memory. The host's Nix store holds about 850 MB for the engine and what it depends on, part of which is there anyway. A box without =docker= gets none of it.
+
+** When Docker does not start
+
+The box runs anyway, and says so where it also says what was left out: =goblins run= prints it, Emacs shows it as a message and in the goblin's details, and =goblins list= has it as =detail=. For example =Docker did not start in the box: its daemon ended; see /var/log/goblins-docker/dockerd.log there=. Read the log in the box, also when the daemon ended later:
+
+#+begin_src sh
+goblins exec NAME -- cat /var/log/goblins-docker/dockerd.log
+#+end_src
+
+| Reason | What to do |
+|---|---|
+| =the group of your user has other members in the box= | The socket is open to your primary group, so another account of the image in that group would get root. The log names the account. Use an image without it. An account with your own user ID is no problem, but the group 30000 of the default image's Nix builders is |
+| =its daemon ended= | The log ends with the reason |
+| =its daemon did not answer in time= | It had 30 seconds. It may still come up; try =docker info= |
+| =it could not be set up= | Something before the daemon failed, for example a custom image where =/var/log= cannot be written |
+
+The log holds the last 5 to 10 MB, and the other accounts in the box cannot read it. Goblins does not start the daemon again. Stop the goblin and run or resume it for a new box with a new engine.
+
 * Scopes and Docker inside the box
 
-Goblins that you start in a box, on a Goblins server of its own, work as on the host: they share the network and storage of their scope, ask for its Docker engine with =goblin enable-docker=, and you approve it with that server's =goblins tui= in the box. The engine is rootless. It ends with the last member, and everything of it with the box. It has nothing to do with a scope that the box itself is in, whose engine the box does not get. The box's own shell has no engine.
+Goblins that you start in a box, on a Goblins server of its own, work as on the host: they share the network and storage of their scope, ask for its Docker engine with =goblin enable-docker=, and you approve it with that server's =goblins tui= in the box. The engine is rootless. It ends with the last member, and everything of it with the box. It has nothing to do with a scope that the box itself is in, whose engine the box does not get. The box's own shell cannot use it; for an engine there, see [[*Docker in the box][above]].
 
 - Docker's data must be on the box's disk, as it is by default in =~/.cache=. A server with =XDG_CACHE_HOME= in =/tmp=, which is in memory, or in a shared folder is the wrong place for it.
 - In a folder shared from the host, what a container writes as its root belongs to you, on the host too. A container cannot give a file there to another user, and one that runs as another user cannot create files there, not even in a folder that anyone may write to. Use a Docker volume for databases and others that need it.

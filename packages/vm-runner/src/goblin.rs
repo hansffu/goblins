@@ -3,7 +3,9 @@
 //! relays it, with the descriptors' contents, to the agent in the guest.
 //!
 //! Its input ends when the goblin must stop, it writes READY to its output once
-//! the goblin runs, and its exit code is that of the goblin's program.
+//! the goblin runs, and its exit code is that of the goblin's program. If the
+//! box's Docker did not start, READY is followed by the exit code of the program
+//! that starts it.
 use crate::{Error, exit_code, share, terminal, vm};
 use boxlite::{BoxCommand, BoxliteRuntime, LiteBox, NetworkSpec};
 use futures::StreamExt;
@@ -70,6 +72,8 @@ pub struct Config {
     /// that goes to /run/goblins/bin.
     guest_agent: PathBuf,
     client: PathBuf,
+    /// The program that starts Docker for the goblin's user, also among them.
+    docker: Option<PathBuf>,
 
     argv: Vec<String>,
     cwd: String,
@@ -266,7 +270,13 @@ impl Relay {
 }
 
 /// Relay until the program has ended, and return its exit code.
-fn relay(stream: OwnedFd, host: Host, mut start: Start, ready: File) -> Result<i32, Error> {
+fn relay(
+    stream: OwnedFd,
+    host: Host,
+    mut start: Start,
+    ready: File,
+    answer: String,
+) -> Result<i32, Error> {
     let tunnel = Tunnel::new(&stream)?;
     let relay = Arc::new(Relay {
         tunnel: tunnel.clone(),
@@ -293,7 +303,7 @@ fn relay(stream: OwnedFd, host: Host, mut start: Start, ready: File) -> Result<i
                 let Some(mut ready) = ready.take() else {
                     return Err(io::Error::other("the guest was ready twice"));
                 };
-                ready.write_all(b"READY\n")?;
+                ready.write_all(answer.as_bytes())?;
                 let relay = relay.clone();
                 thread::spawn(move || {
                     let mut buffer = vec![0; goblins_init::MAX_MESSAGE];
@@ -375,6 +385,19 @@ async fn boot(
     }
     let setup = BoxCommand::new("/bin/sh").args(arguments);
     check(&vm, setup, "the box could not be set up; see above").await?;
+    let mut answer = "READY\n".to_owned();
+    if let Some(docker) = config.docker {
+        let docker = BoxCommand::new(docker.to_string_lossy());
+        let docker = docker.args([uid.to_string(), gid.to_string()]);
+        // The box is of use without it.
+        let code = vm::run(&vm, docker).await.unwrap_or_else(|error| {
+            eprintln!("goblins-vm-runner: cannot start Docker: {error}");
+            1
+        });
+        if code != 0 {
+            answer = format!("READY {code}\n");
+        }
+    }
 
     let agent = config.guest_agent.join("bin/goblins-guest-agent");
     let agent = BoxCommand::new(agent.to_string_lossy()).arg(PORT.to_string());
@@ -413,7 +436,7 @@ async fn boot(
         output: 0,
     };
     let (ended, end) = oneshot::channel();
-    thread::spawn(move || ended.send(relay(stream, host, start, ready)));
+    thread::spawn(move || ended.send(relay(stream, host, start, ready, answer)));
     end.await?
 }
 

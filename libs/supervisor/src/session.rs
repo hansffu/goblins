@@ -446,6 +446,8 @@ pub struct Session {
     /// `launch.shell_args` (a resumed conversation).
     pub(crate) arguments: Option<Vec<String>>,
     pub(crate) layout_detail: Option<String>,
+    /// What went wrong in a box that runs anyway.
+    pub(crate) box_problem: Option<String>,
     /// What this goblin, in a box, does not get from its raid owner.
     not_inherited: Vec<String>,
     pub(crate) discover: Option<goblins_runtime::launch::Discover>,
@@ -528,6 +530,7 @@ impl Session {
             recreated: Vec::new(),
             arguments: None,
             layout_detail: None,
+            box_problem: None,
             not_inherited: vec![],
             discover: None,
             layout: None,

@@ -11,6 +11,20 @@ const START: Duration = Duration::from_secs(120);
 /// daemon shows 512 characters of an error.
 const REASON: usize = 400;
 
+/// Why the box runs without the Docker of its configuration, from the exit code
+/// of the program that starts it (packages/box-docker/start.sh).
+fn docker_problem(code: &str) -> String {
+    let problem = match code {
+        "10" => "the group of your user has other members in the box",
+        "11" => "its daemon ended",
+        "12" => "its daemon did not answer in time",
+        _ => "it could not be set up",
+    };
+    format!(
+        "Docker did not start in the box: {problem}; see /var/log/goblins-docker/dockerd.log there"
+    )
+}
+
 impl Session {
     /// What a goblin in a box did not get of its scope's and its raid owner's.
     pub(crate) fn left_out(&self) -> Option<String> {
@@ -101,6 +115,7 @@ impl Session {
             "request_socket": self.directory.join("request.sock"),
             "guest_agent": config.guest_agent,
             "client": self.launch.client_package,
+            "docker": config.docker,
             "argv": argv,
             "cwd": cwd.unwrap_or(Path::new("/workspace")),
             // The image's own tools come last.
@@ -138,7 +153,8 @@ impl Session {
 
         let reply = process::helper_line(&mut File::from(reply), START, &self.cancel);
         match reply {
-            Ok(line) if line == "READY" => {
+            Ok(line) if line == "READY" || line.starts_with("READY ") => {
+                self.box_problem = line.strip_prefix("READY ").map(docker_problem);
                 self.event("started", json!({"box": directory}));
                 Ok(())
             }
