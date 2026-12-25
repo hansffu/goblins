@@ -246,7 +246,10 @@ member one docker run --rm -v "$PWD:/work" -v "$PWD/reference:/reference" goblin
   touch /work/as-root && cat /reference/kept && ! touch /reference/new'
 member one sh -c "echo > '$PWD/as-agent'"
 echo secret > ~/secret
-if member one docker run --rm --mount "type=bind,src=$HOME/secret,dst=/secret" goblins-test true; then exit 1; fi
+if refused=$(member one docker run --rm --mount "type=bind,src=$HOME/secret,dst=/secret" goblins-test true 2>&1)
+then exit 1; fi
+case $refused in *"bind source path does not exist"*) ;; *) exit 1 ;; esac
+case $(engines) in *dockerd*) ;; *) exit 1 ;; esac
 
 docker-goblins stop one
 docker-goblins stop two

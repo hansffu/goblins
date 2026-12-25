@@ -74,7 +74,7 @@ nix build .#checks.x86_64-linux.shell-goblins -o /tmp/goblins   # Goblins in the
 - =dev-goblins= does not build with this much memory: its Codex comes from a binary cache that the box's Nix does not use, so the box would compile it.
 - =target/= is in the workspace, so it is there for the next box, and the host uses the same one. File locks do not reach the other side: do not build or test in a checkout from the box and the host at the same time. A clean build takes 90 s there and 46 s on the box's own disk, which =export CARGO_TARGET_DIR=~/target= chooses; it is gone with the box.
 
-On the host, =nix develop -c just test-in-box scopes docker= runs the Rust, package, Rust host and Python stages of those [[file:../FEATURES.org][feature tasks]] in a fresh box, on a clone of what is committed. It shows the exit code of each stage and leaves the logs in =target/in-box=.
+On the host, =nix develop -c just test-in-box= runs the Rust, package, Rust host and Python stages of the feature tasks =scopes= and =docker= in a fresh box, on a clone of what is committed. It shows the exit code of each stage and the space on the box's disk, and leaves the logs in =target/in-box=.
 
 To bring other things along, name them in a file among =injectedFiles=, as the example does with the dev shell: a store path in its text comes to the box with all it depends on.
 
