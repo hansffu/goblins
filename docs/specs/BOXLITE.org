@@ -92,6 +92,7 @@ BoxLite 0.17.4 under real KVM, with its host jail and seccomp filter *off*, beca
 | Nix in the guest, sandboxed build | Works |
 | Building Goblins in the guest | Works |
 | =test_scopes=, =test_docker= and the Rust host tests in the guest | All pass since step 2 of [[file:BOXLITE-DOCKER-PLAN.org][guest-local Docker]], unchanged, with =TMPDIR= on the disk |
+| Compose, Testcontainers with Ryuk, and Gradle in goblins in the guest, and the Docker suite through a host command there | All pass since step 4 of the same plan, with =just test-in-box slow host-docker= |
 | =test_exec=, =test_isolation=, =test_terminals=, =test_path_grants= in the guest | All 17 pass with every shared store path registered |
 | Rust host tests in the guest | Ran through without failures |
 | Small box start | 1–2 s |
