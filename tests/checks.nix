@@ -65,6 +65,11 @@ let
     extraCommands = ''
       chmod -R u+w usr/libexec
       rm -r usr/libexec
+      # Without a newline at the end, which the contract allows.
+      for file in etc/passwd etc/group; do
+        printf %s "$(cat $file)" > file
+        mv file $file
+      done
     '';
   };
   brokenBoxImage = vmRunner.makeImage {

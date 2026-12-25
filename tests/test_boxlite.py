@@ -589,6 +589,11 @@ class BoxLifetimeTests(BoxTests):
         box = self.box(["TOOLS/bin/sleep", "100"], image="legacy-box-image")
         try:
             box.python("import os\nfor path in '/usr/bin/newuidmap', '/etc/subuid': assert not os.path.exists(path)")
+            # The image's files end without a newline.
+            for file, last in ("passwd", "nobody:x:65534:65534:nobody:/var/empty:/bin/false"), ("group", "nogroup:x:65534:"):
+                lines = box.python(f"print(open('/etc/{file}').read())").splitlines()
+                self.assertEqual(lines[-3], last)
+                self.assertTrue(lines[-2].startswith("agent:x:"), lines)
         finally:
             box.close()
 

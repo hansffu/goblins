@@ -43,7 +43,11 @@ const DRAIN: Duration = Duration::from_secs(5);
 const STOP: Duration = Duration::from_millis(1500);
 
 /// Sets up the goblin's box, as root.
-const SETUP: &str = concat!(include_str!("subordinate-ids.sh"), include_str!("setup.sh"));
+const SETUP: &str = concat!(
+    include_str!("managed-files.sh"),
+    include_str!("subordinate-ids.sh"),
+    include_str!("setup.sh")
+);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -23,8 +23,8 @@ mkdir -p /dev/net /run/goblins /var/log
 chmod 666 /dev/net/tun
 ln -s "$client/bin" /run/goblins/bin
 
-echo "agent:x:$uid:$gid::$home:/bin/sh" >> /etc/passwd
-echo "agent:x:$gid:" >> /etc/group
+append /etc/passwd "agent:x:$uid:$gid::$home:/bin/sh"
+append /etc/group "agent:x:$gid:"
 
 # The image asks for ID maps in the box with this folder. This comes before the
 # files below, which the goblin's user may be able to write to.
