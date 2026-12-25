@@ -1078,7 +1078,8 @@ class BoxWorkTests(BoxGoblins):
         [directory] = self.boxes.iterdir()
         processes = self.processes(directory)
         os.kill(self.machine(directory), signal.SIGKILL)
-        self.d.wait(lambda: self.d.get("boxed")["state"] in ("stopped", "failed"))
+        # By its ID: a name finds only a live goblin.
+        self.d.wait(lambda: self.d.get(record["id"])["state"] in ("stopped", "failed"))
         self.d.wait(lambda: not self.running(processes) and not directory.exists())
 
 
@@ -1221,8 +1222,11 @@ class BoxDockerTests(BoxDockerGoblins):
 
         with step("each engine goes on after the other ended"):
             self.sh("docker-goblins stop inner")
+            # Its name is taken until it has ended.
+            d.wait(lambda: self.sh("docker-goblins rpc sessions.get '{\"session\": \"inner\"}'", check=False).returncode)
             self.assertEqual(self.sh(page).stdout, "built\nreference\nstored\n\n")
-            self.sh("sh inner > inner.log 2>&1")
+            self.assertEqual(self.sh("sh inner > inner.log 2>&1", check=False).returncode, 0,
+                             (self.project / "inner.log").read_text())
             self.sh("docker compose down --volumes")
             self.assertEqual(self.sh("docker ps -aq; docker volume ls -q; docker network ls -q --filter type=custom").stdout,
                              "")
