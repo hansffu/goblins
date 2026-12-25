@@ -18,7 +18,29 @@ In the image:
 | A group =nixbld= with members, which are users in =/etc/passwd= | Nix builds as these users |
 | =/etc/passwd= and =/etc/group= as regular files, not links | Goblins adds the goblin's user, =agent=, to them |
 
+With =boxlite.hostNixCache= the image's Nix must also be able to use [[file:BOXLITE.org::*The host's store as a cache][the host's store]].
+
 The image's entrypoint, command and user are not used. Its environment is. For Bubblewrap goblins in the box, also include =bwrap=.
+
+** Scopes inside the box
+
+Goblins that you start inside a box, with a Goblins server of its own there, can use scopes and their Docker engines only if the box has =newuidmap=, =newgidmap= and subordinate IDs. This part of the contract is optional: an image without it boots as before, and only those scopes fail, with a message that names what is missing.
+
+An image asks Goblins to set this up with the folder =/usr/libexec/goblins=, which holds =newuidmap= and =newgidmap= from shadow, as programs that run in the image. In each new box Goblins then, as root and before any of your files are there:
+
+- copies the two to =/usr/bin=, owned by root and with the set-user-ID bit;
+- gives your UID 65536 IDs in each of =/etc/subuid= and =/etc/subgid=, from 100000 or the first place after it that is free of the IDs in =/etc/passwd= and =/etc/group= and of the ranges already in the file, which it leaves alone;
+- makes =/=, =/etc=, =/etc/passwd=, =/etc/group=, =/usr= and =/usr/bin= root's, and writable for root alone.
+
+=/etc/subuid= and =/etc/subgid= may be missing. If they are there, they must be regular files that end with a newline, without a range for =agent=, for your UID or for another account with your UID; =useradd= adds one, so remove it. =/etc=, =/usr= and =/usr/bin= must not be links. The box does not start if there is no safe range, and says why.
+
+Nothing of yours can take the place of these files. With such an image, the default one among them, a box does not start if a file grant, a scope's storage or one of =injectedFiles= is =/etc/passwd=, =/etc/group=, =/etc/subuid=, =/etc/subgid=, =/usr/bin/newuidmap= or =/usr/bin/newgidmap=, or a folder that holds one, such as =/etc= or =/usr=. Other files in those folders are fine. To add accounts, put them in an image.
+
+Docker for the box's own user, =boxlite.docker=, needs none of this and nothing else from the image: Goblins brings the engine along. It only refuses to start it if another account of the image shares your primary group; see [[file:BOXLITE.org::*When Docker does not start][the guide]].
+
+Without that folder Goblins changes none of this, so an image can also bring its own helpers in =/usr/bin= and its own ranges for =agent=.
+
+** What is checked
 
 Goblins checks the layout before the box boots, and looks for the common mistakes in the rest right after. It checks that =nixbld= has members, but not that they are in =/etc/passwd=; Nix reports that when it builds. An image that fails a check is refused with one line for each problem:
 
@@ -34,7 +56,7 @@ Keep the image small. BoxLite unpacks it for every new box, which takes most of 
 
 * The default image
 
-[[file:../../packages/vm-runner/image.nix][packages/vm-runner/image.nix]] builds it with Nix. It holds Bash, coreutils, =mount= and the rest of util-linux, Nix, Bubblewrap and CA certificates.
+[[file:../../packages/vm-runner/image.nix][packages/vm-runner/image.nix]] builds it with Nix. It holds Bash, coreutils, =mount= and the rest of util-linux, Nix, Bubblewrap, CA certificates, and shadow's =newuidmap= and =newgidmap= for scopes inside the box.
 
 * Make your own
 

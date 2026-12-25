@@ -42,3 +42,17 @@ Every start unpacks the image, which takes about three seconds and 700 MB of tem
 Goblins started inside a box cannot use scopes or Docker, because the default image has no subordinate user IDs. The box itself can join a scope on the host.
 
 Features of a goblin now depend on its runtime, so a client must use what the goblin reports and must not take a missing `identity` for a goblin that failed to start.
+
+## Follow-up, 2026-12-25
+
+The paragraph above about scopes and Docker inside a box no longer holds. The runtime now boots BoxLite's Docker kernel, with bridges, packet filtering and NAT, and the default image has the mapping helpers and subordinate IDs. Goblins that a server inside the box starts can use scopes and their rootless Docker engines, with the same code and policies as on the host, and the scope and Docker tests pass there unchanged. The decision stands: a box still gets no engine from the host, and does not join the network, processes or Docker engine of a scope there. The design is [BOXLITE-DOCKER.org](../specs/BOXLITE-DOCKER.org).
+
+## Follow-up, 2026-12-25: Docker for the box's user
+
+A box can also have a Docker engine for the goblin itself, with `boxlite.docker`, off by default. Guest root starts nixpkgs' unpatched, rootful `dockerd` while the box is set up, and the goblin reaches it through a socket in the guest. The virtual machine is the boundary, so the goblin may become root in it, which the socket amounts to. The rootless engine with Goblins' patch stays with scopes, where the kernel is shared.
+
+The engine belongs to the box and not to Goblins: it has no approval, lease, record or RPC, `goblin enable-docker` and `docker.enable` keep their meaning, and it ends with the machine. If it does not start, the box runs without it and the launch says why.
+
+## Follow-up, 2026-12-25: the host's store as a cache
+
+A box can copy valid paths from the host's store on request, with `boxlite.hostNixCache`, off by default. The supervisor starts Nix's own `nix-store --serve`, which can only read, for each connection from the guest's Nix that the runner relays. The daemon does not take part. The guest still gets neither the host's store nor its daemon's socket, and cannot make the host build, fetch or keep anything. In return the box can read every valid store path whose name it knows, and trusts those paths without a signature.

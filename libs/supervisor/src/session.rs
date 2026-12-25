@@ -88,7 +88,7 @@ fn canonical_store_output(path: &Path) -> bool {
 
 /// Pass the descriptors in `keep` to `command`, with this limit on descriptors
 /// if there is one, and have the command end with this thread.
-fn inherit(
+pub(crate) fn inherit(
     command: &mut Command,
     keep: Vec<std::os::fd::RawFd>,
     descriptors: Option<libc::rlimit>,
@@ -407,6 +407,8 @@ pub struct Session {
     helper: Option<Child>,
     /// The box's disk, removed once the box has ended.
     box_storage: Option<crate::boxes::Storage>,
+    /// Reads the host's store for the box, if its configuration asks for that.
+    host_store: Option<crate::host_store::HostStore>,
     network: Option<crate::network::Network>,
     /// Configured port mappings, listening once the daemon admitted them;
     /// taken by the event pump when the goblin started (ADR 0023).
@@ -446,6 +448,8 @@ pub struct Session {
     /// `launch.shell_args` (a resumed conversation).
     pub(crate) arguments: Option<Vec<String>>,
     pub(crate) layout_detail: Option<String>,
+    /// What went wrong in a box that runs anyway.
+    pub(crate) box_problem: Option<String>,
     /// What this goblin, in a box, does not get from its raid owner.
     not_inherited: Vec<String>,
     pub(crate) discover: Option<goblins_runtime::launch::Discover>,
@@ -502,6 +506,7 @@ impl Session {
             control: None,
             helper: None,
             box_storage: None,
+            host_store: None,
             network: None,
             scope: None,
             scope_broker: None,
@@ -528,6 +533,7 @@ impl Session {
             recreated: Vec::new(),
             arguments: None,
             layout_detail: None,
+            box_problem: None,
             not_inherited: vec![],
             discover: None,
             layout: None,
@@ -2263,6 +2269,7 @@ impl Session {
                 let _ = helper.wait();
             }
         }
+        self.host_store.take();
         // Before this session lets go of what the box used.
         if let Some(storage) = self.box_storage.take()
             && let Err(error) = storage.remove()

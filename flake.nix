@@ -86,7 +86,7 @@
             shell = dockerShell;
             # Only here, because it brings BoxLite and the default image.
             box-codex = import ./nix/demo-goblins/box-codex.nix {
-              inherit pkgs;
+              inherit pkgs demoBox;
               inherit (goblinsLib) commonTools;
               inherit (goblinsLib.builders) mkCodexGoblin;
               inherit (llm-agents.packages.${system}) codex;
@@ -101,17 +101,44 @@
           inherit pkgs devShell;
           inherit (goblinsLib) commonTools;
           inherit (goblinsLib.builders) mkGoblin;
-          sources = [
-            nixpkgs
-            ghostty
-            llm-agents
-          ];
+          inherit sources;
         };
+        # For `just test-in-box full`: a shell with the same VM settings as box-codex.
+        goblins.tests = import ./nix/demo-goblins/shell.nix {
+          inherit pkgs;
+          inherit (goblinsLib.builders) mkGoblin;
+          options = demoBox // {
+            allowedPackages = goblinsLib.commonTools;
+            allowedRunTargets = [ ];
+          };
+        };
+      };
+      sources = [
+        nixpkgs
+        ghostty
+        llm-agents
+      ];
+      # Docker gives the demo agent root in its VM. Keep it opt-in for users of lib.testBox.
+      demoBox = testBox // {
+        boxlite = testBox.boxlite // {
+          docker = true;
+        };
+      };
+      testBox = import ./nix/demo-goblins/test-box.nix {
+        inherit
+          pkgs
+          nixpkgs
+          devShell
+          sources
+          ;
       };
       devShell = import ./nix/dev-shell.nix { inherit nixpkgs ghostty; };
     in
     {
-      lib.${system} = goblinsLib;
+      # testBox: options for running the full suite in a box.
+      lib.${system} = goblinsLib // {
+        inherit testBox;
+      };
       homeManagerModules.default = homeManagerModule;
       packages.${system} = {
         goblins = goblinsLib.builders.host;

@@ -3,12 +3,16 @@
 //! relays it, with the descriptors' contents, to the agent in the guest.
 //!
 //! Its input ends when the goblin must stop, it writes READY to its output once
-//! the goblin runs, and its exit code is that of the goblin's program.
+//! the goblin runs, and its exit code is that of the goblin's program. If the
+//! box's Docker did not start, READY is followed by the exit code of the program
+//! that starts it.
 use crate::{Error, exit_code, share, terminal, vm};
-use boxlite::{BoxCommand, BoxliteRuntime, LiteBox, NetworkSpec};
+use boxlite::{
+    BoxCommand, BoxliteRuntime, LiteBox, NetworkSpec, experimental::nested_virtualization,
+};
 use futures::StreamExt;
 use goblins_init::{Command, Event};
-use goblins_tunnel::{FromGuest, OnDrop, Size, Start, ToGuest, Tunnel, send_init};
+use goblins_tunnel::{FromGuest, OnDrop, Service, Size, Start, ToGuest, Tunnel, send_init};
 use goblins_unix as unix;
 use serde::Deserialize;
 use std::{
@@ -20,7 +24,7 @@ use std::{
         fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd},
         unix::net::UnixStream,
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU32, Ordering},
@@ -32,13 +36,20 @@ use tokio::sync::oneshot;
 
 /// Where the guest agent listens until the runner has connected.
 const PORT: u16 = 41000;
-/// Connections to request.sock at a time. The guest agent opens at most half.
+/// Connections to each service at a time. The guest agent opens at most half.
 const CONNECTIONS: usize = 128;
 /// How long the rest of the output may take once the program has ended.
 const DRAIN: Duration = Duration::from_secs(5);
 /// How long an orderly stop may take, until the process has exited. The VM ends
 /// with the runner in any case.
 const STOP: Duration = Duration::from_millis(1500);
+
+/// Sets up the goblin's box, as root.
+const SETUP: &str = concat!(
+    include_str!("managed-files.sh"),
+    include_str!("subordinate-ids.sh"),
+    include_str!("setup.sh")
+);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,11 +73,20 @@ pub struct Config {
     input: RawFd,
     output: RawFd,
     request_socket: PathBuf,
+    /// Another, if the guest's Nix may read the host's store: the supervisor
+    /// serves each socket that it gets over this one.
+    #[serde(default)]
+    host_store: Option<RawFd>,
 
     /// Packages among the store paths: the agent for the guest, and the client
     /// that goes to /run/goblins/bin.
     guest_agent: PathBuf,
     client: PathBuf,
+    /// The program that starts Docker for the goblin's user, also among them.
+    docker: Option<PathBuf>,
+    /// Whether the guest gets a /dev/kvm of its own.
+    #[serde(default)]
+    nested_virtualization: bool,
 
     argv: Vec<String>,
     cwd: String,
@@ -89,6 +109,7 @@ struct Host {
     input: OwnedFd,
     output: OwnedFd,
     request_socket: OwnedFd,
+    store: Option<OwnedFd>,
 }
 
 /// A program's streams, ready to be relayed once the guest knows of them.
@@ -109,6 +130,21 @@ struct Relay {
     exits: Mutex<Vec<thread::JoinHandle<()>>>,
     next_channel: AtomicU32,
     connections: Arc<()>,
+    /// The channel to the supervisor for the host's store, and the connections
+    /// to it, if the guest may have any.
+    store: Option<(OwnedFd, Arc<()>)>,
+}
+
+/// The store that the guest's Nix asks first. For the host `localhost` Nix runs
+/// the program itself, without SSH. Host paths may lack a signature, so this
+/// store is trusted, and only this one. A Nix client keeps its connections until
+/// it ends, and the guest agent accepts only so many, so each gets one.
+fn host_store_url(guest_agent: &Path) -> String {
+    let program = guest_agent.join("bin/goblins-guest-agent");
+    format!(
+        "ssh://localhost?max-connections=1&priority=10&remote-program={}&trusted=true",
+        program.display()
+    )
 }
 
 impl Relay {
@@ -228,16 +264,39 @@ impl Relay {
         Ok(())
     }
 
-    /// Give a connection in the guest one of its own to the host's socket.
-    fn connect(self: &Arc<Self>, from_guest: u32, to_guest: u32) -> io::Result<()> {
-        let permit = self.connections.clone();
+    /// Give a connection in the guest one of its own to the service.
+    fn connect(
+        self: &Arc<Self>,
+        service: Service,
+        from_guest: u32,
+        to_guest: u32,
+    ) -> io::Result<()> {
+        let store = self.store.as_ref();
+        let permit = match service {
+            Service::Requests => self.connections.clone(),
+            Service::HostStore => store
+                .map(|store| store.1.clone())
+                .ok_or_else(|| io::Error::other("the guest may not read the host's store"))?,
+        };
         if Arc::strong_count(&permit) > CONNECTIONS {
             return Err(io::Error::other("the guest opened too many connections"));
         }
-        let path = format!("/proc/self/fd/{}", self.request_socket.as_raw_fd());
         // A socket without a peer looks to the guest like one that was closed.
-        let socket =
-            UnixStream::connect(path).or_else(|_| UnixStream::pair().map(|pair| pair.0))?;
+        let (mut socket, peer) = UnixStream::pair()?;
+        match service {
+            Service::Requests => {
+                let path = format!("/proc/self/fd/{}", self.request_socket.as_raw_fd());
+                if let Ok(connected) = UnixStream::connect(path) {
+                    socket = connected;
+                }
+            }
+            Service::HostStore => {
+                if let Some((supervisor, _)) = store {
+                    let _ = send_init(supervisor.as_raw_fd(), &[0], &[peer.as_raw_fd()]);
+                }
+            }
+        }
+        drop(peer);
         let socket = Arc::new(OwnedFd::from(socket));
         self.tunnel.receive(from_guest, socket.clone(), {
             let socket = socket.clone();
@@ -263,7 +322,13 @@ impl Relay {
 }
 
 /// Relay until the program has ended, and return its exit code.
-fn relay(stream: OwnedFd, host: Host, mut start: Start, ready: File) -> Result<i32, Error> {
+fn relay(
+    stream: OwnedFd,
+    host: Host,
+    mut start: Start,
+    ready: File,
+    answer: String,
+) -> Result<i32, Error> {
     let tunnel = Tunnel::new(&stream)?;
     let relay = Arc::new(Relay {
         tunnel: tunnel.clone(),
@@ -273,6 +338,7 @@ fn relay(stream: OwnedFd, host: Host, mut start: Start, ready: File) -> Result<i
         exits: Mutex::default(),
         next_channel: AtomicU32::new(2),
         connections: Arc::new(()),
+        store: host.store.map(|store| (store, Arc::new(()))),
     });
     let tty = unsafe { libc::isatty(host.input.as_raw_fd()) } == 1;
     let attached = relay.attach(tty, host.input, vec![host.output])?;
@@ -290,7 +356,7 @@ fn relay(stream: OwnedFd, host: Host, mut start: Start, ready: File) -> Result<i
                 let Some(mut ready) = ready.take() else {
                     return Err(io::Error::other("the guest was ready twice"));
                 };
-                ready.write_all(b"READY\n")?;
+                ready.write_all(answer.as_bytes())?;
                 let relay = relay.clone();
                 thread::spawn(move || {
                     let mut buffer = vec![0; goblins_init::MAX_MESSAGE];
@@ -304,9 +370,10 @@ fn relay(stream: OwnedFd, host: Host, mut start: Start, ready: File) -> Result<i
             }
             FromGuest::Init { event, written } => relay.guest_event(event, written)?,
             FromGuest::Connect {
+                service,
                 from_guest,
                 to_guest,
-            } => relay.connect(from_guest, to_guest)?,
+            } => relay.connect(service, from_guest, to_guest)?,
             FromGuest::Ended { code: ended } => {
                 code = Some(ended);
                 // The rest of the output may still be on its way.
@@ -351,6 +418,9 @@ async fn boot(
         vm::folder(&config.directory.join("files"), "/.goblins/files", false),
         vm::folder(&config.directory.join("store"), "/.goblins/store", true),
     ];
+    if config.nested_virtualization {
+        nested_virtualization::configure(&mut options);
+    }
     let vm = runtime.create(options, None).await?;
     // For the supervisor's cleanup, which may have to do without the runner.
     fs::write(config.directory.join("box-id"), vm.id().to_string())?;
@@ -358,20 +428,36 @@ async fn boot(
     started.set(true);
 
     let client = config.client.to_string_lossy().into_owned();
+    let store = host.store.as_ref();
+    let store = store.map(|_| host_store_url(&config.guest_agent));
     let mut arguments = vec![
         "-c".into(),
-        include_str!("setup.sh").into(),
+        SETUP.into(),
         "goblins-setup".into(),
         uid.to_string(),
         gid.to_string(),
         config.home,
         client,
+        store.unwrap_or_default(),
     ];
     for path in share::outermost(&config.grants) {
         arguments.push(path.to_str().ok_or("a grant's path is not UTF-8")?.into());
     }
     let setup = BoxCommand::new("/bin/sh").args(arguments);
     check(&vm, setup, "the box could not be set up; see above").await?;
+    let mut answer = "READY\n".to_owned();
+    if let Some(docker) = config.docker {
+        let docker = BoxCommand::new(docker.to_string_lossy());
+        let docker = docker.args([uid.to_string(), gid.to_string()]);
+        // The box is of use without it.
+        let code = vm::run(&vm, docker).await.unwrap_or_else(|error| {
+            eprintln!("goblins-vm-runner: cannot start Docker: {error}");
+            1
+        });
+        if code != 0 {
+            answer = format!("READY {code}\n");
+        }
+    }
 
     let agent = config.guest_agent.join("bin/goblins-guest-agent");
     let agent = BoxCommand::new(agent.to_string_lossy()).arg(PORT.to_string());
@@ -408,9 +494,10 @@ async fn boot(
         terminal: None,
         input: 0,
         output: 0,
+        host_store: host.store.is_some(),
     };
     let (ended, end) = oneshot::channel();
-    thread::spawn(move || ended.send(relay(stream, host, start, ready)));
+    thread::spawn(move || ended.send(relay(stream, host, start, ready, answer)));
     end.await?
 }
 
@@ -429,6 +516,9 @@ pub fn run(config: &str, jail: bool) -> Result<i32, Error> {
     unix::cvt(unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 4u32) } as i32)?;
     let mut lifetime = File::from(io::stdin().as_fd().try_clone_to_owned()?);
     let ready = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+    // The supervisor reads the log once this is closed, so not before an error
+    // is in it: only when the process exits.
+    std::mem::forget(ready.try_clone()?);
     unix::cvt(unsafe { libc::dup2(File::open("/dev/null")?.as_raw_fd(), 0) })?;
     unix::cvt(unsafe { libc::dup2(2, 1) })?;
     let host = Host {
@@ -437,6 +527,7 @@ pub fn run(config: &str, jail: bool) -> Result<i32, Error> {
         output: passed(config.output)?,
         // Its folder may be in /tmp, which the namespace replaces.
         request_socket: share::open(&config.request_socket)?,
+        store: config.host_store.map(passed).transpose()?,
     };
 
     crate::image::check_layout(&config.image)?;
@@ -462,7 +553,7 @@ pub fn run(config: &str, jail: bool) -> Result<i32, Error> {
         let _ = stopped.send(());
     });
     tokio::runtime::Runtime::new()?.block_on(async {
-        let runtime = vm::runtime(home)?;
+        let runtime = vm::runtime(home, config.nested_virtualization)?;
         let started = Cell::new(false);
         let result = tokio::select! {
             result = boot(&runtime, config, host, ready, jail, &started) => result,
@@ -483,4 +574,100 @@ pub fn run(config: &str, jail: bool) -> Result<i32, Error> {
         let _ = runtime.shutdown(Some(1)).await;
         Ok(code)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, process::Command};
+
+    /// The first subordinate ID beside these users and ranges, or the reason
+    /// that there is none. The goblin's user is 1000.
+    fn subordinate_ids(name: &str, users: &str, ranges: &str) -> Result<String, String> {
+        let dir = std::env::temp_dir().join(format!("vm-runner-{name}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("users"), users).unwrap();
+        fs::write(dir.join("groups"), "root:x:0:\nteam:x:300000:\n").unwrap();
+        fs::write(dir.join("ranges"), ranges).unwrap();
+        let script = concat!(
+            include_str!("subordinate-ids.sh"),
+            "subordinate_ids ranges 1000 users groups"
+        );
+        let output = Command::new("/bin/sh")
+            .args(["-euc", script])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap().trim().to_owned();
+        if output.status.success() {
+            Ok(text(output.stdout))
+        } else {
+            Err(text(output.stderr))
+        }
+    }
+
+    #[test]
+    fn subordinate_ids_overlap_no_account_or_range() {
+        let agent = "root:x:0:0::/:/bin/sh\nagent:x:1000:1000::/:/bin/sh\n";
+        for (users, ranges, start) in [
+            (agent, "", "100000"),
+            // The goblin's own ID, and one just past the range.
+            ("agent:x:100000:100000::/:/bin/sh\n", "", "100001"),
+            ("agent:x:165536:165536::/:/bin/sh\n", "", "100000"),
+            // A group that only its user names, and one after a range.
+            ("web:x:500:100010::/:/bin/false\n", "", "100011"),
+            (agent, "a:100000:150000\n", "300001"),
+            // Ranges in any order, the last of which leads into the first.
+            (
+                agent,
+                "b:165536:65536\n# a comment\na:100000:65536\n",
+                "231072",
+            ),
+        ] {
+            let found = subordinate_ids("free", users, ranges);
+            assert_eq!(found.as_deref(), Ok(start), "{users}{ranges}");
+        }
+    }
+
+    #[test]
+    fn unsafe_ranges_are_explained() {
+        for (ranges, problem) in [
+            ("agent:0:65536\n", "already has a range"),
+            ("1000:0:65536\n", "already has a range"),
+            ("dev:200000:65536\n", "already has a range"),
+            ("a:100000:65536", "does not end with a newline"),
+            ("a:many:65536\n", "not NAME:START:COUNT: a:many:65536"),
+            ("a:0:4294967295\n", "leave no 65536 IDs"),
+        ] {
+            let users = "dev:x:1000:1000::/:/bin/sh\nagent:x:1000:1000::/:/bin/sh\n";
+            let error = subordinate_ids("unsafe", users, ranges);
+            assert!(error.as_ref().unwrap_err().contains(problem), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn files_that_hide_managed_ones_are_refused() {
+        let script = concat!(include_str!("managed-files.sh"), "keep_managed \"$@\"");
+        for (path, hidden) in [
+            ("/etc/passwd", Some("/etc/passwd")),
+            ("/etc/subgid", Some("/etc/subgid")),
+            ("/usr/bin/newuidmap", Some("/usr/bin/newuidmap")),
+            ("/etc", Some("/etc/passwd")),
+            ("/usr", Some("/usr/bin/newuidmap")),
+            ("/etc/passwd-", None),
+            ("/etc/codex/config.toml", None),
+            ("/usr/local", None),
+        ] {
+            let output = Command::new("/bin/sh")
+                .args(["-euc", script, "setup", "/workspace", path])
+                .output()
+                .unwrap();
+            let error = String::from_utf8(output.stderr).unwrap();
+            match hidden {
+                Some(hidden) => assert!(error.contains(hidden), "{path}: {error}"),
+                None => assert_eq!(error, "", "{path}"),
+            }
+            assert_eq!(output.status.success(), hidden.is_none(), "{path}");
+        }
+    }
 }

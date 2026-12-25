@@ -11,6 +11,21 @@ const START: Duration = Duration::from_secs(120);
 /// daemon shows 512 characters of an error.
 const REASON: usize = 400;
 
+/// Why the box runs without the Docker of its configuration, from the exit code
+/// of the program that starts it (packages/box-docker/start.sh).
+fn docker_problem(code: &str) -> String {
+    let problem = match code {
+        "10" => "the group of your user has other members in the box",
+        "11" => "its daemon ended",
+        "12" => "its daemon did not answer in time",
+        // It may have failed before it had a log.
+        _ => return "Docker did not start in the box: it could not be set up".into(),
+    };
+    format!(
+        "Docker did not start in the box: {problem}; see /run/goblins/docker-log/dockerd.log there"
+    )
+}
+
 impl Session {
     /// What a goblin in a box did not get of its scope's and its raid owner's.
     pub(crate) fn left_out(&self) -> Option<String> {
@@ -81,6 +96,15 @@ impl Session {
             (in_r, out_w)
         };
         let (init_control, init_peer) = goblins_init::pair()?;
+        // Without this end the runner has nothing to ask.
+        let host_store = if config.host_nix_cache {
+            let log = File::create(self.directory.join("host-store.log"))?;
+            let (service, runner) = crate::host_store::HostStore::start(log)?;
+            self.host_store = Some(service);
+            Some(runner)
+        } else {
+            None
+        };
         let mut argv = vec![self.launch.shell.display().to_string()];
         argv.extend_from_slice(self.arguments.as_ref().unwrap_or(&self.launch.shell_args));
         let cwd = self.launch.cwd.as_deref();
@@ -101,6 +125,9 @@ impl Session {
             "request_socket": self.directory.join("request.sock"),
             "guest_agent": config.guest_agent,
             "client": self.launch.client_package,
+            "docker": config.docker,
+            "nested_virtualization": config.nested_virtualization,
+            "host_store": host_store.as_ref().map(AsRawFd::as_raw_fd),
             "argv": argv,
             "cwd": cwd.unwrap_or(Path::new("/workspace")),
             // The image's own tools come last.
@@ -126,6 +153,7 @@ impl Session {
             input.as_raw_fd(),
             output.as_raw_fd(),
         ];
+        keep.extend(host_store.as_ref().map(AsRawFd::as_raw_fd));
         keep.extend(grants.iter().map(|(file, _, _)| file.as_raw_fd()));
         // The runner serves the box's files, so it keeps the higher limit.
         inherit(&mut command, keep, None);
@@ -134,11 +162,12 @@ impl Session {
         self.control = Some(init_control);
         self.helper_input = Some(File::from(held));
         // Ours of the descriptors that the runner has now.
-        drop((command, init_peer, input, output, grants));
+        drop((command, init_peer, input, output, grants, host_store));
 
         let reply = process::helper_line(&mut File::from(reply), START, &self.cancel);
         match reply {
-            Ok(line) if line == "READY" => {
+            Ok(line) if line == "READY" || line.starts_with("READY ") => {
+                self.box_problem = line.strip_prefix("READY ").map(docker_problem);
                 self.event("started", json!({"box": directory}));
                 Ok(())
             }
@@ -150,6 +179,18 @@ impl Session {
                 let reason: String = log.chars().skip(skipped).collect();
                 Err(format!("the box did not start ({error}): {}", reason.trim()).into())
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_docker_that_got_as_far_as_its_log_points_to_it() {
+        for (code, log) in [("1", false), ("10", true), ("11", true), ("12", true)] {
+            assert_eq!(docker_problem(code).contains("dockerd.log"), log, "{code}");
         }
     }
 }

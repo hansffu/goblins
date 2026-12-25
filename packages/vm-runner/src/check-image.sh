@@ -13,6 +13,19 @@ done
 for file in /etc/passwd /etc/group; do
   if [ -L "$file" ] || [ ! -f "$file" ]; then missing "$file must be a regular file"; fi
 done
+if [ -d /usr/libexec/goblins ]; then
+  for file in /etc/subuid /etc/subgid; do
+    if [ -L "$file" ] || { [ -e "$file" ] && [ ! -f "$file" ]; }; then
+      missing "$file must be a regular file"
+    fi
+  done
+  for folder in /etc /usr /usr/bin; do
+    if [ -L "$folder" ]; then missing "$folder must be a folder, not a link"; fi
+  done
+  for tool in newuidmap newgidmap; do
+    [ -x "/usr/libexec/goblins/$tool" ] || missing "/usr/libexec/goblins/$tool is missing"
+  done
+fi
 while IFS=: read -r name _ _ members; do
   [ "$name" = nixbld ] && builders=$members
 done 2> /dev/null < /etc/group

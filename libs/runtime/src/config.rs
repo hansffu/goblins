@@ -113,6 +113,15 @@ pub struct Boxlite {
     pub cpus: u32,
     pub memory_mib: u32,
     pub disk_gb: u64,
+    /// The program that starts Docker in the box for the goblin's user.
+    #[serde(default)]
+    pub docker: Option<PathBuf>,
+    /// Whether the box gets a /dev/kvm of its own, for virtual machines in it.
+    #[serde(default)]
+    pub nested_virtualization: bool,
+    /// Whether the box's Nix may copy valid paths from the host's store.
+    #[serde(default)]
+    pub host_nix_cache: bool,
 }
 /// A launch option a raid owner picks with `goblin run -o NAME=CHOICE`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

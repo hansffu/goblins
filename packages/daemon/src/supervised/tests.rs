@@ -34,14 +34,6 @@ pub(crate) fn executable(root: &Path, mode: &str) -> Executable {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     Executable::from_path(Some(path))
 }
-pub(crate) fn pause(runtime: &Supervised) {
-    runtime
-        .process
-        .as_ref()
-        .unwrap()
-        .child
-        .signal_for_test(libc::SIGSTOP);
-}
 fn source(root: &Path) -> Source {
     Source::Host {
         configuration: root.join("absent.json"),

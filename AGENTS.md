@@ -22,8 +22,9 @@ Run one test runner at a time per checkout and cache. This applies across the wh
 
 A Bubblewrap sandbox cannot create namespaces, even with `bwrap` on `PATH`, so tests that start goblins need another place to run:
 
-- A raid member with the `boxlite` runtime, if `goblin targets` has one (its description says so), can build and run `test_isolation`, `test_exec`, `test_terminals` and `test_path_grants`. It shares the workspace but no file locks, so it must set `CARGO_TARGET_DIR` and `GOBLINS_TEST_CACHE` to folders on its own disk, such as `~/target` and `~/test-cache`, instead of using the shared `target/`. Heavy Nix builds need 8 GB of memory, or fewer jobs at a time. See [Develop Goblins in a box](docs/guides/BOXLITE.org#develop-goblins-in-a-box).
-- The host, with `goblin host run`, is for tests that need scopes, Docker or `boxlite` itself, for `just test-merge`, and for the tests above when there is no such member. Always pass `--timeout`. Tests must start their Goblins server with its own `--state-dir`, as the test helpers do.
+- A raid member whose description says that it runs every test, such as `box-codex`, can run all of them, `just test-merge` included, without host commands: `nix develop -c just test-merge` in the checkout. Its dev shell already keeps builds, caches and temporary files on its own disk. Prefer it to the host when `goblin targets` has one. See [Run every test in a box](docs/guides/BOXLITE.org#run-every-test-in-a-box).
+- Another raid member with the `boxlite` runtime, if `goblin targets` has one (its description says so), can build Goblins and run `test_isolation`, `test_exec`, `test_terminals`, `test_path_grants` and the tests of scopes and Docker (`just test-feature scopes docker`, where the tests with boxes are skipped for lack of KVM). It shares the workspace but no file locks, so it must set `CARGO_TARGET_DIR` and `GOBLINS_TEST_CACHE` to folders on its own disk, such as `~/target` and `~/test-cache`, instead of using the shared `target/`. For Docker it must also set `TMPDIR` to a short path on its disk, such as `~/tmp`, inside the dev shell. Heavy Nix builds need 8 GB of memory, or fewer jobs at a time. See [Develop Goblins in a box](docs/guides/BOXLITE.org#develop-goblins-in-a-box).
+- The host, with `goblin host run`, is for `just test-in-box`, which runs the scope and Docker tests in a fresh box, or the merge gate with `full`, and, when there is no such member, for `just test-merge` and the tests above. Always pass `--timeout`. Tests must start their Goblins server with its own `--state-dir`, as the test helpers do.
 
 Keep `tests/features.toml` current when adding tests or features; `just test-feature-check` finds unmapped tests and stale selectors.
 
@@ -46,6 +47,8 @@ Reuse a raid member of the other model whose role is `reviewer`. If there is non
 Send the reviewer the diff, the intent and the files to check against. Verify each finding before acting on it, and send fixes back until the reviewer has no remaining findings.
 
 ## Commits
+
+Include a `Co-Authored-By` trailer for the agent making each commit, including merge commits. Codex uses `Co-Authored-By: Codex <noreply@openai.com>`. Claude uses its model name and `<noreply@anthropic.com>`.
 
 Commit each logical change on its own; a change the user asks for after review is a new change, with its own review and commit.
 

@@ -75,6 +75,8 @@ def recommend(paths, data):
         matches = []
         module = Path(path).stem if path.startswith("tests/test_") and path.endswith(".py") else None
         for name, feature in data["features"].items():
+            if feature.get("env"):
+                continue  # Opt-in: only for those who name it.
             if any(fnmatch.fnmatchcase(path, pattern) for pattern in feature["paths"]) or module and any(
                     selector == module or selector.startswith(module + ".") for selector in feature["python"]):
                 matches.append(name)
@@ -184,7 +186,8 @@ def main(argv=None):
     parser.add_argument("--plan", action="store_true", help="show checks without running or building anything")
     parser.add_argument("--paths", nargs="+", default=[], help="recommend tasks for repository-relative paths")
     parser.add_argument("--changed", metavar="BASE", help="include branch/worktree/untracked changes since merge-base with BASE")
-    parser.add_argument("-j", "--jobs", type=int, choices=(1, 2, 4, 8, 12), default=12)
+    parser.add_argument("-j", "--jobs", type=int, choices=(1, 2, 4, 8, 12),
+                        default=int(os.environ.get("GOBLINS_TEST_JOBS", 12)))
     parser.add_argument("--stage", help="run only this stage of the selection, e.g. rust-host or packaged-smoke")
     args = parser.parse_args(argv)
     try:

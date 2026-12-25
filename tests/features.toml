@@ -159,10 +159,10 @@ checks = []
 paths = [".github/release.py", "tests/api_schema.py", "tests/api_playground.py", "nix/openrpc-playground.nix"]
 
 [features.boxlite]
-description = "BoxLite's runner, the agent in the guest and their tunnel, the patched runtime, the default image and the image contract, and goblins in boxes; needs /dev/kvm and user namespaces"
+description = "BoxLite's runner, the agent in the guest and their tunnel, the patched runtime, the default image and the image contract, Docker for a box's user, and goblins in boxes; needs /dev/kvm and user namespaces"
 python = ["test_boxlite"]
 checks = ["nix"]
-paths = ["packages/vm-runner/*", "skills/goblins-box/*", "nix/demo-goblins/box.nix", "nix/demo-goblins/box-codex.nix", "packages/guest-agent/*", "libs/tunnel/*", "libs/supervisor/src/boxes.rs", "libs/supervisor/src/session/boxlite.rs", "tests/box_support.py"]
+paths = ["packages/vm-runner/*", "skills/goblins-box/*", "nix/demo-goblins/box.nix", "nix/demo-goblins/box-codex.nix", "nix/demo-goblins/test-box.nix", "packages/guest-agent/*", "packages/box-docker/*", "libs/tunnel/*", "libs/supervisor/src/boxes.rs", "libs/supervisor/src/host_store.rs", "libs/supervisor/src/session/boxlite.rs", "tests/box_support.py", "tests/in-box.sh"]
 
 [features.packaging]
 description = "All Nix checks and packaged server/exec/root smoke tests"
@@ -171,11 +171,18 @@ checks = ["nix", "packaged"]
 paths = ["packages/*/*.nix", "packages/docker/*", "nix/builders/rust.nix", "nix/builders/default.nix", "nix/goblins/skills.nix", "nix/demo-goblins/default.nix", "nix/demo-goblins/shell.nix"]
 
 [features.slow]
-description = "Opt-in slow tier: real tools (Gradle daemons in a shared scope home; Docker Compose with online networking; Testcontainers with GOBLINS_TESTCONTAINERS_CLASSPATH)"
-python = ["test_docker.DockerSlowTier", "test_scopes.ScopeSlowTier"]
+description = "Opt-in slow tier: real tools (Gradle daemons in a shared scope home; Docker Compose with online networking; Testcontainers in a scope and in a box with GOBLINS_TESTCONTAINERS_CLASSPATH)"
+python = ["test_docker.DockerSlowTier", "test_scopes.ScopeSlowTier", "test_boxlite.BoxDockerSlowTier"]
 checks = []
 paths = []
 env = { GOBLINS_TEST_SLOW = "1" }
+
+[features.host-docker]
+description = "Opt-in: the Docker suite run from a goblin through an approved host command"
+python = ["test_host_commands.HostDockerAcceptance"]
+checks = []
+paths = []
+env = { GOBLINS_TEST_HOST_DOCKER = "1" }
 
 [features.docs]
 description = "Documentation review; no runtime checks until the merge gate"

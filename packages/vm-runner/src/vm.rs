@@ -1,8 +1,10 @@
 //! Boxes, as every use of the runner needs them.
 use crate::{Error, image};
 use boxlite::{
-    AdvancedBoxOptions, BoxCommand, BoxOptions, BoxliteOptions, BoxliteRuntime, LiteBox,
-    RootfsSpec, SecurityOptions, runtime::options::VolumeSpec,
+    AdvancedBoxOptions, BoxCommand, BoxOptions, BoxliteError, BoxliteOptions, BoxliteRuntime,
+    LiteBox, RootfsSpec, SecurityOptions,
+    experimental::{ExperimentalFeature, RuntimeBuilder},
+    runtime::options::VolumeSpec,
 };
 use futures::StreamExt;
 use std::{
@@ -27,11 +29,16 @@ pub fn check_jail() -> Result<(), Error> {
     }
 }
 
-pub fn runtime(home: PathBuf) -> Result<BoxliteRuntime, Error> {
-    Ok(BoxliteRuntime::new(BoxliteOptions {
+/// BoxLite refuses a box with nested virtualization unless its runtime allows it.
+pub fn runtime(home: PathBuf, nested_virtualization: bool) -> Result<BoxliteRuntime, Error> {
+    let mut builder = RuntimeBuilder::new(BoxliteOptions {
         home_dir: home,
         ..Default::default()
-    })?)
+    });
+    if nested_virtualization {
+        builder = builder.enable(ExperimentalFeature::NestedVirtualization);
+    }
+    Ok(builder.build()?)
 }
 
 pub fn options(image: &Path, jail: bool) -> BoxOptions {
@@ -84,10 +91,11 @@ pub fn everything_but_the_host() -> Vec<String> {
 /// Boot a box and check that its image meets the contract.
 pub async fn start(vm: LiteBox) -> Result<LiteBox, Error> {
     let started = Instant::now();
-    vm.start().await.map_err(|error| {
-        format!(
+    vm.start().await.map_err(|error| match error {
+        BoxliteError::Unsupported(_) => format!("this host cannot run the box: {error}"),
+        _ => format!(
             "the box did not start, which an image without /bin/sh or sleep also causes: {error}"
-        )
+        ),
     })?;
     eprintln!(
         "goblins-vm-runner: started in {:.1} s",

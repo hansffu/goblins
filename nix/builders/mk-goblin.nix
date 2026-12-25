@@ -7,6 +7,7 @@ let
   # Used only with runtime = "boxlite": nothing else may refer to BoxLite.
   vmRunner = import ../../packages/vm-runner { inherit pkgs; };
   guestAgent = import ../../packages/guest-agent { inherit pkgs; };
+  boxDocker = import ../../packages/box-docker { inherit pkgs; };
   # Scope defaults come first; the goblin's own values win on conflicts.
   withDefaults =
     defaults: options:
@@ -32,8 +33,12 @@ let
       # "boxlite" runs the goblin in a virtual machine of its own instead of a
       # Bubblewrap sandbox. See docs/guides/BOXLITE.org.
       runtime ? "bubblewrap",
-      # The virtual machine: { image, cpus ? 4, memoryMiB ? 4096, diskGB ? 40 }.
-      # image is an OCI layout directory; see docs/guides/BOX-IMAGES.org.
+      # The virtual machine: { image, cpus ? 4, memoryMiB ? 4096, diskGB ? 40,
+      # docker ? false, nestedVirtualization ? false, hostNixCache ? false }. image
+      # is an OCI layout directory; see docs/guides/BOX-IMAGES.org. docker starts a
+      # Docker engine in the machine, which gives the goblin root there.
+      # nestedVirtualization gives the machine a /dev/kvm of its own. hostNixCache
+      # lets its Nix copy what the host's store has, but not change it.
       boxlite ? { },
       allowedPackages ? commonTools,
       args ? [ ],
@@ -124,12 +129,18 @@ let
         cpus = 4;
         memoryMiB = 4096;
         diskGB = 40;
+        docker = false;
+        nestedVirtualization = false;
+        hostNixCache = false;
       }
       // boxlite;
+      dockerInBox = inBox && boxOptions.docker;
       featureOptions = if secrets == { } then features else features // { inherit secrets; };
       # In PATH order; where two provide the same command, the earlier wins.
       initialPackages =
-        allowedPackages
+        # The client for the box's engine, also if allowedPackages has another.
+        lib.optional dockerInBox pkgs.docker-client
+        ++ allowedPackages
         ++ [ client ]
         ++ [ (import ../../features/secrets { inherit pkgs; }).package ]
         ++ lib.optional worktreeOptions.enable (import ../../features/worktrees { inherit pkgs; }).package
@@ -157,6 +168,7 @@ let
               "${pkg}"
             ]
             ++ lib.optional inBox "${guestAgent}"
+            ++ lib.optional dockerInBox "${boxDocker}"
           )
         )
       );
@@ -172,6 +184,10 @@ let
       # env.NIX_CONFIG wins.
       // lib.optionalAttrs allowNix {
         NIX_CONFIG = "experimental-features = nix-command flakes\naccept-flake-config = false";
+      }
+      // lib.optionalAttrs dockerInBox {
+        # packages/box-docker/start.sh makes it.
+        DOCKER_HOST = "unix:///run/goblins/docker/docker.sock";
       }
       // env;
       launchManifest = lib.mapAttrs (_: option: {
@@ -303,7 +319,11 @@ let
           inherit (boxOptions) cpus;
           memory_mib = boxOptions.memoryMiB;
           disk_gb = boxOptions.diskGB;
-        };
+        }
+        # Omitted when off, as launch_options is.
+        // lib.optionalAttrs dockerInBox { docker = "${boxDocker}/bin/goblins-box-docker"; }
+        // lib.optionalAttrs boxOptions.nestedVirtualization { nested_virtualization = true; }
+        // lib.optionalAttrs boxOptions.hostNixCache { host_nix_cache = true; };
       };
     };
 in

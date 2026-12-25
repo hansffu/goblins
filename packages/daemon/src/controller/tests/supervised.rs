@@ -134,9 +134,10 @@ fn shutdown_stops_and_reaps_stalled_supervisors_in_parallel() {
         let id = session_with_results_id(&mut d, &format!("stalled-{n}"), vec![]);
         let root = state.join(format!("child-{n}"));
         unix::private_directory(&root).unwrap();
-        let mut runtime = child::launch(&root, "hold");
+        // A SIGSTOP can race with Stop and let the peer acknowledge it,
+        // switching the test from the acknowledgement to the cleanup deadline.
+        let mut runtime = child::launch(&root, "no-read");
         child::ready(&mut runtime, &root);
-        child::pause(&runtime);
         pids.push(fs::read_to_string(root.join("pid")).unwrap());
         d.sessions.get_mut(&id).unwrap().runtime = Some(Box::new(runtime));
     }

@@ -10,6 +10,7 @@ mod docker;
 mod engine;
 mod entry;
 mod evaluator;
+mod host_store;
 mod logging;
 mod maintenance;
 mod network;

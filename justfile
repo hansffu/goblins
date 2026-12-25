@@ -73,6 +73,44 @@ box *args:
     echo "In Emacs: GOBLINS_STATE_DIR=$base/state GOBLINS_EXECUTABLE=$goblins just emacs"
     "$goblins" --state-dir "$base/state" run box "$@"
 
+# Run the scope and Docker tests inside a fresh box, on a checkout of its own of
+# what is committed here (docs/guides/BOXLITE.org). The logs go to target/in-box.
+# With arguments, the Python tests of those feature tasks instead, for example
+# `just test-in-box slow host-docker`. `just test-in-box full` runs the whole
+# merge gate instead, in the box of the goblin box-codex, which needs nested KVM.
+[positional-arguments]
+test-in-box *features:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    base=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/goblins-box.XXXXXX")
+    export XDG_STATE_HOME=$base/history
+    unset GOBLINS_MANIFEST
+    # Those of an earlier run, also if the box does not start.
+    rm -rf target/in-box
+    configuration=box
+    if [ "$*" = full ]; then configuration=tests; fi
+    package=$(nix build --out-link "$base/package" --print-out-paths .#box-goblins)
+    goblins=("$package/bin/goblins" --state-dir "$base/state")
+    trap '"${goblins[@]}" server stop >/dev/null && rm -rf "$base"' EXIT
+    "${goblins[@]}" server start >/dev/null
+    session=$("${goblins[@]}" run "$configuration" --name tests --detached | jq -r .session)
+    # Longer than the supervisor waits for a box.
+    state=starting deadline=$((SECONDS + 150))
+    until "${goblins[@]}" exec "$session" -- true 2>/dev/null; do
+      record=$("${goblins[@]}" list | jq -c --arg id "$session" '.[] | select(.id == $id)')
+      state=$(jq -r .state <<< "$record")
+      if [ "$state" != starting ] && [ "$state" != running ]; then
+        echo "The box did not start: $(jq -r .detail <<< "$record")" >&2
+        exit 1
+      elif [ $SECONDS -gt $deadline ]; then
+        echo "The box was not ready after 150 s; it is $state" >&2
+        exit 1
+      fi
+      sleep 0.5
+    done
+    "${goblins[@]}" exec -e "GOBLINS_TESTCONTAINERS_CLASSPATH=${GOBLINS_TESTCONTAINERS_CLASSPATH-}" \
+      tests -- bash tests/in-box.sh "$@"
+
 # Enter `nix develop` once, then run these commands directly.
 # Rust, Python and Emacs suites run one after another.
 test: test-rust test-python test-emacs

@@ -86,6 +86,17 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(recommend(["docs/USAGE.org"], data)[0], ("docs",))
         self.assertIn("exec", recommend(["tests/test_exec.py"], data)[0])
 
+    def test_opt_in_tasks_run_only_when_named(self):
+        data = load_manifest()
+        for path, ordinary, opt_in in (("tests/test_boxlite.py", {"scopes", "raids", "boxlite"}, "slow"),
+                                       ("tests/test_host_commands.py", {"docker", "host-tools"}, "host-docker"),
+                                       ("tests/test_codex_native.py", {"history", "codex"}, "real-agents")):
+            with self.subTest(path=path):
+                names, _ = recommend([path], data)
+                self.assertEqual(set(names), ordinary)
+                self.assertEqual(make_plan(names, data).env, {})
+                self.assertTrue(make_plan((*names, opt_in), data).env)
+
     def test_full_plan_includes_every_suite_and_keeps_real_agents_opt_in(self):
         data = load_manifest()
         plan = make_plan(("exec", "full"), data)

@@ -20,15 +20,22 @@ let
   libkrun =
     source "boxlite-ai" "libkrun" "a66775ca9f93a2662031c366a6c5d7b9da0e3bc3"
       "sha256-MCveeUua3cldCmi3TLxb/wbI+vD3BJhlr8bMfaESgBM=";
+  # Also how the guest's kernel was configured and built.
   libkrunfw =
-    source "boxlite-ai" "libkrunfw" "e0647fa7a3932c4570fb2c0fd483b9f7a382ebdd"
-      "sha256-ozU2ZQWcV6GqmvUADASW42ZI96fLYvxiJVJ5d18YHIw=";
+    source "boxlite-ai" "libkrunfw" "e0c706d521ecb78d525bf45395d9cbd3410b43e9"
+      "sha256-HuiwSnOD9GNqOmxRaFo2wj1q52/x1QhpYIYBbjiqdBU=";
   bubblewrap =
     source "containers" "bubblewrap" "9ca3b05ec787acfb4b17bed37db5719fa777834f"
       "sha256-8IDMLQPeO576N1lizVudXUmTV6hNOiowjzRpEWBsZ+U=";
   e2fsprogs =
     source "tytso" "e2fsprogs" "da631e117dcf8797bfda0f48bdaa05ac0fbcf7af"
       "sha256-W3oymxRS4gcyYvIHKgN6Bll8HkanrL+2y6vq83EWGcg=";
+  # The guest's kernel with bridges, NAT and packet filtering, which Docker needs
+  # and the kernel in BoxLite's own release lacks. The same Linux version and ABI.
+  firmware = pkgs.fetchurl {
+    url = "https://github.com/boxlite-ai/libkrunfw/releases/download/v5.4.0/libkrunfw-dind-x86_64.tgz";
+    hash = "sha256-KL2KoFps8FTzro2StdAls6Jzn7RQJcUFjsc3GR0zi3w=";
+  };
 in
 pkgs.stdenvNoCC.mkDerivation {
   pname = "boxlite-runtime";
@@ -43,6 +50,10 @@ pkgs.stdenvNoCC.mkDerivation {
   installPhase = ''
     mkdir -p "$out"
     cp -r . "$out"
+    mkdir firmware
+    tar -xzf ${firmware} -C firmware
+    # The VM loads this name from the shim's folder.
+    install -m555 firmware/lib64/libkrunfw.so.5 "$out/libkrunfw.so.5"
     for tool in bwrap debugfs mke2fs; do
       patchelf --set-interpreter ${pkgs.stdenv.cc.bintools.dynamicLinker} \
         --set-rpath ${
@@ -62,7 +73,9 @@ pkgs.stdenvNoCC.mkDerivation {
     install -Dm444 -t "$doc/boxlite" ${boxlite}/{LICENSE,NOTICE}
     install -Dm444 ${boxlite}/src/vmm/src/virtio/fs/LICENSE "$doc/boxlite/LICENSE.BSD-3-Clause"
     install -Dm444 -t "$doc/libkrun" ${libkrun}/LICENSE
-    install -Dm444 -t "$doc/libkrunfw" ${libkrunfw}/LICENSE-{GPL-2.0-only,LGPL-2.1-only}
+    install -Dm444 -t "$doc/libkrunfw" ${libkrunfw}/{LICENSE-GPL-2.0-only,LICENSE-LGPL-2.1-only,README.md}
+    install -Dm444 -t "$doc/libkrunfw" ${libkrunfw}/config-patches/0001-dind-kernel-config.patch
+    install -Dm444 -t "$doc/libkrunfw" firmware/share/doc/libkrunfw-dind/{kernel.config,manifest.json}
     install -Dm444 -t "$doc/bubblewrap" ${bubblewrap}/COPYING
     install -Dm444 -t "$doc/e2fsprogs" ${e2fsprogs}/NOTICE
   '';

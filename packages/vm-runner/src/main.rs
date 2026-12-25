@@ -29,7 +29,7 @@ fn try_image(image: &str, home: &str, command: &[String], jail: bool) -> Result<
         vm::check_jail()?;
     }
     tokio::runtime::Runtime::new()?.block_on(async {
-        let runtime = vm::runtime(home.into())?;
+        let runtime = vm::runtime(home.into(), false)?;
         let mut options = vm::options(image.as_ref(), jail);
         options.disk_size_gb = Some(10);
         options.network = NetworkSpec::Disabled;

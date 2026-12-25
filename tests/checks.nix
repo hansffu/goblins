@@ -61,6 +61,17 @@ let
       );
     };
   };
+  legacyBoxImage = vmRunner.makeImage {
+    extraCommands = ''
+      chmod -R u+w usr/libexec
+      rm -r usr/libexec
+      # Without a newline at the end, which the contract allows.
+      for file in etc/passwd etc/group; do
+        printf %s "$(cat $file)" > file
+        mv file $file
+      done
+    '';
+  };
   brokenBoxImage = vmRunner.makeImage {
     extraCommands = ''
       chmod u+w bin nix/store
@@ -68,6 +79,9 @@ let
       mv etc/passwd etc/real-passwd
       ln -s real-passwd etc/passwd
       mkdir nix/store/00000000000000000000000000000000-unregistered
+      chmod u+w usr/libexec/goblins
+      rm usr/libexec/goblins/newgidmap
+      ln -s passwd etc/subuid
     '';
   };
   rejected = configuration: !(builtins.tryEval (mkGoblins configuration).config.drvPath).success;
@@ -403,6 +417,7 @@ let
     }
     { runtime = "docker"; }
     { boxlite.cpus = 2; }
+    { boxlite.docker = true; }
     # Within every per-item bound, but over 16 KiB in the manifest.
     { launchOptions = largeLaunchOptions 16; }
   ]
@@ -414,6 +429,17 @@ let
     { boxlite.cpus = "2"; }
     { boxlite.memoryMiB = 100; }
     { boxlite.diskGB = 0; }
+    { boxlite.docker = "yes"; }
+    { boxlite.nestedVirtualization = "yes"; }
+    { boxlite.hostNixCache = "yes"; }
+    {
+      boxlite.docker = true;
+      env.DOCKER_HOST = "tcp://192.0.2.1:2375";
+    }
+    {
+      boxlite.docker = true;
+      env.DOCKER_CONTEXT = "remote";
+    }
     { allowNix = true; }
     { allowedDevices = [ "/dev/kvm" ]; }
     { allowedDomains = [ ]; }
@@ -835,6 +861,7 @@ in
     };
   };
   vm-runner = vmRunner;
+  box-docker = import ../packages/box-docker { inherit pkgs; };
   box-image = vmRunner.image;
   # What a goblin in a box runs, as the runner's configuration names it, and the
   # store paths it needs with their registration.
@@ -847,6 +874,8 @@ in
         paths = [
           pkgs.bashInteractive
           pkgs.coreutils
+          pkgs.iproute2
+          pkgs.iptables
           pkgs.nix
           pkgs.python3
         ];
@@ -855,6 +884,7 @@ in
     in
     pkgs.linkFarm "goblins-box-goblin" {
       inherit agent client tools;
+      kernel-config = "${vmRunner.runtime}/share/doc/boxlite-runtime/libkrunfw/kernel.config";
       closure = pkgs.closureInfo {
         rootPaths = [
           agent
@@ -866,6 +896,8 @@ in
   # Breaks the image contract: a missing tool, a passwd file that is a link and
   # a store path that the image's Nix database does not know.
   broken-box-image = brokenBoxImage;
+  # Like images made before a box could have scopes inside it.
+  legacy-box-image = legacyBoxImage;
   # Goblins in boxes, started by the daemon (tests/test_boxlite.py).
   box-goblins =
     let
@@ -889,6 +921,50 @@ in
             allowedRunTargets = [ "plain" ];
           }
         );
+      # With a stand-in for Docker's daemon.
+      withDocker =
+        options:
+        let
+          starter = import ../packages/box-docker ({ inherit pkgs; } // options);
+          replace =
+            value:
+            value
+            // {
+              goblin = pkgs.lib.recursiveUpdate value.goblin {
+                boxlite.docker = "${starter}/bin/goblins-box-docker";
+              };
+              withScopeDefaults = defaults: replace (value.withScopeDefaults defaults);
+            };
+        in
+        # Among the packages, so that the box has it.
+        replace (shell { docker = true; } [ starter ]);
+      # Goblins in one offline scope, whose Docker engine they ask for, for a box.
+      nestedDocker = pkgs.writeShellScriptBin "docker-goblins" ''
+        exec ${
+          mkGoblins {
+            scopes.nested = mkScope {
+              persistent = false;
+              docker.enable = true;
+            };
+            goblins.member = mkGoblin (
+              base
+              // {
+                args = [
+                  "--noprofile"
+                  "--norc"
+                  "-i"
+                ];
+                allowedPackages = [
+                  pkgs.coreutils
+                  pkgs.curl
+                ];
+                scope = "nested";
+                allowedDomains = [ ];
+              }
+            );
+          }
+        }/bin/goblins "$@"
+      '';
     in
     mkGoblins {
       # TRAMP's tools and $EDITOR.
@@ -921,12 +997,91 @@ in
             allowNix = true;
             worktrees.enable = false;
             allowedScopes = [ "work" ];
-            allowedRunTargets = [ "host" ];
+            allowedRunTargets = [
+              "host"
+              "docker"
+            ];
           }
         );
         broken = shell { image = brokenBoxImage; } [ ];
         # Has Goblins, to run Bubblewrap goblins in the box.
-        nesting = shell { } [ configured ];
+        nesting = shell { } [
+          configured
+          nestedDocker
+          pkgs.jq
+        ];
+        # Runs a box in the box.
+        virtual =
+          shell
+            {
+              nestedVirtualization = true;
+              memoryMiB = 3072;
+              diskGB = 10;
+            }
+            [
+              (pkgs.writeShellScriptBin "inner-box" ''
+                exec ${vmRunner}/bin/goblins-vm-runner ${vmRunner.image} "$@"
+              '')
+            ];
+        # With Docker of its own.
+        docker = shell {
+          docker = true;
+          memoryMiB = 2048;
+          diskGB = 10;
+        } [ pkgs.python3 ];
+        # The same, and Goblins to run scopes with their own engines beside it.
+        engines = shell {
+          docker = true;
+          memoryMiB = 4096;
+          diskGB = 10;
+        } [
+          nestedDocker
+          pkgs.curl
+          pkgs.jq
+          pkgs.python3
+        ];
+        # Copies from the host's store. Its Docker gives the test root in the box.
+        cached = shell {
+          docker = true;
+          hostNixCache = true;
+          memoryMiB = 2048;
+          diskGB = 10;
+        } [ ];
+        # Testcontainers for Java.
+        docker-java = shell {
+          docker = true;
+          memoryMiB = 4096;
+          diskGB = 10;
+        } [ pkgs.jdk ];
+        # With Docker in an image without ID maps.
+        docker-legacy = shell {
+          docker = true;
+          image = legacyBoxImage;
+        } [ ];
+        docker-ends = withDocker { dockerd = "${pkgs.coreutils}/bin/false"; };
+        docker-hangs = withDocker {
+          # Takes connections and never answers. Its log says for how long
+          # clients have tried by the time that each gives up.
+          dockerd = pkgs.writeShellScript "hanging-dockerd" ''
+            exec ${pkgs.python3}/bin/python3 -uc '
+            import os, socket, time
+            path = "/run/goblins/docker/docker.sock"
+            server = socket.socket(socket.AF_UNIX)
+            server.bind(path)
+            os.chmod(path, 0o666)
+            server.listen()
+            first = None
+            while True:
+                client = server.accept()[0]
+                first = first or time.monotonic()
+                while client.recv(4096):
+                    pass
+                print("tried for", round(time.monotonic() - first, 1), "s")
+            '
+          '';
+          # Less than the 5 s that one try may take.
+          seconds = 3;
+        };
         # Agents, with tests/fake_*.py and with the real Codex.
         claude = mkClaudeGoblin {
           pkg = claudeFake;
@@ -986,16 +1141,20 @@ in
   '';
   # Every demo goblin may start the agents, also the dev package's shell in
   # its dev scope, and no goblin may start goblins-dev. The agents may start
-  # box-codex too, which may join their scopes.
+  # box-codex too, which keeps its caches outside their scopes.
   demo-run-targets =
     pkgs.runCommand "goblins-demo-run-targets" { nativeBuildInputs = [ pkgs.jq ]; }
       ''
         jq -e '.goblins as $g
           | ($g | keys) == ["box-codex", "claude", "codex", "goblins-dev", "shell"]
-          and $g["box-codex"].boxlite != null
+          and ($g | map_values(select(.boxlite.nested_virtualization)) | keys) == ["box-codex"]
+          and ($g | map_values(select(.boxlite.host_nix_cache)) | keys) == ["box-codex"]
+          and ($g["box-codex"] | .allowed_scopes == [] and .scope == null)
+          and ($g["box-codex"] | .boxlite.docker != null and .env.GOBLINS_TEST_BOX == "1"
+            and .env.DOCKER_HOST == "unix:///run/goblins/docker/docker.sock" and (.host_commands | not))
           and all($g | (.shell, .["box-codex"]); .allowed_run_targets == ["claude", "codex"])
           and all($g | (.claude, .codex, .["goblins-dev"]); .allowed_run_targets == ["claude", "codex", "box-codex"])
-          and all($g | (.claude, .codex, .["box-codex"]); .allowed_scopes == ["goblins-dev", "dev"])
+          and all($g | (.claude, .codex); .allowed_scopes == ["goblins-dev", "dev"])
           and $g.shell.scope == "dev"
           and ($g.claude.scopes | has("dev")) and ($g.codex.scopes | has("dev"))
           and all($g.codex | ., .scopes[]; .allowed_devices == ["/dev/kvm"])
@@ -2393,7 +2552,41 @@ in
             }
           )).goblin.boxlite;
       in
-      box.cpus == 2 && box.memory_mib == 4096 && box.disk_gb == 40 && box.image == "${vmRunner.image}";
+      box.cpus == 2
+      && box.memory_mib == 4096
+      && box.disk_gb == 40
+      && box.image == "${vmRunner.image}"
+      && !(box ? docker)
+      && !(box ? nested_virtualization)
+      && !(box ? host_nix_cache);
+    # Docker in a box: its client comes before another one, and only then is
+    # any of it in the box.
+    assert
+      let
+        box =
+          docker:
+          (mkGoblin (
+            base
+            // {
+              runtime = "boxlite";
+              boxlite = { inherit docker; };
+              allowedPackages = [ pkgs.hello ];
+            }
+          )).goblin;
+        starter = "${import ../packages/box-docker { inherit pkgs; }}";
+        roots = goblin: pkgs.lib.splitString "\n" goblin.initial_roots.text;
+        on = box true;
+        off = box false;
+      in
+      on.boxlite.docker == "${starter}/bin/goblins-box-docker"
+      && builtins.head on.initial_packages == "${pkgs.docker-client}"
+      && builtins.elem starter (roots on)
+      && on.env.DOCKER_HOST == "unix:///run/goblins/docker/docker.sock"
+      && !on.docker.enabled
+      && !(off.boxlite ? docker)
+      && !(off.env ? DOCKER_HOST)
+      && !(builtins.elem starter (roots off))
+      && !(builtins.elem "${pkgs.docker-client}" off.initial_packages);
     # In a scope a box gets the defaults, and names the devices it leaves out.
     assert
       let
