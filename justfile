@@ -75,7 +75,10 @@ box *args:
 
 # Run the scope and Docker tests inside a fresh box, on a checkout of its own of
 # what is committed here (docs/guides/BOXLITE.org). The logs go to target/in-box.
-test-in-box:
+# With arguments, the Python tests of those feature tasks instead, for example
+# `just test-in-box slow host-docker`.
+[positional-arguments]
+test-in-box *features:
     #!/usr/bin/env bash
     set -euo pipefail
     base=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/goblins-box.XXXXXX")
@@ -90,7 +93,8 @@ test-in-box:
       "${goblins[@]}" exec tests -- true 2>/dev/null && break
       sleep 0.5
     done
-    "${goblins[@]}" exec tests -- bash tests/in-box.sh
+    "${goblins[@]}" exec -e "GOBLINS_TESTCONTAINERS_CLASSPATH=${GOBLINS_TESTCONTAINERS_CLASSPATH-}" \
+      tests -- bash tests/in-box.sh "$@"
 
 # Enter `nix develop` once, then run these commands directly.
 # Rust, Python and Emacs suites run one after another.

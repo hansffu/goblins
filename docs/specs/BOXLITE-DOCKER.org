@@ -1,6 +1,6 @@
 #+title: Guest-local Docker inside a BoxLite VM
 
-Proposed against =b2f4e96=, the merge of [[file:BOXLITE.org][BoxLite]]. See the [[file:BOXLITE-DOCKER-PLAN.org][implementation plan]] for the steps, review procedure and evidence required before shipping. This document describes intended behaviour. The [[file:../guides/BOXLITE.org][user guide]] describes what works today.
+Proposed against =b2f4e96=, the merge of [[file:BOXLITE.org][BoxLite]], and implemented on 2026-12-25; the release waits for the full review and the merge gate. See the [[file:BOXLITE-DOCKER-PLAN.org][implementation plan]] for the steps, review procedure and evidence required before shipping. This document describes intended behaviour, and [[*What was observed][what was observed]] where tests showed more. The [[file:../guides/BOXLITE.org][user guide]] describes what works today.
 
 * Outcome
 
@@ -99,6 +99,17 @@ Existing box teardown ends the engine and its descendants. A normal stop, runner
 Treat guest root as able to bind any guest path. Enforce host read-only grants and store protection on the host side even against privileged containers. Never expand the host share list or automatically import host credentials or the host Docker socket. Test writes through virtiofs both as container root and with =--user "$(id -u):$(id -g)"=. Verify that files written as the agent retain usable host ownership. Document observed root and chown behaviour. Prefer guest volumes for databases and workloads requiring arbitrary ownership.
 
 Container networks, service DNS and published ports operate inside the VM. Check an application from the agent on guest loopback and prove that the same port is unavailable from the host and another box. Preserve the outer host-loopback block even with container host networking. Exercise the existing offline and online policies of inner scopes. Keep resource exhaustion and errors local to this VM.
+
+* What was observed
+
+The [[file:BOXLITE-DOCKER-PLAN.org][plan]] has the runs. These are the facts that the design above left open.
+
+- *Shares.* The host shares four things with the guest over virtiofs: the granted files, the store paths, a folder of BoxLite's own in the box's directory in the cache, which is otherwise empty, and the empty one that the guest boots from. A privileged container can remount the first two writable in the guest. Writing to a read-only grant or a store path then still fails with =EROFS=, because the runner's mounts on the host are read-only. It can write to BoxLite's folder, which is removed with the box.
+- *Ownership.* Guest root and the agent both write to a grant as the host's user. A change of owner fails, with =EINVAL= for root and =EPERM= for the agent. Another user gets =EACCES=.
+- *Networks.* Each box has 192.168.127.2 on a network of its own, so the address leads back to the box itself. Neither the host nor another box reaches a port published on all addresses, and containers do not reach the host's loopback through the gateway, on Docker's bridge or on the box's own network.
+- *IPv6.* The guest has only link-local addresses and no IPv6 route. The kernel lacks the =addrtype= match for IPv6, so Docker has no IPv6 filtering. That opens nothing: Docker refuses to create a network with IPv6, and containers on the others have none. A published port also listens on =[::]= in the box, which leads no further than the box.
+- *Limits.* The direct engine enforces =--memory=. The nested rootless one accepts it, but a container there has no memory controller to enforce it, as on the host.
+- *Both engines.* They can publish the same port, because the nested one is in its scope's network namespace. Either goes on when the other ends.
 
 * Release criteria
 
