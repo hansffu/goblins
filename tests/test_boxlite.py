@@ -759,6 +759,12 @@ class BoxGoblins(unittest.TestCase):
         self.addCleanup(terminal.close)
         return terminal
 
+    def run_box(self, pattern, *arguments):
+        """Runs a goblin as a person does, and waits for its first output as long as `start` does for the box."""
+        terminal = self.attach("run", *arguments)
+        terminal.expect(pattern, timeout=90)
+        return terminal
+
     def terminal(self, session):
         terminal = self.attach("attach", session)
         terminal.expect("host-test> ")
@@ -1205,8 +1211,8 @@ class BoxDockerTests(BoxDockerGoblins):
         page = "python3 -c 'import urllib.request as r; print(r.urlopen(\"http://127.0.0.1:18080/page\").read().decode())'"
 
         with step("a person runs the box and starts an application with Compose"):
-            terminal = self.attach("run", "engines", "--runtime", str(manifest), "--name", "boxed", "--ro", str(reference))
-            terminal.expect("host-test> ")
+            terminal = self.run_box("host-test> ", "engines", "--runtime", str(manifest), "--name", "boxed",
+                                    "--ro", str(reference))
             self.assertEqual(self.run_in(terminal, "{ docker load -i image.tar.gz && docker compose up -d --build; }"
                                                    " > compose.log 2>&1"), 0, (self.project / "compose.log").read_text())
             d.wait(lambda: self.sh(page, check=False).stdout == "built\nreference\nstored\n\n")
@@ -1346,7 +1352,7 @@ class BoxDockerTests(BoxDockerGoblins):
                                     record)
                 else:
                     if name == "docker-ends":
-                        self.attach("run", name, "--name", name).expect("Docker did not start in the box")
+                        self.run_box("Docker did not start in the box", name, "--name", name)
                         record = self.d.get(name)
                     else:
                         record = self.start(name, manifest=manifest)
@@ -1369,8 +1375,7 @@ class BoxDockerTests(BoxDockerGoblins):
         manifest = self.manifest("docker-legacy", sandbox_etc=self.etc(
             passwd=f"root:x:0:0::/root:/bin/sh\nagent:x:{uid}:{gid}::/:/bin/sh\ndev:x:{uid}:{gid}::/:/bin/sh\n",
             group=f"root:x:0:\nagent:x:{gid}:dev\n"))
-        terminal = self.attach("run", "docker-legacy", "--runtime", str(manifest), "--name", "boxed")
-        terminal.expect("host-test> ")
+        terminal = self.run_box("host-test> ", "docker-legacy", "--runtime", str(manifest), "--name", "boxed")
         self.assertEqual(self.run_in(terminal, "test ! -e /etc/subuid && docker load -i image.tar.gz && "
                                      "docker run --rm goblins-test true"), 0)
 
