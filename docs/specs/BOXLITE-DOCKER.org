@@ -1,4 +1,4 @@
-#+title: Rootless Docker inside a BoxLite VM
+#+title: Guest-local Docker inside a BoxLite VM
 
 Proposed against =b2f4e96=, the merge of [[file:BOXLITE.org][BoxLite]]. See the [[file:BOXLITE-DOCKER-PLAN.org][implementation plan]] for the steps, review procedure and evidence required before shipping. This document describes intended behaviour. The [[file:../guides/BOXLITE.org][user guide]] describes what works today.
 
@@ -9,8 +9,10 @@ A developer in a stock box can run a Goblins server there as an ordinary user, s
 | Consumer | Who starts the engine | Who can share it | Lifetime |
 |----------+-----------------------+------------------+----------|
 | Nested Bubblewrap goblins | The Goblins server inside the VM, through its existing scope machinery | Members authorised by that inner server | Existing scope leases and storage rules, bounded by VM lifetime |
-| Tools run by the box user | A launcher inside the VM on first Docker CLI use | Processes of that user in that VM | Until the engine exits or the VM stops |
+| Tools run by the box user | Guest root at boot when enabled | Guest root and the agent through a private socket | Until the engine exits or the VM stops |
 | Members of an outer host scope | Existing host machinery | Existing eligible members | Unchanged. A box never attaches to this engine |
+
+The direct engine runs as root inside the VM. Access to its [[https://docs.docker.com/engine/install/linux-postinstall/][Docker socket grants root-level privileges]] there. Enable it only for an agent trusted with the entire guest, including its processes, credentials, Nix daemon and all shared files accessible from inside the VM. The shell keeps its usual UID and GID for workspace ownership. No separate sudo facility is required.
 
 The first two can coexist. The inner server owns its own state directory and socket. Its tests must pass with the direct engine disabled. A direct engine is convenient packaging for a user who can already install software inside their VM. Disabling that packaging is no guarantee that the user cannot run containers.
 
@@ -20,7 +22,7 @@ Out of scope are nested KVM, Kubernetes, sharing engines across boxes, host port
 
 The VM and its host jail separate the guest from the host and other boxes. File grants and networking deliberately cross that boundary. Tests verify that a container sees only the host files already made available to the VM, read-only shares stay read-only and publishing a guest port creates no host listener.
 
-Inside one VM, separate engines keep their own sockets, containers, volumes and lifetimes. This prevents one workflow from accidentally managing the other. The agent that runs both engines can deliberately access both. Containers on one engine follow ordinary Docker rules, including shared networks and bind mounts. There is no new security guarantee between containers or against the box user.
+Inside one VM, separate engines keep their own sockets, containers, volumes and lifetimes. This prevents one workflow from accidentally managing the other. Guest root can deliberately inspect or modify both. A nested goblin must never receive the direct socket through default environment, mounts or scope membership. Containers on one engine follow ordinary Docker rules, including shared networks and bind mounts. There is no new security guarantee between containers or against the box user.
 
 * What we know
 
@@ -32,17 +34,17 @@ The [[https://github.com/boxlite-ai/libkrunfw/blob/e0647fa7a3932c4570fb2c0fd483b
 
 ** Firmware and isolation
 
-Use one pinned Docker-capable x86_64 guest firmware for the BoxLite runtime, including boxes with no bundled Docker client. Scopes and user-installed tools need the same facilities. Keep the existing shim, VM engine and jail where possible. Verify which library the VM actually loads. If packaging the matching shared library fails, use the upstream build-time firmware selection with pinned inputs. Keep the matching licence texts, source references, changes and build instructions with the runtime. Keep the Bubblewrap-only closure free of BoxLite.
+Use one pinned Docker-capable x86_64 guest firmware for the BoxLite runtime, including boxes with no bundled Docker client. The nested rootless engine needs the same kernel networking features as the direct rootful engine. Keep the existing shim, VM engine and jail where possible. Verify which library the VM actually loads. If packaging the matching shared library fails, use the upstream build-time firmware selection with pinned inputs. Keep the matching licence texts, source references, changes and build instructions with the runtime. Keep the Bubblewrap-only closure free of BoxLite.
 
-Keep the current guest privilege setting for setup, host jail, share allowlist, read-only enforcement, host-loopback filtering and lack of forwarded ports. Exercise these controls with the new kernel, including from a container. Preserve the VM’s existing CPU, memory and disk limits. Per-container limits are optional. Rootless Docker may ignore them without cgroup delegation. Measure the image and runtime size change and cold boot time on the same machine. A regression in isolation blocks rollout.
+Keep the current guest privilege setting for setup, host jail, share allowlist, read-only enforcement, host-loopback filtering and lack of forwarded ports. Exercise these controls with the new kernel, including from a container. Preserve the VM’s existing CPU, memory and disk limits. Per-container limits are optional. Record actual enforcement for each engine, since the nested rootless engine may lack cgroup delegation. Measure the image and runtime size change and cold boot time on the same machine. A regression in isolation blocks rollout.
 
 ** Guest identities
 
-In the default image include only the needed shadow mapping programs and their dependencies. During trusted root setup, before starting user code, install real root-owned setuid executables at =/usr/bin/newuidmap= and =/usr/bin/newgidmap= on the private guest disk. Copy from pinned image paths, set ownership before mode and verify the result. Never chmod a Nix store file or use a path supplied through a writable grant. Keep helper binaries, parents and account files outside user control. Give no general sudo or privileged daemon to the agent.
+In the default image include only the needed shadow mapping programs and their dependencies. During trusted root setup, before starting user code, install real root-owned setuid executables at =/usr/bin/newuidmap= and =/usr/bin/newgidmap= on the private guest disk. Copy from pinned image paths, set ownership before mode and verify the result. Never chmod a Nix store file or use a path supplied through a writable grant. Keep helper binaries, parents and account files root-owned and protected against ordinary user writes. These mappings support nested scopes and their rootless engines. The direct daemon runs without subordinate ID mapping.
 
 Create one range apiece in =/etc/subuid= and =/etc/subgid= for the account that setup creates. Prefer =agent:100000:65536= in both. The mapped namespace uses ID 0 for the agent's real UID or GID and IDs 1 through 65536 for the range. Choose a disjoint range when the actual UID, GID, image accounts including Nix builders or existing allocations overlap. Preserve other allocations. Reject an unsafe layout with a precise diagnosis. Test actual maps and a refused out-of-range mapping as the unprivileged agent.
 
-Keep the [[file:../guides/BOX-IMAGES.org][custom image contract]] backward compatible. Put the installation instructions or hook in the default image and have setup invoke it only there or on explicit image opt-in. Never assign privilege to a helper discovered by searching an arbitrary image's PATH. A custom image may supply equivalent prerequisites itself. An unchanged custom image must still boot with the option off. When enabled, check for the helpers and usable ranges and name any missing prerequisite before promising Docker availability.
+Keep the [[file:../guides/BOX-IMAGES.org][custom image contract]] backward compatible. Put the installation instructions or hook in the default image and have setup invoke it only there or on explicit image opt-in. Never assign privilege to a helper discovered by searching an arbitrary image's PATH. A custom image may supply equivalent prerequisites itself. An unchanged custom image must still boot with the option off. Diagnose missing helpers or ranges when checking nested scope support. Their absence alone must never prevent direct Docker from working.
 
 * Nested Goblins
 
@@ -65,9 +67,9 @@ mkGoblin {
 }
 #+end_src
 
-=boxlite.docker= is a boolean, default false. It includes a guest launcher, client, Compose plugin, build support and rootless runtime in the box's package closure. Keep these optional dependencies out of the default image. Reject a non-boolean and use on Bubblewrap. Continue rejecting top-level =docker.enable= for a box. No outer scope or scope Docker permission is necessary. A raid member gets the setting of its own configuration. Resuming creates a new VM with fresh engine state.
+=boxlite.docker= is a boolean, default false. It includes a rootful daemon, client, Compose plugin, build support and container runtime in the box's package closure. Keep these optional dependencies out of the default image. Reject a non-boolean and use on Bubblewrap. Continue rejecting top-level =docker.enable= for a box. No outer scope or scope Docker permission is necessary. A raid member gets the setting of its own configuration. Resuming creates a new VM with fresh engine state.
 
-Use the existing package and environment delivery paths where possible. Give the managed launcher precedence over another Docker CLI in the configured package list. Give every initial shell, exec and extra terminal the same =DOCKER_HOST= pointing at a private guest Unix socket. Reject conflicting configured endpoint or context settings for this option. Avoid passing a host or scope endpoint into the VM. A user deliberately choosing a remote CLI context later is outside the managed workflow.
+Use the existing package and environment delivery paths where possible. Give the packaged client precedence over another Docker CLI in the configured package list. Give every initial shell, exec and extra terminal the same =DOCKER_HOST= pointing at a private guest Unix socket. Reject conflicting configured endpoint or context settings for this option. Avoid passing a host or scope endpoint into the VM. A user deliberately choosing a remote CLI context later is outside the managed workflow.
 
 #+begin_src sh
 docker info
@@ -76,23 +78,25 @@ docker compose up -d
 docker compose down
 #+end_src
 
-The first managed CLI invocation starts the engine and waits for readiness. Before starting a client that uses the API directly, including Testcontainers, run =docker info= once. Document this explicit warm-up. An SDK opening a socket alone does not trigger activation. Provide the same workflow from Emacs through the existing box shell and command facilities. No extra command in the host CLI, Emacs action or JSON-RPC change is planned.
+The daemon starts during boot in enabled boxes. SDKs and Testcontainers can connect immediately on successful startup. The first command above checks health and is optional. Provide the same workflow from Emacs through the existing box shell and command facilities. No extra command in the host CLI, Emacs action or JSON-RPC change is planned.
 
 =goblin enable-docker= still requests an outer attachment and remains unsupported. Existing host status and skipped-attachment records retain that meaning even when a local engine runs. Show how to verify the local engine with =docker info= and make that distinction explicit in the guide, demo description and box skill.
 
 ** Engine lifecycle
 
-Prefer upstream rootless Docker with RootlessKit and its supported userspace networking for direct use. The Goblins-specific Moby patch in =packages/docker/= assumes a scope's own networking and cgroup setup. Keep it confined to the nested path. Package dependencies from pinned Nix inputs, including the OCI runtime, networking and build tools. Require neither systemd nor a registry download at startup.
+Use standard rootful Docker from pinned Nix inputs with its normal bridge networking and overlay storage. Package the OCI runtime, networking utilities and build tools. Keep the scope-specific Moby patch in =packages/docker/= confined to the nested path. Require neither systemd nor a registry download at startup.
 
-Use a short private runtime directory owned by the agent with mode 0700, a user-only Unix socket and a separate data directory on guest ext4. Reserve paths outside home, scope storage, file grants, the Nix store and shared caches. Keep layers, build cache, named volumes, runtime locks, PID information and logs private. Use a bounded log or rotation. Never listen on a Docker TCP endpoint.
+When enabled, guest setup starts one =dockerd= as guest root after preparing mounts and accounts and before handing control to the agent. Use a fixed executable and trusted configuration with a clean environment, outside exec keepers, without terminal or tunnel descriptors. This costs startup time and idle memory in enabled boxes. Measure both. The ordinary client and SDKs need no launcher, activation channel or startup lock.
 
-Start a small unprivileged launcher for the lifetime of an enabled box outside all exec keepers. It owns the engine. A CLI invocation requests activation through a private guest channel. The launcher serialises concurrent requests, starts one engine with a known environment and no inherited terminal or control descriptors, and checks API readiness within a bounded time. Never replay a user command. Keep the engine independent of the first caller even when =sessions.kill_execs= cancels whole exec trees or an =onAttach= client disconnects. Preserve existing cancellation semantics.
+Give the agent access through a guest-only Unix socket in a root-owned private directory. Restrict access to guest root and the agent, for example with a dedicated guest group and mode 0660. Verify access from all session entry points and denial for unrelated guest accounts. Never listen on TCP. Keep runtime files, data, layers, build cache, named volumes and bounded logs outside grants, scope storage, home, the Nix store and shared caches. Use guest ext4 for data. Ensure the socket path also works for Ryuk.
 
-On launch failure or engine death, fail subsequent managed requests promptly with a cause, log location and instructions to restart the box. Leave other box commands usable. Surviving shims may still hold mounts, so never start a replacement on the same data root or adopt or kill unknown processes. No engine data recovery is promised. Existing box teardown ends the engine and its descendants within the normal shutdown budget. Verify it leaves no resources behind. Runner death or a forced stop must leave no VM, host listener or engine behind. A new VM gets no old sockets, images or volumes. Workspace writes and writes to other writable grants retain their existing persistence.
+Wait for API readiness as the agent within a bounded time. On startup failure or timeout, leave the box usable and surface a warning with the cause and guest log path. If the daemon dies, preserve its logs and let clients report the unavailable socket. Document how to inspect the failure and restart the box. Never fall back to an outer endpoint or automatically start another daemon on possibly live storage. Verify that cancelling execs or disconnecting an attach client leaves the daemon running.
+
+Existing box teardown ends the engine and its descendants. A normal stop, runner death or forced stop must leave no VM, host listener or engine behind. A new VM gets no old sockets, images or volumes. Writes to the workspace and other writable grants retain their existing persistence.
 
 ** Files and networking
 
-A user with access to the local engine can bind anything that user can read in the guest, including configured files. This is one trust domain per box. Keep host read-only mounts locked, do not grow the host share list and never import a host socket or registry credentials automatically. Verify workspace writes as mapped root keep the host user's ownership. Use guest volumes for container databases and arbitrary subordinate ownership. Record actual virtiofs restrictions on non-root writes and chown.
+Treat guest root as able to bind any guest path. Enforce host read-only grants and store protection on the host side even against privileged containers. Never expand the host share list or automatically import host credentials or the host Docker socket. Test writes through virtiofs both as container root and with =--user "$(id -u):$(id -g)"=. Verify that files written as the agent retain usable host ownership. Document observed root and chown behaviour. Prefer guest volumes for databases and workloads requiring arbitrary ownership.
 
 Container networks, service DNS and published ports operate inside the VM. Check an application from the agent on guest loopback and prove that the same port is unavailable from the host and another box. Preserve the outer host-loopback block even with container host networking. Exercise the existing offline and online policies of inner scopes. Keep resource exhaustion and errors local to this VM.
 
