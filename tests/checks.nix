@@ -1138,10 +1138,12 @@ in
     pkgs.runCommand "goblins-demo-run-targets" { nativeBuildInputs = [ pkgs.jq ]; }
       ''
         jq -e '.goblins as $g
-          | ($g | keys) == ["box-codex", "claude", "codex", "goblins-dev", "shell"]
+          | ($g | keys) == ["box-codex", "box-tests", "claude", "codex", "goblins-dev", "shell"]
+          and ($g | map_values(select(.boxlite.nested_virtualization)) | keys) == ["box-tests"]
+          and ($g["box-tests"] | .allowed_scopes == [] and .scope == null)
           and $g["box-codex"].boxlite != null
           and all($g | (.shell, .["box-codex"]); .allowed_run_targets == ["claude", "codex"])
-          and all($g | (.claude, .codex, .["goblins-dev"]); .allowed_run_targets == ["claude", "codex", "box-codex"])
+          and all($g | (.claude, .codex, .["goblins-dev"]); .allowed_run_targets == ["claude", "codex", "box-codex", "box-tests"])
           and all($g | (.claude, .codex, .["box-codex"]); .allowed_scopes == ["goblins-dev", "dev"])
           and $g.shell.scope == "dev"
           and ($g.claude.scopes | has("dev")) and ($g.codex.scopes | has("dev"))

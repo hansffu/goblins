@@ -77,7 +77,7 @@ def run_group(group, names, log_path, failfast):
         sys.stderr.flush()
         return {"module": group, "tests": result.testsRun, "ok": result.wasSuccessful(),
                 "failures": len(result.failures) + len(result.unexpectedSuccesses),
-                "errors": len(result.errors), "skipped": len(result.skipped),
+                "errors": len(result.errors), "skipped": [(test.id(), reason) for test, reason in result.skipped],
                 "elapsed": time.monotonic() - started, "timings": result.timings,
                 "fixtures": list(fixture_timings), "log": log_path}
 
@@ -259,12 +259,15 @@ def main():
             started = time.monotonic()
             results = parallel_suite(suite, args.jobs, cache, args.failfast)
             tests = sum(r["tests"] for r in results)
-            skipped = sum(r["skipped"] for r in results)
+            skipped = [skip for r in results for skip in r["skipped"]]
             ok = all(r["ok"] for r in results)
             total = time.monotonic() - started
             record_timings(cache, results, total, args.jobs)
+            print()
+            for name, reason in sorted(skipped):
+                print(f"skipped {name}: {reason}")
             print(f"\nRan {tests} tests in {total:.3f}s\n"
-                  f"{'OK' if ok else 'FAILED'} (skipped={skipped})", flush=True)
+                  f"{'OK' if ok else 'FAILED'} (skipped={len(skipped)})", flush=True)
             print_durations([t for r in results for t in r["timings"]],
                             [t for r in results for t in r["fixtures"]], args.durations)
             return 0 if ok else 1

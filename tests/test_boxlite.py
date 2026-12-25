@@ -55,8 +55,8 @@ def check(name):
 
 
 def require_boxes():
-    # On GitHub they must run: a stage whose tests are all skipped passes.
-    missing = RuntimeError if os.environ.get("CI") else unittest.SkipTest
+    # On GitHub and in a box for the tests they must run: a stage whose tests are all skipped passes.
+    missing = RuntimeError if os.environ.get("CI") or os.environ.get("GOBLINS_TEST_BOX") else unittest.SkipTest
     if not os.access("/dev/kvm", os.R_OK | os.W_OK):
         raise missing("needs access to /dev/kvm")
     if not WITHOUT_JAIL and subprocess.run([*OFFLINE, "true"], capture_output=True).returncode:

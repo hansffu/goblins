@@ -76,4 +76,15 @@ pkgs.mkShell {
     pkgs.fish
     pkgs.zsh
   ];
+  # In a box for the tests (nix/demo-goblins/test-box.nix): its shared folders
+  # have no file locks and its /tmp is in memory. A short TMPDIR, because the
+  # paths of the tests' sockets must stay below 108 characters.
+  shellHook = ''
+    if [ -n "''${GOBLINS_TEST_BOX-}" ]; then
+      export CARGO_TARGET_DIR=$HOME/target GOBLINS_TEST_CACHE=$HOME/test-cache TMPDIR=$HOME/tmp
+      # For its processors and memory.
+      export GOBLINS_TEST_JOBS=4
+      mkdir -p "$TMPDIR"
+    fi
+  '';
 }
