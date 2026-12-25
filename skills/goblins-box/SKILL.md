@@ -16,7 +16,7 @@ This sandbox is a virtual machine with its own Linux kernel and its own Nix.
   root: use a Docker volume.
 - If `DOCKER_HOST` is set, this sandbox has a Docker engine of its own, with
   Compose and `docker build`. Just use it: `docker info` shows whether it runs,
-  and `/var/log/goblins-docker/dockerd.log` why not. Nobody can start it again
+  and `/run/goblins/docker-log/dockerd.log` why not. Nobody can start it again
   in here, so tell the human if it is down. It gives you root in this virtual
   machine; do not use that to get around a refusal. Images, containers and
   volumes are gone when the goblin stops, and published ports are on this

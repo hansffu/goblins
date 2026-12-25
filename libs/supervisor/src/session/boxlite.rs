@@ -18,10 +18,11 @@ fn docker_problem(code: &str) -> String {
         "10" => "the group of your user has other members in the box",
         "11" => "its daemon ended",
         "12" => "its daemon did not answer in time",
-        _ => "it could not be set up",
+        // It may have failed before it had a log.
+        _ => return "Docker did not start in the box: it could not be set up".into(),
     };
     format!(
-        "Docker did not start in the box: {problem}; see /var/log/goblins-docker/dockerd.log there"
+        "Docker did not start in the box: {problem}; see /run/goblins/docker-log/dockerd.log there"
     )
 }
 
@@ -166,6 +167,18 @@ impl Session {
                 let reason: String = log.chars().skip(skipped).collect();
                 Err(format!("the box did not start ({error}): {}", reason.trim()).into())
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_docker_that_got_as_far_as_its_log_points_to_it() {
+        for (code, log) in [("1", false), ("10", true), ("11", true), ("12", true)] {
+            assert_eq!(docker_problem(code).contains("dockerd.log"), log, "{code}");
         }
     }
 }

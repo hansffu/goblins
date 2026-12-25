@@ -1,6 +1,7 @@
 # Starts Docker in a box, as root, once the box is set up. Arguments: the UID and
 # GID of the goblin's user. Its exit code says what became of it, and
 # libs/supervisor/src/session/boxlite.rs has the words for the user:
+# Only 10, 11 and 12 promise a log.
 #   0  Docker answers the goblin's user
 #   10 the user's group has other members, who would get root through the socket
 #   11 the daemon ended
@@ -8,13 +9,12 @@
 # Any other code: something here failed.
 uid=$1 gid=$2
 sockets=/run/goblins/docker
-logs=/var/log/goblins-docker
+logs=/run/goblins/docker-log
 log=$logs/dockerd.log
 ended=/run/goblins/docker-ended
 
 # The log is for the goblin's user alone, also when the group is shared. Only
-# root can replace it.
-mkdir -p /var/log
+# root can replace it. No file grant can be below /run, so it is never shared.
 mkdir -m 711 "$logs"
 new_log() {
   (umask 077 && : > "$log")

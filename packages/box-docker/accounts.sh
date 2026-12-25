@@ -3,10 +3,12 @@
 # group GID. Arguments: UID, GID, and the paths of passwd and group.
 others_in_group() {
   local name id group members line
-  local -A ids=()
+  # Names can repeat: the image may have its own "agent".
+  local -A others=()
   while IFS=: read -r name _ id group _ || [ -n "$name" ]; do
-    ids[${name:-?}]=$id
-    if [ "$group" = "$2" ] && [ "$id" != 0 ] && [ "$id" != "$1" ]; then
+    if [ "$id" = 0 ] || [ "$id" = "$1" ]; then continue; fi
+    others[${name:-?}]=1
+    if [ "$group" = "$2" ]; then
       echo "$name"
       return
     fi
@@ -14,8 +16,7 @@ others_in_group() {
   while IFS=: read -r line _ group members || [ -n "$line" ]; do
     [ "$group" = "$2" ] || continue
     for name in ${members//,/ }; do
-      id=${ids[$name]-}
-      if [ -n "$id" ] && [ "$id" != 0 ] && [ "$id" != "$1" ]; then
+      if [ -n "${others[$name]-}" ]; then
         echo "$name"
         return
       fi

@@ -986,7 +986,9 @@ class BoxDockerTests(BoxGoblins):
             version = self.sh("docker version --format '{{.Server.Version}}'").stdout
             self.assertEqual((self.project / "first").read_text(), version)
             self.assertEqual(self.sh("docker info --format '{{.Driver}} {{.CgroupVersion}} {{.DockerRootDir}}'").stdout,
-                             "overlayfs 2 /var/lib/docker\n")
+                             "overlayfs 2 /run/goblins/docker-data\n")
+            # Overlays need the box's disk; nothing shared can be mounted below /run.
+            self.assertEqual(self.sh("stat -f -c %T /run/goblins").stdout, "ext2/ext3\n")
             daemons = self.sh("for p in /proc/[0-9]*; do [ \"$(cat $p/comm 2> /dev/null)\" != dockerd ] ||"
                               " stat -c %u $p; done").stdout
             self.assertEqual(daemons, "0\n")
@@ -1006,7 +1008,7 @@ class BoxDockerTests(BoxGoblins):
             self.assertEqual(hungry.returncode, 137, hungry.stdout + hungry.stderr)
 
         with step("the box's other accounts reach neither its socket nor its log"):
-            look = ("docker run --rm --user {} -v /run/goblins/docker:/sockets -v /var/log/goblins-docker:/logs"
+            look = ("docker run --rm --user {} -v /run/goblins/docker:/sockets -v /run/goblins/docker-log:/logs"
                     " goblins-test sh -c 'ls /sockets; head -c 5 /logs/dockerd.log'")
             self.assertEqual(self.sh(look.format("0:0")).stdout, "docker.sock\ntime=")
             builder = self.sh(look.format("30001:30000"), check=False)
@@ -1034,7 +1036,7 @@ class BoxDockerTests(BoxGoblins):
 
         with step("when the daemon dies its log says so, and the box goes on"):
             self.sh("docker run --rm --privileged --pid host goblins-test kill -9 $(cat /run/docker.pid)", check=False)
-            d.wait(lambda: "dockerd ended with exit code 137" in self.sh("cat /var/log/goblins-docker/dockerd.log").stdout)
+            d.wait(lambda: "dockerd ended with exit code 137" in self.sh("cat /run/goblins/docker-log/dockerd.log").stdout)
             self.assertIn("/run/goblins/docker/docker.sock", self.sh("docker ps", check=False).stderr)
             self.assertEqual(d.get("boxed")["state"], "running")
 
@@ -1078,7 +1080,7 @@ class BoxDockerTests(BoxGoblins):
                 ("docker-hangs", None, "its daemon did not answer in time", "")):
             with self.subTest(name=name, problem=problem):
                 notice = (f"Docker did not start in the box: {problem}; "
-                          "see /var/log/goblins-docker/dockerd.log there")
+                          "see /run/goblins/docker-log/dockerd.log there")
                 if name == "docker-hangs":
                     # In a scope, whose own engine is left out as ever.
                     record = self.start(name, manifest=manifest, scope="work")
@@ -1093,7 +1095,7 @@ class BoxDockerTests(BoxGoblins):
                         record = self.start(name, manifest=manifest)
                     self.assertEqual(record["detail"], notice, record)
                 self.assertEqual(record["state"], "running", record)
-                self.assertIn(logged, self.sh("cat /var/log/goblins-docker/dockerd.log", record["id"]).stdout)
+                self.assertIn(logged, self.sh("cat /run/goblins/docker-log/dockerd.log", record["id"]).stdout)
                 self.assertIn("/run/goblins/docker/docker.sock", self.sh("docker ps", record["id"], check=False).stderr)
                 self.d.cli("stop", record["id"])
                 self.d.wait(lambda: not list(self.boxes.iterdir()))

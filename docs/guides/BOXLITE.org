@@ -145,7 +145,7 @@ There is nothing to approve or start. The engine starts with the box, before the
 
 - *Not the engine of a scope.* =goblin enable-docker=, =docker.enable= and what Goblins shows as a goblin's Docker are about engines on the host, which a box cannot use. They say the same whether the box has its own engine or not, so check that with =docker info=. A box in a scope with Docker still says that the scope's engine was left out. Goblins that you start inside the box do not get this engine either; they have [[*Scopes and Docker inside the box][those of their own scopes]].
 - *Settings.* =env= cannot set =DOCKER_HOST=, =DOCKER_CONTEXT=, =DOCKER_TLS= or =DOCKER_TLS_VERIFY= together with =docker=. The Docker client that comes with it is used before one in =allowedPackages=.
-- *Data.* Images, containers, volumes and the build cache are in =/var/lib/docker= on the box's disk, within =diskGB=, and are gone when the box stops. A resumed goblin starts with an empty engine. What containers write to the workspace and other =rw= folders stays.
+- *Data.* Images, containers, volumes and the build cache are in =/run/goblins/docker-data= on the box's disk, within =diskGB=, and are gone when the box stops. A resumed goblin starts with an empty engine. What containers write to the workspace and other =rw= folders stays.
 - *Ports.* A published port is on the box's own =localhost=, not on the host's.
 - *Limits.* All containers together have the box's processors, memory and disk. Limits for one container, such as =--memory=, =--cpus= and =--pids-limit=, work, but there is no swap to limit.
 - *Files.* The advice on shared folders [[*Scopes and Docker inside the box][below]] holds here too: use a volume for databases.
@@ -153,10 +153,10 @@ There is nothing to approve or start. The engine starts with the box, before the
 
 ** When Docker does not start
 
-The box runs anyway, and says so where it also says what was left out: =goblins run= prints it, Emacs shows it as a message and in the goblin's details, and =goblins list= has it as =detail=. For example =Docker did not start in the box: its daemon ended; see /var/log/goblins-docker/dockerd.log there=. Read the log in the box, also when the daemon ended later:
+The box runs anyway, and says so where it also says what was left out: =goblins run= prints it, Emacs shows it as a message and in the goblin's details, and =goblins list= has it as =detail=. For example =Docker did not start in the box: its daemon ended; see /run/goblins/docker-log/dockerd.log there=. Read the log in the box, also when the daemon ended later:
 
 #+begin_src sh
-goblins exec NAME -- cat /var/log/goblins-docker/dockerd.log
+goblins exec NAME -- cat /run/goblins/docker-log/dockerd.log
 #+end_src
 
 | Reason | What to do |
@@ -164,7 +164,7 @@ goblins exec NAME -- cat /var/log/goblins-docker/dockerd.log
 | =the group of your user has other members in the box= | The socket is open to your primary group, so another account of the image in that group would get root. The log names the account. Use an image without it. An account with your own user ID is no problem, but the group 30000 of the default image's Nix builders is |
 | =its daemon ended= | The log ends with the reason |
 | =its daemon did not answer in time= | It had 30 seconds. It may still come up; try =docker info= |
-| =it could not be set up= | Something before the daemon failed, for example a custom image where =/var/log= cannot be written |
+| =it could not be set up= | It failed before there was a log, for example because the box's disk is full. The message names no log then |
 
 The log holds the last 5 to 10 MB, and the other accounts in the box cannot read it. Goblins does not start the daemon again. Stop the goblin and run or resume it for a new box with a new engine.
 
