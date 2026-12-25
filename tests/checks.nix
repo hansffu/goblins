@@ -990,7 +990,10 @@ in
             allowNix = true;
             worktrees.enable = false;
             allowedScopes = [ "work" ];
-            allowedRunTargets = [ "host" ];
+            allowedRunTargets = [
+              "host"
+              "docker"
+            ];
           }
         );
         broken = shell { image = brokenBoxImage; } [ ];
@@ -1006,7 +1009,24 @@ in
           memoryMiB = 2048;
           diskGB = 10;
         } [ pkgs.python3 ];
-        # The same in an image without ID maps.
+        # The same, and Goblins to run scopes with their own engines beside it.
+        engines = shell {
+          docker = true;
+          memoryMiB = 4096;
+          diskGB = 10;
+        } [
+          nestedDocker
+          pkgs.curl
+          pkgs.jq
+          pkgs.python3
+        ];
+        # Testcontainers for Java.
+        docker-java = shell {
+          docker = true;
+          memoryMiB = 4096;
+          diskGB = 10;
+        } [ pkgs.jdk ];
+        # With Docker in an image without ID maps.
         docker-legacy = shell {
           docker = true;
           image = legacyBoxImage;

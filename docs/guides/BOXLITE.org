@@ -70,12 +70,17 @@ nix build .#checks.x86_64-linux.shell-goblins -o /tmp/goblins   # Goblins in the
 
 - The dev shell comes from the host's store, and so do the sources of the flake's inputs, as they were when the example was built. After a change to =flake.lock= the box downloads and builds what is new, which it does again in the next box.
 - The tests of scopes and Docker need =TMPDIR= on the box's disk, because =/tmp= is in memory and Docker refuses to keep its data there. Set it inside the dev shell and keep it short, as above: =nix develop= adds a folder of its own to it, and paths of Unix sockets must stay below 108 characters.
-- =test_boxlite= is for the host, because a box has no KVM. The opt-in tests with Gradle, Compose, Testcontainers and nested host commands are skipped as on the host.
+- =test_boxlite= is for the host, because a box has no KVM. The opt-in tests with Gradle, Compose, Testcontainers and nested host commands are skipped as on the host, unless you ask for them as below.
 - For more shells in the box, and to use it from Emacs, scroll up in its terminal: before the shell starts, =just box= prints how to reach its server from another terminal, for example with =goblins --state-dir DIR exec -t NAME=.
 - =dev-goblins= does not build with this much memory: its Codex comes from a binary cache that the box's Nix does not use, so the box would compile it.
 - =target/= is in the workspace, so it is there for the next box, and the host uses the same one. File locks do not reach the other side: do not build or test in a checkout from the box and the host at the same time. A clean build takes 90 s there and 46 s on the box's own disk, which =export CARGO_TARGET_DIR=~/target= chooses; it is gone with the box.
 
-On the host, =nix develop -c just test-in-box= runs the Rust, package, Rust host and Python stages of the feature tasks =scopes= and =docker= in a fresh box, on a clone of what is committed. It shows the exit code of each stage and the space on the box's disk, and leaves the logs in =target/in-box=.
+On the host, =nix develop -c just test-in-box= runs the Rust, package, Rust host and Python stages of the feature tasks =scopes= and =docker= in a fresh box, on a clone of what is committed. It shows the exit code of each stage and the space on the box's disk, and leaves the logs in =target/in-box=. With arguments it runs the Python tests of those feature tasks instead. The opt-in tests are the tasks =slow= and =host-docker=, which take the internet and a few minutes. =GOBLINS_TESTCONTAINERS_CLASSPATH= may name only JARs in the checkout, because the box sees no others:
+
+#+begin_src sh
+export GOBLINS_TESTCONTAINERS_CLASSPATH=$(ls -d $PWD/target/testcontainers/*.jar | paste -sd:)
+nix develop -c just test-in-box slow host-docker
+#+end_src
 
 To bring other things along, name them in a file among =injectedFiles=, as the example does with the dev shell: a store path in its text comes to the box with all it depends on.
 
@@ -146,9 +151,12 @@ There is nothing to approve or start. The engine starts with the box, before the
 - *Not the engine of a scope.* =goblin enable-docker=, =docker.enable= and what Goblins shows as a goblin's Docker are about engines on the host, which a box cannot use. They say the same whether the box has its own engine or not, so check that with =docker info=. A box in a scope with Docker still says that the scope's engine was left out. Goblins that you start inside the box do not get this engine either; they have [[*Scopes and Docker inside the box][those of their own scopes]].
 - *Settings.* =env= cannot set =DOCKER_HOST=, =DOCKER_CONTEXT=, =DOCKER_TLS= or =DOCKER_TLS_VERIFY= together with =docker=. The Docker client that comes with it is used before one in =allowedPackages=.
 - *Data.* Images, containers, volumes and the build cache are in =/run/goblins/docker-data= on the box's disk, within =diskGB=, and are gone when the box stops. A resumed goblin starts with an empty engine. What containers write to the workspace and other =rw= folders stays.
-- *Ports.* A published port is on the box's own =localhost=, not on the host's.
+- *Ports.* A published port is on the box's own =localhost=. The host and other boxes do not reach it, however it is published, and containers do not reach the host's =localhost=, not even with =--network host=.
+- *IPv4 only.* The box has no IPv6 to the outside, and neither do containers. Its kernel lacks a part that Docker needs to filter IPv6, so =docker network create --ipv6=, and =enable_ipv6= in Compose, fail with =Failed to Setup IP tables=. Leave them out. The daemon's log also warns about =ip6tables= when it starts, which does no harm.
+- *Testcontainers.* It needs no settings: it finds the engine by =DOCKER_HOST=, and its cleanup container Ryuk works, without privileged mode. It pulls its images again in each new box.
+- *Goblins inside.* A goblin that you start in the box with a scope of its own has another engine, with its own containers, volumes and ports. Both may publish the same port, and each goes on when the other ends.
 - *Limits.* All containers together have the box's processors, memory and disk. Limits for one container, such as =--memory=, =--cpus= and =--pids-limit=, work, but there is no swap to limit.
-- *Files.* The advice on shared folders [[*Scopes and Docker inside the box][below]] holds here too: use a volume for databases.
+- *Files.* What a container writes to the workspace as root or with =--user "$(id -u):$(id -g)"= belongs to you on the host. A container with another user cannot write there, and none can give a file to another user, not even root. Use a volume for databases and others that need it.
 - *Cost.* The box starts about 1.5 s later, and the idle engine uses about 70 MB of its memory. The host's Nix store holds about 850 MB for the engine and what it depends on, part of which is there anyway. A box without =docker= gets none of it.
 
 ** When Docker does not start
