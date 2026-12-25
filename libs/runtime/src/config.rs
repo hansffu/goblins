@@ -116,6 +116,9 @@ pub struct Boxlite {
     /// The program that starts Docker in the box for the goblin's user.
     #[serde(default)]
     pub docker: Option<PathBuf>,
+    /// Whether the box gets a /dev/kvm of its own, for virtual machines in it.
+    #[serde(default)]
+    pub nested_virtualization: bool,
 }
 /// A launch option a raid owner picks with `goblin run -o NAME=CHOICE`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -41,6 +41,7 @@ The host must be x86_64 Linux with cgroup v2, unprivileged user namespaces and =
 | =memoryMiB= | Memory, at least 512. Defaults to 4096. The host gives it out as the box first uses it, also for cached files, and gets it back when the box stops. =/tmp= in the box is in memory, and holds at most half of it |
 | =diskGB= | The most that the box's disk can hold, at least 1. Defaults to 40. It takes up space only as it fills, but an image larger than this makes it larger |
 | =docker= | =true= gives the box a Docker engine of its own; see [[*Docker in the box][Docker in the box]]. Defaults to =false= |
+| =nestedVirtualization= | =true= lets the goblin run virtual machines in the box; see [[*Virtual machines in the box][Virtual machines in the box]]. Defaults to =false= |
 
 The default of 4 GB is too little for heavy Nix builds. Goblins' own =nix flake check= with 4 jobs ran out of memory with it. Give the box more memory, or run fewer jobs at a time: =nix flake check --max-jobs 1 --cores 2= passed.
 
@@ -70,7 +71,7 @@ nix build .#checks.x86_64-linux.shell-goblins -o /tmp/goblins   # Goblins in the
 
 - The dev shell comes from the host's store, and so do the sources of the flake's inputs, as they were when the example was built. After a change to =flake.lock= the box downloads and builds what is new, which it does again in the next box.
 - The tests of scopes and Docker need =TMPDIR= on the box's disk, because =/tmp= is in memory and Docker refuses to keep its data there. Set it inside the dev shell and keep it short, as above: =nix develop= adds a folder of its own to it, and paths of Unix sockets must stay below 108 characters.
-- =test_boxlite= is for the host, because a box has no KVM. The opt-in tests with Gradle, Compose, Testcontainers and nested host commands are skipped as on the host, unless you ask for them as below.
+- =test_boxlite= needs KVM, which this box does not have. The box of [[*Run every test in a box][box-tests]] does. The opt-in tests with Gradle, Compose, Testcontainers and nested host commands are skipped as on the host, unless you ask for them as below.
 - For more shells in the box, and to use it from Emacs, scroll up in its terminal: before the shell starts, =just box= prints how to reach its server from another terminal, for example with =goblins --state-dir DIR exec -t NAME=.
 - =dev-goblins= does not build with this much memory: its Codex comes from a binary cache that the box's Nix does not use, so the box would compile it.
 - =target/= is in the workspace, so it is there for the next box, and the host uses the same one. File locks do not reach the other side: do not build or test in a checkout from the box and the host at the same time. A clean build takes 90 s there and 46 s on the box's own disk, which =export CARGO_TARGET_DIR=~/target= chooses; it is gone with the box.
@@ -82,7 +83,46 @@ export GOBLINS_TESTCONTAINERS_CLASSPATH=$(ls -d $PWD/target/testcontainers/*.jar
 nix develop -c just test-in-box slow host-docker
 #+end_src
 
+=just test-in-box full= runs the whole merge gate, =just test-merge=, once in a fresh box with the settings of =box-tests= below. It is for checking that box from the host. =target/in-box/summary= has the commit, the result of each stage and every skipped test with its reason. While it runs, =target/in-box/merge.log= shows how far it is, and =target/in-box/usage= the box's memory and disk every 10 s.
+
 To bring other things along, name them in a file among =injectedFiles=, as the example does with the dev shell: a store path in its text comes to the box with all it depends on.
+
+** Run every test in a box
+
+=box-tests= in =dev-goblins= is Codex in a box that can run every test itself, also those that start boxes, without commands on the host. =claude=, =codex= and =goblins-dev= can run it as a raid member:
+
+#+begin_src sh
+goblin run box-tests --name tester
+goblin send tester --message "Run nix develop -c just test-merge and report what failed and what was skipped."
+#+end_src
+
+In the box:
+
+#+begin_src sh
+nix develop -c just test-merge
+#+end_src
+
+- The host needs [[*Virtual machines in the box][nested KVM]]. The box has 4 processors, and may take 8 GB of memory and 40 GB of disk. A new box has the dev shell, but none of Goblins' own packages, so the first run builds for a while before the tests that need them start.
+- It has =GOBLINS_TEST_BOX=1= in its environment. With it the dev shell sets =CARGO_TARGET_DIR=, =GOBLINS_TEST_CACHE= and =TMPDIR= to =~/target=, =~/test-cache= and =~/tmp=, on the box's own disk, and the Python tests, the boxes and the packaged smoke tests run with 4 workers. The Rust tests and the Nix checks use as many threads and jobs as elsewhere. Tests that need KVM or user namespaces then fail instead of being skipped when those are missing.
+- It takes no part in a scope, so its caches for Cargo and Nix are its own. A raid owner in a scope can still run it, and it says that it left the scope out.
+- It uses the binary caches that GitHub Actions uses. What they do not have it builds, again in each new box.
+
+An installed Goblins needs a version with =boxlite.nestedVirtualization=, for its server and its box runner alike, and a goblin with the same settings. The flake has them as =lib.x86_64-linux.testBox=:
+
+#+begin_src nix
+goblins.box-tests = mkCodexGoblin (
+  inputs.goblins.lib.x86_64-linux.testBox
+  // {
+    description = "Codex in a virtual machine that runs every test of Goblins itself";
+  }
+);
+goblins.codex = mkCodexGoblin {
+  # For each goblin that may run it.
+  allowedRunTargets = [ "box-tests" ];
+};
+#+end_src
+
+With the Home Manager module, add =kind = "codex"= to the same settings under =programs.goblins.goblins=.
 
 * Claude and Codex in a box
 
@@ -175,6 +215,28 @@ goblins exec NAME -- cat /run/goblins/docker-log/dockerd.log
 | =it could not be set up= | It failed before there was a log, for example because the box's disk is full. The message names no log then |
 
 The log holds the last 5 to 10 MB, and the other accounts in the box cannot read it. Goblins does not start the daemon again. Stop the goblin and run or resume it for a new box with a new engine.
+
+* Virtual machines in the box
+
+With =boxlite.nestedVirtualization = true= the box has a =/dev/kvm=, which the goblin's user may open. Programs there can run virtual machines with hardware acceleration, and Goblins there can start boxes.
+
+#+begin_src nix
+goblins.machines = mkGoblin {
+  pkg = pkgs.bashInteractive;
+  binName = "bash";
+  runtime = "boxlite";
+  boxlite = {
+    nestedVirtualization = true;
+    memoryMiB = 8192;
+  };
+};
+#+end_src
+
+The host must have nested KVM on: =cat /sys/module/kvm_{intel,amd}/parameters/nested= shows =Y= or =1= for its processor. If the host is a virtual machine itself, its own host must allow it too. Goblins changes no settings of the host. Without nested KVM the goblin does not start, and says =this host cannot run the box= and that nested virtualization is not supported on this host. It never runs without it or with emulation instead.
+
+- *It is the box's own.* =/dev/kvm= comes from the box's kernel, never from the host, and the box stays in BoxLite's jail. Still, the goblin reaches more of the host's KVM than without it, in code that has had more security bugs. Turn it on only for goblins that need it.
+- *Limits.* The virtual machines inside share the box's processors, memory and disk.
+- *BoxLite calls it a release candidate,* so it may change with a new version of BoxLite.
 
 * Scopes and Docker inside the box
 

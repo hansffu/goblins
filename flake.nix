@@ -79,7 +79,10 @@
             inherit (goblinsLib) builders commonTools;
             agents = llm-agents.packages.${system};
             agentScopes = [ "dev" ];
-            agentRunTargets = [ "box-codex" ];
+            agentRunTargets = [
+              "box-codex"
+              "box-tests"
+            ];
             codexDevices = [ "/dev/kvm" ];
           }
           // {
@@ -87,6 +90,12 @@
             # Only here, because it brings BoxLite and the default image.
             box-codex = import ./nix/demo-goblins/box-codex.nix {
               inherit pkgs;
+              inherit (goblinsLib) commonTools;
+              inherit (goblinsLib.builders) mkCodexGoblin;
+              inherit (llm-agents.packages.${system}) codex;
+            };
+            box-tests = import ./nix/demo-goblins/box-tests.nix {
+              inherit pkgs testBox;
               inherit (goblinsLib) commonTools;
               inherit (goblinsLib.builders) mkCodexGoblin;
               inherit (llm-agents.packages.${system}) codex;
@@ -101,17 +110,31 @@
           inherit pkgs devShell;
           inherit (goblinsLib) commonTools;
           inherit (goblinsLib.builders) mkGoblin;
-          sources = [
-            nixpkgs
-            ghostty
-            llm-agents
-          ];
+          inherit sources;
+        };
+        # For `just test-in-box full`: a shell in the box of box-tests.
+        goblins.tests = import ./nix/demo-goblins/shell.nix {
+          inherit pkgs;
+          inherit (goblinsLib.builders) mkGoblin;
+          options = testBox // {
+            allowedPackages = goblinsLib.commonTools;
+            allowedRunTargets = [ ];
+          };
         };
       };
+      sources = [
+        nixpkgs
+        ghostty
+        llm-agents
+      ];
+      testBox = import ./nix/demo-goblins/test-box.nix { inherit pkgs devShell sources; };
       devShell = import ./nix/dev-shell.nix { inherit nixpkgs ghostty; };
     in
     {
-      lib.${system} = goblinsLib;
+      # testBox: options for a goblin of your own like box-tests.
+      lib.${system} = goblinsLib // {
+        inherit testBox;
+      };
       homeManagerModules.default = homeManagerModule;
       packages.${system} = {
         goblins = goblinsLib.builders.host;

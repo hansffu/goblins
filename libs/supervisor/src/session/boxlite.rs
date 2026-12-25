@@ -117,6 +117,7 @@ impl Session {
             "guest_agent": config.guest_agent,
             "client": self.launch.client_package,
             "docker": config.docker,
+            "nested_virtualization": config.nested_virtualization,
             "argv": argv,
             "cwd": cwd.unwrap_or(Path::new("/workspace")),
             // The image's own tools come last.

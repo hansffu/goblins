@@ -71,6 +71,13 @@ class RunnerTests(unittest.TestCase):
             self.assertIn(name + "-child-output", log)
             self.assertIn("OK", log)
 
+    def test_skipped_tests_are_named_with_their_reason(self):
+        self.module("probe_a", "self.skipTest('no KVM')")
+        self.module("probe_b", "pass")
+        result = self.run_runner("--jobs", "2", "probe_a", "probe_b")
+        self.assertIn("skipped probe_a.Probe.test_probe: no KVM\n", result.stdout)
+        self.assertIn("OK (skipped=1)", result.stdout)
+
     def test_workers_share_a_fixture_but_the_next_run_resolves_it_again(self):
         nix = self.directory / "nix"
         nix.write_text('#!/bin/sh\necho built >> "$PROBE_DIRECTORY/builds"\necho "$PROBE_OUTPUT"\n')

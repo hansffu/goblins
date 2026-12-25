@@ -430,6 +430,7 @@ let
     { boxlite.memoryMiB = 100; }
     { boxlite.diskGB = 0; }
     { boxlite.docker = "yes"; }
+    { boxlite.nestedVirtualization = "yes"; }
     {
       boxlite.docker = true;
       env.DOCKER_HOST = "tcp://192.0.2.1:2375";
@@ -1008,6 +1009,19 @@ in
           nestedDocker
           pkgs.jq
         ];
+        # Runs a box in the box.
+        virtual =
+          shell
+            {
+              nestedVirtualization = true;
+              memoryMiB = 3072;
+              diskGB = 10;
+            }
+            [
+              (pkgs.writeShellScriptBin "inner-box" ''
+                exec ${vmRunner}/bin/goblins-vm-runner ${vmRunner.image} "$@"
+              '')
+            ];
         # With Docker of its own.
         docker = shell {
           docker = true;
@@ -1124,10 +1138,12 @@ in
     pkgs.runCommand "goblins-demo-run-targets" { nativeBuildInputs = [ pkgs.jq ]; }
       ''
         jq -e '.goblins as $g
-          | ($g | keys) == ["box-codex", "claude", "codex", "goblins-dev", "shell"]
+          | ($g | keys) == ["box-codex", "box-tests", "claude", "codex", "goblins-dev", "shell"]
+          and ($g | map_values(select(.boxlite.nested_virtualization)) | keys) == ["box-tests"]
+          and ($g["box-tests"] | .allowed_scopes == [] and .scope == null)
           and $g["box-codex"].boxlite != null
           and all($g | (.shell, .["box-codex"]); .allowed_run_targets == ["claude", "codex"])
-          and all($g | (.claude, .codex, .["goblins-dev"]); .allowed_run_targets == ["claude", "codex", "box-codex"])
+          and all($g | (.claude, .codex, .["goblins-dev"]); .allowed_run_targets == ["claude", "codex", "box-codex", "box-tests"])
           and all($g | (.claude, .codex, .["box-codex"]); .allowed_scopes == ["goblins-dev", "dev"])
           and $g.shell.scope == "dev"
           and ($g.claude.scopes | has("dev")) and ($g.codex.scopes | has("dev"))
@@ -2530,7 +2546,8 @@ in
       && box.memory_mib == 4096
       && box.disk_gb == 40
       && box.image == "${vmRunner.image}"
-      && !(box ? docker);
+      && !(box ? docker)
+      && !(box ? nested_virtualization);
     # Docker in a box: its client comes before another one, and only then is
     # any of it in the box.
     assert

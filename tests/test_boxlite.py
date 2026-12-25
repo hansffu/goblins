@@ -45,13 +45,18 @@ os.execvp(sys.argv[1], sys.argv[1:])
 """]
 
 
+# What BoxLite asks of the host for a box that runs virtual machines.
+NESTED_KVM = any(path.read_text().strip() in ("1", "Y")
+                 for path in Path("/sys/module").glob("kvm_*/parameters/nested"))
+
+
 def check(name):
     return fixture_path(f"{FLAKE}#checks.x86_64-linux.{name}")
 
 
 def require_boxes():
-    # On GitHub they must run: a stage whose tests are all skipped passes.
-    missing = RuntimeError if os.environ.get("CI") else unittest.SkipTest
+    # On GitHub and in a box for the tests they must run: a stage whose tests are all skipped passes.
+    missing = RuntimeError if os.environ.get("CI") or os.environ.get("GOBLINS_TEST_BOX") else unittest.SkipTest
     if not os.access("/dev/kvm", os.R_OK | os.W_OK):
         raise missing("needs access to /dev/kvm")
     if not WITHOUT_JAIL and subprocess.run([*OFFLINE, "true"], capture_output=True).returncode:
@@ -846,6 +851,7 @@ class BoxGoblinTests(BoxGoblins):
             self.assertNotEqual(self.run_in(terminal, f"echo changed > {reference}/kept"), 0)
             self.assertEqual((reference / "kept").read_text(), "reference")
             self.assertEqual(self.run_in(terminal, "goblin status > /dev/null"), 0)
+            self.assertEqual(self.run_in(terminal, "test ! -e /dev/kvm"), 0, "only on request")
 
         with step("path grants and port commands are refused with a clear message, and it runs on"):
             self.assertIn("a goblin in a BoxLite box gets its files when it starts",
@@ -916,6 +922,22 @@ class BoxGoblinTests(BoxGoblins):
         self.assertTrue(directory.exists())
         d.cli("gc")
         self.assertFalse(directory.exists() or cgroup.exists())
+
+    @unittest.skipUnless(NESTED_KVM or os.environ.get("GOBLINS_TEST_BOX"), "needs nested KVM on the host")
+    def test_a_box_with_nested_virtualization_runs_a_jailed_box_of_its_own(self):
+        record = self.start("virtual")
+        self.assertEqual(record["state"], "running", record)
+        inner = "inner-box ~/inner /bin/sh -c 'id -u; test ! -e /dev/kvm'"
+        self.assertEqual(self.run_in(self.terminal(record["id"]), f"id -un > seen; {inner} >> seen 2> inner.log"), 0,
+                         (self.project / "inner.log").read_text())
+        self.assertEqual((self.project / "seen").read_text(), "agent\n0\n")
+
+        self.d.cli("stop", record["id"])
+        self.d.wait(lambda: self.d.get(record["id"])["state"] == "stopped")
+        self.d.wait_record_released(self.d.record(record["id"])["id"])
+        again = json.loads(self.d.cli("resume", "--detached", record["id"]).stdout)["session"]
+        self.d.wait(lambda: self.d.get(again)["state"] == "running", timeout=90)
+        self.assertEqual(self.run_in(self.terminal(again), "test -r /dev/kvm -a -w /dev/kvm"), 0)
 
     def test_a_goblin_that_cannot_start_says_why_and_leaves_nothing(self):
         failed = self.start("broken")

@@ -21,6 +21,8 @@ This sandbox is a virtual machine with its own Linux kernel and its own Nix.
   you root in this virtual machine; do not use that to get around a refusal.
   Images, containers and volumes are gone when the goblin stops, and published
   ports are on this sandbox's `localhost` only.
+- `/dev/kvm` is there only with `boxlite.nestedVirtualization = true`. Then
+  virtual machines, and boxes of a Goblins server of your own, work in here.
 - Any other Docker endpoint may be a remote engine that others use: another
   `DOCKER_HOST`, `docker --host` or `--context`, or, without `DOCKER_HOST`,
   `DOCKER_CONTEXT` or the context that `docker context show` names. None of the
