@@ -219,6 +219,47 @@ iptables -t nat -A PREROUTING -m addrtype --dst-type LOCAL -p tcp --dport 80 -j 
 """
 
 
+# Runs in a box: two goblins of its own use their scope's Docker engine, and it ends with them. The box has no engine
+# or socket from the scope it is in on the host. `member` stands for the user of the box's own server.
+NESTED_DOCKER = """
+set -eux
+test ! -e /run/goblins/docker-socket -a -z "${DOCKER_HOST-}"
+engines() { cat /proc/[0-9]*/comm 2> /dev/null | tr '\\n' ' '; }
+member() { name=$1; shift; docker-goblins exec "$name" -- "$@"; }
+for name in one two; do
+  docker-goblins run member --name $name --detached --ro "$PWD/reference"
+  until member $name true 2> /dev/null; do sleep 0.1; done
+done
+case $(engines) in *dockerd*) exit 1 ;; esac
+member one goblin enable-docker --reason test & asked=$!
+until request=$(docker-goblins rpc permissions.list '{"state": "pending"}' |
+                jq -ce '.[0] | select(.) | {session, request: .id, approval, approved: true}'); do sleep 0.1; done
+docker-goblins rpc permissions.decide "$request"
+wait $asked
+
+member one docker load -i "$PWD/image.tar.gz"
+member one docker run -d --user 1234:1234 --tmpfs /srv:mode=1777 -p 127.0.0.1:18082:8080 goblins-test sh -c '
+  test "$(id -u):$(id -g)" = 1234:1234 && echo from the container > /srv/file && exec httpd -f -p 8080 -h /srv'
+member two curl --silent --fail --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:18082/file > served
+
+member one docker run --rm -v "$PWD:/work" -v "$PWD/reference:/reference" goblins-test sh -c '
+  touch /work/as-root && cat /reference/kept && ! touch /reference/new'
+member one sh -c "echo > '$PWD/as-agent'"
+echo secret > ~/secret
+if member one docker run --rm --mount "type=bind,src=$HOME/secret,dst=/secret" goblins-test true; then exit 1; fi
+
+docker-goblins stop one
+docker-goblins stop two
+tries=0
+while case $(engines) in *dockerd*) true ;; *) false ;; esac; do
+  tries=$((tries + 1)); test $tries -lt 100; sleep 0.1
+done
+docker-goblins server stop
+stores=$(ls ~/.cache/goblins/docker)
+case $stores in *session-*) exit 1 ;; esac
+"""
+
+
 class BoxTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -700,21 +741,18 @@ class BoxGoblinTests(BoxGoblins):
             " sh -c 'test ! -e /.goblins && echo $GOBLIN_MARKER' > inner"), 0)
         self.assertEqual((self.project / "inner").read_text(), "utility\n")
 
-        # One has a Docker engine and no network. It loads the image from the project, and gets a file from the
-        # container by its published port.
+        # Two in a scope without a network share its Docker engine, which works on the project from the host.
         shutil.copyfile(check("docker-test-image"), self.project / "image.tar.gz")
-        self.assertEqual(self.run_in(terminal, "docker-goblins run engine --name engine --detached"), 0)
-        serve = "mkdir /srv; echo from the container > /srv/file; exec httpd -f -p 8080 -h /srv"
-        (self.project / "serve").write_text(
-            "set -e\ndocker load -i image.tar.gz\n"
-            f"docker run -d -p 127.0.0.1:18082:8080 goblins-test sh -c '{serve}'\n"
-            "curl --silent --fail --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:18082/file > served\n")
-        self.assertEqual(self.run_in(
-            terminal, f"until {goblins} exec engine -- true 2> /dev/null; do sleep 0.1; done;"
-            f" {goblins} exec engine -- sh serve > serve.log 2>&1"), 0,
-            (self.project / "serve.log").read_text() if (self.project / "serve.log").exists() else "")
+        (self.project / "reference").mkdir()
+        (self.project / "reference/kept").write_text("reference\n")
+        (self.project / "nested").write_text(NESTED_DOCKER)
+        self.assertEqual(self.run_in(terminal, "sh nested > nested.log 2>&1"), 0,
+                         (self.project / "nested.log").read_text())
         self.assertEqual((self.project / "served").read_text(), "from the container\n")
-        self.assertEqual(self.run_in(terminal, f"{goblins} server stop"), 0)
+        self.assertEqual([p.name for p in (self.project / "reference").iterdir()], ["kept"])
+        for name in "as-root", "as-agent":
+            written = (self.project / name).stat()
+            self.assertEqual((written.st_uid, written.st_gid), (os.getuid(), os.getgid()), name)
 
         # Its supervisor dies, and garbage collection removes the box.
         [directory] = self.boxes.iterdir()

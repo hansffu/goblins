@@ -902,7 +902,7 @@ in
             allowedRunTargets = [ "plain" ];
           }
         );
-      # A goblin with its scope's Docker engine and no network, for a box.
+      # Goblins in one offline scope, whose Docker engine they ask for, for a box.
       nestedDocker = pkgs.writeShellScriptBin "docker-goblins" ''
         exec ${
           mkGoblins {
@@ -910,7 +910,7 @@ in
               persistent = false;
               docker.enable = true;
             };
-            goblins.engine = mkGoblin (
+            goblins.member = mkGoblin (
               base
               // {
                 args = [
@@ -923,7 +923,6 @@ in
                   pkgs.curl
                 ];
                 scope = "nested";
-                docker.enable = true;
                 allowedDomains = [ ];
               }
             );
@@ -970,6 +969,7 @@ in
         nesting = shell { } [
           configured
           nestedDocker
+          pkgs.jq
         ];
         # Agents, with tests/fake_*.py and with the real Codex.
         claude = mkClaudeGoblin {
