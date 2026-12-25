@@ -263,6 +263,99 @@ case $stores in *session-*) exit 1 ;; esac
 """
 
 
+# An application as developers have them: a database that starts as root and gives its volume to its own user, and a
+# built service that runs as the goblin's user, finds the database by name and writes to the workspace.
+COMPOSE = """
+services:
+  database:
+    image: goblins-test
+    volumes: ["data:/data"]
+    stop_grace_period: 0s
+    command:
+      - sh
+      - -euc
+      - |
+        mkdir -p /etc
+        echo postgres:x:70:70::/data:/bin/sh > /etc/passwd
+        chown 70:70 /data
+        su -s /bin/sh postgres -c 'echo stored > /data/row'
+        exec httpd -f -p 5432 -h /data
+  web:
+    build: .
+    image: sample-web
+    user: "UID:GID"
+    volumes: [".:/work", "REFERENCE:/reference"]
+    ports: ["127.0.0.1:18080:8080"]
+    stop_grace_period: 0s
+    command:
+      - sh
+      - -euc
+      - |
+        until wget -q -T 2 -O /work/row http://database:5432/row; do sleep 0.1; done
+        cat /built /reference/kept /work/row > /work/page
+        if echo bad > /reference/kept || touch /reference/new; then echo bad > /work/page; fi
+        exec httpd -f -p 8080 -h /work
+volumes:
+  data:
+"""
+
+
+# Runs in a box beside its Docker engine, whose container `web` is on port 18080: a goblin of the box's own has another
+# engine, with other containers and volumes, and cannot reach the first one.
+INNER_ENGINE = """
+set -eux
+docker-goblins server start
+member() { docker-goblins exec inner -- "$@"; }
+docker-goblins run member --name inner --detached
+until member true 2> /dev/null; do sleep 0.1; done
+member sh -ec 'test ! -e /run/goblins/docker && test "$DOCKER_HOST" != "$1"' - "$DOCKER_HOST"
+member goblin enable-docker --reason test & asked=$!
+until request=$(docker-goblins rpc permissions.list '{"state": "pending"}' |
+                jq -ce '.[0] | select(.) | {session, request: .id, approval, approved: true}'); do sleep 0.1; done
+docker-goblins rpc permissions.decide "$request"
+wait $asked
+
+test -z "$(member docker ps -aq; member docker images -q; member docker volume ls -q)"
+if member docker -H "$DOCKER_HOST" version; then exit 1; fi
+member docker load -i "$PWD/image.tar.gz"
+if member docker run --rm --mount type=bind,src=/run/goblins/docker,dst=/direct goblins-test true; then exit 1; fi
+member docker run -d --name own -v own:/srv -p 127.0.0.1:18080:8080 goblins-test sh -c '
+  echo inner > /srv/page; exec httpd -f -p 8080 -h /srv'
+fetch="curl --silent --fail --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:18080/page"
+test "$(member $fetch)" = inner
+test "$($fetch | head -1)" = built
+test -z "$(docker ps -aq --filter name=own; docker volume ls -q --filter name=own)"
+"""
+
+
+# Prints which of these take a TCP connection, each as HOST/PORT.
+CONNECT = """
+import socket, sys
+from concurrent.futures import ThreadPoolExecutor
+def attempt(place):
+    try:
+        socket.create_connection(place.split("/"), 1).close()
+        return place
+    except OSError:
+        return None
+print(*filter(None, ThreadPoolExecutor(20).map(attempt, sys.argv[1:])))
+"""
+
+
+# Runs in a privileged container with the box's /.goblins as /shared: says what the host shares with the box, and tries to
+# change what the box may only read, after it made the mounts writable. Argument: the read-only folder.
+CHANGE_SHARED = """
+set -eu
+echo $(cat /sys/fs/virtiofs/*/tag | sort)
+for shared in "/shared/files$1" /shared/store/*-docker-goblins; do
+  mount -o remount,rw "$shared"
+  awk -v path="$shared" '$2 == path { print substr($4, 1, 3) }' /proc/mounts
+  if touch "$shared/new" || chmod 700 "$shared" || rm -r "$shared"/*; then echo "changed $shared"; fi
+done
+find /shared/files -name secret
+"""
+
+
 # Asks Docker for its version as an SDK does, without the CLI.
 DOCKER_API = """
 import http.client, json, os, socket
@@ -950,15 +1043,17 @@ class BoxWorkTests(BoxGoblins):
         self.d.wait(lambda: not self.running(processes) and not directory.exists())
 
 
-@unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")
-class BoxDockerTests(BoxGoblins):
-    """boxlite.docker: a Docker engine for the user of the box."""
-
+class BoxDockerGoblins(BoxGoblins):
     def sh(self, script, session="boxed", check=True):
         result = self.d.cli("exec", session, "--", "sh", "-euc", script, check=False)
         if check:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
+
+
+@unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")
+class BoxDockerTests(BoxDockerGoblins):
+    """boxlite.docker: a Docker engine for the user of the box."""
 
     def manifest(self, name, **changes):
         """The fixture's manifest, with changes to one goblin."""
@@ -1060,6 +1155,133 @@ class BoxDockerTests(BoxGoblins):
             d.wait(lambda: d.get(again)["state"] in ("stopped", "failed"))
             d.wait(lambda: not self.running(processes) and not directory.exists())
 
+    def test_an_application_and_an_inner_engine_run_side_by_side(self):
+        d = self.d
+        shutil.copyfile(check("docker-test-image"), self.project / "image.tar.gz")
+        (self.project / "Dockerfile").write_text("FROM goblins-test\nRUN echo built > /built\n")
+        reference = self.root / "reference"
+        reference.mkdir()
+        (reference / "kept").write_text("reference\n")
+        (self.project / "compose.yaml").write_text(
+            COMPOSE.replace("UID:GID", f"{os.getuid()}:{os.getgid()}").replace("REFERENCE", str(reference)))
+        (self.project / "inner").write_text(INNER_ENGINE)
+        page = "python3 -c 'import urllib.request as r; print(r.urlopen(\"http://127.0.0.1:18080/page\").read().decode())'"
+
+        with step("a person runs the box and starts an application with Compose"):
+            terminal = self.attach("run", "engines", "--name", "boxed", "--ro", str(reference))
+            terminal.expect("host-test> ")
+            self.assertEqual(self.run_in(terminal, "{ docker load -i image.tar.gz && docker compose up -d --build; }"
+                                                   " > compose.log 2>&1"), 0, (self.project / "compose.log").read_text())
+            d.wait(lambda: self.sh(page, check=False).stdout == "built\nreference\nstored\n\n")
+            written = (self.project / "row").stat()
+            self.assertEqual((written.st_uid, written.st_gid), (os.getuid(), os.getgid()))
+
+        with step("a goblin inside has another engine, and neither sees the other"):
+            self.assertEqual(self.run_in(terminal, "sh inner > inner.log 2>&1"), 0,
+                             (self.project / "inner.log").read_text())
+
+        self.assert_privileged_containers_stay_in_the_box(reference)
+        self.assert_ports_stay_in_the_box()
+
+        with step("each engine goes on after the other ended"):
+            self.sh("docker-goblins stop inner")
+            self.assertEqual(self.sh(page).stdout, "built\nreference\nstored\n\n")
+            self.sh("sh inner > inner.log 2>&1")
+            self.sh("docker compose down --volumes")
+            self.assertEqual(self.sh("docker ps -aq; docker volume ls -q; docker network ls -q --filter type=custom").stdout,
+                             "")
+            self.assertEqual((self.project / "row").read_text(), "stored\n")
+            self.sh("docker run --rm --privileged --pid host goblins-test kill $(cat /run/docker.pid)", check=False)
+            d.wait(lambda: "dockerd ended with exit code 0" in self.sh("cat /run/goblins/docker-log/dockerd.log").stdout)
+            self.assertEqual(self.sh("docker-goblins exec inner -- curl --silent --fail http://127.0.0.1:18080/page").stdout,
+                             "inner\n")
+
+    def assert_privileged_containers_stay_in_the_box(self, reference):
+        with step("a privileged container changes nothing that the box may only read, and finds no more of the host's files"):
+            (self.root / "secret").write_text("not for the box")
+            (self.project / "change").write_text(CHANGE_SHARED)
+            result = self.sh("docker run --rm --privileged -v /.goblins:/shared -v $PWD/change:/change goblins-test"
+                             f" sh /change {reference}")
+            # The files, the store, and BoxLite's two: the box's own folder and an empty one.
+            self.assertEqual(result.stdout, "/dev/root BoxLiteShared uservol0 uservol1\nrw,\nrw,\n", result.stderr)
+            self.assertEqual(result.stderr.count("Read-only file system"), 6, result.stderr)
+            self.assertEqual([(p.name, p.read_text()) for p in reference.iterdir()], [("kept", "reference\n")])
+
+        with step("what containers write to the workspace is the person's, whoever wrote it"):
+            for name, user in ("as-root", "0:0"), ("as-agent", f"{os.getuid()}:{os.getgid()}"):
+                self.sh(f"docker run --rm --user {user} -v $PWD:/work goblins-test sh -c 'echo {name} > /work/{name}'")
+                written = self.project / name
+                self.assertEqual((written.read_text(), written.stat().st_uid, written.stat().st_gid),
+                                 (name + "\n", os.getuid(), os.getgid()))
+
+    def assert_ports_stay_in_the_box(self):
+        with step("published ports reach neither the host nor another box, and containers not the host's loopback"):
+            (self.project / "connect.py").write_text(CONNECT)
+            self.assertEqual(self.start("docker", agent_name="other")["state"], "running")
+            serve = "docker run -d --name wide -p {}:8080 goblins-test httpd -f -p 8080 -h /bin"
+            self.sh(serve.format(18081))
+            self.sh("docker load -i image.tar.gz && " + serve.format(18082), "other")
+            # Every box has the same address of its own, and the same ones for what is outside it.
+            own = "127.0.0.1", "192.168.127.2"
+            outside = "192.168.127.1", "192.168.127.254", "host.boxlite.internal"
+
+            def places(hosts, *ports):
+                return " ".join(f"{host}/{port}" for port in ports for host in hosts)
+
+            for session, port in ("boxed", 18081), ("other", 18082):
+                self.d.wait(lambda: self.sh(f"python3 connect.py {places(own, port)}", session).stdout
+                            == places(own, port) + "\n")
+            with socket.create_server(("127.0.0.1", 0)) as server:
+                port = server.getsockname()[1]
+                for network in "host", "bridge":
+                    reached = self.sh(f"docker run --rm --network {network} -v /nix/store:/nix/store:ro -v $PWD:/work"
+                                      " goblins-test $(readlink -f $(command -v python3)) /work/connect.py"
+                                      f" {places(own, 18082)} {places(outside, port, 18082)}")
+                    self.assertEqual(reached.stdout, "\n", network)
+            self.assertEqual(self.sh(f"python3 connect.py {places(own + outside, 18080, 18081)}", "other").stdout, "\n")
+            here = subprocess.run([sys.executable, "-c", CONNECT, *places(("127.0.0.1", "::1"), 18080, 18081).split()],
+                                  capture_output=True, text=True, check=True)
+            self.assertEqual(here.stdout, "\n")
+            self.sh("docker rm -f wide")
+            self.d.cli("stop", "other")
+
+    def test_docker_beside_the_engine_of_an_outer_scope(self):
+        d = self.d
+        shutil.copyfile(check("docker-test-image"), self.project / "image.tar.gz")
+        names = "docker ps --format '{{.Names}}'"
+
+        with step("a goblin with a scope's engine runs a box, which has its own engine and says what it left out"):
+            owner = self.start("plain", agent_name="owner", scope="work")
+            self.assertEqual(owner["state"], "running", owner)
+            asked = subprocess.Popen(self.host("exec", "owner", "--", "goblin", "enable-docker", "--reason", "tests"),
+                                     stdout=subprocess.DEVNULL)
+            self.addCleanup(asked.kill)
+            d.decide(d.wait(lambda: next(iter(d.permissions(session=owner["id"], state="pending")), None)), True)
+            self.assertEqual(asked.wait(60), 0)
+            self.sh("docker load -i image.tar.gz && docker run -d --name outer goblins-test sleep 5001", "owner")
+            session = json.loads(self.sh("goblin raid create crew >&2 && goblin run docker --name boxed",
+                                         "owner").stdout)["session"]
+            d.wait(lambda: d.get(session)["state"] != "starting", timeout=90)
+            boxed = d.get(session)
+            self.assertEqual((boxed["state"], boxed["scope"], boxed["docker_enabled"]), ("running", "work", False), boxed)
+            self.assertIn("scope 'work' (network, processes, Docker engine)", boxed["detail"])
+
+        with step("neither engine has the other's containers"):
+            self.assertEqual(self.sh("docker ps -aq; docker images -q").stdout, "")
+            self.sh("docker load -i image.tar.gz && docker run -d --name own goblins-test sleep 5002")
+            self.assertEqual((self.sh(names, "owner").stdout, self.sh(names).stdout), ("outer\n", "own\n"))
+
+        with step("the box takes over the raid, and its engine outlives the scope's"):
+            d.cli("raid", "set-owner", "crew", "boxed")
+            d.cli("stop", "owner")
+            d.wait(lambda: d.get(owner["id"])["state"] == "stopped")
+            self.assertEqual(self.sh(names).stdout, "own\n")
+            # A member of the box's gets the scope's engine only by asking, and never the box's.
+            inner = json.loads(self.sh("goblin run plain --name member").stdout)["session"]
+            d.wait(lambda: d.get(inner)["state"] != "starting", timeout=60)
+            self.assertEqual((d.get(inner)["state"], d.get(inner)["docker_enabled"]), ("running", False), d.get(inner))
+            self.sh("test ! -e /run/goblins/docker", "member")
+
     def etc(self, **files):
         """Files for a manifest's sandbox_etc."""
         paths = {}
@@ -1110,6 +1332,27 @@ class BoxDockerTests(BoxGoblins):
         terminal.expect("host-test> ")
         self.assertEqual(self.run_in(terminal, "test ! -e /etc/subuid && docker load -i image.tar.gz && "
                                      "docker run --rm goblins-test true"), 0)
+
+
+@unittest.skipUnless(os.environ.get("GOBLINS_TEST_SLOW") and os.environ.get("GOBLINS_TESTCONTAINERS_CLASSPATH"),
+                     "slow tier: needs `just test-feature slow`, Testcontainers' JARs and registry access")
+class BoxDockerSlowTier(BoxDockerGoblins):
+    """Testcontainers for Java with the Docker of a box."""
+
+    def test_testcontainers_postgres_and_ryuk(self):
+        jars = self.project / "jars"
+        jars.mkdir()
+        for source in os.environ["GOBLINS_TESTCONTAINERS_CLASSPATH"].split(os.pathsep):
+            shutil.copyfile(source, jars / Path(source).name)
+        shutil.copyfile(Path(__file__).with_name("TestcontainersSmoke.java"), self.project / "TestcontainersSmoke.java")
+        self.assertEqual(self.start("docker-java", agent_name="boxed")["state"], "running")
+        # The JVM halts without shutdown hooks, leaving cleanup to Ryuk. Pulling the images takes a while.
+        java = subprocess.run(self.host("exec", "boxed", "--", "java", "-cp", "jars/*", "TestcontainersSmoke.java"),
+                              capture_output=True, text=True, timeout=300)
+        self.assertEqual(java.returncode, 0, java.stdout + java.stderr)
+        left = "docker ps -aq --filter label=goblins.testcontainers-smoke=true"
+        self.assertNotEqual(self.sh("docker images -q postgres").stdout, "")
+        self.d.wait(lambda: not self.sh(left).stdout, timeout=60)
 
 
 @unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")
