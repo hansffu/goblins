@@ -133,9 +133,9 @@ The host CLI's fallback to the record's =terminal= path for daemons older than a
 
 =read=, =atomic=, =now_ms=, =REQUEST_SOCKET= and =daemon()= are copied between =packages/adapter-codex/src/main.rs= and =packages/adapter-claude/src/main.rs=, and =packages/sandbox-cli/src/main.rs= has a third copy of the connect and initialize sequence. Put them in a shared library, together with the handshake item under [[*Public API][Public API]].
 
-** TODO Give the Claude runtime conventions one owner
+** TODO Define the Claude runtime path in one place
 
-=/tmp/goblins-claude= is hard-coded in =packages/adapter-claude/src/main.rs=, =nix/goblins/claude/hook.sh= and =monitor.sh=. The =monitor.pid= liveness protocol exists only in shell, and its result is passed to Rust as =--monitor=. Move the path and the liveness check into =goblins-claude= subcommands that the scripts call.
+The monitor now runs =goblins-claude watch= and the old PID check is gone. The path =/tmp/goblins-claude= is still duplicated in =packages/adapter-claude/src/main.rs= and =nix/goblins/claude/hook.sh=.
 
 ** TODO Move Codex process supervision out of the Nix string
 
@@ -175,7 +175,7 @@ The parallel Python runner now prints each skipped test and its reason. It still
 
 ** TODO Fix or simplify the feature routing
 
-Replaying =tests/features.toml= over the last 150 commits, about 64% of code commits route to =full=. Broad patterns are checked first (=tests/tasks.py:65=), which is deliberate: [[file:../../AGENTS.md][AGENTS.md]] requires shared protocol, lifecycle and fixture code to recommend =full=. A side effect is that feature paths under a broad pattern never take effect, for example =libs/runtime/src/exec.rs=, and =libs/api/src/terminal.rs=. =test-feature-check= validates the mapping from tests to features, not the source paths.
+Replaying =tests/features.toml= over the last 150 commits, about 64% of code commits route to =full=. Broad patterns are checked first (=tests/tasks.py:65=), which is deliberate: [[file:../../AGENTS.md][AGENTS.md]] requires shared protocol, lifecycle and fixture code to recommend =full=. A side effect is that feature paths under a broad pattern never take effect, for example =libs/runtime/src/exec.rs= and =libs/api/src/terminal.rs=. =test-feature-check= validates the mapping from tests to features, not the source paths.
 
 Keep =full= for shared paths. The suggestions are to remove the feature paths that a broad pattern shadows and have the check report such paths, and to review whether every broad entry is shared code: narrowing one is a change of the validation policy and needs its own rationale. If most changes still route to =full= afterwards, consider keeping the features as named test groups and dropping the path routing.
 

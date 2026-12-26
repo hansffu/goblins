@@ -5,10 +5,7 @@
 
 Since [[file:../adr/0014-raids-replace-the-ownership-tree.md][ADR 0014]] (2026-10-18) there is no ownership tree: exec targets and TRAMP hosts are an agent name, unique among running goblins, or a session id; tree paths and the =.= separator are gone, and a stopped goblin stops only itself. The text below keeps its original wording.
 
-Implemented on branch =sandbox-access-spec= (2026-10-10). The user agreed the requirements and
-decisions below on 2026-10-09, after inspecting master at =acf476d=. How the open details were settled,
-and where the implementation differs from the first draft, is under [[*Implementation notes][Implementation notes]]; the
-alternatives that were considered are under [[*Decision log][Decision log]].
+Implemented on 2026-10-10 and merged into master. The [[*Implementation notes][implementation notes]] describe how open details were settled and where the implementation differs from the draft agreed on 2026-10-09. The [[*Decision log][decision log]] records alternatives.
 
 Review (2026-10-10): five findings were applied:
 - TRAMP connections are pinned to a session identity;

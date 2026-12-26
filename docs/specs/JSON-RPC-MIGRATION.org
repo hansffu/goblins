@@ -70,8 +70,4 @@ Supervisor worker channels and daemon messaging queues connect threads, not proc
 
 * Validation and delivery
 
-Use the Git-backed =nix develop=. Select affected features with =just test-plan --changed master= or =just test-plan --paths FILE...= and keep =tests/features.toml= current. Run one test runner per checkout/cache across the raid. Use fast unit/compatibility checks during implementation; rerun checks affected by a fix rather than repeatedly running unrelated integration suites.
-
-Before merging, =just test-merge= must pass on the final candidate. Report failures and environment-dependent skips explicitly; focused passes and reviews do not replace the merge gate. Preserve isolation for lifecycle, authority and cleanup tests, and do not hide failures with weakened assertions or retries. The user retains final validation and the merge decision.
-
-The pre-fixture-reduction candidate passed the full merge gate. Subsequent fixture and documentation/tooling reductions require a new final gate before merge; consult current test logs and the latest review rather than treating historical chunk reports as evidence for the current candidate.
+The migration is on master. The recorded full gate pass predates the fixture and tooling reductions and covers only that earlier candidate. For current validation requirements see [[file:../../AGENTS.md][AGENTS.md]].

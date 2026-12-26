@@ -34,4 +34,4 @@ The workspace runner shares Cargo builds. The separate package derivations in =n
 
 * TODO Measure state subscriptions on a slow remote link
 
-The [[file:REMOTE-GOBLINS.org][remote workflow]] passed a real-machine check. It did not establish how a busy daemon behaves on a slow link. =Controller::publish= sends replacement snapshots with a 900 KiB target, and the daemon drops a connection when queued output exceeds 2 MiB. Measure whether Emacs repeatedly reconnects over SSH under load. If it does, try SSH compression before considering deltas or dropping superseded snapshots, which would require handling sequence gaps.
+The [[file:REMOTE-GOBLINS.org][real-machine checklist]] passed, including staying connected with many goblins on a slow link. The report gives no measurements of load, bandwidth or reconnect frequency. =Controller::publish= sends replacement snapshots with a 900 KiB target, and the daemon drops a connection when queued output exceeds 2 MiB. Measure whether Emacs repeatedly reconnects over SSH under load. If it does, try SSH compression before considering deltas or dropping superseded snapshots, which would require handling sequence gaps.
