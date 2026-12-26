@@ -11,7 +11,8 @@ import unittest
 from unittest.mock import patch
 from contextlib import redirect_stdout
 
-from run import unique_suite
+from run import group_name, shard_suite, unique_suite
+from support import without
 from tasks import PACKAGES, ROOT, cases, changed_paths, check_manifest, commands, load_manifest, load_suite, make_plan, python_stages, recommend, select_stage
 
 
@@ -106,6 +107,11 @@ class FeatureTests(unittest.TestCase):
         some = make_plan(("devshell",), data)
         some.checks = ("rust-host", "nix")
         self.assertEqual([label for label, _ in commands(some, 4, data)], ["nix", "Rust host", "Python"])
+        stages = dict(commands(plan, 4, data))
+        self.assertIn("--packaged", stages["Boxes"])
+        self.assertNotIn("--packaged", stages["Python"])
+        unit = make_plan(("infrastructure",), data)
+        self.assertIn("--packaged", dict(commands(unit, 4, data))["Python"])
         self.assertNotIn("GOBLINS_TEST_CODEX", plan.env)
         self.assertNotIn("GOBLINS_TEST_CODEX", make_plan(("codex",), data).env)
         self.assertEqual(make_plan(("real-agents",), data).env["GOBLINS_TEST_CODEX"], "1")
@@ -134,6 +140,19 @@ class FeatureTests(unittest.TestCase):
         self.assertCountEqual([step for stage in stages for step in select_stage(steps, stage)], steps)
         with self.assertRaisesRegex(ValueError, "no stage rsut"):
             select_stage(steps, "rsut")
+
+    def test_ci_shards_cover_each_stage_once_and_keep_fixtures_together(self):
+        data = load_manifest()
+        workflow = (ROOT / ".github/workflows/checks.yml").read_text()
+        for label, names, left_out in python_stages(make_plan(("full",), data), data):
+            with self.subTest(stage=label):
+                self.assertRegex(workflow, rf"stage: \[[^\n]*\b{label.lower()}\b[^\n]*\]\n +shard: \[1, 2\]")
+                self.assertNotIn(f"- stage: {label.lower()}\n", workflow)
+                suite = without(load_suite(names or None), left_out)
+                first, second = (list(cases(shard_suite(suite, i))) for i in (1, 2))
+                self.assertTrue(first and second)
+                self.assertCountEqual(first + second, list(cases(suite)))
+                self.assertTrue(set(map(group_name, first)).isdisjoint(map(group_name, second)))
 
     def test_ci_shares_every_compiled_package_between_its_jobs(self):
         checks = (ROOT / "tests/checks.nix").read_text()

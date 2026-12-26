@@ -379,6 +379,8 @@ mod tests {
         for i in 0..3 {
             assert!(d.push(b"C", now + Duration::from_secs(i)).is_ok());
         }
+        let before = now + TIMEOUT - Duration::from_nanos(1);
+        assert!(d.push(b"C", before).is_ok());
         assert!(d.push(b"x", now + TIMEOUT).is_err());
         assert!(
             Decoder::new(4096, Some(now))
@@ -400,13 +402,15 @@ mod tests {
         // Half a frame, then nothing more.
         peer.write_all(b"Content-Length: 10\r\n\r\n{").unwrap();
         let (tx, rx) = mpsc::channel();
-        let start = Instant::now();
         let read = thread::spawn(move || {
-            tx.send(unsafe { libc::pthread_self() }).unwrap();
-            let result = read_started(&mut reader, Some(Instant::now()));
+            // A frame already in progress leaves only the last 200 ms of
+            // its budget to exercise real interrupted socket reads.
+            let start = Instant::now() - (TIMEOUT - Duration::from_millis(200));
+            tx.send((unsafe { libc::pthread_self() }, start)).unwrap();
+            let result = read_started(&mut reader, Some(start));
             (result, start.elapsed())
         });
-        let thread = rx.recv().unwrap();
+        let (thread, start) = rx.recv().unwrap();
         // Interrupt the read faster than its 1 ms minimum timeout until
         // well past the deadline.
         while !read.is_finished() && start.elapsed() < TIMEOUT * 2 {
@@ -415,6 +419,7 @@ mod tests {
         }
         let (result, elapsed) = read.join().unwrap();
         assert!(result.is_err());
+        assert!(elapsed >= TIMEOUT, "{elapsed:?}");
         assert!(elapsed < TIMEOUT + Duration::from_secs(1), "{elapsed:?}");
         drop(peer);
     }

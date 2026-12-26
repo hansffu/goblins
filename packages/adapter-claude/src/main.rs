@@ -539,21 +539,27 @@ mod tests {
         let dir = runtime();
         let run = start(&dir).unwrap();
         poll(&dir, &run, Err("unreachable".into()), None, true).unwrap();
-        report(
+        let ledger = read::<Ledger>(&dir.join("ledger.json")).unwrap();
+        assert_eq!(
+            ledger.status(now_ms())["diagnostic"],
+            "inbox status failed: unreachable"
+        );
+        // Exercise the failed reply directly. The stop hook test covers a
+        // daemon that never answers over the real socket.
+        accepted(
             &dir,
             &run,
             Report {
                 state: AgentState::Idle,
                 problem: None,
             },
+            Err("unreachable".into()),
         )
         .unwrap();
         let ledger = read::<Ledger>(&dir.join("ledger.json")).unwrap();
-        assert!(
-            ledger.status(now_ms())["diagnostic"]
-                .as_str()
-                .unwrap()
-                .contains("failed")
+        assert_eq!(
+            ledger.status(now_ms())["diagnostic"],
+            "activity report failed: unreachable"
         );
         assert_eq!(ledger.reported, None);
         fs::remove_dir_all(dir).unwrap();

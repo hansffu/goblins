@@ -218,6 +218,10 @@ class Daemon:
     def permissions(self, **filters):
         return self.rpc.call("permissions.list", filters)
 
+    def pending_refresh(self, session):
+        return self.wait(lambda: next((r for r in self.permissions(session=session, state="pending")
+                                      if r["kind"] == "devshell" and r.get("preview")), None), timeout=180)
+
     def pending(self, session, package="hello"):
         peer = RPC(self.state / session / "resources/request.sock")
         peer.send("permissions.request", {"kind": "package", "package": package, "reason": "test"})

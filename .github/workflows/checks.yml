@@ -75,6 +75,8 @@ jobs:
             checks: rust-sandbox-cli rust-mount-helper secrets-sandbox worktrees-sandbox
           - group: adapters
             checks: rust-adapter-claude rust-adapter-codex secrets-host docker-engine
+          - group: host-tests
+            checks: rust-host-helper
     steps: &package-steps
       - *checkout
 
@@ -83,7 +85,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/nix-packages
-          key: nix-packages-${{ matrix.group }}-${{ hashFiles('.github/workflows/checks.yml', 'flake.*', 'Cargo.*', 'nix/**', 'packages/**', 'libs/**', 'features/**') }}
+          key: nix-packages-${{ matrix.group }}-${{ hashFiles('.github/workflows/checks.yml', 'flake.*', 'Cargo.*', 'nix/**', 'packages/**', 'libs/**', 'features/**', 'tests/path-grants/**') }}
           restore-keys: nix-packages-${{ matrix.group }}-
 
       - if: steps.cache.outputs.cache-hit != 'true'
@@ -96,23 +98,25 @@ jobs:
           primary-key: ${{ needs.dev-shell.outputs.cache-key }}
           save: false
 
-      # The box runner's dependencies are large and seldom change, so they have
-      # an entry of their own. Its key is their store path, which names all they
-      # are built from. The stages do not get them.
+      # Key the compiled dependencies by store path. All workspace package
+      # jobs share one entry. The standalone VM runner uses its own lockfile.
       - id: dependencies
-        if: matrix.group == 'boxes' && steps.cache.outputs.cache-hit != 'true'
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          PACKAGE: ${{ matrix.group == 'boxes' && 'vm-runner' || 'rust-daemon' }}
         run: |
-          path=$(nix eval --raw .#checks.x86_64-linux.vm-runner.dependencies)
+          path=$(nix eval --raw ".#checks.x86_64-linux.$PACKAGE.dependencies")
           echo "path=$path" >> "$GITHUB_OUTPUT"
 
       - id: dependencies-cache
         if: steps.dependencies.outputs.path
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/nix-dependencies
           key: ${{ steps.dependencies.outputs.path }}
 
       - name: Build and export the packages
+        id: build
         if: steps.cache.outputs.cache-hit != 'true'
         env:
           CHECKS: ${{ matrix.checks }}
@@ -126,11 +130,12 @@ jobs:
           # Export afresh, so that the cache holds only current packages.
           rm -r /tmp/nix-packages
           xargs nix copy --to "file:///tmp/nix-packages?compression=zstd" <<< "$outputs"
-          if [ -n "$NEW_DEPENDENCIES" ]; then
+          if [ -n "$NEW_DEPENDENCIES" ] && [ -d "$NEW_DEPENDENCIES" ]; then
             # Afresh too: Nix's daemon has made folders of its own there, and a
             # failed download may have left a part of the entry.
             rm -rf /tmp/nix-dependencies
-            nix copy --to "file:///tmp/nix-dependencies?compression=zstd" .#checks.x86_64-linux.vm-runner.dependencies
+            nix copy --to "file:///tmp/nix-dependencies?compression=zstd" "$NEW_DEPENDENCIES"
+            echo "exported=true" >> "$GITHUB_OUTPUT"
           fi
           # What a public cache has signed can be fetched from there.
           for cache in /tmp/nix-packages /tmp/nix-dependencies; do
@@ -139,6 +144,13 @@ jobs:
             done
           done
           du -sh /tmp/nix-packages /tmp/nix-dependencies
+
+      # A fully substituted package group may have no dependencies to export.
+      - if: steps.build.outputs.exported
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/nix-dependencies
+          key: ${{ steps.dependencies.outputs.path }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -228,14 +240,33 @@ jobs:
             xargs nix-store --realise --keep-going \
               --option extra-substituters "file:///tmp/nix-packages?trusted=true"
 
+      # These jobs also use Cargo directly. Keep third-party builds and
+      # downloads, excluding workspace artifacts and every incremental cache.
+      - name: Restore Cargo dependencies
+        if: contains(fromJSON('["rust", "rust-host", "python"]'), matrix.stage)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: cargo-${{ hashFiles('flake.lock', 'nix/dev-shell.nix', 'Cargo.lock', '**/Cargo.toml') }}
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/debug/.fingerprint/*
+            target/debug/build/*
+            target/debug/deps/*
+            !target/debug/.fingerprint/goblin*
+            !target/debug/build/goblin*
+            !target/debug/deps/*goblin*
+            !target/debug/deps/host_job-*
+
       - name: Run the stage
-        run: nix develop --command just test-merge -j 4 --stage ${{ matrix.stage }}
+        run: nix develop --command just test-merge -j 4 --stage ${{ matrix.stage }} ${SHARD:+--shard "$SHARD"}
 
       - name: Upload test logs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: test-logs-${{ matrix.stage }}
+          name: test-logs-${{ matrix.stage }}-${{ strategy.job-index }}
           path: target/test-fixtures/last-run/*.log
           if-no-files-found: ignore
 
@@ -243,29 +274,41 @@ jobs:
     needs: [dev-shell, packages]
     # A failure above must not skip a stage: a skipped job counts as passed.
     if: ${{ !cancelled() }}
-    name: ${{ matrix.stage }}
+    name: ${{ matrix.stage }}${{ matrix.stage == 'python' && format(' ({0}/2)', matrix.shard) || '' }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         stage: [rust-host, python]
+        shard: [1, 2]
+        exclude:
+          - stage: rust-host
+            shard: 2
     timeout-minutes: 120
-    env: &stage-packages
+    env:
       TMPDIR: /tmp
       PACKAGES: true
+      SHARD: ${{ matrix.stage == 'python' && matrix.shard || '' }}
     steps: *stage-steps
 
   test-merge-other-packages:
     needs: [dev-shell, packages, other-packages]
     if: ${{ !cancelled() }}
-    name: ${{ matrix.stage }}
+    name: ${{ matrix.stage }}${{ matrix.stage == 'boxes' && format(' ({0}/2)', matrix.shard) || '' }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         stage: [boxes, packaged-smoke]
+        shard: [1, 2]
+        exclude:
+          - stage: packaged-smoke
+            shard: 2
     timeout-minutes: 120
-    env: *stage-packages
+    env:
+      TMPDIR: /tmp
+      PACKAGES: true
+      SHARD: ${{ matrix.stage == 'boxes' && matrix.shard || '' }}
     steps: *stage-steps
 
   test-merge-all-packages:
@@ -277,7 +320,9 @@ jobs:
       matrix:
         stage: [nix]
     timeout-minutes: 120
-    env: *stage-packages
+    env:
+      TMPDIR: /tmp
+      PACKAGES: true
     steps: *stage-steps
 
   # Upload what an installation would compile to hansffu.cachix.org (README.org),

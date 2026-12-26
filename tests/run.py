@@ -28,7 +28,7 @@ EXCLUSIVE_CLASSES = {
 }
 CLASS_GROUPED_MODULES = {
     "test_boxlite", "test_devshell", "test_docker", "test_emacs", "test_exec", "test_history",
-    "test_operation_notices", "test_raids", "test_run_targets",
+    "test_operation_notices", "test_raids", "test_run_targets", "test_worktrees",
 }
 
 
@@ -94,13 +94,30 @@ def previous_timings(cache):
         return {}
 
 
+def ordered_groups(groups, cache):
+    """Unknown costs first in discovery order, then longest first to limit idle time."""
+    recorded = previous_timings(cache)
+    return sorted(((name, tests) for name, tests in groups.items() if not exclusive(name)),
+                  key=lambda item: -recorded.get(item[0], float("inf")))
+
+
+def group_name(test):
+    module = type(test).__module__
+    name = module + "." + type(test).__qualname__
+    return name if module in CLASS_GROUPED_MODULES or name in EXCLUSIVE_CLASSES else module
+
+
+def shard_suite(suite, shard):
+    """Alternate whole scheduling groups between two CI machines before local timing-based ordering."""
+    groups = sorted({group_name(test) for test in cases(suite)})
+    selected = set(groups[shard - 1::2])
+    return unittest.TestSuite(test for test in cases(suite) if group_name(test) in selected)
+
+
 def parallel_suite(suite, jobs, cache, failfast):
     groups = {}
     for test in cases(suite):
-        module = type(test).__module__
-        name = module + "." + type(test).__qualname__
-        group = name if module in CLASS_GROUPED_MODULES or name in EXCLUSIVE_CLASSES else module
-        groups.setdefault(group, []).append(test.id())
+        groups.setdefault(group_name(test), []).append(test.id())
     logs = cache / "last-run"
     if logs.exists():
         shutil.rmtree(logs)
@@ -120,13 +137,7 @@ def parallel_suite(suite, jobs, cache, failfast):
 
     with ProcessPoolExecutor(max_workers=jobs, mp_context=multiprocessing.get_context("spawn")) as pool:
         pending = {}
-        # Longest recorded groups first, so a long group does not start last
-        # and leave the other workers idle. Unrecorded groups go first, in
-        # their discovery order, since their cost is unknown.
-        recorded = previous_timings(cache)
-        ordinary = iter(sorted(((module, names) for module, names in groups.items()
-                                if not exclusive(module)),
-                               key=lambda item: -recorded.get(item[0], float("inf"))))
+        ordinary = iter(ordered_groups(groups, cache))
 
         def submit_next():
             item = next(ordinary, None)
@@ -203,6 +214,7 @@ def main():
     parser.add_argument("--clean-cache", action="store_true",
                         help="release fixture roots and remove cached launchers/logs; never run Nix GC")
     parser.add_argument("--durations", type=int, default=15, help="number of slow tests to report")
+    parser.add_argument("--shard", type=int, choices=(1, 2), help="run one of two halves, keeping fixtures together")
     parser.add_argument("--without", action="append", default=[], metavar="MODULE", help="leave out a test module")
     parser.add_argument("tests", nargs="*", help="unittest module, class or method names")
     args = parser.parse_args()
@@ -255,6 +267,8 @@ def main():
         suite = (loader.loadTestsFromNames(args.tests) if args.tests else
                  loader.discover(str(HERE / "tests")))
         suite = unique_suite(without(suite, args.without))
+        if args.shard and not loader.errors:
+            suite = shard_suite(suite, args.shard)
         if args.jobs > 1 and not loader.errors:
             started = time.monotonic()
             results = parallel_suite(suite, args.jobs, cache, args.failfast)

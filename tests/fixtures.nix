@@ -3,13 +3,7 @@
   helper,
 }:
 let
-  # ADR 0021 phase 0. Only this fixture has the experimental probe socket.
-  prototype = helper.overrideAttrs (old: {
-    postPatch = old.postPatch + ''
-      cp ${./path-grants/prototype.rs} packages/mount-helper/src/prototype.rs
-      patch -p1 < ${./path-grants/helper.patch}
-    '';
-  });
+  prototype = import ./path-grants { inherit helper; };
 in
 {
   # Retain the already-realized mount gate and runtime-dependency fixtures.

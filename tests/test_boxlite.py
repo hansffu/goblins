@@ -1245,6 +1245,9 @@ class BoxDockerTests(BoxDockerGoblins):
             d.wait(lambda: d.get(again)["state"] in ("stopped", "failed"))
             d.wait(lambda: not self.running(processes) and not directory.exists())
 
+
+@unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")
+class BoxStoreTests(BoxDockerGoblins):
     def store_servers(self):
         """The process IDs of what reads the host's store for this daemon's goblins: children of its supervisors."""
         found = []
@@ -1332,6 +1335,9 @@ class BoxDockerTests(BoxDockerGoblins):
             d.wait(lambda: not Path(f"/proc/{server}").exists())
             d.wait(lambda: d.get(record["id"])["state"] in ("stopped", "failed"))
 
+
+@unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")
+class BoxComposeTests(BoxDockerGoblins):
     def test_an_application_and_an_inner_engine_run_side_by_side(self):
         d = self.d
         shutil.copyfile(check("docker-test-image"), self.project / "image.tar.gz")
@@ -1433,6 +1439,9 @@ class BoxDockerTests(BoxDockerGoblins):
             self.sh("docker rm -f wide")
             self.d.cli("stop", "other")
 
+
+@unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")
+class BoxDockerStartupTests(BoxDockerGoblins):
     def test_docker_beside_the_engine_of_an_outer_scope(self):
         d = self.d
         shutil.copyfile(check("docker-test-image"), self.project / "image.tar.gz")

@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from build_support import daemon_environment, fixture_app, nix_bin
+from run import ordered_groups, previous_timings, record_timings
 from support import HERE
 
 
@@ -124,8 +125,8 @@ class RunnerTests(unittest.TestCase):
         self.run_runner("--jobs", "2", "probe_fixture")
 
     def test_parallel_runs_record_and_merge_timings(self):
-        self.module("probe_a", "self.assertTrue(True)")
-        self.module("probe_b", "self.assertTrue(True)")
+        self.module("probe_a", "pass")
+        self.module("probe_b", "pass")
         self.run_runner("--jobs", "2", "probe_a", "probe_b")
         timings = json.loads((self.cache / "timings.json").read_text())
         self.assertEqual(set(timings["groups"]), {"probe_a", "probe_b"})
@@ -149,14 +150,16 @@ class RunnerTests(unittest.TestCase):
         self.module("probe_later", "(root/'unexpected').touch()")
         for jobs in (2, 4, 8, 12):
             with self.subTest(jobs=jobs):
-                waiting = [f"probe_wait_{i}" for i in range(jobs - 1)]
-                for name in waiting:
-                    self.module(name, "time.sleep(1)\nself.assertTrue(True)")
+                # Any of the first wave can finish first. Every one fails,
+                # so scheduling the extra module is always a bug.
+                failures = [f"probe_fail_{i}" for i in range(jobs - 1)]
+                for name in failures:
+                    self.module(name, "self.fail('other-worker-failure')")
                 # The previous subtest's recorded times would reorder these
                 # groups; this test needs probe_later submitted last.
                 (self.cache / "timings.json").unlink(missing_ok=True)
                 result = self.run_runner("--jobs", str(jobs), "--failfast", "probe_fail",
-                                         *waiting, "probe_later", code=1)
+                                         *failures, "probe_later", code=1)
                 self.assertIn("deliberate-worker-failure", result.stderr)
                 self.assertFalse((self.directory / "unexpected").exists())
                 self.assertIn("FAILED", result.stdout)
@@ -182,28 +185,26 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("[PASS] test_host_commands.HostDockerAcceptance", result.stdout)
 
     def test_long_groups_are_submitted_first(self):
-        for name in ("probe_a", "probe_b", "probe_c"):
-            self.module(name, f"(root/'{name}.start').write_text(str(time.monotonic_ns()))\ntime.sleep(.5)")
         self.cache.mkdir()
         (self.cache / "timings.json").write_text(json.dumps(
             {"groups": {"probe_a": 1, "probe_b": 9, "probe_c": 5}, "tests": {}, "total": 15, "jobs": 2}))
-        self.run_runner("--jobs", "2", "probe_a", "probe_b", "probe_c")
-        start = {name: int((self.directory / (name + ".start")).read_text())
-                 for name in ("probe_a", "probe_b", "probe_c")}
-        self.assertLess(start["probe_b"], start["probe_a"])
-        self.assertLess(start["probe_c"], start["probe_a"])
+        groups = {name: [name] for name in ("probe_a", "probe_b", "test_cleanup", "probe_c", "new")}
+        self.assertEqual([name for name, _ in ordered_groups(groups, self.cache)],
+                         ["new", "probe_b", "probe_c", "probe_a"])
 
     def test_a_corrupt_timing_file_changes_nothing_but_order(self):
-        self.module("probe_a", "self.assertTrue(True)")
-        self.module("probe_b", "self.assertTrue(True)")
         self.cache.mkdir()
+        groups = {"probe_a": ["first"], "probe_b": ["second"]}
         # Unparsable, too large for a float, and not finite.
         for record in ("not json", '{"groups": {"probe_a": 1' + "0" * 400 + '}}',
                        '{"groups": {"probe_a": 1e400}}', '{"groups": {"probe_a": NaN}}'):
             with self.subTest(record=record[:40]):
                 (self.cache / "timings.json").write_text(record)
-                result = self.run_runner("--jobs", "2", "probe_a", "probe_b")
-                self.assertIn("Ran 2 tests", result.stdout)
+                self.assertEqual(previous_timings(self.cache), {})
+                self.assertEqual(ordered_groups(groups, self.cache), list(groups.items()))
+                results = [{"module": name, "elapsed": 1, "timings": []} for name in groups]
+                record_timings(self.cache, results, total=1, jobs=2)
+                self.assertEqual(previous_timings(self.cache), {"probe_a": 1, "probe_b": 1})
 
     def test_exclusive_classes_of_a_class_grouped_module_run_alone(self):
         names = [f"probe_{i}" for i in range(3)]

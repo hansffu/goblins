@@ -55,7 +55,7 @@ class HostServer:
         server = http.server.ThreadingHTTPServer((address, port), Handler)
         test.addCleanup(server.server_close)
         test.addCleanup(server.shutdown)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True).start()
         self.url = f"http://{address}:{server.server_port}"
 
 

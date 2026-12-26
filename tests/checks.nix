@@ -725,6 +725,9 @@ in
   rust-guest-agent = import ../packages/guest-agent { inherit pkgs; };
   rust-daemon = import ../packages/daemon { inherit pkgs ghostty-vt; };
   rust-mount-helper = import ../packages/mount-helper { inherit pkgs; };
+  # The Rust host tests need the probe fixture too. Build it alongside
+  # the packages, before the host stage resolves its runtime manifest.
+  rust-host-helper = import ./path-grants { inherit (goblinsLib.builders.host) helper; };
   rust-sandbox-cli = import ../packages/sandbox-cli { inherit pkgs; };
   rust-adapter-codex = import ../packages/adapter-codex { inherit pkgs; };
   rust-adapter-claude = import ../packages/adapter-claude { inherit pkgs; };

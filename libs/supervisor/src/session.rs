@@ -1033,7 +1033,10 @@ impl Session {
                 .map(Path::to_path_buf)
                 .ok_or("invalid executable path")
         };
-        self.root(&package(&self.launch.helper)?)?;
+        // Pin host-only tools for late grants, exec and Docker activation in
+        // one call. Nix creates numbered links for the additional outputs.
+        // None of these roots extends the shell's initial store view.
+        let mut host_tools = vec![store_path(&package(&self.launch.helper)?)?];
         let docker = self
             .launch
             .scope
@@ -1042,15 +1045,11 @@ impl Session {
         if let Some(docker) = self.launch.docker.as_ref().filter(|_| docker) {
             // Preserve late-activation inputs across host configuration rebuilds
             // and GC, without mounting the engine closure into the shell.
-            self.root(&package(&docker.daemon)?)?;
+            host_tools.push(store_path(&package(&docker.daemon)?)?);
             if let Some(client) = &docker.client {
                 self.root(client)?;
             }
         }
-        // Keep host tools for late grants and exec after a manifest switch.
-        // Docker mounts the helper's closure, so root these separately. Nix
-        // creates numbered links for additional outputs in this one call.
-        let mut host_tools = Vec::new();
         if let Some(pasta) = &self.launch.pasta {
             host_tools.push(store_path(&package(pasta)?)?);
         }
@@ -1062,6 +1061,7 @@ impl Session {
         if let Some(source) = &self.launch.nixpkgs {
             host_tools.extend(containing_store_output(source));
         }
+        host_tools.retain(|path| !self.rooted_closure.contains(path));
         if !host_tools.is_empty() {
             self.command(
                 Command::new("nix-store")

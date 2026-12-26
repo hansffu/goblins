@@ -162,7 +162,11 @@ def commands(plan, jobs, data):
     for label, names, left_out in python:
         # Each box may take gigabytes of memory, so few run at once.
         workers = min(jobs, 4) if label == "Boxes" else jobs
+        # Infrastructure tests need no controller. The full box stage already
+        # needs the packaged controller for nested launches, even on CI.
+        packaged = not plan.fixtures or (label == "Boxes" and "nix" in plan.checks)
         steps.append((label, [sys.executable, "tests/run.py", "-j", str(workers),
+                              *(["--packaged"] if packaged else []),
                               *(f"--without={module}" for module in left_out), *names]))
     if "packaged" in plan.checks:
         steps.append(("Packaged smoke", [sys.executable, "tests/run.py", "--packaged", "-j", str(jobs),
@@ -189,7 +193,10 @@ def main(argv=None):
     parser.add_argument("-j", "--jobs", type=int, choices=(1, 2, 4, 8, 12),
                         default=int(os.environ.get("GOBLINS_TEST_JOBS", 12)))
     parser.add_argument("--stage", help="run only this stage of the selection, e.g. rust-host or packaged-smoke")
+    parser.add_argument("--shard", choices=("1", "2"), help="one of two CI jobs for --stage python or --stage boxes")
     args = parser.parse_args(argv)
+    if args.shard and args.stage not in ("python", "boxes"):
+        parser.error("--shard needs --stage python or --stage boxes")
     try:
         data = load_manifest()
         if args.list:
@@ -219,6 +226,8 @@ def main(argv=None):
         steps = commands(plan, args.jobs, data)
         if args.stage is not None:
             steps = select_stage(steps, args.stage)
+            if args.shard:
+                steps[0][1].extend(["--shard", args.shard])
         env = {**os.environ, **plan.env}
         for label, command in steps:
             print(f"{label}: {shlex.join(command)}", flush=True)

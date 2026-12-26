@@ -107,7 +107,9 @@ def fixture_app(check="demo-goblins", *, packaged=False):
                      f'export GOBLINS_DEFAULT_MANIFEST={shlex.quote(str(manifest))}\n'
                      f'exec {shlex.quote(controller)} "$@"\n',
                      executable=True)
-        # Keep the actual generator and exact installed completion contents.
+        # Only the shell fixture exercises installed completions (test_server).
+        if check != "shell-goblins":
+            return application
         for shell, relative in {
             "bash": "share/bash-completion/completions/goblins",
             "fish": "share/fish/vendor_completions.d/goblins.fish",

@@ -37,7 +37,6 @@ class SecretsWorkflow(unittest.TestCase):
         self.addCleanup(self.d.close)
         self.project = self.home / "code/api"
         self.project.mkdir(parents=True)
-        self.new_key()
 
     def new_key(self, passphrase=""):
         self.run_host([self.gpg / "gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase", passphrase,
@@ -73,6 +72,7 @@ class SecretsWorkflow(unittest.TestCase):
         self.assertIn(reason, err)
 
     def test_a_goblin_uses_what_the_human_configured_approved_and_granted(self):
+        self.new_key()
         self.host("add", "configured", value="from-configuration\n")
         goblin = self.start()
         name = self.d.get(goblin)["agent_name"]
@@ -143,6 +143,7 @@ class SecretsWorkflow(unittest.TestCase):
         self.refused(resumed, "goblin-secret run CONFIGURED -- echo ran", "must be absolute")
 
     def test_members_have_their_own_secrets_and_worktrees_use_the_checkout(self):
+        self.new_key()
         def git(*args, cwd=self.project):
             command(["git", "-C", cwd, "-c", "user.name=t", "-c", "user.email=t@example.com", *args])
         git("init", "-q", "-b", "main")
@@ -172,9 +173,6 @@ class SecretsWorkflow(unittest.TestCase):
 
     def test_a_locked_gpg_never_runs_the_command_and_unlocking_helps(self):
         # A key with a passphrase, and no pinentry that could ask for it.
-        self.run_host([self.gpg / "gpgconf", "--kill", "gpg-agent"])
-        for path in sorted(self.gnupg.rglob("*"), reverse=True):
-            path.rmdir() if path.is_dir() else path.unlink()
         self.new_key("sesame")
         self.host("add", "configured", value="behind-a-passphrase")
         (self.gnupg / "gpg-agent.conf").write_text("pinentry-program /nonexistent\n")
@@ -192,6 +190,7 @@ class SecretsWorkflow(unittest.TestCase):
         self.assertEqual(self.fetch(goblin, "CONFIGURED"), "behind-a-passphrase")
 
     def test_a_waiting_gpg_ends_with_its_caller_and_its_goblin(self):
+        self.new_key()
         self.host("add", "configured", value="v")
         waiting = self.home / "waiting"
         # Stands in for a gpg whose pinentry waits for the human.
@@ -223,6 +222,7 @@ class SecretsWorkflow(unittest.TestCase):
         self.d.wait(lambda: gone(second))
 
     def test_emacs_adds_and_grants_secrets_here_and_through_ssh(self):
+        self.new_key()
         def emacs(goblin, **env):
             result = subprocess.run([test_emacs.EMACS, test_emacs.EMACS_HOME, "--batch", "-Q", "-l", test_emacs.EMACS_INIT,
                                      "-l", "goblins-tests", "-f", "goblins-test-secrets-live"], cwd=self.home,
@@ -250,6 +250,7 @@ class SecretsWorkflow(unittest.TestCase):
                 self.refused(other, "goblin-secret run ONLY_HERE -- echo ran", "no secret for ONLY_HERE")
 
     def test_no_value_reaches_arguments_logs_history_or_state(self):
+        self.new_key()
         value = "sentinel-3f9a1c"
         terminal, prompt = pty.openpty()
         self.addCleanup(os.close, terminal)

@@ -1,5 +1,21 @@
 #+title: Goblins implementation and verification results
-#+date: 2026-12-13
+#+date: 2026-12-26
+
+* Build and test timings in a four-CPU box (2026-12-26)
+
+We timed one command at a time inside the Git-backed =nix develop= shell in a box with four virtual CPUs and 8 GiB of RAM. The Cargo target directory, fixture cache and temporary files were on the box's own disk. Each row is one sample on each revision. Shell startup is excluded.
+
+| Workload                                                    | Before (=200188f=) | After (=e36cb90=) |
+|-------------------------------------------------------------+--------------------+-------------------|
+| Infrastructure feature, empty Cargo target and fixture cache |            53.14 s |            6.78 s |
+| Worktrees, runner, server, isolation and exec, warm          |            24.93 s |           18.54 s |
+| Six Nix Rust checks after an API source edit                 |           324.07 s |          149.50 s |
+
+The first row times =just test-feature infrastructure= with four workers. It ran 83 tests before and 84 after, including a new check that the two GitHub Actions jobs cover each Python and box test once. The second uses the suite time printed by =just test-python -j 4 test_worktrees test_runner test_server test_isolation test_exec=. The linked worktree launch, resume and refresh now share one workflow, reducing the count from 34 to 33. Both selections passed with no skips.
+
+For the last row we appended the same comment to =libs/api/src/lib.rs= in a scratch checkout on each revision and ran =nix build --no-link --max-jobs 2 --cores 4 -L .#checks.x86_64-linux.rust-{daemon,supervisor,sandbox-cli,mount-helper,runtime}=. The daemon also builds the production supervisor executable. All six derivations rebuilt, passing the same 857 tests. The 41 host cases and four process helpers stay outside the Nix sandbox. Both runs had the source downloads in the store. The new builder reused its compiled third-party dependencies and reduced wall time by 54%. A separate rebuild including their initial compilation took 180.36 s.
+
+These are selected local tasks. A separate =just test-feature full= run at =e36cb90= took 608.27 s with some packages already built. The box stage alone took 280.64 s. We did not time the complete gate on the earlier revision or run this branch on GitHub Actions.
 
 * Full test suite on the 32-CPU host (2026-12-13)
 
