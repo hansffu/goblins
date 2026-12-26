@@ -1,6 +1,6 @@
 #+title: Goblins
 
-Goblins is a general-purpose Linux sandbox built for running AI agents. It comes with configurations for *Codex* and *Claude Code*. You can configure a sandbox to run any program, from a shell to an adapter for another agent. I've also used it to run a Herdr server.
+Goblins is a general-purpose Linux sandbox built for running AI agents. It has built-in support for *Codex* and *Claude Code*. You can configure a sandbox to run any program, from a shell to an adapter for another agent. I've also used it to run a Herdr server.
 
 Each running sandbox is a /goblin/. You define its tools, files and network access in Nix. Goblins can work together, ask you questions and request more access as they go. You can follow several at once from the terminal or Emacs.
 
