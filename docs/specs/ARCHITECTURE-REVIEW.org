@@ -195,9 +195,9 @@ A change that touches only documentation needs no tests ([[file:../../AGENTS.md]
 
 [[file:../architecture/README.org][architecture/]] describes commit =19ce5c4= (2026-10-31). It does not cover sandbox terminals, worktrees, launch options, or listing and cancelling host commands.
 
-** TODO Correct the documentation task description and output
+** DONE Correct the documentation task description and output
 
-The documentation index, test Emacs instructions, terminal notes and plan statuses have been updated. =tests/features.toml= and =tests/tasks.py= still imply the full gate is required for documentation-only changes. Align them with [[file:../../AGENTS.md][AGENTS.md]] when changing the test tooling.
+The documentation index, test Emacs instructions, terminal notes and plan statuses have been updated. The task description in =tests/features.toml= and the output of =tests/tasks.py= now agree with [[file:../../AGENTS.md][AGENTS.md]] that documentation-only changes need no runtime checks.
 
 ** DONE Index decisions and separate finished plans from open work
 
