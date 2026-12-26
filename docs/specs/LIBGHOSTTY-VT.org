@@ -1,8 +1,8 @@
 #+title: Terminal emulation with libghostty-vt
 
-The implementation was built on the approved Git dependency =Uzaaft/libghostty-rs= at =483ea3d5247b214060da58ef6037a95f30ae89fb= and its pinned libghostty-vt 1.0.1. It now uses =libghostty-rs= at =0d92d01ea5da465961d82f33a3eacbdb40b38a56= and links libghostty-vt 1.1.0 from the Ghostty flake at =vt-1.1.0=; that binding's =libghostty-vt-sys= is generated from the 1.0.2 headers, a subset of the stable 1.x ABI. The step history below names the versions of its time. The first two steps cover build validation and named terminals. The main terminal, snapshot transport and Ghostel bridge are subsequent steps.
+The implementation was built on the approved Git dependency =Uzaaft/libghostty-rs= at =483ea3d5247b214060da58ef6037a95f30ae89fb= and its pinned libghostty-vt 1.0.1. It now uses =libghostty-rs= at =0d92d01ea5da465961d82f33a3eacbdb40b38a56= and links libghostty-vt 1.1.0 from the Ghostty flake at =vt-1.1.0=; that binding's =libghostty-vt-sys= is generated from the 1.0.2 headers, a subset of the stable 1.x ABI. The step history below names the versions of its time.
 
-This is a handoff document. It is written so that an implementer who was not part of the planning can carry it out step by step. Read it whole before starting, and follow =AGENTS.md= for testing, review and commits.
+Status: implemented through step 4 (merge =dc4853e=). The [[file:../../emacs/README.org][Emacs guide]] describes =goblins-terminal-snapshot=. The context and instructions below describe the original migration.
 
 * Context
 
@@ -238,7 +238,7 @@ Documentation in the same commit: =docs/API.org= (the hello parameter, the frame
 
 Verification: =full=.
 
-* TODO Step 4: ghostel bridge in Emacs
+* DONE Step 4: Ghostel bridge in Emacs
 
 Goal: with an option set, agent and named-terminal buffers are ghostel bridged terminals fed by =goblins … --snapshot=.
 

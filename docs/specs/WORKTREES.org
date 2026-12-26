@@ -1,6 +1,6 @@
 #+title: Git worktrees for goblins
 
-The current decision is [[file:../adr/0022-worktrees-as-a-feature.md][ADR 0022]].
+Status: implemented. [[file:../adr/0022-worktrees-as-a-feature.md][ADR 0022]] supersedes the original mount and history design. See the [[file:../guides/WORKTREES.org][worktree guide]] for current behaviour.
 
 * Goal
 

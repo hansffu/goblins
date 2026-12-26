@@ -1,22 +1,20 @@
 #+title: Architecture review: suggested work
 #+date: 2026-11-10
 
-Suggestions from a read-only review of the whole repository at commit =d530df1= (2026-11-10), with completion status checked against the code on 2026-11-15. Items marked DONE have been implemented; the remaining TODO items are proposals, including those only partly addressed. Unless a completion note says otherwise, the findings and line references describe the reviewed commit and will drift. Items are grouped by area and ordered by priority within each group; [[*Suggested order][the last section]] gives an order across groups.
+Suggestions from the read-only review at =d530df1= (2026-11-10), revisited at =200188f=. TODO marks a suggestion, including work that is only partly addressed. Unless updated below, examples, counts and line references describe the original revision. See [[*Suggested order][the suggested order]] across groups.
 
 The review found the process architecture sound: the daemon owns identity, policy and approvals, one supervisor per goblin owns the sandbox runtime ([[file:../adr/0018-per-goblin-supervisors.md][ADR 0018]]), and scopes are separate processes. The =Runtime= trait with its =Fake= backend, the bounded queues, the descriptor handoff with lease transfer, and the sequenced state subscription need no change. The items below concern what surrounds that core.
 
 * Public API
 
-** TODO Type the public API records and states
+** TODO Type domain states and group lifecycle transitions
 
-The daemon builds most results with =json!= and every client reads them by hand: the host CLI and TUI, the sandbox CLI, Emacs (about 660 =plist-get= calls), both adapters, =nix/goblins/claude/rpc.sh=, the Claude mod and the Python tests. A renamed field fails silently: nil in Emacs, =Null= in Rust, and in the Claude adapter (=packages/adapter-claude/src/lib.rs:73=) wakeups would stop without an error.
+The [[file:JSON-RPC-MIGRATION.org][contract migration]] added generated wire records, method associations and Emacs readers. The remaining work is in the domain model behind those boundaries.
 
-Session and permission states are strings: =SessionRecord.state= is a =String=, =UNEVICTABLE= in =packages/daemon/src/controller.rs= is a list of state names, and the controller compares states as text in about 45 places.
+The controller still compares text states, for example in =UNEVICTABLE= in =packages/daemon/src/controller.rs=.
 
-- Move the session, permission and terminal records and their state enums into =libs/api=, and have the daemon, host CLI, TUI and sandbox CLI use them.
-- Replace the string comparisons with the enums.
+- Use enums for session, permission and terminal states where the controller makes decisions.
 - Enums alone are not the goal. A state change in the controller today also touches runtime ownership, name and history reservations and cleanup, in separate statements. Define the lifecycle transitions as operations that keep these consistent, so that a state cannot be set without its consequences. These operations are also the natural lines along which to split the controller (see [[*Split the controller's largest functions][Code size]]).
-- This is the first step of [[file:API-SCHEMA.org][API-SCHEMA.org]] and is useful without the rest of that plan.
 
 ** DONE Decide on the schema-first API plan
 
@@ -43,9 +41,9 @@ Keep the existing per-source service budgets and fairness (the event budget and 
 
 Related timed waits are separate cases and are not replaced by that change. =worker.rs= receives commands with =recv_timeout(WORKER_TICK)= so the worker observes cancellation. =results.rs= retries a full bounded channel with a sleep of the same interval: this is producer backpressure with cancellation, and both properties must be kept. =scope_process.rs= and =scope_client.rs= have their own timed loops; look at each on its own.
 
-** TODO Make the daemon loop wait instead of sleeping
+** TODO Extend the daemon wait to internal event sources
 
-=packages/daemon/src/server.rs:51= calls =Controller::tick= and sleeps 5 ms, about 200 wakeups a second while idle. The tick should block on the host listener, the host connections, the supervisor control channels, the scope channels and a wake descriptor for the messaging thread, with a timeout only for the deadlines it tracks. The same conditions apply as for the supervisor: deadlines, queued internal work such as the raid and operation outboxes, fairness between sources, and a measurement before and after.
+=Controller::wait= now polls the host listener and client sockets. The server still limits the wait to 5 ms for other work. Consider waiting on supervisor and scope channels and a wake descriptor for messaging, with timeouts driven by deadlines. Preserve queued internal work and fairness between sources, and measure idle wakeups and response latency before and after.
 
 Do this after the supervisor: the supervisor change is smaller and gives the larger latency gain.
 
@@ -65,9 +63,8 @@ Do this after the supervisor: the supervisor change is smaller and gives the lar
 
 - =channel.rs=: a complete nonblocking =SCM_RIGHTS= transport with its own control-message code, beside =libs/unix/src/ancillary.rs=.
 - =guardian.rs=: fork supervision used only by =libs/supervisor/src/docker.rs= and =packages/mount-helper/src/docker.rs=.
-- =worktrees.rs=: detection and =openat2= walking with one caller, =libs/supervisor/src/session.rs=. The daemon needs only the types.
 
-The mount helper links the whole crate, and with it =regex=, =serde_json=, =goblins-protocol= and =goblins-jsonrpc=, for the guardian alone. Moving the channel and the guardian into =goblins-unix= or a small transport crate shrinks the helper's dependencies and leaves =goblins-runtime= with declarations, policy and lease data. Worktree detection moves to =goblins-supervisor=.
+The mount helper links the whole crate, and with it =regex=, =serde_json=, =goblins-protocol= and =goblins-jsonrpc=, for the guardian alone. Moving the channel and the guardian into =goblins-unix= or a small transport crate shrinks the helper's dependencies and leaves =goblins-runtime= with declarations, policy and lease data. Worktrees have since moved to =features/worktrees/=.
 
 ** TODO Use the mount-safe removal in =ResourceLease::drop=
 
@@ -83,11 +80,11 @@ The mount helper links the whole crate, and with it =regex=, =serde_json=, =gobl
 
 ** TODO Share the low-level Unix helpers
 
-=openat2= is written out five times (=libs/runtime/src/worktrees.rs=, twice in =libs/supervisor/src/binds.rs=, =libs/unix/src/cleanup.rs=, =packages/mount-helper/src/main.rs=), =cvt= three times, and the =RESOLVE_*= constants are redeclared, once as magic numbers (=binds.rs:353=). Put one of each in =goblins-unix=.
+=openat2= is written out in =libs/supervisor/src/scope_docker.rs=, twice in =libs/supervisor/src/binds.rs=, in =libs/unix/src/cleanup.rs= and in =packages/mount-helper/src/main.rs=. Consider sharing the syscall wrapper, =cvt= and the =RESOLVE_*= constants in =goblins-unix=.
 
 ** TODO Simplify the private control codec
 
-=libs/runtime/src/supervisor.rs= has a macro codec that lists every =Command= and =Event= field a second time, and 19 fields are JSON encoded as strings inside JSON. With handoff and outbound code this is about 1,700 lines and 2,241 lines of tests. The ownership model (=Prepared=, =PendingTransfer=, =Adopted=) is sound and stays. Deriving the metadata encoding with serde could remove the repetition.
+The private control protocol now has generated wire types. =libs/runtime/src/supervisor.rs= still serializes some fields as JSON strings inside JSON. Consider simplifying these conversions while keeping the ownership model (=Prepared=, =PendingTransfer=, =Adopted=).
 
 Both ends coming from the same build does not rule out malformed frames, partial transfers or a peer that dies mid-transfer. Any simplification must keep the decoding guarantees: every received descriptor is consumed and validated exactly once (=Descriptors=, =supervisor.rs:393=), the frame and descriptor budgets hold, and adoption is acknowledged before the sender releases its guard. Low priority, and only worth doing together with another change to the protocol.
 
@@ -136,9 +133,9 @@ The host CLI's fallback to the record's =terminal= path for daemons older than a
 
 =read=, =atomic=, =now_ms=, =REQUEST_SOCKET= and =daemon()= are copied between =packages/adapter-codex/src/main.rs= and =packages/adapter-claude/src/main.rs=, and =packages/sandbox-cli/src/main.rs= has a third copy of the connect and initialize sequence. Put them in a shared library, together with the handshake item under [[*Public API][Public API]].
 
-** TODO Give the Claude runtime conventions one owner
+** TODO Define the Claude runtime path in one place
 
-=/tmp/goblins-claude= is hard-coded in =packages/adapter-claude/src/main.rs=, =nix/goblins/claude/hook.sh= and =monitor.sh=. The =monitor.pid= liveness protocol exists only in shell, and its result is passed to Rust as =--monitor=. Move the path and the liveness check into =goblins-claude= subcommands that the scripts call.
+The monitor now runs =goblins-claude watch= and the old PID check is gone. The path =/tmp/goblins-claude= is still duplicated in =packages/adapter-claude/src/main.rs= and =nix/goblins/claude/hook.sh=.
 
 ** TODO Move Codex process supervision out of the Nix string
 
@@ -172,19 +169,19 @@ Raid commands are implemented twice, in =goblins-views.el= and =goblins-raids.el
 
 * Tests
 
-** TODO Make skipped checks visible in the merge gate
+** TODO Detect unexpected skips in the merge gate
 
-Testcontainers (=tests/test_docker.py=), host Docker (=test_host_commands.py=), native Codex (=test_codex_native.py=) and the Emacs suites skip when their environment is missing, and =tests/run.py= prints one total. =just test-merge= should list each skipped test with its reason and fail on a skip that is not in a declared set.
+The parallel Python runner now prints each skipped test and its reason. It still uses the suite result for success. Decide which skips are expected in each environment and fail on unexpected ones, accounting for opt-in suites and unavailable host capabilities.
 
 ** TODO Fix or simplify the feature routing
 
-Replaying =tests/features.toml= over the last 150 commits, about 64% of code commits route to =full=. Broad patterns are checked first (=tests/tasks.py:65=), which is deliberate: [[file:../../AGENTS.md][AGENTS.md]] requires shared protocol, lifecycle and fixture code to recommend =full=. A side effect is that feature paths under a broad pattern never take effect, for example =libs/runtime/src/exec.rs=, =libs/api/src/terminal.rs= and =libs/runtime/src/worktrees.rs=. =test-feature-check= validates the mapping from tests to features, not the source paths.
+Replaying =tests/features.toml= over the last 150 commits, about 64% of code commits route to =full=. Broad patterns are checked first (=tests/tasks.py:65=), which is deliberate: [[file:../../AGENTS.md][AGENTS.md]] requires shared protocol, lifecycle and fixture code to recommend =full=. A side effect is that feature paths under a broad pattern never take effect, for example =libs/runtime/src/exec.rs= and =libs/api/src/terminal.rs=. =test-feature-check= validates the mapping from tests to features, not the source paths.
 
 Keep =full= for shared paths. The suggestions are to remove the feature paths that a broad pattern shadows and have the check report such paths, and to review whether every broad entry is shared code: narrowing one is a change of the validation policy and needs its own rationale. If most changes still route to =full= afterwards, consider keeping the features as named test groups and dropping the path routing.
 
 ** TODO Stop running the Rust tests twice in the merge gate
 
-=just test-merge= runs =cargo test --workspace= and then the Nix checks build each Rust package with its check phase, at one Nix job. The two runs overlap but validate different arrangements: =tests/rust_tests.py= builds the production supervisor and pins it for the actor tests, while =nix/builders/rust.nix= builds each package from its own source set with stubbed workspace members and its fixture environment. First establish what each run covers that the other does not. Drop tests from one only where coverage is shown to be equivalent, and keep the packaging validation.
+The workspace and Nix package checks both use Nextest. The former shares a Cargo build and the latter uses isolated source sets, stub workspace members and per-package fixtures. Check what coverage still overlaps before removing any runs. Keep packaging validation. Nix packages now [[file:../RESULTS.org][reuse compiled third-party dependencies]].
 
 ** DONE Replace the long fixed sleeps
 
@@ -198,22 +195,13 @@ A change that touches only documentation needs no tests ([[file:../../AGENTS.md]
 
 [[file:../architecture/README.org][architecture/]] describes commit =19ce5c4= (2026-10-31). It does not cover sandbox terminals, worktrees, launch options, or listing and cancelling host commands.
 
-** TODO Correct the stale statements
+** DONE Correct the documentation task description and output
 
-- [[file:../README.org][docs/README.org]] and [[file:../USAGE.org][USAGE.org]] say there is no terminal multiplexing; [[file:DESIGN.org][DESIGN.org]] says there is no reattachment.
-- =docs/README.org= says the tests use the configured host Emacs; =flake.nix= now pins =GOBLINS_TEST_EMACS=.
-- [[file:../adr/0019-worktrees.md][ADR 0019]], [[file:WORKTREES.org][WORKTREES.org]] and [[file:LAUNCH-OPTIONS.org][LAUNCH-OPTIONS.org]] say "proposed" and are merged.
-- [[file:CLAUDE-INTEGRATION-IN-GOBLIN.org][CLAUDE-INTEGRATION-IN-GOBLIN.org]] and [[file:PER-GOBLIN-SUPERVISOR.md][PER-GOBLIN-SUPERVISOR.md]] describe accepted ADRs 0017 and 0018 as proposals; the latter is also the only Markdown spec.
-- [[file:../adr/0002-per-session-rootless-docker.md][ADR 0002]] is "Accepted" although ADRs 0003 and 0006 replaced per-session Docker.
-- =tests/features.toml= and =tests/tasks.py= still print that documentation changes need the full gate, which =AGENTS.md= overrides in prose.
+The documentation index, test Emacs instructions, terminal notes and plan statuses have been updated. The task description in =tests/features.toml= and the output of =tests/tasks.py= now agree with [[file:../../AGENTS.md][AGENTS.md]] that documentation-only changes need no runtime checks.
 
-** TODO Complete the documentation index
+** DONE Index decisions and separate finished plans from open work
 
-The ADR list in =docs/README.org= omits 0009, 0010 and 0019 and presents superseded ADRs as accepted. Its table names 8 of the 21 files in =specs/=.
-
-** TODO Separate finished specs from live ones
-
-Only [[file:TODO.org][TODO.org]], [[file:API-SCHEMA.org][API-SCHEMA.org]] and this file describe open work. The rest of =specs/= records finished or abandoned work, among them =SUPERVISOR-REFACTOR.org=, =SANDBOX-ACCESS.org=, =SESSION-RECREATE.org=, =SANDBOX-TERMINALS.org=, both =CHILDREN-AND-RAIDS= files and =CLAUDE-SERVER-GOBLINS.org=. Move them to a history directory or mark their status in the index.
+The [[file:../README.org][developer index]] lists the decision records, including replacements. The [[file:README.org][specification index]] distinguishes open work, implementation records and historical designs without moving files referenced by the code.
 
 ** DONE Retire or resume =RESULTS.org=
 
@@ -224,7 +212,7 @@ The results convention was resumed. [[file:../RESULTS.org][RESULTS.org]] now inc
 Safety and the fidelity of validation come first, structural cleanup last. The documentation items are independent and can proceed at any time.
 
 1. Investigate the =ResourceLease= cleanup.
-2. Validation fidelity: remove the =cfg(test)= branch in =dispatch= so tests use the production gate, and make skipped checks visible in the merge gate.
-3. Lifecycle and API typing: the typed records and states with their transition operations, and the snapshot budget question.
+2. Validation fidelity: remove the =cfg(test)= branch in =dispatch= so tests use the production gate, and detect unexpected skips in the merge gate.
+3. Type domain states, group lifecycle transitions and settle the snapshot budget question.
 4. The event loops, measured: the supervisor first, then the daemon.
 5. Structural cleanup as the code around it is touched: moving the inline test modules, splitting the largest functions, moving the transport and the guardian out of =goblins-runtime=, and the remaining items.

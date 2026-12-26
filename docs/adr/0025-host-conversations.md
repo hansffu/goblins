@@ -2,7 +2,7 @@
 
 Date: 2026-12-12
 
-Status: Proposed. Extends [ADR 0001](0001-daemon-inboxes-for-agent-communication.md). [ADR 0026](0026-bounded-messaging.md) limits conversation history to retained messages.
+Status: Implemented. Extends [ADR 0001](0001-daemon-inboxes-for-agent-communication.md). [ADR 0026](0026-bounded-messaging.md) limits conversation history to retained messages.
 
 ## Context
 

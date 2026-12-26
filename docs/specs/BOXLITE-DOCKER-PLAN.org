@@ -1,6 +1,6 @@
 #+title: Guest-local Docker inside BoxLite — implementation plan
 
-All four steps are done; the full review and the merge gate are pending. Read the [[file:BOXLITE-DOCKER.org][specification]] and =AGENTS.md= first. This plan starts after the specification is accepted. Each step delivers a working capability and its tests. The final review covers all four steps together.
+Status: implemented. All four steps of the [[file:BOXLITE-DOCKER.org][Docker design]] merged in [[https://github.com/hansffu/goblins/pull/7][PR #7]]. The instructions and results below record that delivery.
 
 * Ownership and handoffs
 
@@ -148,4 +148,4 @@ After the fourth light review, freeze the combined candidate. Give the Codex rev
 - *Test races.* The first run of =test_boxlite=, on =400f973=, had 28 passes, two opt-in skips and two failures. =test_a_server_in_a_box_starts_a_client_for_each_attachment_until_the_box_dies= looked up a dead goblin by its name, which finds only a live one. =test_an_application_and_an_inner_engine_run_side_by_side= started a goblin with a name that was perhaps still taken; its log was not kept, so that cause is inferred. =f76d2f1= waits for the right state in both.
 - *Tests.* On =f76d2f1=, on the host as an ordinary user (1000:1000) with KVM and the jail: =test_boxlite=, 32 tests in 120 s, 30 passed and two opt-in ones skipped (=test_codex_keeps_its_databases_in_the_box_and_its_conversations_on_the_host= and =test_testcontainers_postgres_and_ryuk=). The two tests with the races passed twice more. =test_features= (16), =just test-feature-check= and the Nix checks =box-docker=, =vm-runner= with its unit tests, =legacy-box-image=, =box-goblins=, =skill-selection= and =goblins-api= passed on the content of =400f973=. The opt-in tests and =full=, which =just test-plan= selects, were left out as the rules above say.
 
-Run =nix develop -c just test-merge= on the exact final candidate on a capable host or CI. Re-run after any change, including integration or documentation edits. Preserve the gate record outside the frozen candidate. Report the exact SHA, all failures, integration skips, unresolved review items and what still needs a host. Require a clear full review and passing gate before merge. Leave publication and merging to master for the user's decision.
+See [[https://github.com/hansffu/goblins/pull/7][PR #7]] for the final candidate and checks.

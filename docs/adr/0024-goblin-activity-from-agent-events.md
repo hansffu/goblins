@@ -2,7 +2,7 @@
 
 Date: 2026-12-07
 
-Status: Proposed. Supersedes [ADR 0015](0015-claude-code-mod.md)'s rule that managed hooks stay authoritative for Claude's activity, the mod's experimental status, and its statement that no hook fires when a person interrupts a turn; supersedes [ADR 0017](0017-claude-integration-in-goblin.md)'s derivation of Claude's activity from hooks. The plan is [GOBLIN-ACTIVITY.org](../specs/GOBLIN-ACTIVITY.org).
+Status: Implemented. Supersedes [ADR 0015](0015-claude-code-mod.md)'s rule that managed hooks stay authoritative for Claude's activity, the mod's experimental status, and its statement that no hook fires when a person interrupts a turn; supersedes [ADR 0017](0017-claude-integration-in-goblin.md)'s derivation of Claude's activity from hooks. The plan is [GOBLIN-ACTIVITY.org](../specs/GOBLIN-ACTIVITY.org).
 
 ## Context
 

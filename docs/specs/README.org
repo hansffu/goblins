@@ -1,0 +1,40 @@
+#+title: Specifications and plans
+
+* Open work
+
+- [[file:TODO.org][Open work]] lists unresolved reports and follow-ups.
+- [[file:ARCHITECTURE-REVIEW.org][Architecture review]] tracks engineering suggestions. Its examples refer to the reviewed revision.
+- [[file:SECRETS.org::*Open][Remote graphical pinentry]] remains unverified. The secrets feature itself is implemented.
+- [[file:../proposals/README.org][Proposals]] collects undecided ideas.
+
+* Implementation records
+
+These documents record how features were built. Their task lists, review instructions, branch names and test results belong to the original changes. Consult the [[file:../USAGE.org][command reference]], [[file:../guides/][feature guides]], [[file:../../emacs/README.org][Emacs guide]] and [[file:../API.org][RPC reference]] for current behaviour.
+
+** Runtime and access
+
+- [[file:SUPERVISOR-REFACTOR.org][Per-goblin supervisors]] and the [[file:BOXLITE.org][BoxLite runtime]] ([[file:BOXLITE-PLAN.org][steps and results]])
+- [[file:BOXLITE-DOCKER.org][Docker inside a box]] ([[file:BOXLITE-DOCKER-PLAN.org][steps and results]])
+- [[file:DROP-AGENT-SANDBOX.org][Native Nix builders]], [[file:LAUNCH-OPTIONS.org][launch options]] and [[file:SESSION-RECREATE.org][session recreation]]
+- [[file:NIX-AND-HOST-COMMANDS.org][Nix access and host commands]] and [[file:HOST-JOB-VISIBILITY.org][host job visibility]]
+- [[file:PATH-GRANTS.org][Path grants]], [[file:WORKTREES.org][worktrees]], [[file:SECRETS.org][secrets]] and [[file:PORT-FORWARDING.org][forward and reverse ports]]
+
+** Agents and frontends
+
+- [[file:AGENT-INTEGRATION.org][Agent integration]], [[file:GOBLIN-ACTIVITY.org][activity and delivery]], [[file:SERVER-CLIENT-GOBLINS.org][Codex attach clients]] and [[file:CLAUDE-INTEGRATION-IN-GOBLIN.org][Claude integration]]
+- [[file:RAIDS-REPLACE-CHILDREN.org][Raid ownership]], [[file:long-running-messaging.org][messaging and retention]] and [[file:REMOTE-GOBLINS.org][remote daemons]]
+- [[file:SANDBOX-ACCESS.org][Exec, TRAMP and editor access]], [[file:SANDBOX-TERMINALS.org][named terminals]] and [[file:LIBGHOSTTY-VT.org][terminal replay and the Ghostel bridge]]
+- [[file:EMACS-DASHBOARD.org][Emacs dashboard]] and [[file:EMACS-LAUNCH-PRESETS.org][launch presets]]
+
+** Contracts and verification
+
+- [[file:JSON-RPC-MIGRATION.org][JSON-RPC contracts]] and the [[file:API-TEST-AUDIT.org][migration test audit]]
+- [[file:INTEGRATION-WORKFLOWS.org][Integration workflows]] and [[file:TEST-SUITE-SPEEDUP.org][test-suite timings and changes]]
+
+* Historical designs and alternatives
+
+- [[file:PLAN.org][Original roadmap]], [[file:DESIGN.org][Rust runtime design]] and [[file:DAEMON.org][daemon milestones]]. See the [[file:../architecture/README.org][architecture guide]] for the supervisor cutover.
+- [[file:CHILDREN-AND-RAIDS.org][Children and raids]] and the [[file:CHILDREN-AND-RAIDS-TECHNICAL.org][technical plan]] predate [[file:../adr/0014-raids-replace-the-ownership-tree.md][transferable raid ownership]].
+- [[file:CLAUDE-SERVER-GOBLINS.org][Claude server mode]] was dropped. Claude runs on the goblin's terminal.
+- [[file:PER-GOBLIN-SUPERVISOR.md][Supervisor proposal]] includes a macOS milestone that remains a proposal.
+- [[file:API-SCHEMA.org][Original schema plan]] was superseded by the JSON-RPC migration.

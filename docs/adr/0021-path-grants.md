@@ -2,7 +2,7 @@
 
 Date: 2026-11-23
 
-Status: Proposed. See the [implementation plan](../specs/PATH-GRANTS.org).
+Status: Implemented. [ADR 0022](0022-worktrees-as-a-feature.md) supersedes the worktree-specific rules. See the [implementation plan](../specs/PATH-GRANTS.org).
 
 ## Context
 

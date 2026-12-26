@@ -1,6 +1,6 @@
 #+title: Goblins' own Nix builders, without agent-sandbox.nix
 
-Status: proposed, 2026-11-22.
+Status: implemented. Goblins now builds launch data directly in =nix/builders/= (merge =ef9c61f=).
 
 * Goal
 

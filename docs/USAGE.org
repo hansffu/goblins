@@ -1558,7 +1558,7 @@ These are protocol resource bounds, not payload CPU/process/memory/disk quotas.
 * Reproducible checks
 
 #+begin_src sh
-nix develop                       # enter once; pinned Rust and Python/pyte, your configured Emacs
+nix develop                       # enter once; pinned Rust, Python/pyte and test Emacs
 just test                         # Rust, Python integration and Emacs ERT, serially
 just test-rust-host               # Rust tests that need the host kernel and Nix store
 just test-python test_exec         # or a module, class, or individual method
@@ -1594,6 +1594,5 @@ path, configured names, their descriptions, default scope (=scopes=), allowed sc
 use =attach SESSION --instance INSTANCE= to consume a newly created session's
 terminal stream; supplying =--instance= still requires exact IDs. Without that
 option, =attach= accepts a live agent name or immutable session ID.
-No terminal multiplexing, projects, live file/network
-grants or daemon restart recovery is provided.
+Restarting the daemon ends live sessions. See [[*Resuming conversations][Resuming conversations]] for what a new goblin can recover.
 See [[file:RESULTS.org][RESULTS.org]] for measured evidence and limitations.

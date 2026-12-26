@@ -1,7 +1,6 @@
 #+title: Goblins: sandbox-first agent orchestration in Emacs
 
-Updated for the Rust rewrite, 2026-09-12. Long-term product direction below is
-separate from the implemented scope and evidence in [[file:../RESULTS.org][RESULTS.org]].
+Historical plan for the September 2026 Rust rewrite. The milestones, experiments and deferrals below describe that stage of the project. See [[file:../USAGE.org][current behaviour]], [[file:../RESULTS.org][verification results]] and [[file:TODO.org][open work]].
 
 * Implemented daemon milestone
 

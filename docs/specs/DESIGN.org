@@ -1,9 +1,11 @@
 #+title: Goblins daemon, protocol and sandbox boundary
 
+This document records the original Rust design. For the subsequent split between daemon and supervisor see [[file:../adr/0018-per-goblin-supervisors.md][ADR 0018]].
+
 * Ownership and concurrency
 
 The ordinary-user Rust daemon owns session records, permission identities,
-decisions, grant outcomes, PTYs and lifecycle. =goblins server start= has no terminal
+decisions, grant outcomes and lifecycle. =goblins server start= has no terminal
 frontend dependency. =tui= and =tui --plain= are host API clients; =run NAME=
 starts a session through that same API and consumes its separate raw terminal
 stream. Closing any or all frontends leaves sessions alive. Reconnecting to the
@@ -89,25 +91,9 @@ escaped to ASCII JSON data before host-terminal presentation.
 
 * Terminal lifetime and completion
 
-Start acceptance returns a private terminal stream pathname immediately. It
-accepts one lifetime consumer, even while startup is still in progress. The
-daemon retains the PTY master and relays raw bytes with separate bounded
-64-KiB input/output buffers. =sessions.resize= performs the PTY size ioctl in
-the daemon; it carries no namespace or attachment authority.
+The daemon authorizes attachment and hands the stream to the supervisor. A terminal has one consumer at a time. Disconnecting leaves the goblin running. For a program running on the main terminal, the supervisor keeps reading output while detached and can replay the screen on reattachment. A [[file:SERVER-CLIENT-GOBLINS.org][server goblin]] starts a new client on each attachment.
 
-Before the first consumer connects, buffered output backpressures that session
-at the limit. After consumer disconnect, the daemon discards output and keeps
-draining the PTY so the session survives; delivery is marked interrupted.
-There is no terminal reattachment, replay, observer or multiplexing contract.
-A slow connected consumer backpressures its own session only.
-
-The helper observes natural Bubblewrap/payload exit while polling its private
-command pipe and returns the exit code. The worker's stopped result follows
-resource cleanup. The daemon tracks that exit separately from PTY EOF/EIO,
-buffer drain, and raw-stream completion. It sends stream EOF only after queued
-bytes have been written. The host client then drains its own stdout buffer and
-checks the retained exit and delivery fields. A control disconnect, daemon
-crash, stdout failure or interrupted relay cannot report successful completion.
+See [[file:../USAGE.org::*Closing, stopping and inspecting][attachment and shutdown]], [[file:SANDBOX-TERMINALS.org][named terminals]] and [[file:LIBGHOSTTY-VT.org][screen replay]].
 
 * Namespace topology
 
@@ -229,9 +215,7 @@ or revocation claim.
 Cancellation kills and reaps owned Nix client process groups, never the host Nix
 daemon or its shared builds. Parent-death handling and PID namespace teardown
 kill sandboxes on daemon death. Normal cleanup removes roots and resources;
-SIGKILL can leave host files/roots for manual cleanup. Durable recovery, terminal
-multiplexing, projects, Emacs integration and live file/network grants remain
-outside this milestone. [[file:../RESULTS.org][RESULTS.org]] records verification and its limits.
+SIGKILL can leave host files/roots for manual cleanup. Restarting the daemon does not recover live sessions. [[file:../RESULTS.org][RESULTS.org]] records verification and its limits.
 
 * Per-launch agent names
 

@@ -1,6 +1,6 @@
 #+title: Path grants at launch and at runtime
 
-This is the implementation plan for [[file:../adr/0021-path-grants.md][ADR 0021]]. Phases 0 through 6 and 8 are implemented. Phase 7 is superseded. The delivery checks below cover the combined workflow before merge. The goal is to let a running goblin use a second checkout without restarting. [[file:../adr/0022-worktrees-as-a-feature.md][ADR 0022]] supersedes the worktree-specific rules in ADR 0021.
+This is the implementation plan for [[file:../adr/0021-path-grants.md][ADR 0021]]. Phases 0 through 6 and 8 are implemented. Phase 7 is superseded. The [[*Delivery coverage][delivery coverage]] records the combined Docker workflow. The goal is to let a running goblin use a second checkout without restarting. [[file:../adr/0022-worktrees-as-a-feature.md][ADR 0022]] supersedes the worktree-specific rules in ADR 0021.
 
 * 0. Prove live mounts work before changing the public interface
 

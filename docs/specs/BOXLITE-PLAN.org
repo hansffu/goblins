@@ -1,6 +1,6 @@
 #+title: BoxLite runtime: implementation plan
 
-Status: steps 1 to 10 done and reviewed, 2026-12-24. The merge gate's results are in the pull request. The user tried the box after step 6, on 2026-12-24, including goblins inside it, and it went well. Read the [[file:BOXLITE.org][spec]] first. Progress is tracked by the checkboxes in the draft pull request for branch =boxlite=.
+Status: implemented. All ten steps of the [[file:BOXLITE.org][BoxLite design]] were reviewed and merged in [[https://github.com/hansffu/goblins/pull/6][PR #6]]. The steps below record the original workflow and results.
 
 * How to work
 
