@@ -16,7 +16,7 @@ Start a goblin with =M-x goblins-run= or launch a whole raid from a [[file:emacs
 
 ** Review a package or a host command
 
-The reviewer, =pip=, asks for =yq= to inspect a YAML file. In the status buffer, press =RET= on a request for details. In the workspace, the selected goblin's request pops up with its reason. Press =a= to grant the package without restarting the sandbox or =d= to deny it.
+The reviewer, =pip=, asks for =yq= to inspect a YAML file. In the status buffer, press =RET= on the request for details. Press =a= to grant the package without restarting the sandbox or =d= to deny it. In the workspace, the request pops up without taking focus. Select the popup first to use the same keys.
 
 [[file:docs/images/emacs-package.png]]
 
