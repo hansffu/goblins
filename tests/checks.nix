@@ -939,8 +939,8 @@ in
             starter
           ]
         );
-      # Goblins in one offline scope, whose Docker engine they ask for, for a box.
-      nestedDocker = pkgs.writeShellScriptBin "docker-goblins" ''
+      # Exercise offline and online scopes in the two existing box workflows.
+      nestedDocker = allowedDomains: pkgs.writeShellScriptBin "docker-goblins" ''
         exec ${
           mkGoblins {
             scopes.nested = mkScope {
@@ -962,7 +962,7 @@ in
                 env.GOBLIN_MARKER = "utility";
                 worktrees.enable = false;
                 scope = "nested";
-                allowedDomains = [ ];
+                inherit allowedDomains;
               }
             );
           }
@@ -1009,7 +1009,7 @@ in
         broken = shell { image = brokenBoxImage; } [ ];
         # Has Goblins, to run Bubblewrap goblins in the box.
         nesting = shell { } [
-          nestedDocker
+          (nestedDocker [ ])
           pkgs.jq.bin
         ];
         # Runs a box in the box.
@@ -1040,7 +1040,7 @@ in
               diskGB = 10;
             }
             [
-              nestedDocker
+              (nestedDocker null)
               pkgs.curl.bin
               pkgs.jq.bin
               pkgs.python3

@@ -150,6 +150,22 @@ def compact(selectors):
                  if not any(s.startswith(parent + ".") for parent in selectors if parent != s))
 
 
+def rust_owners(paths):
+    """An empty tuple requests the workspace. Never narrow a shared change away."""
+    members = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["members"]
+    owners = {max((m for m in members if path.startswith(m + "/")), key=len, default=None)
+              for path in paths}
+    if None in owners:
+        return ()
+    # This binary has no tests of its own. Controller tests build it and
+    # actually launch it through the inherited control socket.
+    if "packages/supervisor-bwrap" in owners:
+        owners.remove("packages/supervisor-bwrap")
+        owners.add("packages/daemon")
+    return tuple(sorted(tomllib.loads((ROOT / m / "Cargo.toml").read_text())["package"]["name"]
+                        for m in owners))
+
+
 def step_plan(names, paths, data, base=None):
     """Feedback for one edit. The review selection and merge gate stay independent."""
     from step_selection import changed_tests
@@ -158,11 +174,20 @@ def step_plan(names, paths, data, base=None):
     modules = [p for p in paths if p.startswith("tests/test_") and p.endswith(".py") and (ROOT / p).is_file()]
     edits = changed_tests(base, modules, ROOT) if base else {p: [Path(p).stem] for p in modules}
     features, reasons, extra, checks = list(names), [], [], set()
+    rust_inputs = []
     candidates = {name: f["paths"] for name, f in data["features"].items() if not f.get("env")}
     for path in paths:
         if path in edits:
             extra.extend(edits[path])
             reasons.append(f"{path} -> {', '.join(edits[path])}")
+            continue
+        # Nextest excludes the ignored host tests. Run them explicitly
+        # when editing those tests or their fixtures.
+        if (path.startswith("tests/path-grants/") or
+                (path.startswith(("libs/supervisor/src/", "packages/daemon/src/supervised/"))
+                 and (path.endswith("/host.rs") or "/host/" in path))):
+            checks.add("rust-host")
+            reasons.append(f"{path} -> Rust host tests")
             continue
         # Specific paths such as runtime/src/ports.rs take precedence over
         # broad review rules, retaining multiple owners of the same file.
@@ -173,7 +198,7 @@ def step_plan(names, paths, data, base=None):
             matches = [name for name, patterns in candidates.items()
                        if any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)]
         if path.endswith(".rs") and not path.startswith("packages/vm-runner/"):
-            checks.add("rust")
+            rust_inputs.append(path)
         if workflows:
             matches = workflows
             extra.extend(workflows)
@@ -181,10 +206,10 @@ def step_plan(names, paths, data, base=None):
             features.extend(matches)
         elif path.endswith(".rs"):
             matches = ["Rust unit tests"]
-        elif path.startswith("libs/api/schema/"):
+        elif path.startswith("libs/api/schema/") or path == "libs/api/tests/fixtures.json":
             matches = ["test_api_contract"]
             extra.extend(matches)
-            checks.add("rust")
+            rust_inputs.append(path)
         elif path.endswith(".nix") or path == "flake.lock":
             matches = ["Nix checks"]
             checks.add("nix")
@@ -192,7 +217,7 @@ def step_plan(names, paths, data, base=None):
             matches = ["docs"]
         else:
             matches = ["shared or unknown path, running Rust and server smoke tests"]
-            checks.add("rust")
+            rust_inputs.append(path)
             extra.append("test_server")
         reasons.append(f"{path} -> {', '.join(matches)}")
 
@@ -209,13 +234,9 @@ def step_plan(names, paths, data, base=None):
             checks.add("rust")
         if name == "packaging":
             checks.add("nix")
-    if paths and not names and "rust" in checks:
-        members = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["members"]
-        owners = {max((m for m in members if p.startswith(m + "/")), key=len, default=None)
-                  for p in paths if p.endswith(".rs")}
-        if owners and None not in owners:
-            plan.rust_packages = tuple(sorted(tomllib.loads((ROOT / m / "Cargo.toml").read_text())["package"]["name"]
-                                              for m in owners))
+    if rust_inputs and "rust" not in checks:
+        checks.add("rust")
+        plan.rust_packages = rust_owners(rust_inputs)
     unit = set(data["features"]["infrastructure"]["python"])
     plan.selectors = compact(selected)
     plan.fixtures = any(not any(s == u or s.startswith(u + ".") for u in unit)

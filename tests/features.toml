@@ -59,6 +59,8 @@ boxlite = ["test_boxlite.GoblinInABoxTests"]
 "packages/vm-runner/image.nix" = ["test_boxlite.BoxImageTests"]
 "packages/vm-runner/src/share.rs" = ["test_boxlite.BoxFilesTests"]
 "tests/daemon_support.py" = ["test_server", "test_exec"]
+"tests/api_contract.py" = ["test_api_contract"]
+"tests/api_schema.py" = ["test_api_contract", "test_api_playground"]
 "tests/terminal_support.py" = ["test_terminal_support", "test_attachment"]
 
 [features.sandbox]
@@ -184,7 +186,7 @@ paths = ["emacs/*.el", "emacs/icons/*", "tests/emacs-init.el"]
 
 [features.infrastructure]
 description = "Test selection, scheduler, fixture ownership and routing checks"
-python = ["test_runner", "test_features", "test_step_selection", "test_release", "test_dependencies", "test_rust_tests", "test_terminal_support", "test_process_discovery", "test_fake_codex", "test_api_contract.ContractTests", "test_api_playground"]
+python = ["test_runner", "test_features", "test_step_selection", "test_release", "test_dependencies", "test_rust_tests", "test_terminal_support", "test_process_discovery", "test_fake_codex", "test_api_contract", "test_api_playground"]
 fixtures = false  # none of its tests starts a goblin
 checks = []
 paths = [".github/release.py", ".github/workflows/*", ".config/nextest.toml", "tests/run.py", "tests/tasks.py", "tests/step_selection.py", "tests/features.toml", "tests/rust_tests.py", "tests/build_support.py", "tests/api_schema.py", "tests/api_playground.py", "nix/openrpc-playground.nix"]

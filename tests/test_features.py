@@ -245,6 +245,22 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(set(plan.selectors), {"test_ports", "test_network"})
         self.assertIn("rust-host", make_plan(["ports"], data).checks)
         self.assertEqual(recommend(["libs/runtime/src/ports.rs"], data)[0], ("full",))
+        for path in ("tests/test_api_contract.py", "tests/api_contract.py"):
+            plan, _ = step_plan([], [path], data)
+            self.assertEqual(plan.selectors, ("test_api_contract",))
+            self.assertFalse(plan.fixtures)
+        actor = "packages/supervisor-bwrap/src/main.rs"
+        joint, _ = step_plan([], [actor, "libs/api/schema/common.json"], data)
+        self.assertEqual(joint.rust_packages, ("goblins-controller", "goblins-protocol"))
+        self.assertIn("test_api_contract", joint.selectors)
+        shared, _ = step_plan([], [actor, "Cargo.lock"], data)
+        self.assertIn("rust", shared.checks)
+        self.assertEqual(shared.rust_packages, ())
+        for path in ("libs/supervisor/src/session/tests/host/path_grants.rs",
+                     "packages/daemon/src/supervised/host/package_work.rs", "tests/path-grants/default.nix"):
+            plan, _ = step_plan([], [path], data)
+            self.assertEqual(plan.checks, ("rust-host",))
+            self.assertEqual([label for label, _ in commands(plan, 4, data)], ["Rust host"])
 
     def test_step_skips_unrelated_runtimes_and_explains_its_fallback(self):
         data = load_manifest()
