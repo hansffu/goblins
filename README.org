@@ -4,50 +4,52 @@ Goblins is a general-purpose Linux sandbox built for running AI agents. It has b
 
 Each running sandbox is a /goblin/. You define its tools, files and network access in Nix. Goblins can work together, ask you questions and request more access as they go. You can follow several at once from the terminal or Emacs.
 
-[[#watch-the-raid][Watch the 28-second demo]] · [[file:docs/images/goblins-raid.mp4][MP4 video]] · [[#install][Install]] · [[#first-run][First run]] · [[#command-line][CLI]] · [[#emacs][Emacs]] · [[#security-model-and-limitations][Security]]
+[[#watch-the-raid][Watch the 40-second demo]] · [[file:docs/images/goblins-raid.mp4][MP4 video]] · [[#install][Install]] · [[#first-run][First run]] · [[#command-line][CLI]] · [[#emacs][Emacs]] · [[#security-model-and-limitations][Security]]
 
 [[file:docs/images/emacs-workspace.png]]
 
-*Who needs you?* In the workspace sidebar, the red =?1= beside =fern= marks a blocking conversation. The =!2= beside =weather= means two permission requests are waiting. =moss= wants to run a command on the host and =pip= needs a package. The screenshots and demo show a staged example in Emacs with the One Dark theme.
+*Who needs you?* The red =?1= beside =fern= marks a blocking conversation. The =!2= beside the =weather= raid means two permission requests are waiting. Expand the raid to see what each goblin needs. Here =moss= wants to run a command on the host and =pip= needs a package.
 
 *Experimental, AI-generated software.* I built Goblins for my own workflow. It contains substantial AI-generated code and comes without support. Expect bugs and breaking changes. The sandbox has had no independent security audit. Writable project files are your real files. Use it at your own risk.
 
 * Three goblins, one bug
 
-Your greenhouse chart says 72 °C. Is it really that hot? You ask =fern= to investigate. It brings in =moss= to check the sensor and =pip= to trace the reading through the chart. Together they form a /raid/.
+Your greenhouse chart says 72 °C. Is it really that hot? Three goblins in a group called a /raid/ investigate. =pip= (Codex) checks the chart code. =moss= (Claude Code) reads the sample and sends the diagnosis to =fern= (Codex). The sample says 72 °F, about 22 °C. The chart adds °C to every reading without checking the unit.
 
 ** Watch the raid
 :PROPERTIES:
 :CUSTOM_ID: watch-the-raid
 :END:
 
-In this staged demo, two shells on the left show the commands that =fern= (Codex) and =moss= (Claude Code) would run. Follow their exchange in the message overview on the right. When =moss= needs the USB sensor, Goblins asks you to approve a command on the host. [[file:docs/images/goblins-raid.mp4][Download the video (MP4, 28 seconds)]].
+Watch the agent in the middle pane and follow the messages on the right. When =fern= asks where to convert the reading, switch to Inbox. Then review a host command, approve =btop= and open the live dashboard from the sidebar. [[file:docs/images/goblins-raid.mp4][Watch the full-resolution video (MP4, 40 seconds)]].
 
 [[file:docs/images/goblins-raid.gif]]
 
+The screenshots and video show real Codex and Claude Code sessions in Emacs with the One Dark theme. We used a sample project, cut waiting time and added captions and close-ups. The host command stayed pending throughout.
+
 ** Coordinate a raid
 
-Goblins in the same raid can message each other directly. The owner can start more members using configurations you allow. Here =moss= and =pip= compare notes without you having to relay messages between their terminals.
+Goblins in the same raid can message each other directly. Here you can read what =moss= sent to =fern= without relaying messages between terminals. The raid owner can start more members using configurations you allow.
 
 [[file:docs/images/emacs-messages.png]]
 
-** Grant a tool to a running sandbox
-
-=pip= wants to check the units in a batch of YAML files. It asks for =yq= with =goblin request-package=. You see which goblin asked and why. If you approve, Goblins adds the package to that sandbox without restarting it.
-
-[[file:docs/images/emacs-package.png]]
-
 ** Review a command on the host
 
-=moss= needs a fresh reading from a USB sensor. With =hostCommands.enable=, it can ask for one run of =make sample= using =goblin host run=. You get the command, working directory, extra environment variables and time limit before you decide.
+=moss= wants to verify the reading on the host. With =hostCommands.enable=, it can ask for one run of =make sample= using =goblin host run=. You can inspect the command, working directory, time limit and any extra environment variables before you decide. In this project the command prints =sample.yaml=.
 
 [[file:docs/images/emacs-host-run.png]]
 
 *The command runs as you on the host.* That includes whatever the Makefile tells it to do, even if a goblin changes the file after approval.
 
+** Grant a tool to a running sandbox
+
+Ask =pip= to run =btop= in a shared terminal. The program is missing, so =pip= asks for it with =goblin request-package=. The popup shows who asked and why. Approve the request and Goblins adds the package to that sandbox without restarting it.
+
+[[file:docs/images/emacs-package.png]]
+
 ** Share a terminal with an agent
 
-You can attach to the =samples= terminal that =pip= opened, inspect the output and type at the same prompt. Detach and the shell keeps running. Here the =unit= field confirms the sensor sent 72 °F, about 22 °C.
+Once =btop= is available, =pip= starts it in a shared terminal named =monitor=. Open =monitor= under =pip= in the sidebar to see the same live dashboard. You can type in the terminal or detach and leave it running.
 
 [[file:docs/images/emacs-terminal.png]]
 
@@ -55,7 +57,7 @@ You can attach to the =samples= terminal that =pip= opened, inspect the output a
 
 A goblin can message you directly with =goblin send --host= or ask for a decision with =goblin ask=. It can include Markdown, a recommendation and suggested answers. Blocking conversations come first in your inbox. You can edit a suggestion or write your own reply.
 
-=fern= asks where to convert the readings. You choose the decoder so every client receives Celsius and ask =fern= to keep the raw sample for debugging. The thread stays marked as blocking until you or the goblin change its status. Answering a question never grants permission.
+=fern= asks whether to convert the reading when loading the sample or inside =chart()=. You choose =chart()= so the raw reading stays available for debugging. The thread stays marked as blocking until you or the goblin change its status. Answering a question never grants permission.
 
 * Choosing what to share
 
