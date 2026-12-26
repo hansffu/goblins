@@ -21,7 +21,7 @@ Your greenhouse chart says 72 °C. Is it really that hot? You ask =fern= to inve
 :CUSTOM_ID: watch-the-raid
 :END:
 
-Watch =fern= (Codex) and =moss= (Claude Code) compare readings. Their commands appear on the left and their messages on the right. When =moss= needs the USB sensor, Goblins asks you to approve a command on the host. [[file:docs/images/goblins-raid.mp4][Download the video (MP4, 28 seconds)]].
+In this staged demo, two shells on the left show the commands that =fern= (Codex) and =moss= (Claude Code) would run. Follow their exchange in the message overview on the right. When =moss= needs the USB sensor, Goblins asks you to approve a command on the host. [[file:docs/images/goblins-raid.mp4][Download the video (MP4, 28 seconds)]].
 
 [[file:docs/images/goblins-raid.gif]]
 
