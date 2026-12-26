@@ -2,7 +2,7 @@
 
 Date: 2026-11-06
 
-Status: Proposed. The plan is [WORKTREES.org](../specs/WORKTREES.org).
+Status: Superseded by [ADR 0022](0022-worktrees-as-a-feature.md).
 
 ## Context
 

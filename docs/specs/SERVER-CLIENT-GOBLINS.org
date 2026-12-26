@@ -1,10 +1,10 @@
 #+title: Server and client goblins: attach handlers, and Codex without the relay
 
-Status: accepted 2026-10-28 and recorded as [[file:../adr/0016-server-and-client-goblins.md][ADR 0016]], which supersedes the relay parts of [[file:../adr/0009-sandbox-owned-codex-delivery.md][ADR 0009]]. Implemented on branch =codex-server-client= (steps 2 to 4); the session-starting test suites and the merge gate are still to run.
+Status: accepted 2026-10-28 and recorded as [[file:../adr/0016-server-and-client-goblins.md][ADR 0016]], which supersedes the relay parts of [[file:../adr/0009-sandbox-owned-codex-delivery.md][ADR 0009]]. Attach handlers and the Codex server and client are implemented. See [[file:../USAGE.org][the command reference]].
 
 * Problem
 
-A Codex goblin runs three processes in its sandbox: =codex app-server=, the =goblins-codex= adapter, and the native terminal =codex --remote=, which reaches the server only through the adapter. The adapter relays every WebSocket frame between them ([[file:../../packages/adapter-codex/src/transport.rs][transport.rs]], =native_proxy= in [[file:../../packages/adapter-codex/src/main.rs][main.rs]]).
+A Codex goblin runs three processes in its sandbox: =codex app-server=, the =goblins-codex= adapter, and the native terminal =codex --remote=, which reaches the server only through the adapter. The adapter relays every WebSocket frame between them (=packages/adapter-codex/src/transport.rs=, =native_proxy= in [[file:../../packages/adapter-codex/src/main.rs][main.rs]]).
 
 Only two jobs need that position. The adapter learns which conversation the terminal shows from the terminal's own =thread/start=, =thread/resume= and =thread/fork= replies, and it rewrites the approval and sandbox policy on those requests. Inbox reminders (=thread/queue/add=) and activity already use the adapter's own server connection. The foreground detection guesses from native request ID formats pinned to Codex 0.162.1, and is the most version-fragile code in the integration.
 
@@ -143,8 +143,8 @@ Unchanged from ADR 0009: =inbox.status= every 500 ms, one outstanding =thread/qu
 
 - =native_proxy=, =NativeConnection=, =NativeForeground=, the request-identity rules and =transport.rs=.
 - The launcher's native client start and its resume flag checks. The utility passthrough becomes the =PATH= wrapper.
-- =native-thread.json=, the managed SessionStart hook ([[file:../../nix/goblins/codex/hooks.nix][hooks.nix]], =hook.sh=, =goblins-codex hook=), and the 16-connection and picker handling.
-- Relay-only tests: [[file:../../tests/test_codex_proxy.py][test_codex_proxy.py]] and the relay cases in [[file:../../tests/test_codex_native.py][test_codex_native.py]]. The native policy, repair, delivery and resume cases move to the new topology instead of being dropped.
+- =native-thread.json=, the managed SessionStart hook (=nix/goblins/codex/hooks.nix=, =hook.sh=, =goblins-codex hook=), and the 16-connection and picker handling.
+- Relay-only tests: =tests/test_codex_proxy.py= and the relay cases in [[file:../../tests/test_codex_native.py][test_codex_native.py]]. The native policy, repair, delivery and resume cases move to the new topology instead of being dropped.
 
 * Implementation steps
 

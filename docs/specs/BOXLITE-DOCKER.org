@@ -1,6 +1,6 @@
 #+title: Guest-local Docker inside a BoxLite VM
 
-Proposed against =b2f4e96=, the merge of [[file:BOXLITE.org][BoxLite]], and implemented on 2026-12-25; the release waits for the full review and the merge gate. See the [[file:BOXLITE-DOCKER-PLAN.org][implementation plan]] for the steps, review procedure and evidence required before shipping. This document describes intended behaviour, and [[*What was observed][what was observed]] where tests showed more. The [[file:../guides/BOXLITE.org][user guide]] describes what works today.
+Status: implemented. Guest-local Docker merged in [[https://github.com/hansffu/goblins/pull/7][PR #7]]. See the [[file:BOXLITE-DOCKER-PLAN.org][implementation plan]] for the steps and test results and the [[file:../guides/BOXLITE.org][user guide]] for current behaviour.
 
 * Outcome
 

@@ -1,6 +1,6 @@
 #+title: Launch options for goblins
 
-Status: proposed, 2026-11-10.
+Status: implemented. See [[file:../USAGE.org][the command reference]] for launch options and [[file:EMACS-LAUNCH-PRESETS.org][Emacs presets]] for their use in the editor.
 
 * Goal
 

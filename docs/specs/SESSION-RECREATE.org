@@ -149,4 +149,4 @@ Each step is one commit with its tests. Python suites run one at a time.
 6. =goblins history prune=: =--older-than=, =--before=, =--keep=, =--dry-run=, offline use with the store lock.
 7. Claude: hook reporting and the =mkClaudeGoblin= default. =tests/fake_claude.py= sends hook payloads with ids, titles and transcripts, including an id switch and a failed call.
 8. Codex: launcher fix, adapter reporting with retries, =mkCodexGoblin= default. End-to-end test in =tests/test_codex_native.py= modelled on the verification above, including rename, a foreground switch, and =--sandbox= passed with =resume=.
-9. Docs: a recreate section in =docs/USAGE.org=, an ADR for recreate-not-restore, and follow-ups in =docs/specs/TODO.org= (children, raids, Emacs history view).
+9. Docs: a recreate section in =docs/USAGE.org=, an ADR for recreate-not-restore, and follow-ups in =docs/specs/TODO.org= (raids and Emacs history actions).

@@ -1,6 +1,6 @@
 # Proposed architecture: per-Goblin supervisors and macOS support
 
-**Status:** Proposal for future implementation, not a description of the current runtime.  
+**Status:** The Linux supervisor design was implemented under [ADR 0018](../adr/0018-per-goblin-supervisors.md). The macOS milestone remains a proposal. See the [cutover record](SUPERVISOR-REFACTOR.org).
 **Reviewed against:** Goblins `master`, 2026-10-29 (particularly ADRs 0011–0017).  
 **Scope:** Architectural boundaries and a deliberately reduced first macOS milestone. The details of process layout, transport and operating-system APIs remain open.
 

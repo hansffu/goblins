@@ -1,6 +1,6 @@
 #+title: Goblin activity and eager delivery: implementation plan
 
-Status: in progress, 2026-12-07. Phase 0 is done, and its results are in ADR 0024's "Probe results"; phases 1–4 and 6 are implemented, and phase 5 is skipped. The decision is [[file:../adr/0024-goblin-activity-from-agent-events.md][ADR 0024]]; read it first. This plan says where the work goes and in which order. Where the two disagree, the ADR wins; record any change to a decision in the ADR in the same change. Terms are in [[file:../../GLOSSARY.md][GLOSSARY.md]]: *Goblin activity*, *Turn* and *Background work*.
+Status: implemented. Phases 0–4 and 6 landed. Phase 5 was skipped and phase 7 was dropped after review because Codex already handles queued reminders at the next idle boundary. See [[file:../adr/0024-goblin-activity-from-agent-events.md][ADR 0024]] and [[file:AGENT-INTEGRATION.org][agent integration]] for current behaviour.
 
 * Goal
 
@@ -36,7 +36,7 @@ Line numbers drift; search for the names.
 | Inbox reads | =inbox.status= (count, claim, head), =inbox.list= (queued items), =messages.get= (by ID), the messaging worker in =packages/daemon/src= |
 | Host TUI | =packages/daemon/src/tui.rs= |
 | Emacs | =emacs/goblins.el= (=goblins--note-approvals=, =goblins-approval-hook=, details), =emacs/goblins-dashboard.el= (=goblins--activity=), =emacs/goblins-workspace.el= (sidebar), =emacs/goblins-views.el= |
-| Specs to correct | =docs/specs/AGENT-INTEGRATION.org= ("Provider-neutral activity"), =docs/specs/CLAUDE-INTEGRATION-IN-GOBLIN.org=, =docs/specs/EMACS-DASHBOARD.org=, the stale =integration.rs= lines in =docs/specs/TODO.org= |
+| Specs to correct | =docs/specs/AGENT-INTEGRATION.org= ("Provider-neutral activity"), =docs/specs/CLAUDE-INTEGRATION-IN-GOBLIN.org=, =docs/specs/EMACS-DASHBOARD.org= |
 | Tests | =tests/fake_claude.py=, =tests/test_claude_config.py=, =tests/test_codex_config.py=, =tests/test_codex_native.py=, =tests/test_operation_notices.py=, Rust tests beside the code above, =emacs/goblins-tests.el= |
 
 * Change 1: activity

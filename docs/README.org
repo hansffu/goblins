@@ -12,42 +12,42 @@ The [[file:../README.org][top-level README]] is for users. This directory holds 
 | [[file:HOST-MESSAGING.org][HOST-MESSAGING.org]]         | Connect an external program to host conversations                       |
 | [[file:RESULTS.org][RESULTS.org]]                  | Implementation and verification results, newest first                   |
 | [[file:architecture/README.org][architecture/]]                | Components, daemon internals and main workflows, with diagrams          |
-| [[file:specs/PLAN.org][specs/PLAN.org]]               | Project goals and milestones                                            |
-| [[file:specs/DESIGN.org][specs/DESIGN.org]]             | Runtime design and ownership/failure boundaries                         |
-| [[file:specs/DAEMON.org][specs/DAEMON.org]]             | Daemon and communication decisions; the host API 1 contract             |
-| [[file:specs/AGENT-INTEGRATION.org][specs/AGENT-INTEGRATION.org]]  | Inboxes, hooks, skills and Codex/Claude Code drivers                    |
-| [[file:specs/long-running-messaging.org][specs/long-running-messaging.org]] | Implementation plan for subscriptions, host connections and bounded history |
-| [[file:specs/SUPERVISOR-REFACTOR.org][specs/SUPERVISOR-REFACTOR.org]] | Completed runtime cutover, phased history and final gate evidence |
-| [[file:specs/SANDBOX-ACCESS.org][specs/SANDBOX-ACCESS.org]]     | =goblins exec=, TRAMP and the sandbox editor                            |
-| [[file:specs/CHILDREN-AND-RAIDS.org][specs/CHILDREN-AND-RAIDS.org]] | Child configurations and raids                                          |
-| [[file:specs/TEST-SUITE-SPEEDUP.org][specs/TEST-SUITE-SPEEDUP.org]] | Measured test-suite timings and the proposed plan to shorten the gate |
-| [[file:specs/BOXLITE.org][specs/BOXLITE.org]] | Design of goblins in BoxLite VMs, with its [[file:specs/BOXLITE-PLAN.org][implementation plan]] |
-| [[file:specs/BOXLITE-DOCKER.org][specs/BOXLITE-DOCKER.org]] | Guest-local Docker inside a box and its [[file:specs/BOXLITE-DOCKER-PLAN.org][implementation plan]] |
+| [[file:specs/README.org][Specifications and plans]] | Open questions, implementation records and historical designs |
+| [[file:specs/ARCHITECTURE-REVIEW.org][Architecture review]] | Engineering suggestions and their status |
 | [[file:specs/TODO.org][specs/TODO.org]]               | Open work                                                               |
 | [[file:proposals/README.org][proposals/]]                   | Undecided proposals and ideas that need planning before implementation  |
 | [[file:adr/][adr/]]                         | Architecture decision records                                           |
 | [[file:../emacs/README.org][emacs/README.org]]             | Emacs frontend reference and its checks                                 |
 
-Accepted decisions:
+* Architecture decisions
 
-- [[file:adr/0001-daemon-inboxes-for-agent-communication.md][ADR 0001]]: daemon inboxes with notify-then-fetch
-- [[file:adr/0002-per-session-rootless-docker.md][ADR 0002]]: per-session rootless Docker
-- [[file:adr/0003-on-demand-docker.md][ADR 0003]]: private scopes and on-demand activation
-- [[file:adr/0004-shared-docker-scopes.md][ADR 0004]]: shared Docker trust groups
-- [[file:adr/0006-shared-scopes.md][ADR 0006]]: scopes share namespaces and storage
-- [[file:adr/0007-flake-dev-shells.md][ADR 0007]]: host-trusted flake dev shells with approved refreshes
-- [[file:adr/0008-raids.md][ADR 0008]]: raids are a communication-only grouping
-- [[file:adr/0011-nix-in-a-goblin.md][ADR 0011]]: allowNix gives a goblin the host store and Nix daemon
-- [[file:adr/0012-host-commands.md][ADR 0012]]: approved host commands under a subreaper supervisor
-- [[file:adr/0013-agent-permission-bypass.md][ADR 0013]]: agents keep their own permission prompts unless a configuration bypasses them
-- [[file:adr/0014-raids-replace-the-ownership-tree.md][ADR 0014]]: transferable raid ownership without a parent/child tree
-- [[file:adr/0015-claude-code-mod.md][ADR 0015]]: a Claude Code mod presents the inbox while managed hooks keep the lifecycle
-- [[file:adr/0016-server-and-client-goblins.md][ADR 0016]]: server and client goblins with attach handlers; Codex without the relay
-- [[file:adr/0017-claude-integration-in-goblin.md][ADR 0017]]: Claude wakeup integration lives inside the goblin
-- [[file:adr/0018-per-goblin-supervisors.md][ADR 0018]]: supervisor processes own runtime, relay, terminals and scoped capabilities
-- [[file:adr/0020-catalogue-from-the-pinned-store-path.md][ADR 0020]]: the pinned catalogue is imported from its store path in restricted evaluation
-- [[file:adr/0023-port-forwarding.md][ADR 0023]]: port forwards between the host and goblins, admitted by the daemon and relayed by the supervisor
-- [[file:adr/0028-boxlite-runtime.md][ADR 0028]]: BoxLite as a second runtime, chosen per goblin
+- [[file:adr/0001-daemon-inboxes-for-agent-communication.md][ADR 0001]] — Daemon inboxes with notify-then-fetch
+- [[file:adr/0002-per-session-rootless-docker.md][ADR 0002]] — Per-session Docker (superseded by 0003 and 0006)
+- [[file:adr/0003-on-demand-docker.md][ADR 0003]] — On-demand Docker (scope model revised by 0006)
+- [[file:adr/0004-shared-docker-scopes.md][ADR 0004]] — Shared Docker scopes (superseded by 0006)
+- [[file:adr/0006-shared-scopes.md][ADR 0006]] — Scopes share namespaces and storage
+- [[file:adr/0007-flake-dev-shells.md][ADR 0007]] — Host-trusted flake dev shells with approved refreshes
+- [[file:adr/0008-raids.md][ADR 0008]] — Original raids (ownership revised by 0014)
+- [[file:adr/0009-sandbox-owned-codex-delivery.md][ADR 0009]] — Sandbox-owned Codex delivery (relay superseded by 0016)
+- [[file:adr/0010-recreate-not-restore.md][ADR 0010]] — Recreating sessions from history
+- [[file:adr/0011-nix-in-a-goblin.md][ADR 0011]] — AllowNix gives a goblin the host store and Nix daemon
+- [[file:adr/0012-host-commands.md][ADR 0012]] — Approved host commands under a subreaper supervisor
+- [[file:adr/0013-agent-permission-bypass.md][ADR 0013]] — Agents keep their own permission prompts unless a configuration bypasses them
+- [[file:adr/0014-raids-replace-the-ownership-tree.md][ADR 0014]] — Transferable raid ownership without a parent/child tree
+- [[file:adr/0015-claude-code-mod.md][ADR 0015]] — Claude Code mod (activity revised by 0024)
+- [[file:adr/0016-server-and-client-goblins.md][ADR 0016]] — Server and client goblins with attach handlers; Codex without the relay
+- [[file:adr/0017-claude-integration-in-goblin.md][ADR 0017]] — Claude integration inside the goblin (delivery revised by 0024)
+- [[file:adr/0018-per-goblin-supervisors.md][ADR 0018]] — Supervisor processes own runtime, relay, terminals and scoped capabilities
+- [[file:adr/0019-worktrees.md][ADR 0019]] — Original worktree mounts (superseded by 0022)
+- [[file:adr/0020-catalogue-from-the-pinned-store-path.md][ADR 0020]] — The pinned catalogue is imported from its store path in restricted evaluation
+- [[file:adr/0021-path-grants.md][ADR 0021]] — Path grants (worktree rules superseded by 0022)
+- [[file:adr/0022-worktrees-as-a-feature.md][ADR 0022]] — Worktrees as a feature
+- [[file:adr/0023-port-forwarding.md][ADR 0023]] — Port forwards between the host and goblins, admitted by the daemon and relayed by the supervisor
+- [[file:adr/0024-goblin-activity-from-agent-events.md][ADR 0024]] — Activity from agent events
+- [[file:adr/0025-host-conversations.md][ADR 0025]] — Host conversations
+- [[file:adr/0026-bounded-messaging.md][ADR 0026]] — Bounded messaging and retention
+- [[file:adr/0027-secrets.md][ADR 0027]] — Secrets
+- [[file:adr/0028-boxlite-runtime.md][ADR 0028]] — BoxLite as a second runtime, chosen per goblin
 
 * Build and run from a checkout
 
@@ -61,14 +61,16 @@ goblins tui
 goblins run shell
 #+end_src
 
-=nix shell .#dev-goblins= puts a =goblins= built from the checkout on =PATH=. The development shell (=nix develop=) has only the build tools: inside a goblin, a =goblins= there would shadow the sandbox's own CLI. The package's configurations are the demo goblins in =nix/demo-goblins/=, which exist only for development: =shell= (Fish, with Docker enabled in a temporary =dev= scope), =claude= and =codex= (with Fish among their tools, for =goblins-shell-program=), =box-codex=, Codex in a virtual machine (see [[file:guides/BOXLITE.org][BoxLite]]), and =goblins-dev=, a Claude Code goblin with =allowNix= and host commands for developing Goblins itself, in a =goblins-dev= scope whose storage keeps Cargo and Nix fetcher caches. All may start =claude= and =codex= children, the agents but =box-codex= may start =box-codex= too, and none may start =goblins-dev=; =editor.emacs.enable= is set, and worktrees live in =$HOME/code/goblin-worktrees= (=REPO/NAME= beneath it), so a goblin or dev shell launched in a worktree of this checkout there sees the checkout's =.git=. The agents come from [[https://github.com/numtide/llm-agents.nix][numtide/llm-agents.nix]] (=nix flake update llm-agents=), whose prebuilt packages are on =https://cache.numtide.com=. Ordinary Python tests use the minimal offline Fish =checks.x86_64-linux.shell-goblins= fixture; exec tests use minimal Bash. The complete =demo-goblins= fixture remains covered by connected-shell, GC-retention and packaging checks. The Git-backed flake includes edits to tracked files; stage new files before building. Restart a server started from an older build before using a new one: an already-running daemon keeps its old executable.
+=nix shell .#dev-goblins= puts a =goblins= built from the checkout on =PATH=. The development shell (=nix develop=) has only the build tools: inside a goblin, a =goblins= there would shadow the sandbox's own CLI. The package's configurations are the demo goblins in =nix/demo-goblins/=, which exist only for development: =shell= (Fish, with Docker enabled in a temporary =dev= scope), =claude= and =codex= (with Fish among their tools, for =goblins-shell-program=), =box-codex=, Codex in a virtual machine (see [[file:guides/BOXLITE.org][BoxLite]]), and =goblins-dev=, a Claude Code goblin with =allowNix= and host commands for developing Goblins itself, in a =goblins-dev= scope whose storage keeps Cargo and Nix fetcher caches. All may start =claude= and =codex= raid members, the agents but =box-codex= may start =box-codex= too, and none may start =goblins-dev=; =editor.emacs.enable= is set, and worktrees live in =$HOME/code/goblin-worktrees= (=REPO/NAME= beneath it), so a goblin or dev shell launched in a worktree of this checkout there sees the checkout's =.git=. The agents come from [[https://github.com/numtide/llm-agents.nix][numtide/llm-agents.nix]] (=nix flake update llm-agents=), whose prebuilt packages are on =https://cache.numtide.com=. Ordinary Python tests use the minimal offline Fish =checks.x86_64-linux.shell-goblins= fixture; exec tests use minimal Bash. The complete =demo-goblins= fixture remains covered by connected-shell, GC-retention and packaging checks. The Git-backed flake includes edits to tracked files; stage new files before building. Restart a server started from an older build before using a new one: an already-running daemon keeps its old executable.
+
+To commit from a development goblin, configure a Git identity in its private home or set =GIT_AUTHOR_NAME=, =GIT_AUTHOR_EMAIL=, =GIT_COMMITTER_NAME= and =GIT_COMMITTER_EMAIL= in the configuration’s =env=. A repository-local Git identity also works, but other worktrees normally share that configuration.
 
 =just emacs= opens your Emacs with this checkout's =emacs/= on the load path and nothing else: it builds nothing and uses the =goblins= CLI, configuration and server you already have. =just emacs-daemon= adds the checkout's build: it sets =goblins-executable= to the =dev-goblins= package, with its demo configuration, and a random state directory in =GOBLINS_STATE_DIR=, which sets =goblins-state-directory=, so Emacs uses a separate server from that build beside your own. That directory starts with no server: start it with =M-x goblins-start-server=, or =S= in the status buffer. The recipe prints the directory for =goblins --state-dir=, and Emacs exiting stops that server and removes the directory.
 
 * Test
 
 #+begin_src sh
-nix develop                       # enter once; pinned Rust and Python/pyte, your configured Emacs
+nix develop                       # enter once; pinned Rust, Python/pyte and test Emacs
 just test                         # Rust, Python integration and Emacs ERT, serially
 just test-rust-host               # Rust host tests: user namespaces and the host's Nix store
 just test-python test_exec         # or a module, class, or individual method
@@ -79,7 +81,7 @@ just test-features                # list feature tasks
 just test-plan exec history        # preview a union without builds or test execution
 just test-feature exec history     # run matching integrations and language checks
 just test-feature-check            # verify every discovered test has a feature
-just test-merge                    # required full validation before merging
+just test-merge                    # required before merging code changes
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 just test-nix                     # full Nix/package checks, outside the edit loop
@@ -88,7 +90,7 @@ just test-cache-clean             # release cached fixture roots and logs, after
 just test-roots-clean             # prune stale Nix root links; keep all store outputs/live roots
 #+end_src
 
-The shared agent workflow is in [[file:../AGENTS.md][AGENTS.md]], imported by [[file:../CLAUDE.md][CLAUDE.md]] for Claude. This uses the documented [[https://learn.chatgpt.com/docs/agent-configuration/agents-md][Codex discovery]] and [[https://code.claude.com/docs/en/memory#share-one-file-with-other-coding-tools][Claude import]] entry points. Run relevant feature tasks before presenting work for review; the full suite may still be pending at that point. Report the exact checks, failures/skips and outstanding merge validation. A full successful =just test-merge= is required on the final candidate before merge: feature-map coverage, then in this order Rust, all ERT, Nix checks, the Rust host tests, the Python tests, the box tests (=test_boxlite=) and packaged server/exec/isolation smoke tests. The box tests are a stage of their own, because starting boxes writes gigabytes and the other tests would wait for the disk. It uses at most four workers, as on GitHub, so that the boxes fit in the memory of a smaller machine. =just test-feature-check= also checks that every Python test is in exactly one stage. The quick stages fail first, and the later ones reuse the packages that the Nix stage built with four jobs. It enables local Codex configuration checks. Host-Docker and external Testcontainers retain their opt-ins; report skips and run affected opt-in integrations before merge.
+The shared agent workflow is in [[file:../AGENTS.md][AGENTS.md]], imported by [[file:../CLAUDE.md][CLAUDE.md]] for Claude. This uses the documented [[https://learn.chatgpt.com/docs/agent-configuration/agents-md][Codex discovery]] and [[https://code.claude.com/docs/en/memory#share-one-file-with-other-coding-tools][Claude import]] entry points. Documentation-only changes are exempt from both feature tasks and the merge gate. For other changes, run relevant feature tasks before presenting work for review; the full suite may still be pending at that point. Report the exact checks, failures/skips and outstanding merge validation. A full successful =just test-merge= is required on the final candidate before merge: feature-map coverage, then in this order Rust, all ERT, Nix checks, the Rust host tests, the Python tests, the box tests (=test_boxlite=) and packaged server/exec/isolation smoke tests. The box tests are a stage of their own, because starting boxes writes gigabytes and the other tests would wait for the disk. It uses at most four workers, as on GitHub, so that the boxes fit in the memory of a smaller machine. =just test-feature-check= also checks that every Python test is in exactly one stage. The quick stages fail first, and the later ones reuse the packages that the Nix stage built with four jobs. It enables local Codex configuration checks. Host-Docker and external Testcontainers retain their opt-ins; report skips and run affected opt-in integrations before merge.
 
 Feature definitions and source mappings live in [[file:../tests/features.toml][tests/features.toml]]. Multiple features form one selection: overlapping modules/classes/methods run each test ID once, with class fixtures kept together. =just test-plan --paths PATH...= recommends tasks from concrete paths; =just test-plan --changed BASE= includes committed branch changes since the merge-base with BASE, staged/unstaged edits and untracked files. Use the actual target branch for BASE. Shared code and unknown paths conservatively recommend =full=. Recommendations are not a dependency proof: include cross-feature effects, or explain a narrower review selection and leave the full merge gate pending. Documentation-only review does not need runtime tests. The =docs= task records that selection.
 
@@ -96,7 +98,7 @@ GitHub Actions runs the same gate on every push, to any branch, and on demand (*
 
 =test-plan= and =test-features= do not build or start daemons; =test-feature-check= only discovers tests and checks the mapping for omissions and stale selectors. These commands use the dev shell's Python/pyte. =just test-feature -j 2 exec= and =just test-merge -j 2= run fewer Python workers than the default twelve; the Cargo and Nix limits do not follow the worker count. =just test= continues to run Rust/Python/ERT; =test-merge= adds the complete packaging checks.
 
-Use the Git-backed flake (=nix develop=), not =nix develop path:.=: the latter imports ignored files too, including =target/=, into the Nix store. New Nix files must be staged before the flake can see them. The shell's dependencies are independent of Rust, Python and Emacs source edits; keep it open while editing. Emacs tests use your configured Emacs and its packages, including Ghostel's native module when installed. The current frontend uses Emacs 31 APIs; the root nixpkgs pin supplies Emacs 30, so the shell deliberately keeps the host Emacs. The test bootstrap loads checkout source from a temporary directory containing only .el symlinks, preventing stale .elc files from hiding source changes or mixing bytecode from different Emacs versions. Installed dependencies retain their compiled load paths.
+Use the Git-backed flake (=nix develop=), not =nix develop path:.=: the latter imports ignored files too, including =target/=, into the Nix store. New Nix files must be staged before the flake can see them. The shell's dependencies are independent of Rust, Python and Emacs source edits; keep it open while editing. Emacs tests use the dev shell’s pinned =$GOBLINS_TEST_EMACS= and its packages. See the [[file:../emacs/README.org][Emacs guide]] for the test setup. The test bootstrap loads checkout source from a temporary directory containing only .el symlinks, preventing stale .elc files from hiding source changes or mixing bytecode from different Emacs versions. Installed dependencies retain their compiled load paths.
 
 Both native launchers and directly started test daemons use the pinned Nix tools from =.#nix= ahead of the caller's =PATH=. Tests that deliberately inject Nix barriers use =Daemon(tool_path=...)=; this is explicit and also works with packaged fixtures.
 
@@ -168,7 +170,7 @@ If publication fails, inspect the tag and release on GitHub. Rerun the original 
 
 The controller accepts explicit frontend decisions; its library never opens =/dev/tty=. Each session has a supervisor process whose cancellable worker performs startup and sequential grants while its engine handles relay, init and terminal traffic; the daemon continues serving identity, approvals, history and messaging. The internal client depends only on shared protocol code, with no host policy or mount API. There is no production Python executable or mandatory Python interpreter; Python is a test driver only.
 
-The Rust rewrite preserves PoC commit =c2a9d42= as its behavioral reference. It does not implement terminal multiplexing, live file/network grants or daemon restart recovery. Closing frontends leaves sessions alive; daemon death stops every helper and sandbox; abrupt death may leave host session directories and GC roots for manual cleanup.
+The Rust rewrite preserves PoC commit =c2a9d42= as its behavioral reference. The supervisor supports terminal reattachment and named terminals. The host can grant and revoke paths while a Bubblewrap goblin runs. Closing frontends leaves sessions alive; daemon death stops every helper and sandbox; abrupt death may leave host session directories and GC roots for manual cleanup.
 
 * Conventions
 

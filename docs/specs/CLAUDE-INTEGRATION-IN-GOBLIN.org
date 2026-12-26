@@ -1,6 +1,6 @@
 #+title: Claude's integration inside the goblin
 
-Status: proposed 2026-10-28, to be recorded as [[file:../adr/0017-claude-integration-in-goblin.md][ADR 0017]]. Its activity and delivery design is replaced by [[file:../adr/0024-goblin-activity-from-agent-events.md][ADR 0024]]: the Goblins mod hands over activity and the open main-loop turn, and hooks report no activity (see "Activity" below); items are announced into a running turn, and Stop continues whether or not the monitor runs (see =AGENT-INTEGRATION.org=). It carries out the two =TODO.org= items "Move the Claude driver into mkClaudeGoblin" and "Remove the unused terminal delivery path", and replaces [[file:CLAUDE-SERVER-GOBLINS.org][CLAUDE-SERVER-GOBLINS.org]], which was not pursued.
+Status: implemented. The Claude driver moved into the goblin and terminal-based wakeups were removed ([[file:../adr/0017-claude-integration-in-goblin.md][ADR 0017]]). [[file:../adr/0024-goblin-activity-from-agent-events.md][ADR 0024]] supersedes the activity and delivery design below. See [[file:AGENT-INTEGRATION.org][agent integration]] for current behaviour.
 
 * Problem
 
@@ -78,7 +78,7 @@ Each step is reviewed and committed on its own, with =tests/features.toml= updat
 
 1. *ADR 0017* (=docs/adr/0017-claude-integration-in-goblin.md=) from this plan. Documentation only.
 2. *goblins-claude.* The crate with its unit tests: the =integration.rs= tests that do not involve the terminal move there (Stop continuation, claim tracking, retries and stalling, operation notices waking an idle agent and continuing a working one, activity mapping and settling, audit failure), plus a stale monitor exiting on a new run and a pause surviving a restart of =watch=. Nix packaging in =nix/goblins/claude=; the launcher runs =goblins-claude start=, =hook.sh= and =monitor.sh= call =goblins-claude=, and the mod uses it. =tests/fake_claude.py= and the Claude tests (=test_claude_config=, =test_claude_mod=, =test_operation_notices.ClaudeNotices=, =test_activity=) check wakeups through the monitor's output and =goblins-claude status= instead of =integration.*= log events. The daemon is not changed in this step.
-3. *Daemon cleanup.* Remove what "What the daemon loses" lists, with its tests (including the terminal tests of composer reading and input tracking, and the mailbox test of =integration.wake_attempt=), and update =docs/API.org=, =docs/specs/AGENT-INTEGRATION.org= and =docs/architecture/workflows.org=. Mark the two =TODO.org= items DONE.
+3. *Daemon cleanup.* Remove what "What the daemon loses" lists, with its tests (including the terminal tests of composer reading and input tracking, and the mailbox test of =integration.wake_attempt=), and update =docs/API.org=, =docs/specs/AGENT-INTEGRATION.org= and =docs/architecture/workflows.org=.
 4. *Verification.* =just test-feature-check= on the final candidate, then =just test-merge=.
 
 Steps 2 and 3 run their feature tasks before review.

@@ -2,7 +2,7 @@
 
 Date: 2026-09-21
 
-Status: Accepted
+Status: Superseded by [on-demand Docker](0003-on-demand-docker.md) and [shared scopes](0006-shared-scopes.md).
 
 The startup/network ownership details are refined by
 [ADR 0003: private Docker scopes and on-demand activation](0003-on-demand-docker.md).
