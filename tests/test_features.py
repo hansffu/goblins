@@ -249,6 +249,10 @@ class FeatureTests(unittest.TestCase):
             plan, _ = step_plan([], [path], data)
             self.assertEqual(plan.selectors, ("test_api_contract",))
             self.assertFalse(plan.fixtures)
+        launch, _ = step_plan([], ["libs/supervisor/src/session.rs"], data)
+        self.assertEqual(launch.rust_packages, ("goblins-supervisor",))
+        self.assertEqual(launch.selectors, ("test_exec.ExecWorkflow",))
+        self.assertTrue(launch.fixtures)
         actor = "packages/supervisor-bwrap/src/main.rs"
         joint, _ = step_plan([], [actor, "libs/api/schema/common.json"], data)
         self.assertEqual(joint.rust_packages, ("goblins-controller", "goblins-protocol"))

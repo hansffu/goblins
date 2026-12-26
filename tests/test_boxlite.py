@@ -1599,6 +1599,16 @@ class BoxRaidTests(BoxGoblins):
             # The workspace is the owner's copy, not the project.
             self.assertEqual([(p.name, p.read_text()) for p in self.project.iterdir()], [("note", "host\n")])
 
+        with step("the owner and its boxed member exchange messages"):
+            self.sh("owner", "goblin send boxed --message ready")
+            question = json.loads(self.sh("boxed", "goblin inbox next").stdout)["message"]
+            self.assertEqual((question["sender"], question["body"]), (owner["id"], "ready"))
+            self.sh("boxed", f"goblin reply {question['id']} --claim-generation {question['claim_generation']} "
+                             "--message received")
+            reply = json.loads(self.sh("owner", "goblin inbox next").stdout)["message"]
+            self.assertEqual((reply["sender"], reply["body"]), (session, "received"))
+            self.sh("owner", f"goblin inbox complete {reply['id']} --claim-generation {reply['claim_generation']}")
+
         with step("it says what it does not get of the scope"):
             self.assertEqual(boxed["detail"], "left out, because it runs in a box: scope 'work' (network, processes, "
                                               "Docker engine); the scope's devices (/dev/kvm)")
@@ -1623,7 +1633,7 @@ class BoxRaidTests(BoxGoblins):
 
 @unittest.skipIf(WITHOUT_JAIL, "the supervisor always uses the jail")
 class BoxAgentTests(BoxGoblins):
-    """A Bubblewrap and a boxed agent share a raid, with the same fakes as the adapter tests."""
+    """Boxed Claude and Codex share a raid, with the same fakes as the adapter tests."""
 
     def environment(self):
         self.home = self.root / "home"
@@ -1645,21 +1655,19 @@ class BoxAgentTests(BoxGoblins):
                                            "claim_generation": item["claim_generation"]})
         return item["message"]
 
-    def resume(self, session, *, boxed=True):
-        """Wait for the record and any VM storage to be released before resuming."""
-        if boxed:
-            [directory] = self.boxes.iterdir()
+    def resume(self, session):
+        """Stops the goblin, and starts it again with its conversation in a new box."""
+        directories = set(self.boxes.iterdir())
         record = self.d.record(session)["id"]
         self.d.cli("stop", session)
         self.d.wait(lambda: self.d.get(session)["state"] == "stopped")
         self.d.wait_record_released(record)
-        if boxed:
-            self.d.wait(lambda: not directory.exists())
+        self.d.wait(lambda: directories - set(self.boxes.iterdir()))
         again = self.d.rpc.call("sessions.start", {"key": uuid.uuid4().hex, "configuration": str(self.d.manifest),
                                                    "recreate": session, "rows": 24, "cols": 100, "detached": True})
         return again["session"]
 
-    def test_agents_across_runtimes_exchange_messages_ask_and_resume(self):
+    def test_agents_in_boxes_work_with_messages_questions_and_resume(self):
         d, agents = self.d, {}
         for name in "claude", "codex":
             with step(f"{name} is woken by a message and answers it"):
@@ -1702,7 +1710,7 @@ class BoxAgentTests(BoxGoblins):
         for name, session in agents.items():
             with step(f"{name} resumes its conversation and still gets messages"):
                 conversation = d.variables(session)["session_id"]
-                again = self.resume(session, boxed=name == "codex")
+                again = self.resume(session)
                 d.wait(lambda: d.get(again)["state"] == "running", timeout=90)
                 d.wait(lambda: d.variables(again).get("session_id") == conversation, timeout=60)
                 d.rpc.call("messages.send", {"key": f"again-{name}", "to": again, "body": "still there?"})

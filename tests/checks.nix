@@ -1087,8 +1087,10 @@ in
           # Less than the 5 s that one try may take.
           seconds = 3;
         };
-        # A mixed raid exercises messaging across the runtime boundary.
-        claude = mkClaudeGoblin { pkg = claudeFake; };
+        claude = mkClaudeGoblin {
+          pkg = claudeFake;
+          runtime = "boxlite";
+        };
         codex = mkCodexGoblin {
           pkg = codexFake;
           runtime = "boxlite";

@@ -205,7 +205,10 @@ def step_plan(names, paths, data, base=None):
         elif matches:
             features.extend(matches)
         elif path.endswith(".rs"):
-            matches = ["Rust unit tests"]
+            # Core launch and shared library edits need a real launch and
+            # a build of their consumers as well as the owning crate's tests.
+            matches = ["Rust unit tests", "test_exec.ExecWorkflow"]
+            extra.append("test_exec.ExecWorkflow")
         elif path.startswith("libs/api/schema/") or path == "libs/api/tests/fixtures.json":
             matches = ["test_api_contract"]
             extra.extend(matches)

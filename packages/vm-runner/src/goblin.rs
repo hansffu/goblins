@@ -435,20 +435,16 @@ async fn boot(
         config.home,
         client,
         store.unwrap_or_default(),
-        // A runner can also have an agent outside the shared store. In
-        // that case leave setup to the image's own tools.
-        config
-            .guest_agent
-            .file_name()
-            .filter(|_| config.guest_agent.parent() == Some(Path::new("/nix/store")))
-            .map(|name| {
-                Path::new("/.goblins/store")
-                    .join(name)
-                    .join("libexec/goblins-mount-store")
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .unwrap_or_default(),
+        Path::new("/.goblins/store")
+            .join(
+                config
+                    .guest_agent
+                    .file_name()
+                    .ok_or("missing guest agent name")?,
+            )
+            .join("bin/goblins-guest-agent")
+            .to_string_lossy()
+            .into_owned(),
     ];
     for path in share::outermost(&config.grants) {
         arguments.push(path.to_str().ok_or("a grant's path is not UTF-8")?.into());
