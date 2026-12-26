@@ -12,13 +12,18 @@ let
     runtimeDirectory = _: ''"$HOME/.codex"'';
     adapter = mock "adapter";
   };
-  launcher = { bypassPermissions ? false, box ? false }: codex {
-    pkg = mock "codex";
-    binName = "codex";
-    codexConfigDir = "$HOME/.codex";
-    filterUnavailableMcp = false;
-    inherit bypassPermissions box;
-  };
+  launcher =
+    {
+      bypassPermissions ? false,
+      box ? false,
+    }:
+    codex {
+      pkg = mock "codex";
+      binName = "codex";
+      codexConfigDir = "$HOME/.codex";
+      filterUnavailableMcp = false;
+      inherit bypassPermissions box;
+    };
   mcp = pkgs.writeText "goblins-mcp-filter.sh" (
     pkgs.lib.replaceStrings [ "\${coreutils}" "\${jq}" ] [ "${pkgs.coreutils}" "${pkgs.jq}" ]
       (builtins.readFile ../nix/goblins/codex/mcp.sh)

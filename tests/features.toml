@@ -23,12 +23,43 @@ broad = [
   "packages/daemon/src/main.rs", "packages/daemon/src/lib.rs", "packages/daemon/src/maintenance.rs",
   "packages/daemon/src/cli.rs", "packages/sandbox-cli/src/main.rs", "packages/sandbox-cli/src/cli.rs",
   "tests/daemon_support.py", "tests/build_support.py", "tests/support.py",
-  "tests/terminal_support.py", "tests/run.py", "tests/tasks.py", "tests/rust_tests.py", "tests/features.toml",
+  "tests/terminal_support.py", "tests/run.py", "tests/tasks.py", "tests/step_selection.py", "tests/rust_tests.py", "tests/features.toml",
   "tests/checks.nix", "justfile", "nix/lib.nix", "nix/home-manager.nix", "nix/builders/mk-goblin.nix", "nix/builders/common-tools.nix",
   "nix/builders/default.nix", "nix/builders/rust.nix", "packages/daemon/default.nix", "packages/daemon/wrapper.nix",
   "nix/builders/mk-goblins.nix", "nix/builders/mk-goblins-manifest.nix", "packages/daemon/src/manifest.rs", "nix/builders/agent-launch-options.nix", "nix/internal/*", "packages/*/Cargo.toml", "libs/*/Cargo.toml",
 ]
 docs = ["docs/*", "README.org", "emacs/README.org", "AGENTS.md", "CLAUDE.md"]
+
+# Optional smaller workflows for a single implementation step. The feature
+# selection and merge gate still use the full lists below.
+[steps]
+sandbox = ["test_isolation", "test_binds"]
+lifecycle = ["test_server"]
+terminals = ["test_terminals"]
+scopes = ["test_scopes.ScopeTeamWorkflow", "test_network"]
+docker = ["test_docker.DockerOnDemandWorkflow"]
+devshell = ["test_nix", "test_devshell.DevShellRefreshWorkflow"]
+raids = ["test_raids", "test_run_targets.CoordinatorWorkflow"]
+worktrees = ["test_worktrees.WorktreeWorkflow", "test_worktrees.WorktreeDelegationWorkflow"]
+messaging = ["test_raids"]
+history = ["test_history"]
+codex = ["test_codex_config", "test_fake_codex"]
+claude = ["test_claude_config", "test_claude_rpc"]
+host-tools = ["test_host_commands", "test_editor"]
+emacs = [] # ERT by default. Edits to Python tests run those tests directly.
+boxlite = ["test_boxlite.GoblinInABoxTests"]
+
+# Routes for code that requires a specific runtime configuration.
+[step_paths]
+"packages/box-docker/*" = ["test_boxlite.BoxDockerStartupTests", "test_boxlite.BoxDockerTests"]
+"libs/supervisor/src/host_store.rs" = ["test_boxlite.BoxStoreTests"]
+"libs/supervisor/src/boxes.rs" = ["test_boxlite.BoxGoblinTests"]
+"libs/supervisor/src/session/boxlite.rs" = ["test_boxlite.BoxWorkTests"]
+"packages/vm-runner/src/image.rs" = ["test_boxlite.BoxImageTests"]
+"packages/vm-runner/image.nix" = ["test_boxlite.BoxImageTests"]
+"packages/vm-runner/src/share.rs" = ["test_boxlite.BoxFilesTests"]
+"tests/daemon_support.py" = ["test_server", "test_exec"]
+"tests/terminal_support.py" = ["test_terminal_support", "test_attachment"]
 
 [features.sandbox]
 description = "Filesystem isolation, binds, snapshots, GC retention, live packages, configuration and explicit path grants; kernel backstops are Rust host tests"
@@ -40,7 +71,7 @@ paths = ["libs/runtime/src/binds.rs", "libs/supervisor/src/binds.rs", "libs/supe
 description = "Daemon management, configuration discovery, names and responsiveness"
 python = ["test_server", "test_crashes", "test_cleanup", "test_configuration"]
 checks = ["rust", "rust-host"]
-paths = ["packages/daemon/src/server.rs", "libs/supervisor/src/cleanup.rs", "packages/daemon/src/goblin-names.txt"]
+paths = ["packages/daemon/src/server.rs", "packages/daemon/src/controller.rs", "packages/daemon/src/manifest.rs", "libs/supervisor/src/cleanup.rs", "packages/daemon/src/goblin-names.txt"]
 
 [features.exec]
 description = "Command execution, signals, terminals and attachment"
@@ -58,7 +89,7 @@ paths = ["packages/daemon/src/remote.rs", "tests/fake-ssh"]
 description = "Terminals in the sandbox: supervisor-emulated PTYs, their host and sandbox APIs, attachment, exit notices and CLIs"
 python = ["test_docker.DockerSharedScopeWorkflow.test_raid_path_grants_across_revoke_and_engine_restart", "test_terminals"]
 checks = ["rust"]
-paths = ["libs/runtime/src/terminal.rs", "libs/supervisor/src/screen.rs", "packages/daemon/src/controller/terminals.rs", "packages/daemon/src/terminal.rs", "libs/api/src/terminal.rs", "packages/sandbox-cli/src/terminal.rs", "skills/goblins-terminals/*"]
+paths = ["libs/runtime/src/terminal.rs", "libs/supervisor/src/terminals.rs", "libs/supervisor/src/terminal.rs", "libs/supervisor/src/screen.rs", "packages/daemon/src/controller/terminals.rs", "packages/daemon/src/terminal.rs", "libs/api/src/terminal.rs", "packages/sandbox-cli/src/terminal.rs", "skills/goblins-terminals/*"]
 
 [features.scopes]
 description = "Shared namespaces, networking and scope storage; cleanup and startup kernel backstops are Rust host tests"
@@ -153,10 +184,10 @@ paths = ["emacs/*.el", "emacs/icons/*", "tests/emacs-init.el"]
 
 [features.infrastructure]
 description = "Test selection, scheduler, fixture ownership and routing checks"
-python = ["test_runner", "test_features", "test_release", "test_dependencies", "test_rust_tests", "test_terminal_support", "test_process_discovery", "test_fake_codex", "test_api_contract.ContractTests", "test_api_playground"]
+python = ["test_runner", "test_features", "test_step_selection", "test_release", "test_dependencies", "test_rust_tests", "test_terminal_support", "test_process_discovery", "test_fake_codex", "test_api_contract.ContractTests", "test_api_playground"]
 fixtures = false  # none of its tests starts a goblin
 checks = []
-paths = [".github/release.py", "tests/api_schema.py", "tests/api_playground.py", "nix/openrpc-playground.nix"]
+paths = [".github/release.py", ".github/workflows/*", ".config/nextest.toml", "tests/run.py", "tests/tasks.py", "tests/step_selection.py", "tests/features.toml", "tests/rust_tests.py", "tests/build_support.py", "tests/api_schema.py", "tests/api_playground.py", "nix/openrpc-playground.nix"]
 
 [features.boxlite]
 description = "BoxLite's runner, the agent in the guest and their tunnel, the patched runtime, the default image and the image contract, Docker for a box's user, and goblins in boxes; needs /dev/kvm and user namespaces"
@@ -185,7 +216,7 @@ paths = []
 env = { GOBLINS_TEST_HOST_DOCKER = "1" }
 
 [features.docs]
-description = "Documentation review; no runtime checks until the merge gate"
+description = "Documentation review only"
 python = []
 fixtures = false
 checks = []

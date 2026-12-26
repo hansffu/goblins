@@ -933,10 +933,12 @@ in
         in
         # Give this guest the client and the stand-in alone. Enabling the
         # production engine here would also mount the entire real daemon.
-        replace (shell { } [
-          pkgs.docker-client
-          starter
-        ]);
+        replace (
+          shell { } [
+            pkgs.docker-client
+            starter
+          ]
+        );
       # Goblins in one offline scope, whose Docker engine they ask for, for a box.
       nestedDocker = pkgs.writeShellScriptBin "docker-goblins" ''
         exec ${
@@ -1030,16 +1032,19 @@ in
           diskGB = 10;
         } [ pkgs.python3 ];
         # The same, and Goblins to run scopes with their own engines beside it.
-        engines = shell {
-          docker = true;
-          memoryMiB = 4096;
-          diskGB = 10;
-        } [
-          nestedDocker
-          pkgs.curl.bin
-          pkgs.jq.bin
-          pkgs.python3
-        ];
+        engines =
+          shell
+            {
+              docker = true;
+              memoryMiB = 4096;
+              diskGB = 10;
+            }
+            [
+              nestedDocker
+              pkgs.curl.bin
+              pkgs.jq.bin
+              pkgs.python3
+            ];
         # Copies from the host's store. Its Docker gives the test root in the box.
         cached = shell {
           docker = true;

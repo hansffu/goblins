@@ -46,17 +46,23 @@ def controller_executable(artifacts):
 def main(args=None):
     args = sys.argv[1:] if args is None else args
     host = args[:1] == ["--host"]
+    packages = args[1:] if args[:1] == ["--packages"] else []
+    environment = cargo_environment()
+
+    def cargo(*command):
+        return subprocess.call([environment.get("CARGO", "cargo"), *command], cwd=HERE, env=environment)
+
+    # Only the actor and supervisor tests use the production supervisor.
+    if packages and not {"goblins-controller", "goblins-supervisor"} & set(packages):
+        return nextest(cargo, packages)
     # Match the Python runner's feature selection instead of rebuilding shared
     # dependencies for each production executable.
     targets = (["--workspace"] if host or not args else
                ["-p", "goblins-supervisor-bwrap", "--bin", "goblins-supervisor-bwrap"])
     artifacts = cargo_artifacts("build", "--locked", *targets)
-    environment = cargo_environment()
     environment["GOBLINS_TEST_SUPERVISOR_EXECUTABLE"] = str(supervisor_executable(artifacts))
-
-    def cargo(*command):
-        return subprocess.call([environment.get("CARGO", "cargo"), *command], cwd=HERE, env=environment)
-
+    if packages:
+        return nextest(cargo, packages)
     if host:
         from build_support import fixture_path
         environment["GOBLINS_TEST_CONTROLLER_EXECUTABLE"] = str(controller_executable(artifacts))
@@ -68,9 +74,13 @@ def main(args=None):
         return cargo("test", "--locked", *args)
     # Separate processes isolate fork-sensitive tests. Nextest leaves doctests
     # to Cargo, so both commands must succeed. One failure does not hide others.
-    return (cargo("nextest", "run", "--locked", "--workspace", "--test-threads", "16", "--retries", "0",
-                  "--no-fail-fast")
-            or cargo("test", "--locked", "--workspace", "--doc"))
+    return nextest(cargo, []) or cargo("test", "--locked", "--workspace", "--doc")
+
+
+def nextest(cargo, packages):
+    targets = [arg for name in packages for arg in ("-p", name)] if packages else ["--workspace"]
+    return cargo("nextest", "run", "--locked", *targets, "--test-threads", "16", "--retries", "0",
+                 "--no-fail-fast")
 
 
 if __name__ == "__main__":

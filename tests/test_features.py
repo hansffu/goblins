@@ -13,7 +13,7 @@ from contextlib import redirect_stdout
 
 from run import group_name, shard_suite, unique_suite
 from support import without
-from tasks import PACKAGES, ROOT, cases, changed_paths, check_manifest, commands, load_manifest, load_suite, make_plan, python_stages, recommend, select_stage
+from tasks import PACKAGES, ROOT, cases, changed_paths, check_manifest, commands, load_manifest, load_suite, make_plan, python_stages, recommend, select_stage, step_plan
 
 
 class FeatureTests(unittest.TestCase):
@@ -27,8 +27,9 @@ class FeatureTests(unittest.TestCase):
         suite = unique_suite(load_suite(plan.selectors))
         ids = [test.id() for test in cases(suite)]
         self.assertEqual(len(ids), len(set(ids)))
-        self.assertEqual(sum(name.startswith("test_devshell.DevShellDockerWorkflow.") for name in ids), 1)
-        self.assertEqual(sum(name.startswith("test_run_targets.RunTargetDockerTests.") for name in ids), 1)
+        for group in ("test_devshell.DevShellDockerWorkflow", "test_run_targets.RunTargetDockerTests"):
+            self.assertCountEqual([name for name in ids if name.startswith(group + ".")],
+                                  [test.id() for test in cases(load_suite([group]))])
         self.assertEqual(plan.features, ("docker", "devshell", "raids"))
 
     def test_deduplication_keeps_class_setup_together(self):
@@ -217,6 +218,7 @@ class FeatureTests(unittest.TestCase):
             git("config", "commit.gpgsign", "false")
             git("config", "core.hooksPath", "/dev/null")
             (root / "original").write_text("base\n")
+            (root / "existing").write_text("original\n")
             git("add", ".")
             git("commit", "-m", "base")
             git("checkout", "-b", "feature")
@@ -224,7 +226,44 @@ class FeatureTests(unittest.TestCase):
             git("add", ".")
             git("commit", "-m", "feature")
             git("mv", "original", "renamed")
-            (root / "committed").write_text("unstaged\n")
+            (root / "existing").write_text("unstaged\n")
             (root / "untracked").write_text("new\n")
             self.assertEqual(set(changed_paths("main", root)),
-                             {"original", "renamed", "committed", "untracked"})
+                             {"original", "renamed", "committed", "existing", "untracked"})
+
+    def test_step_targets_the_edited_module_and_owning_rust_crates(self):
+        data = load_manifest()
+        plan, reasons = step_plan([], ["tests/test_runner.py"], data)
+        self.assertEqual(plan.selectors, ("test_runner",))
+        self.assertFalse(plan.fixtures)
+        self.assertEqual([label for label, _ in commands(plan, 4, data)], ["Python"])
+        self.assertIn("tests/test_runner.py", reasons[0])
+        plan, _ = step_plan([], ["libs/runtime/src/ports.rs", "packages/daemon/src/port.rs"], data)
+        self.assertEqual(plan.features, ("ports",))
+        self.assertEqual(plan.rust_packages, ("goblins-controller", "goblins-runtime"))
+        self.assertEqual(plan.checks, ("rust",))
+        self.assertEqual(set(plan.selectors), {"test_ports", "test_network"})
+        self.assertIn("rust-host", make_plan(["ports"], data).checks)
+        self.assertEqual(recommend(["libs/runtime/src/ports.rs"], data)[0], ("full",))
+
+    def test_step_skips_unrelated_runtimes_and_explains_its_fallback(self):
+        data = load_manifest()
+        raids, _ = step_plan(["raids"], [], data)
+        self.assertEqual(raids.env, {})
+        self.assertEqual([stage for stage, _, _ in python_stages(raids, data)], ["Python"])
+        self.assertIn("test_raids", raids.selectors)
+        self.assertIn("test_boxlite.BoxRaidTests", make_plan(["raids"], data).selectors)
+        boxes, _ = step_plan([], ["libs/supervisor/src/session/boxlite.rs"], data)
+        self.assertEqual(boxes.selectors, ("test_boxlite.BoxWorkTests",))
+        self.assertEqual(boxes.rust_packages, ("goblins-supervisor",))
+        docker, _ = step_plan([], ["packages/box-docker/start.sh"], data)
+        self.assertIn("test_boxlite.BoxDockerStartupTests", docker.selectors)
+        self.assertNotIn("test_boxlite.BoxComposeTests", docker.selectors)
+        self.assertEqual(step_plan([], ["emacs/goblins.el"], data)[0].checks, ("emacs",))
+        unknown, reasons = step_plan([], ["new/backend"], data)
+        self.assertIn("unknown", reasons[0])
+        self.assertTrue(commands(unknown, 4, data))
+        for paths in ([], ["README.org"]):
+            self.assertEqual(commands(step_plan([], paths, data)[0], 4, data), [])
+        with self.assertRaises(ValueError):
+            step_plan(["full"], [], data)

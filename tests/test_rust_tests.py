@@ -74,6 +74,22 @@ class RustRunnerTests(unittest.TestCase):
         self.assertEqual(test.call_args_list[0].args[0][1:3], ["nextest", "run"])
         self.assertEqual(test.call_args_list[1].args[0][1:], ["test", "--locked", "--workspace", "--doc"])
 
+    def test_step_builds_the_actor_only_for_packages_that_use_it(self):
+        for packages, needs_actor in [(["goblins-runtime"], False),
+                                      (["goblins-controller", "goblins-runtime"], True),
+                                      (["goblins-supervisor"], True)]:
+            with self.subTest(packages=packages), \
+                    mock.patch.object(rust_tests, "cargo_artifacts", return_value=[artifact(self.executable)]) as build, \
+                    mock.patch.object(rust_tests.subprocess, "call", return_value=0) as test:
+                self.assertEqual(rust_tests.main(["--packages", *packages]), 0)
+                self.assertEqual(build.called, needs_actor)
+                command = test.call_args.args[0]
+                self.assertNotIn("--workspace", command)
+                self.assertEqual([command[i + 1] for i, arg in enumerate(command) if arg == "-p"], packages)
+                if needs_actor:
+                    self.assertEqual(test.call_args.kwargs["env"]["GOBLINS_TEST_SUPERVISOR_EXECUTABLE"],
+                                     str(self.executable))
+
     def test_failed_fixture_build_cannot_run_tests_with_an_old_pin(self):
         with mock.patch.object(rust_tests, "cargo_artifacts", side_effect=RuntimeError("build failed")), \
                 mock.patch.object(rust_tests.subprocess, "call") as test:

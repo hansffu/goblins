@@ -1197,9 +1197,17 @@ mod tests {
         assert!(terminals.has(5));
         // The queue is full, so the exit waits out its second of reading.
         terminals.tick_with_clock(false, &mut events, || drained - Duration::from_nanos(1));
-        assert!(!events.iter().any(|e| matches!(e, Event::Exited { id: 5, .. })));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::Exited { id: 5, .. }))
+        );
         terminals.tick_with_clock(false, &mut events, || drained);
-        assert!(events.iter().any(|e| matches!(e, Event::Exited { id: 5, .. })));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Exited { id: 5, .. }))
+        );
         assert!(terminals.has(5), "the frontend gets one more second");
         terminals.tick_with_clock(false, &mut events, || closed - Duration::from_nanos(1));
         assert!(terminals.has(5));

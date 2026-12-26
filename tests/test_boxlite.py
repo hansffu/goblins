@@ -1084,9 +1084,15 @@ echo "$count"
         with step("the goblin's own terminal goes on while detached, and is redrawn"):
             terminal.send("kept=before; echo FIRST-$kept\n")
             terminal.expect("\nFIRST-before\n")
-            terminal.send("goblin detach; sleep 1; echo AWAY-$kept\n")
+            terminal.send("goblin detach; code=$?; echo AWAY-$kept; echo $code > detached-code\n")
             self.assertEqual(terminal.wait(), 0)
             d.wait(lambda: d.get("boxed")["terminal_detached"])
+            # Detach is acknowledged before the old frontend has closed.
+            # Observe the shell's work through the supervisor while detached,
+            # then check that a single reattach replays that output.
+            d.wait(lambda: (self.project / "detached-code").exists())
+            code = self.execute("boxed", "--", "cat", "detached-code")
+            self.assertEqual((code.returncode, code.stdout), (0, b"0\n"), code.stderr)
             terminal = self.attach("attach", "boxed")
             terminal.expect(r"\nFIRST-before\n")
             terminal.expect("AWAY-before\n")

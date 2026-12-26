@@ -135,6 +135,11 @@ test-features:
 test-plan *args:
     python3 tests/tasks.py --plan "$@"
 
+# Fast feedback while implementing one step. Defaults to worktree changes.
+[positional-arguments]
+test-step *args:
+    python3 tests/tasks.py --step "$@"
+
 [positional-arguments]
 test-feature *args:
     python3 tests/tasks.py "$@"
