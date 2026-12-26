@@ -4,7 +4,7 @@ Goblins is a general-purpose Linux sandbox built for running AI agents. It has b
 
 Each running sandbox is a /goblin/. You define its tools, files and network access in Nix. Goblins can work together, ask you questions and request more access as they go. You can follow several at once from the terminal or Emacs.
 
-[[#watch-the-raid][Watch the 40-second demo]] · [[file:docs/images/goblins-raid.mp4][MP4 video]] · [[#install][Install]] · [[#first-run][First run]] · [[#command-line][CLI]] · [[#emacs][Emacs]] · [[#security-model-and-limitations][Security]]
+[[#watch-the-raid][Watch the demo (2 min 34 s)]] · [[file:docs/images/goblins-raid.mp4][MP4 video]] · [[#install][Install]] · [[#first-run][First run]] · [[#command-line][CLI]] · [[#emacs][Emacs]] · [[#security-model-and-limitations][Security]]
 
 [[file:docs/images/emacs-workspace.png]]
 
@@ -14,18 +14,18 @@ Each running sandbox is a /goblin/. You define its tools, files and network acce
 
 * Three goblins, one bug
 
-Your greenhouse chart says 72 °C. Is it really that hot? Three goblins in a group called a /raid/ investigate. =pip= (Codex) checks the chart code. =moss= (Claude Code) reads the sample and sends the diagnosis to =fern= (Codex). The sample says 72 °F, about 22 °C. The chart adds °C to every reading without checking the unit.
+Your greenhouse chart says 72 °C. Is it really that hot? Three goblins work together in a /raid/. In the video, =moss= (Claude Code) checks the sample and spots the bug. The sensor reports 72 °F, about 22 °C, but the chart adds °C to every reading. =fern= (Codex) verifies the diagnosis and asks you where to convert the reading. Later, =pip= (Codex) starts a shared terminal.
 
 ** Watch the raid
 :PROPERTIES:
 :CUSTOM_ID: watch-the-raid
 :END:
 
-Watch the agent in the middle pane and follow the messages on the right. When =fern= asks where to convert the reading, switch to Inbox. Then review a host command, approve =btop= and open the live dashboard from the sidebar. [[file:docs/images/goblins-raid.mp4][Watch the full-resolution video (MP4, 40 seconds)]].
+Watch =moss= send the diagnosis from the middle pane. Its message appears on the right. When =moss= asks to run a host command, the request opens below. Switch to Inbox to answer =fern=, then approve =btop= for =pip= and open the shared terminal from the sidebar. [[file:docs/images/goblins-raid.mp4][Watch at full resolution (MP4, 2 min 34 s)]].
 
 [[file:docs/images/goblins-raid.gif]]
 
-The screenshots and video show real Codex and Claude Code sessions in Emacs with the One Dark theme. We used a sample project, cut waiting time and added captions and close-ups. The host command stayed pending throughout.
+The screenshots and video show real Codex and Claude Code sessions in Emacs with the One Dark theme. We used a sample project and slowed down the recording for readability. We kept the question from =fern= at a fixed size while the reply appeared. Captions and highlights connect each action to the change on screen. The host command stayed pending throughout.
 
 ** Coordinate a raid
 
