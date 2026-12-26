@@ -1,50 +1,61 @@
 #+title: Goblins
 
-Goblins runs *Codex, Claude Code and shells in Linux sandboxes*. Each sandbox is a /goblin/. Define its tools, files and network access in Nix, then manage it from Emacs or the terminal. You can put several agents on the same project, follow their conversations and decide when to give them more access.
+Goblins is a general-purpose Linux sandbox built for running AI agents. It comes with configurations for *Codex* and *Claude Code*. You can configure a sandbox to run any program, from a shell to an adapter for another agent. I've also used it to run a Herdr server.
 
-[[#install][Install]] · [[#first-run][First run]] · [[#emacs][Emacs setup]] · [[#command-line][Command line]] · [[#security-model-and-limitations][Security model]]
+Each running sandbox is a /goblin/. You define its tools, files and network access in Nix. Goblins can work together, ask you questions and request more access as they go. You can follow several at once from the terminal or Emacs.
+
+[[#watch-the-raid][Watch the 25-second demo]] · [[file:docs/images/goblins-raid.mp4][MP4 video]] · [[#install][Install]] · [[#first-run][First run]] · [[#command-line][CLI]] · [[#emacs][Emacs]] · [[#security-model-and-limitations][Security]]
+
+[[file:docs/images/emacs-workspace.png]]
+
+*Who needs you?* In the workspace sidebar, the red =?1= beside =fern= marks a blocking conversation. The =!2= beside =weather= means two permission requests are waiting. =moss= wants to run a command on the host and =pip= needs a package. The screenshots and demo use sample data in Emacs with the One Dark theme.
 
 *Experimental, AI-generated software.* I built Goblins for my own workflow. It contains substantial AI-generated code and comes without support. Expect bugs and breaking changes. The sandbox has had no independent security audit. Writable project files are your real files. Use it at your own risk.
 
-[[file:docs/images/emacs-status.png]]
+* Three goblins, one bug
 
-* A raid in Emacs
+Your greenhouse chart says 72 °C. Is it really that hot? You ask =fern= to investigate. It brings in =moss= to check the sensor and =pip= to trace the reading through the chart.
 
-Your greenhouse chart says 72 °C. Is it really that hot? In this example, =fern= asks =moss= to check the sensor and =pip= to trace the reading through the chart. They form a /raid/, a group of goblins that can message each other directly. The screenshots and video show the Emacs client with sample data and the One Dark theme.
+** Coordinate a raid
 
-Start a goblin with =M-x goblins-run= or launch a whole raid from a [[file:emacs/README.org][preset]] with =M-x goblins-launch=. Open =M-x goblins-status= to see who's working and which requests need you.
-
-** Review a package or a host command
-
-The reviewer, =pip=, asks for =yq= to inspect a YAML file. In the status buffer, press =RET= on the request for details. Press =a= to grant the package without restarting the sandbox or =d= to deny it. In the workspace, the request pops up without taking focus. Select the popup first to use the same keys.
-
-[[file:docs/images/emacs-package.png]]
-
-=moss= needs a reading from a USB sensor on your machine. With =hostCommands.enable=, it can ask for a single run using =goblin host run=. Review the command, directory, environment and timeout before approving. *The command runs as you on the host.* That includes whatever the Makefile tells it to do, even if a goblin changes the file after approval.
-
-[[file:docs/images/emacs-host-run.png]]
-
-** Join a shared terminal
-
-Open =M-x goblins-workspace= and press =RET= on =samples= under =pip=. You can see the same output, type a command and leave the shell running when you kill the Emacs buffer. The =unit= field gives you the first clue. The sensor reports Fahrenheit.
-
-[[file:docs/images/emacs-terminal.png]]
-
-** Follow the conversation
-
-Press =m m= on the raid in the sidebar to see its messages. =TAB= unfolds a thread and =RET= opens the full message. Use =M-x goblins-messages= for the log across raids.
+A /raid/ is a group of goblins that can message each other directly. The owner can start more members using configurations you allow. Here =moss= and =pip= compare notes without you having to relay messages between their terminals.
 
 [[file:docs/images/emacs-messages.png]]
 
+** Grant a tool to a running sandbox
+
+=pip= wants to check the units in a batch of YAML files. It asks for =yq= with =goblin request-package=. You see which goblin asked and why. If you approve, Goblins adds the package to that sandbox without restarting it.
+
+[[file:docs/images/emacs-package.png]]
+
+** Review a command on the host
+
+=moss= needs a fresh reading from a USB sensor. With =hostCommands.enable=, it can ask for one run of =make sample= using =goblin host run=. You get the command, working directory, extra environment variables and time limit before you decide.
+
+[[file:docs/images/emacs-host-run.png]]
+
+*The command runs as you on the host.* That includes whatever the Makefile tells it to do, even if a goblin changes the file after approval.
+
+** Share a terminal with an agent
+
+You can attach to the =samples= terminal that =pip= opened, inspect the output and type at the same prompt. Detach and the shell keeps running. Here the =unit= field confirms the sensor sent 72 °F, about 22 °C.
+
+[[file:docs/images/emacs-terminal.png]]
+
 ** Answer a question
 
-You can talk directly to any running goblin with =M-x goblins-send-message=. When a goblin asks you a question with =goblin ask=, open =M-x goblins-inbox=. Blocking conversations come first. Here =fern= has found the mismatch and wants to know where to convert Fahrenheit to Celsius.
+A goblin can message you directly with =goblin send --host= or ask for a decision with =goblin ask=. It can include Markdown, a recommendation and suggested answers. Blocking conversations come first in your inbox. You can edit a suggestion or write your own reply.
 
-[[file:docs/images/emacs-question.png]]
+=fern= asks where to convert the readings. You choose the decoder so every client receives Celsius and ask =fern= to keep the raw sample for debugging. The thread stays marked as blocking until you or the goblin change its status. Answering a question never grants permission.
 
-With =markdown-mode= installed, Emacs formats the conversation and aligns tables. Press =u= to see the Markdown source. Press =RET= on a suggested answer to edit it, then =RET= again to send. The thread stays marked as blocking after you reply. Press =s= to change its status.
+** Watch the raid
+:PROPERTIES:
+:CUSTOM_ID: watch-the-raid
+:END:
 
-[[file:docs/images/emacs-reply.mp4][Watch the reply in Emacs (MP4, 16 seconds)]] · [[file:emacs/README.org][Emacs guide]] · [[file:docs/USAGE.org][CLI and configuration reference]]
+Follow the sidebar as the package and host requests clear, then watch =fern= get your answer and return to work. [[file:docs/images/goblins-raid.mp4][Download the video (MP4, 25 seconds)]].
+
+[[file:docs/images/goblins-raid.gif]]
 
 * Choosing what to share
 
@@ -632,11 +643,16 @@ Add the directory to your load path, for example from the flake input in a Nix-m
 
 If =goblins= is not on Emacs' =exec-path=, set =goblins-executable= to its absolute path.
 
-Main commands:
+Open =M-x goblins-workspace= for the sidebar shown at the top of this page. Use =M-x goblins-status= for an overview of requests across all goblins and the configurations you can launch.
+
+[[file:docs/images/emacs-status.png]]
 
 | Command                                      | Purpose                                                              |
 |----------------------------------------------+----------------------------------------------------------------------|
 | =goblins-workspace=                            | Sidebar of running goblins, with each goblin's terminals and windows |
+| =goblins-inbox=                                | Answer questions and read conversations with your goblins          |
+| =goblins-send-message=                         | Start a conversation with a running goblin                         |
+| =goblins-messages=                             | Follow the communications log and filter by raid or sender         |
 | =goblins-status=                               | Magit-style tree of goblins and requests; =a= / =d= accept or deny       |
 | =goblins-run=                                  | Pick a configuration and start it in a Ghostel buffer                |
 | =goblins-run-with-worktree=                    | Make a Git worktree of this repository and run a goblin in it        |
