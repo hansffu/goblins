@@ -165,7 +165,8 @@ in unit tests, which run no client; others fail.")
                      (funcall callback nil))))
           (goblins--decide-record record (nth 1 case) nil (nth 2 case)))
         (should (equal (plist-get (nth 1 sent) :port) (nth 3 case)))
-        (should (equal (plist-member (nth 1 sent) :port) (and (nth 3 case) t (plist-member (nth 1 sent) :port))))))))
+        (unless (nth 3 case)
+          (should-not (plist-member (nth 1 sent) :port)))))))
 
 (ert-deftest goblins-live-details-and-approval-use-the-displayed-identity ()
   (goblins-test--buffer
@@ -5598,15 +5599,20 @@ whose bridge is `process', a live process, waiting for its snapshot frame."
 (defmacro goblins-test--falling-back (&rest body)
   "Run BODY in `goblins-test--with-bridge' with a bridge that cannot restore.
 `source' is its status buffer, `replies' the pending requests' keyword
-arguments, newest first, `messages' and `execs' what was shown and run."
+arguments, newest first, `messages' and `execs' what was shown and run.
+Call `poll' with the expected delay to fire the next fallback timer."
   (declare (indent 0))
   `(goblins-test--with-bridge
      (let ((source (generate-new-buffer " *goblins test source*"))
            (goblins-terminal-snapshot t)
-           requests replies messages execs)
+           requests replies messages execs timers)
        (unwind-protect
            (cl-letf (((symbol-function 'ghostel-restore-snapshot)
                       (lambda (_) (error "UnsupportedVersion")))
+                     ((symbol-function 'run-at-time)
+                      (lambda (delay repeat callback)
+                        (should-not repeat)
+                        (push (cons delay callback) timers)))
                      ((symbol-function 'jsonrpc-running-p) (lambda (_) t))
                      (goblins--rpc-lanes (make-hash-table :test #'eq))
                      ((symbol-function 'jsonrpc-async-request)
@@ -5628,7 +5634,14 @@ arguments, newest first, `messages' and `execs' what was shown and run."
                                         (lambda (result) (eq (plist-get result :attached) t))))))
              (goblins--bridge-filter process "\0\0\0\2XYlive")
              (goblins--bridge-filter process "more")
-             ,@body)
+             (cl-flet ((poll (delay)
+                         (should-not replies)
+                         (should (equal (mapcar #'car timers) (list delay)))
+                         (funcall (cdr (pop timers)))
+                         (should (= (length replies) 1))
+                         (should-not timers)))
+               ,@body
+               (should-not timers)))
          (kill-buffer source)))))
 
 (ert-deftest goblins-bridge-falls-back-to-a-redraw-when-ghostel-cannot-restore ()
@@ -5640,15 +5653,17 @@ arguments, newest first, `messages' and `execs' what was shown and run."
     (should (string-match-p "cannot restore .*(UnsupportedVersion).*redraw" (car messages)))
     ;; The daemon is asked, not from the filter and without waiting for it.
     (should-not requests)
-    (goblins-test--wait (lambda () requests) 5)
+    (poll 0)
     (should (equal requests '((terminals.list (:session "a")))))
     ;; Still attached: asked again after a while.
     (funcall (plist-get (pop replies) :success-fn) '(:attached t))
     (should-not execs)
-    (goblins-test--wait (lambda () replies) 5)
+    (poll 0.2)
     ;; A failed request counts as attached.
     (funcall (plist-get (pop replies) :error-fn) '(:message "lost"))
-    (goblins-test--wait (lambda () replies) 5)
+    (poll 0.2)
+    (funcall (plist-get (pop replies) :timeout-fn))
+    (poll 0.2)
     (should-not execs)
     ;; Detached: the same buffer attaches again without --snapshot, from a
     ;; local directory, and keeps its own.
@@ -5662,17 +5677,16 @@ arguments, newest first, `messages' and `execs' what was shown and run."
 
 (ert-deftest goblins-bridge-fallback-stops-with-its-buffer ()
   (goblins-test--falling-back
-    (goblins-test--wait (lambda () replies) 5)
+    (poll 0)
     (kill-buffer buffer)
     (funcall (plist-get (pop replies) :success-fn) '(:attached :false))
     (should-not execs)
-    (accept-process-output nil 0.5)
     (should-not replies)
     (setq buffer (generate-new-buffer " *goblins test bridge*"))))
 
 (ert-deftest goblins-bridge-fallback-applies-to-its-own-attachment ()
   (goblins-test--falling-back
-    (goblins-test--wait (lambda () replies) 5)
+    (poll 0)
     ;; Another attachment starts as a snapshot attachment again.
     (let ((other (generate-new-buffer " *goblins test other*"))
           bridged)

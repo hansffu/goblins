@@ -265,8 +265,8 @@ class DockerOnDemandWorkflow(DockerWorkflow):
                           "echo postgres:x:70: > /etc/group; chown 70:70 /data; "
                           f"su -s /bin/sh postgres -c {shlex.quote(as_postgres)}")
             self.ok(shell, f"docker run --rm --network none -v user-data:/data goblins-test sh -c {shlex.quote(entrypoint)}")
-            self.ok(shell, "docker run --rm --network none --user 70:70 -v user-data:/data goblins-test sh -c 'test \"$(cat /data/proof)\" = written'")
-            self.ok(shell, "docker run --rm --network none --user 70:70 --group-add 2345 goblins-test sh -c 'test \"$(id -G)\" = \"70 2345\"'")
+            self.ok(shell, "docker run --rm --network none --user 70:70 --group-add 2345 -v user-data:/data "
+                           "goblins-test sh -c 'test \"$(cat /data/proof)\" = written && test \"$(id -G)\" = \"70 2345\"'")
             self.ok(shell, "! docker run --rm --network none --group-add 65537 goblins-test true")
 
         with step("host tools retained for later use stay outside the engine"):
@@ -287,8 +287,9 @@ class DockerOnDemandWorkflow(DockerWorkflow):
                            "sh -c '! mount -o remount,rw /ro && ! echo bad > /ro/marker'")
             self.ok(shell, f"! docker run --rm --privileged --network none -v /sys:/sys:ro -v {self.ro}:/ro goblins-test sh -c 'echo bad > /ro/marker'")
             self.assertEqual((self.ro / "marker").read_text(), "readonly-ok\n")
-            self.ok(shell, "docker run --rm --privileged --network none -v /sys:/sys:ro goblins-test sh -c '! mount -o remount,rw /sys/fs/cgroup'")
-            self.ok(shell, "docker run --rm --privileged --network none -v /sys:/sys:ro goblins-test sh -c 'mkdir /cgroup-probe; ! mount -t cgroup2 none /cgroup-probe'")
+            self.ok(shell, "docker run --rm --privileged --network none -v /sys:/sys:ro goblins-test "
+                           "sh -c '! mount -o remount,rw /sys/fs/cgroup && mkdir /cgroup-probe "
+                           "&& ! mount -t cgroup2 none /cgroup-probe'")
             self.ok(shell, "! docker run --rm --cgroupns private --network none goblins-test true")
             # The engine's storage is hidden even from privileged containers.
             self.ok(shell, "docker run --rm --privileged --network none -v /sys:/sys:ro -v /run/goblins/docker-storage-parent:/probe:ro "

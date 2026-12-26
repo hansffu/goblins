@@ -83,7 +83,7 @@ def fixture_path(installable):
 
 
 @cache
-def fixture_app(check="demo-goblins", *, packaged=False):
+def fixture_app(check, *, packaged=False):
     """Use a fixture's manifest with Cargo's controller, or its Nix package.
 
     `packaged=True` always exercises the actual installed package. Without the

@@ -272,6 +272,7 @@ raise SystemExit(not result.wasSuccessful())
         paths = {"bash": root / "share/bash-completion/completions/goblins",
                  "fish": root / "share/fish/vendor_completions.d/goblins.fish",
                  "zsh": root / "share/zsh/site-functions/_goblins"}
+        self.assertIn("shell", self.cli("__complete-names", "--", "goblins", "run").splitlines())
         for shell, path in paths.items():
             self.assertTrue(path.is_file(), path)
             script = self.cli("completions", shell)
@@ -279,7 +280,6 @@ raise SystemExit(not result.wasSuccessful())
             self.assertRegex(script, r"\btui\b")
             self.assertNotRegex(script, r"\bserve\b")
             self.assertIn("__complete-names", script)
-            self.assertIn("shell", self.cli("__complete-names", "--", "goblins", "run").splitlines())
             self.assertIn("-l name" if shell == "fish" else "--name", script)
         subprocess.run(["zsh", "-n", str(paths["zsh"])], check=True)
         fish = shutil.which("fish")
@@ -308,39 +308,45 @@ raise SystemExit(not result.wasSuccessful())
             "; COMP_WORDS=(goblins run ''); COMP_CWORD=2; _goblins goblins '' run; printf '%s\\n' \"${COMPREPLY[@]}\""], text=True, env=self.env)
         self.assertIn("shell", completed)
         self.assertFalse(self.state.exists(), "help/completions must not start a server")
+        return paths
 
     def test_shell_completion(self):
-        self.installed_completions()
+        scripts = self.installed_completions()
         from terminal_support import Terminal
         self.state = Path(self.temp.name) / "goblins"
-        root = self.app.resolve().parent.parent
-        scripts = {"bash": root / "share/bash-completion/completions/goblins",
-                   "fish": root / "share/fish/vendor_completions.d/goblins.fish",
-                   "zsh": root / "share/zsh/site-functions/_goblins"}
         env = {**self.env, "PATH": str(self.app.parent) + ":" + os.environ["PATH"],
                "XDG_RUNTIME_DIR": self.temp.name}
         # This fixture owns an isolated default server. Exercise that default
         # outside the host-job guard; its explicit-state rules have a separate test.
         env.pop("GOBLINS_HOST_JOB", None)
 
-        def complete(shell, words):
-            source = "source " + shlex.quote(str(scripts[shell])) + "; "
-            if shell == "fish":
-                line = shlex.join(words[:-1]) + " " + words[-1]
-                code = source + "complete -C " + shlex.quote(line)
-                args = ["fish", "--no-config", "-c", code]
-            else:
-                code = (source + "COMP_WORDS=(" + shlex.join(words) + "); " +
-                        f"COMP_CWORD={len(words)-1}; _goblins goblins " +
-                        shlex.quote(words[-1]) + " " + shlex.quote(words[-2]) +
-                        "; printf '%s\\n' \"${COMPREPLY[@]}\"")
-                args = ["bash", "--noprofile", "--norc", "-c", code]
-            result = subprocess.run(args, env=env, text=True, capture_output=True, timeout=10)
+        def completions(shell, *queries):
+            # Source the script once per command. NUL separates the responses
+            # even when completing a line produces no candidates.
+            args = ["fish", "--no-config"] if shell == "fish" else ["bash", "--noprofile", "--norc"]
+            commands = []
+            for words in queries:
+                if shell == "fish":
+                    line = shlex.join(words[:-1]) + " " + words[-1]
+                    commands.append("complete -C " + shlex.quote(line) + "; or exit $status")
+                else:
+                    commands.append("COMPREPLY=(); COMP_WORDS=(" + shlex.join(words) + "); " +
+                                    f"COMP_CWORD={len(words)-1}; _goblins goblins " +
+                                    shlex.quote(words[-1]) + " " + shlex.quote(words[-2]) +
+                                    "; printf '%s\\n' \"${COMPREPLY[@]}\"")
+            code = "source " + shlex.quote(str(scripts[shell])) + "\n" + "\nprintf '\\000'\n".join(commands)
+            result = subprocess.run([*args, "-c", code], env=env, text=True, capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stderr, "")
-            completed.extend(line for line in result.stdout.splitlines() if line)
-            return [line.split("\t")[0] for line in result.stdout.splitlines() if line]
-        completed = []
+            responses = result.stdout.split("\0")
+            self.assertEqual(len(responses), len(queries), queries)
+            return [[line for line in response.splitlines() if line] for response in responses]
+
+        def names(lines):
+            return [line.split("\t", 1)[0] for line in lines]
+
+        def complete(shell, words):
+            return names(completions(shell, words)[0])
 
         for shell in ("bash", "fish"):
             self.assertEqual(complete(shell, ["goblins", "attach", ""]), [])
@@ -353,12 +359,19 @@ raise SystemExit(not result.wasSuccessful())
                     configuration=manifest, rows=24, cols=100)) for name in ("snikk", "scout")]
         for shell in ("bash", "fish"):
             for command in ("attach", "detach", "kill"):
-                self.assertEqual(set(complete(shell, ["goblins", command, ""])), {"snikk", "scout"})
-                self.assertEqual(complete(shell, ["goblins", command, "sn"]), ["snikk"])
-                self.assertEqual(set(complete(shell, ["goblins", "--state-dir", str(self.state), command, ""])), {"snikk", "scout"})
-                self.assertEqual(set(complete(shell, ["goblins", command, "--state-dir=" + str(self.state), ""])), {"snikk", "scout"})
-                self.assertEqual(complete(shell, ["goblins", command, "--state-dir", str(Path(self.temp.name) / "absent state"), ""]), [])
-                self.assertNotIn("snikk", complete(shell, ["goblins", command, "snikk", ""]))
+                with self.subTest(shell=shell, command=command):
+                    default, prefix, before, after, absent, filled = completions(
+                        shell, ["goblins", command, ""], ["goblins", command, "sn"],
+                        ["goblins", "--state-dir", str(self.state), command, ""],
+                        ["goblins", command, "--state-dir=" + str(self.state), ""],
+                        ["goblins", command, "--state-dir", str(Path(self.temp.name) / "absent state"), ""],
+                        ["goblins", command, "snikk", ""])
+                    self.assertEqual(set(names(default)), {"snikk", "scout"})
+                    self.assertEqual(names(prefix), ["snikk"])
+                    self.assertEqual(set(names(before)), {"snikk", "scout"})
+                    self.assertEqual(set(names(after)), {"snikk", "scout"})
+                    self.assertEqual(names(absent), [])
+                    self.assertNotIn("snikk", names(filled))
             self.assertNotIn("snikk", complete(shell, ["goblins", "attach", "--instance", "exact", ""]))
         # Resume completes record ids, newest first, described by agent
         # name and last update where the shell can show it.
@@ -369,12 +382,12 @@ raise SystemExit(not result.wasSuccessful())
         records = json.loads(self.cli("history", "--json"))
         ids = [next(r["id"] for r in records if launch["session"] in r["sessions"]) for launch in launches]
         for shell in ("bash", "fish"):
-            self.assertEqual(set(complete(shell, ["goblins", "resume", ""])), set(ids))
-            self.assertEqual(set(complete(shell, ["goblins", "resume", "--detached", ""])), set(ids))
-        completed.clear()
-        complete("fish", ["goblins", "resume", ""])
-        described = dict(line.split("\t", 1) for line in completed)
-        self.assertTrue(described[ids[0]].startswith("snikk · "), described)
+            regular, detached = completions(shell, ["goblins", "resume", ""], ["goblins", "resume", "--detached", ""])
+            self.assertEqual(set(names(regular)), set(ids))
+            self.assertEqual(set(names(detached)), set(ids))
+            if shell == "fish":
+                described = dict(line.split("\t", 1) for line in regular)
+                self.assertTrue(described[ids[0]].startswith("snikk · "), described)
 
         # Exercise real Zsh completion through ZLE, including alias registration.
         zsh = Terminal([shutil.which("zsh"), "-f"], env=env)

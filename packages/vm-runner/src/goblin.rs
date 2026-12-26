@@ -7,9 +7,7 @@
 //! box's Docker did not start, READY is followed by the exit code of the program
 //! that starts it.
 use crate::{Error, exit_code, share, terminal, vm};
-use boxlite::{
-    BoxCommand, BoxliteRuntime, LiteBox, NetworkSpec, experimental::nested_virtualization,
-};
+use boxlite::{BoxCommand, BoxliteRuntime, LiteBox, experimental::nested_virtualization};
 use futures::StreamExt;
 use goblins_init::{Command, Event};
 use goblins_tunnel::{FromGuest, OnDrop, Service, Size, Start, ToGuest, Tunnel, send_init};
@@ -412,9 +410,6 @@ async fn boot(
     options.memory_mib = Some(config.memory_mib);
     options.disk_size_gb = Some(config.disk_gb);
     options.user = Some(format!("{uid}:{gid}"));
-    options.network = NetworkSpec::Enabled {
-        allow_net: vm::everything_but_the_host(),
-    };
     options.volumes = vec![
         vm::folder(&config.directory.join("files"), "/.goblins/files", false),
         vm::folder(&config.directory.join("store"), "/.goblins/store", true),

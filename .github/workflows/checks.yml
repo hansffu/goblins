@@ -85,7 +85,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/nix-packages
-          key: nix-packages-${{ matrix.group }}-${{ hashFiles('.github/workflows/checks.yml', 'flake.*', 'Cargo.*', 'nix/**', 'packages/**', 'libs/**', 'features/**', 'tests/path-grants/**') }}
+          # The standalone VM has its own lock file and a smaller source set.
+          # Keep its expensive cache warm across daemon and supervisor edits.
+          key: nix-packages-${{ matrix.group }}-${{ matrix.group == 'boxes' && hashFiles('.github/workflows/checks.yml', 'flake.*', 'tests/checks.nix', 'nix/**', 'packages/vm-runner/**', 'libs/api/**', 'libs/init/**', 'libs/jsonrpc/**', 'libs/tunnel/**', 'libs/unix/**') || hashFiles('.github/workflows/checks.yml', 'flake.*', 'Cargo.*', 'nix/**', 'packages/**', 'libs/**', 'features/**', 'tests/checks.nix', 'tests/path-grants/**') }}
           restore-keys: nix-packages-${{ matrix.group }}-
 
       - if: steps.cache.outputs.cache-hit != 'true'
@@ -154,7 +156,7 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: nix-packages-${{ matrix.group }}
+          name: nix-packages-${{ matrix.group == 'boxes' && 'boxes' || format('core-{0}', matrix.group) }}
           path: /tmp/nix-packages
           retention-days: 1
           compression-level: 0
@@ -209,10 +211,13 @@ jobs:
       # The sandbox tests need what a desktop host has: user namespaces, which
       # Ubuntu's AppArmor restricts, and subordinate IDs.
       - name: Allow user namespaces
+        if: contains(fromJSON('["rust-host", "python", "boxes", "packaged-smoke"]'), matrix.stage)
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          sudo apt-get update -q
-          sudo apt-get install -qy uidmap
+          if ! command -v newuidmap || ! command -v newgidmap; then
+            sudo apt-get update -q
+            sudo apt-get install -qy uidmap
+          fi
           grep "^$USER:" /etc/subuid /etc/subgid
 
       - *nix
@@ -227,7 +232,8 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: nix-packages-*
+          # Skip the VM runner and image in jobs that never start a box.
+          pattern: nix-packages-${{ env.PACKAGES == 'core' && 'core-' || '' }}*
           merge-multiple: true
           path: /tmp/nix-packages
 
@@ -287,7 +293,7 @@ jobs:
     timeout-minutes: 120
     env:
       TMPDIR: /tmp
-      PACKAGES: true
+      PACKAGES: core
       SHARD: ${{ matrix.stage == 'python' && matrix.shard || '' }}
     steps: *stage-steps
 
@@ -307,7 +313,7 @@ jobs:
     timeout-minutes: 120
     env:
       TMPDIR: /tmp
-      PACKAGES: true
+      PACKAGES: ${{ matrix.stage == 'boxes' && 'all' || 'core' }}
       SHARD: ${{ matrix.stage == 'boxes' && matrix.shard || '' }}
     steps: *stage-steps
 

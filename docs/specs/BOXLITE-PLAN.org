@@ -275,7 +275,7 @@ Done when:
 
 | Done when | Shown by, in =test_boxlite= |
 |---|---|
-| Exec | =test_commands_and_terminals_in_a_box=: output, errors, binary data, exit codes, directory and resizes. A killed client and =sessions.kill_execs= leave none of the command's processes, even those that ignore the hangup |
+| Exec | =test_a_shell_goblin_lives_in_a_box=: output, errors, binary data, exit codes, directory and resizes. A killed client and =sessions.kill_execs= leave none of the command's processes, even those that ignore the hangup |
 | Terminals | The same test detaches, reattaches with the old screen, and closes an extra terminal with what it started. =test_a_server_in_a_box_starts_a_client_for_each_attachment_until_the_box_dies= covers =onAttach= and =onDetach= |
 | Emacs | The first test also runs Emacs: a file shared with the host, one on the box's own disk, a process that ends with Emacs' own, and =$EDITOR= in the box |
 
@@ -302,7 +302,7 @@ Done when:
 
 | Done when | Shown by |
 |---|---|
-| Work, messages, notifications, questions | =test_agents_in_boxes_work_with_messages_questions_and_resume= in =test_boxlite=, with the fake agents. With the user's login, a message woke the real Claude and the real Codex, and both ran two commands, replied and asked the user a question |
+| Work, messages, notifications, questions | =test_agents_across_runtimes_exchange_messages_ask_and_resume= in =test_boxlite=, with the fake agents. With the user's login, a message woke the real Claude and the real Codex, and both ran two commands, replied and asked the user a question |
 | Resuming | The same test with the fake agents, and =test_codex_keeps_its_databases_in_the_box_and_its_conversations_on_the_host= with the real Codex and a scripted model. That test is opt-in, like the other tests of the real agents. Both real agents, with the user's login, also remembered the task in a new box |
 | Refusals | The first test asks for a package, Docker, a port and a host command. The command line blamed an outdated daemon for some of them, and now says =not supported by this sandbox= |
 | Databases | The Codex test finds its databases in the box, and none in the shared folder |
