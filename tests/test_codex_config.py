@@ -256,17 +256,17 @@ class CodexConfigTests(unittest.TestCase):
         code = "import pathlib; print(pathlib.Path('/tmp/goblins-codex/native-status.json').read_text())"
         return json.loads(subprocess.check_output([str(self.app),"--state-dir",str(self.d.state),"exec",receiver,"--","python3","-c",code]))
 
-    def test_activity_continues_during_inbox_file_failures(self):
-        receiver = self.d.start("notifier", agent_name="receiver")["session"]
-        self.d.wait(lambda: self.d.get(receiver)["agent_state"] == "idle")
-        self.d.wait(lambda: self.adapter_status(receiver))
-
+    def check_activity_during_inbox_file_failures(self, receiver):
         def runtime(code):
             result = self.exec(receiver, "python3", "-c",
                                "from pathlib import Path; d = Path('/tmp/goblins-codex'); " + code)
             self.assertEqual(result.returncode, 0, result.stderr)
 
-        runtime("(d/'ledger.json').unlink(); (d/'ledger.json').mkdir()")
+        # The conversation survived resume, but its old release file must not
+        # let this goblin's busy turn complete before we observe it working.
+        self.d.wait(lambda: self.adapter_status(receiver))
+        runtime("assert not Path('/tmp/fake-codex-release').exists(); "
+                "(d/'ledger.json').unlink(); (d/'ledger.json').mkdir()")
         self.d.wait(lambda: "inbox ledger write failed" in
                     (self.adapter_status(receiver)["diagnostic"] or ""))
         runtime("(d/'status.json').unlink(); (d/'status.json').mkdir()")
@@ -283,6 +283,12 @@ class CodexConfigTests(unittest.TestCase):
         self.d.wait(lambda: (self.d.get(receiver).get("activity_problem") or {}).get("code")
                     == "codex-system-error")
         self.assertEqual(self.d.get(receiver)["agent_state"], "unknown")
+        # A new turn can now finish immediately. Check that activity has
+        # recovered before testing the loss of a healthy adapter.
+        peer.send("busy\r")
+        self.d.wait(lambda: self.d.get(receiver)["agent_state"] == "idle")
+        self.assertIsNone(self.d.get(receiver).get("activity_problem"))
+        return peer
 
     def test_a_codex_goblin_handles_its_inbox_and_resumes_its_conversation(self):
         receiver = self.d.start("notifier", agent_name="receiver")["session"]
@@ -379,12 +385,11 @@ class CodexConfigTests(unittest.TestCase):
             self.d.wait(lambda: self.d.record(previous)["variables"] ==
                 {"session_id":owner_thread,"session_name":"Resumed thread"})
             self.assertEqual(self.d.record(previous)["sessions"], [previous,receiver])
+        with step("activity continues during inbox file failures in the resumed goblin"):
+            self.local(receiver, "resume")
+            peer = self.check_activity_during_inbox_file_failures(receiver)
         with step("losing the adapter stops the goblin"):
             # Without its adapter, the goblin has no conversation: it stops.
-            self.local(receiver, "resume")
-            peer = Terminal([str(self.app),"--state-dir",str(self.d.state),"attach",receiver])
-            self.addCleanup(peer.close)
-            peer.expect("› ")
             peer.send("notifier-fail\r")
             self.d.wait(lambda: self.d.get(receiver)["state"] == "stopped")
             self.assertEqual(self.d.get(receiver)["agent_state"],"unknown")

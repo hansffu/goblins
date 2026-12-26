@@ -234,7 +234,12 @@ impl Terminal {
             return Err("the terminal's program has ended".into());
         }
         if self.detached && self.peer.is_some() {
-            return Err("the terminal is being detached".into());
+            // Like attach, observe a close that raced the last tick. The
+            // departing frontend still owns the stream until it closes.
+            self.refresh_peer();
+            if self.peer.is_some() {
+                return Err("the terminal is being detached".into());
+            }
         }
         if self.to_pty.len() + bytes.len() > 4 * CAP {
             return Err("the terminal's input is full".into());

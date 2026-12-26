@@ -12,13 +12,18 @@ let
     runtimeDirectory = _: ''"$HOME/.codex"'';
     adapter = mock "adapter";
   };
-  launcher = bypassPermissions: codex {
-    pkg = mock "codex";
-    binName = "codex";
-    codexConfigDir = "$HOME/.codex";
-    filterUnavailableMcp = false;
-    inherit bypassPermissions;
-  };
+  launcher =
+    {
+      bypassPermissions ? false,
+      box ? false,
+    }:
+    codex {
+      pkg = mock "codex";
+      binName = "codex";
+      codexConfigDir = "$HOME/.codex";
+      filterUnavailableMcp = false;
+      inherit bypassPermissions box;
+    };
   mcp = pkgs.writeText "goblins-mcp-filter.sh" (
     pkgs.lib.replaceStrings [ "\${coreutils}" "\${jq}" ] [ "${pkgs.coreutils}" "${pkgs.jq}" ]
       (builtins.readFile ../nix/goblins/codex/mcp.sh)
@@ -56,7 +61,8 @@ in
   codex-shell = pkgs.runCommand "goblins-codex-shell" {
     nativeBuildInputs = [ pkgs.python3 pkgs.bash pkgs.coreutils ];
   } ''
-    python3 ${harness} ${launcher false} ${launcher true} ${mcp} ${mock "codex"}
+    python3 ${harness} ${launcher { }} ${launcher { bypassPermissions = true; }} \
+      ${launcher { box = true; }} ${mcp} ${mock "codex"}
     touch $out
   '';
   claude-shell = pkgs.runCommand "goblins-claude-shell" {

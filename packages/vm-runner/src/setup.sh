@@ -1,22 +1,14 @@
 # Sets up a goblin's box, as root: Nix with the shared store paths, the goblin's
 # user and its files. Arguments: UID, GID, home, the package with Goblins' client,
-# the URL of the host's store or nothing, then each path to mount from the shared
-# files.
+# the URL of the host's store or nothing, the agent on the share, then each
+# path to mount from the shared files.
 set -eu
-uid=$1 gid=$2 home=$3 client=$4 host_store=$5
-shift 5
+uid=$1 gid=$2 home=$3 client=$4 host_store=$5 agent=$6
+shift 6
 
 # Each path gets its own mount. An overlay above them does not work: virtiofs
 # shows each as an automount, and overlayfs refuses to enter those.
-for path in /.goblins/store/*; do
-  target=/nix/store/${path##*/}
-  if [ -L "$path" ]; then
-    [ -L "$target" ] || cp -P "$path" "$target"
-  elif [ ! -e "$target" ]; then
-    if [ -d "$path" ]; then mkdir "$target"; else : > "$target"; fi
-    mount --bind "$path" "$target"
-  fi
-done
+mount_store "$agent" /.goblins/store /nix/store
 nix-store --load-db < /.goblins/store/.registration
 
 mkdir -p /dev/net /run/goblins /var/log

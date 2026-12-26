@@ -76,7 +76,7 @@ class NativeProtocol(unittest.TestCase):
                         self.wfile.write(('data: ' + json.dumps(event) + '\n\n').encode()); self.wfile.flush()
                 except (BrokenPipeError, ConnectionResetError): pass
         self.provider = ThreadingHTTPServer(('127.0.0.1', 0), Provider)
-        threading.Thread(target=self.provider.serve_forever, daemon=True).start()
+        threading.Thread(target=self.provider.serve_forever, kwargs={"poll_interval": .05}, daemon=True).start()
         self.addCleanup(self.provider.server_close)
         self.addCleanup(self.provider.shutdown)
         (self.root/'auth.json').write_text('{"OPENAI_API_KEY":"synthetic-local-test"}')

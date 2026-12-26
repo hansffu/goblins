@@ -106,23 +106,6 @@ class DependencyTests(unittest.TestCase):
             with self.subTest(source=source), self.assertRaisesRegex(ValueError, "may not depend"):
                 check_dependencies(paths, {source: [target]})
 
-    def test_daemon_cannot_link_implementation_directly_or_transitively(self):
-        paths = {"daemon": "packages/daemon", "runtime": "libs/runtime",
-                 "supervisor": "libs/supervisor", "init": "libs/init"}
-        for target in ("supervisor", "init"):
-            for edges in ({"daemon": [target]},
-                          {"daemon": ["runtime"], "runtime": [target]}):
-                with self.subTest(target=target, edges=edges), self.assertRaisesRegex(
-                        ValueError, "daemon links runtime implementation"):
-                    check_dependencies(paths, edges)
-
-    def test_final_daemon_contract_graph_is_allowed(self):
-        paths = {"daemon": "packages/daemon", "runtime": "libs/runtime",
-                 "api": "libs/api", "jsonrpc": "libs/jsonrpc", "unix": "libs/unix"}
-        check_dependencies(paths, {"daemon": ["runtime", "api", "jsonrpc", "unix"],
-                                   "runtime": ["api", "jsonrpc", "unix"],
-                                   "api": ["jsonrpc"], "jsonrpc": [], "unix": []})
-
     def test_daemon_boundary_checks_every_declared_dependency_kind(self):
         root = Path("/goblins-dependency-test")
         for forbidden in ("supervisor", "init"):

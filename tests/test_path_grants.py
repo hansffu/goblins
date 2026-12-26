@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from daemon_support import Daemon, RPC
+from support import step
 from terminal_support import Terminal
 
 
@@ -22,9 +23,8 @@ class LivePathGrants(unittest.TestCase):
         self.assertEqual(record["state"], "running", record)
         return record
 
-    def test_sandbox_cannot_request_host_paths(self):
+    def assert_only_host_can_grant(self, session):
         d = self.d
-        session = d.start(agent_name="reader")["session"]
         source = self.root / "reference"
         source.write_text("private")
         grant = {"path": str(source), "readonly": True}
@@ -52,6 +52,8 @@ class LivePathGrants(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "-32602"):
             d.rpc.call("sessions.revoke", {"session": session, "path": str(source), "source": "policy"})
         self.assertEqual(d.cli("exec", session, "--", "cat", source).stdout, "private")
+        d.cli("revoke", session, source)
+        d.cli("exec", session, "--", "sh", "-ec", f"test ! -e {source}")
 
     def test_launch_permissions_revoke_and_resume(self):
         d = self.d
@@ -162,6 +164,8 @@ class LivePathGrants(unittest.TestCase):
         d = self.d
         launch = d.start(agent_name="keeper")
         session = launch["session"]
+        with step("only the host can grant the reader access to a private reference"):
+            self.assert_only_host_can_grant(session)
         client = Terminal([d.binary, "--state-dir", str(d.state), "attach", session], env=d.env)
         self.addCleanup(client.close)
         client.expect("[>#]", timeout=60)

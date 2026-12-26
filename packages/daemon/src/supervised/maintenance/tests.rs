@@ -298,17 +298,34 @@ fn cancellation_stays_responsive_while_child_output_is_blocked_and_has_one_clean
         File::create(root.join("stderr")).unwrap().into(),
         &root,
     );
-    let started = Instant::now();
+    // A busy machine can take longer to schedule the child than the old
+    // 100 ms delay. Cancel when its pipe can no longer take a full write.
+    let startup = Instant::now();
+    let blocked = std::cell::Cell::new(None);
     let error = oneshot::request(
         &executable(&root, "maintenance-blocked"),
         message,
         Expected::Maintenance,
-        || started.elapsed() >= Duration::from_millis(100),
+        || {
+            let mut state = libc::pollfd {
+                fd: held.as_raw_fd(),
+                events: libc::POLLOUT,
+                revents: 0,
+            };
+            if unsafe { libc::poll(&mut state, 1, 0) } == 0 {
+                blocked.set(Some(Instant::now()));
+                return true;
+            }
+            // Still cancel and reap if startup fails. The assertion below
+            // distinguishes a stalled launch from a blocked writer.
+            startup.elapsed() >= Duration::from_secs(10)
+        },
     )
     .err()
     .unwrap();
     assert_eq!(error.to_string(), "session cancelled");
     assert!(root.join("writing").exists());
+    let started = blocked.get().expect("the child never filled the pipe");
     assert!(
         started.elapsed() >= Duration::from_secs(2)
             && started.elapsed() < Duration::from_millis(3200)

@@ -31,7 +31,7 @@ class NetworkWorkflow(unittest.TestCase):
         cls.app = fixture_app("network-goblins")
 
     def setUp(self):
-        self.d = Daemon(self.app)
+        self.d = Daemon(self.app, env=self.keeper_probe_env())
         self.addCleanup(self.d.close)
         # Selecting a route does not send any packet to this address.
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
@@ -60,6 +60,7 @@ class NetworkWorkflow(unittest.TestCase):
     def test_online_and_offline_goblins(self):
         with step("an online goblin reaches the host from its own network namespace"):
             owner = self.d.start("online", agent_name="chief")["session"]
+            self.assert_keeper_ignored_startup_files()
             terminal = self.terminal(owner)
             self.fetch(terminal)
             terminal.send("QUOTING_STYLE=literal readlink /proc/self/ns/net; cat /etc/resolv.conf; "
@@ -95,7 +96,9 @@ class NetworkWorkflow(unittest.TestCase):
             self.fetch(terminal)
 
         with step("an offline goblin reaches nothing"):
-            offline = self.terminal(self.d.start("offline")["session"])
+            session = self.d.start("offline")["session"]
+            self.assert_keeper_ignored_startup_files()
+            offline = self.terminal(session)
             offline.send(f"curl -sS --max-time 2 {self.url} >/tmp/output 2>/tmp/error; printf 'FETCH=%s\\n' \"$?\"\n")
             offline.expect(r"(?:^|\n)FETCH=[1-9]\d*\n")
             offline.expect("network-test>")
@@ -107,10 +110,8 @@ class NetworkWorkflow(unittest.TestCase):
                          "curl -sS -o /dev/null -w 'LOCAL=%{http_code}\\n' http://127.0.0.1:8123/\n")
             offline.expect(r"(?:^|\n)LOCAL=200\n")
 
-class KeeperStartupFileTests(unittest.TestCase):
-    def test_the_network_keeper_reads_no_startup_files(self):
-        # An unscoped goblin starts a keeper; a scoped one joins its scope's
-        # network instead.
+    def keeper_probe_env(self):
+        """Make host startup files observable to this test's daemon only."""
         directory = Path(tempfile.mkdtemp(prefix="goblins-keeper-"))
         self.addCleanup(shutil.rmtree, directory, True)
         marker = directory / "marker"
@@ -126,12 +127,12 @@ class KeeperStartupFileTests(unittest.TestCase):
                        check=True)
         self.assertEqual(marker.read_text(), "bash_env\n")
         marker.unlink()
-        d = Daemon(fixture_app("network-goblins"), env={**os.environ, "BASH_ENV": str(bash_env), "ENV": str(env_file)})
-        self.addCleanup(d.close)
-        # Running means the keeper reported ready. An unscoped offline goblin
-        # has a keeper too, for the namespace Goblins holds for it.
-        d.start("online", agent_name="keeper")
-        d.start("offline", agent_name="offline-keeper")
+        self.startup_marker = marker
+        return {**os.environ, "BASH_ENV": str(bash_env), "ENV": str(env_file)}
+
+    def assert_keeper_ignored_startup_files(self):
+        # Each unscoped goblin has its own keeper, ready by the time start returns.
+        marker = self.startup_marker
         self.assertFalse(marker.exists(), marker.read_text() if marker.exists() else "")
 
 

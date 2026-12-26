@@ -11,8 +11,9 @@ import unittest
 from unittest.mock import patch
 from contextlib import redirect_stdout
 
-from run import unique_suite
-from tasks import PACKAGES, ROOT, cases, changed_paths, check_manifest, commands, load_manifest, load_suite, make_plan, python_stages, recommend, select_stage
+from run import group_name, shard_suite, unique_suite
+from support import without
+from tasks import PACKAGES, ROOT, cases, changed_paths, check_manifest, commands, load_manifest, load_suite, make_plan, python_stages, recommend, select_stage, step_plan
 
 
 class FeatureTests(unittest.TestCase):
@@ -26,8 +27,9 @@ class FeatureTests(unittest.TestCase):
         suite = unique_suite(load_suite(plan.selectors))
         ids = [test.id() for test in cases(suite)]
         self.assertEqual(len(ids), len(set(ids)))
-        self.assertEqual(sum(name.startswith("test_devshell.DevShellDockerWorkflow.") for name in ids), 1)
-        self.assertEqual(sum(name.startswith("test_run_targets.RunTargetDockerTests.") for name in ids), 1)
+        for group in ("test_devshell.DevShellDockerWorkflow", "test_run_targets.RunTargetDockerTests"):
+            self.assertCountEqual([name for name in ids if name.startswith(group + ".")],
+                                  [test.id() for test in cases(load_suite([group]))])
         self.assertEqual(plan.features, ("docker", "devshell", "raids"))
 
     def test_deduplication_keeps_class_setup_together(self):
@@ -106,6 +108,11 @@ class FeatureTests(unittest.TestCase):
         some = make_plan(("devshell",), data)
         some.checks = ("rust-host", "nix")
         self.assertEqual([label for label, _ in commands(some, 4, data)], ["nix", "Rust host", "Python"])
+        stages = dict(commands(plan, 4, data))
+        self.assertIn("--packaged", stages["Boxes"])
+        self.assertNotIn("--packaged", stages["Python"])
+        unit = make_plan(("infrastructure",), data)
+        self.assertIn("--packaged", dict(commands(unit, 4, data))["Python"])
         self.assertNotIn("GOBLINS_TEST_CODEX", plan.env)
         self.assertNotIn("GOBLINS_TEST_CODEX", make_plan(("codex",), data).env)
         self.assertEqual(make_plan(("real-agents",), data).env["GOBLINS_TEST_CODEX"], "1")
@@ -134,6 +141,19 @@ class FeatureTests(unittest.TestCase):
         self.assertCountEqual([step for stage in stages for step in select_stage(steps, stage)], steps)
         with self.assertRaisesRegex(ValueError, "no stage rsut"):
             select_stage(steps, "rsut")
+
+    def test_ci_shards_cover_each_stage_once_and_keep_fixtures_together(self):
+        data = load_manifest()
+        workflow = (ROOT / ".github/workflows/checks.yml").read_text()
+        for label, names, left_out in python_stages(make_plan(("full",), data), data):
+            with self.subTest(stage=label):
+                self.assertRegex(workflow, rf"stage: \[[^\n]*\b{label.lower()}\b[^\n]*\]\n +shard: \[1, 2\]")
+                self.assertNotIn(f"- stage: {label.lower()}\n", workflow)
+                suite = without(load_suite(names or None), left_out)
+                first, second = (list(cases(shard_suite(suite, i))) for i in (1, 2))
+                self.assertTrue(first and second)
+                self.assertCountEqual(first + second, list(cases(suite)))
+                self.assertTrue(set(map(group_name, first)).isdisjoint(map(group_name, second)))
 
     def test_ci_shares_every_compiled_package_between_its_jobs(self):
         checks = (ROOT / "tests/checks.nix").read_text()
@@ -198,6 +218,7 @@ class FeatureTests(unittest.TestCase):
             git("config", "commit.gpgsign", "false")
             git("config", "core.hooksPath", "/dev/null")
             (root / "original").write_text("base\n")
+            (root / "existing").write_text("original\n")
             git("add", ".")
             git("commit", "-m", "base")
             git("checkout", "-b", "feature")
@@ -205,7 +226,64 @@ class FeatureTests(unittest.TestCase):
             git("add", ".")
             git("commit", "-m", "feature")
             git("mv", "original", "renamed")
-            (root / "committed").write_text("unstaged\n")
+            (root / "existing").write_text("unstaged\n")
             (root / "untracked").write_text("new\n")
             self.assertEqual(set(changed_paths("main", root)),
-                             {"original", "renamed", "committed", "untracked"})
+                             {"original", "renamed", "committed", "existing", "untracked"})
+
+    def test_step_targets_the_edited_module_and_owning_rust_crates(self):
+        data = load_manifest()
+        plan, reasons = step_plan([], ["tests/test_runner.py"], data)
+        self.assertEqual(plan.selectors, ("test_runner",))
+        self.assertFalse(plan.fixtures)
+        self.assertEqual([label for label, _ in commands(plan, 4, data)], ["Python"])
+        self.assertIn("tests/test_runner.py", reasons[0])
+        plan, _ = step_plan([], ["libs/runtime/src/ports.rs", "packages/daemon/src/port.rs"], data)
+        self.assertEqual(plan.features, ("ports",))
+        self.assertEqual(plan.rust_packages, ("goblins-controller", "goblins-runtime"))
+        self.assertEqual(plan.checks, ("rust",))
+        self.assertEqual(set(plan.selectors), {"test_ports", "test_network"})
+        self.assertIn("rust-host", make_plan(["ports"], data).checks)
+        self.assertEqual(recommend(["libs/runtime/src/ports.rs"], data)[0], ("full",))
+        for path in ("tests/test_api_contract.py", "tests/api_contract.py"):
+            plan, _ = step_plan([], [path], data)
+            self.assertEqual(plan.selectors, ("test_api_contract",))
+            self.assertFalse(plan.fixtures)
+        launch, _ = step_plan([], ["libs/supervisor/src/session.rs"], data)
+        self.assertEqual(launch.rust_packages, ("goblins-supervisor",))
+        self.assertEqual(launch.selectors, ("test_exec.ExecWorkflow",))
+        self.assertTrue(launch.fixtures)
+        actor = "packages/supervisor-bwrap/src/main.rs"
+        joint, _ = step_plan([], [actor, "libs/api/schema/common.json"], data)
+        self.assertEqual(joint.rust_packages, ("goblins-controller", "goblins-protocol"))
+        self.assertIn("test_api_contract", joint.selectors)
+        shared, _ = step_plan([], [actor, "Cargo.lock"], data)
+        self.assertIn("rust", shared.checks)
+        self.assertEqual(shared.rust_packages, ())
+        for path in ("libs/supervisor/src/session/tests/host/path_grants.rs",
+                     "packages/daemon/src/supervised/host/package_work.rs", "tests/path-grants/default.nix"):
+            plan, _ = step_plan([], [path], data)
+            self.assertEqual(plan.checks, ("rust-host",))
+            self.assertEqual([label for label, _ in commands(plan, 4, data)], ["Rust host"])
+
+    def test_step_skips_unrelated_runtimes_and_explains_its_fallback(self):
+        data = load_manifest()
+        raids, _ = step_plan(["raids"], [], data)
+        self.assertEqual(raids.env, {})
+        self.assertEqual([stage for stage, _, _ in python_stages(raids, data)], ["Python"])
+        self.assertIn("test_raids", raids.selectors)
+        self.assertIn("test_boxlite.BoxRaidTests", make_plan(["raids"], data).selectors)
+        boxes, _ = step_plan([], ["libs/supervisor/src/session/boxlite.rs"], data)
+        self.assertEqual(boxes.selectors, ("test_boxlite.BoxWorkTests",))
+        self.assertEqual(boxes.rust_packages, ("goblins-supervisor",))
+        docker, _ = step_plan([], ["packages/box-docker/start.sh"], data)
+        self.assertIn("test_boxlite.BoxDockerStartupTests", docker.selectors)
+        self.assertNotIn("test_boxlite.BoxComposeTests", docker.selectors)
+        self.assertEqual(step_plan([], ["emacs/goblins.el"], data)[0].checks, ("emacs",))
+        unknown, reasons = step_plan([], ["new/backend"], data)
+        self.assertIn("unknown", reasons[0])
+        self.assertTrue(commands(unknown, 4, data))
+        for paths in ([], ["README.org"]):
+            self.assertEqual(commands(step_plan([], paths, data)[0], 4, data), [])
+        with self.assertRaises(ValueError):
+            step_plan(["full"], [], data)

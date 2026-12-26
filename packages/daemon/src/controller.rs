@@ -1344,6 +1344,14 @@ impl Controller {
     /// it, run without history and take it over once it is released.
     /// Call before the first launch.
     pub fn open_history(&mut self, directory: Result<PathBuf>, keep: usize) {
+        self.open_history_with_interval(directory, keep, std::time::Duration::from_secs(2));
+    }
+    fn open_history_with_interval(
+        &mut self,
+        directory: Result<PathBuf>,
+        keep: usize,
+        interval: std::time::Duration,
+    ) {
         self.keep_sessions = keep;
         let directory = match directory {
             Ok(directory) => directory,
@@ -1373,7 +1381,7 @@ impl Controller {
                     let alive = std::sync::Arc::downgrade(&self.history_token);
                     std::thread::spawn(move || {
                         while alive.upgrade().is_some() {
-                            std::thread::sleep(std::time::Duration::from_secs(2));
+                            std::thread::sleep(interval);
                             match crate::history::Store::open(&directory, &owner) {
                                 Ok(store) => {
                                     let _ = found.send(store);
@@ -9392,7 +9400,11 @@ mod tests {
         let mut second = daemon();
         let shared = first.state.join("history");
         first.open_history(Ok(shared.clone()), 100);
-        second.open_history(Ok(shared.clone()), 100);
+        second.open_history_with_interval(
+            Ok(shared.clone()),
+            100,
+            std::time::Duration::from_millis(5),
+        );
         assert_eq!(json!(first.history_status())["owner"], true);
         let status = json!(second.history_status());
         assert_eq!(status["owner"], false);

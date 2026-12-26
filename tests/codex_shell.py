@@ -42,7 +42,7 @@ def adapter_mock():
 
 
 def main():
-    own, bypass, mcp, mock = map(Path, sys.argv[1:])
+    own, bypass, boxed, mcp, mock = map(Path, sys.argv[1:])
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         env = {**os.environ, 'TRACE': temp, 'HOME': str(root / 'home')}
@@ -53,12 +53,17 @@ def main():
             result = subprocess.run([str(path), *args], env=env | (extra or {}), capture_output=True, timeout=12)
             assert result.returncode == code, (args, result.returncode, result.stderr)
             return result
-        for launcher, permissions in [(own, False), (bypass, True)]:
+        for launcher in own, bypass:
             for invalid in [('--sandbox', 'read-only'), ('--thread',), ('--config',), ('--profile',), ('--',)]:
                 run(launcher / 'bin/goblins-codex-server', *invalid, code=2)
                 assert not runtime.exists()
             run(launcher / 'bin/goblins-codex-server', code=1, extra={'VERSION': '0.162.9'})
             assert not runtime.exists()
+        # BoxLite keeps both SQLite databases off the shared filesystem and
+        # must leave the host's memories alone, including on attach.
+        private = root / 'home' / '.goblins-codex'
+        storage = ['-c', f"sqlite_home='{private}'", '-c', f"log_dir='{private}'", '--disable', 'memories']
+        for launcher, permissions, options in [(own, False, []), (bypass, True, []), (boxed, False, storage)]:
             literal = 'model="literal $(touch /tmp/should-not-execute) {model}"'
             result = run(launcher / 'bin/goblins-codex-server', '--profile', 'literal profile $(false)',
                          '--config', literal, '--enable=plugins', '--disable', 'other', '--thread', 'saved thread', code=1)
@@ -68,17 +73,22 @@ def main():
             assert args[:3] == ['app-server', '--listen', 'unix:///tmp/goblins-codex/app-server.sock']
             assert args[3:7] == ['-c', 'model_providers={fixture={base_url="http://local"}}', '-c', 'features={plugins=false}']
             assert args[7:12] == ['--config', literal, '--enable=plugins', '--disable', 'other']
-            assert args[12:] == ['-c', 'sandbox_mode="danger-full-access"'] + (['-c', 'approval_policy="never"'] if permissions else []) + ['--enable', 'hooks']
+            policy = ['-c', 'approval_policy="never"'] if permissions else []
+            assert args[12:] == ['-c', 'sandbox_mode="danger-full-access"', *policy, '--enable', 'hooks', *options], args
             assert json.loads((root / 'adapter.json').read_text()) == ['run', '--socket', '/tmp/goblins-codex/app-server.sock', '--thread', 'saved thread'] + (['--bypass-permissions'] if permissions else [])
             assert not Path('/proc', str(server['pid'])).exists(), 'launcher did not reap server'
             assert not Path('/tmp/should-not-execute').exists()
             shutil.rmtree(runtime)
             run(launcher / 'bin/goblins-codex-attach', 'saved thread')
             client = json.loads((root / 'codex.json').read_text())
-            assert client['args'] == ['--remote', 'unix:///tmp/goblins-codex/app-server.sock', 'resume', 'saved thread']
+            assert client['args'] == [*options, '--remote', 'unix:///tmp/goblins-codex/app-server.sock',
+                                      'resume', 'saved thread'], client
             assert client['home'] == str(root / 'home' / '.codex')
             run(launcher / 'bin/codex', 'exec', 'literal $(false)')
-            assert json.loads((root / 'codex.json').read_text())['args'] == ['--sandbox', 'danger-full-access'] + (['--ask-for-approval', 'never'] if permissions else []) + ['--enable', 'hooks', 'exec', 'literal $(false)']
+            direct = json.loads((root / 'codex.json').read_text())['args']
+            approval = ['--ask-for-approval', 'never'] if permissions else []
+            assert direct == ['--sandbox', 'danger-full-access', *approval, '--enable', 'hooks', *options,
+                              'exec', 'literal $(false)'], direct
         # The actual filter consumes effective native configuration, including
         # plugin entries, and emits only safe command/enabled overrides.
         project = root / 'project with spaces'

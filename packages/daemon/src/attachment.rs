@@ -670,6 +670,8 @@ mod tests {
         // long as it, then the completion.
         let (stream, mut goblin) = UnixStream::pair().unwrap();
         let goblin = std::thread::spawn(move || {
+            // Start the delay only once greet has started its clock and sent the request.
+            assert_eq!(rpc::read(&mut goblin).unwrap()["method"], "attach.hello");
             let waiting = json!({"jsonrpc":"2.0","method":"attach.waiting","params":{"missing":["session_id"]}});
             for _ in 0..6 {
                 std::thread::sleep(bound / 3);

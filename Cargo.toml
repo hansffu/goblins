@@ -1,3 +1,8 @@
 [workspace]
 members = ["features/secrets", "features/secrets/cli", "features/worktrees", "features/worktrees/cli", "packages/supervisor-bwrap", "packages/mount-helper", "packages/guest-agent", "libs/api", "libs/jsonrpc", "libs/init", "libs/runtime", "libs/supervisor", "libs/tunnel", "libs/unix", "packages/sandbox-cli", "packages/daemon", "packages/adapter-codex", "packages/adapter-claude"]
 resolver = "3"
+
+# Match the test runners so a developer build also warms the test workspace.
+# Keep debug assertions. Set CARGO_PROFILE_DEV_DEBUG=2 for full debug info.
+[profile.dev]
+debug = 0

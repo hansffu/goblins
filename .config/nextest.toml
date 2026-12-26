@@ -1,0 +1,5 @@
+# Start the cases that wait on real processes and deadlines while the other
+# workers still have short tests to run. This only changes submission order.
+[[profile.default.overrides]]
+filter = 'binary(=host-job) | test(/supervised::(preflight|maintenance)::|stop_answers_within|shutdown_stops_and_reaps|an_attach_waits_with_a_notice/)'
+priority = 100

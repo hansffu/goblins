@@ -2,7 +2,7 @@
 use crate::{Error, image};
 use boxlite::{
     AdvancedBoxOptions, BoxCommand, BoxOptions, BoxliteError, BoxliteOptions, BoxliteRuntime,
-    LiteBox, RootfsSpec, SecurityOptions,
+    LiteBox, NetworkSpec, RootfsSpec, SecurityOptions,
     experimental::{ExperimentalFeature, RuntimeBuilder},
     runtime::options::VolumeSpec,
 };
@@ -62,6 +62,9 @@ pub fn options(image: &Path, jail: bool) -> BoxOptions {
                 .map(String::from)
                 .into(),
         ),
+        network: NetworkSpec::Enabled {
+            allow_net: everything_but_the_host(),
+        },
         advanced,
         ..Default::default()
     }
@@ -78,7 +81,7 @@ pub fn folder(host: &Path, guest: &str, read_only: bool) -> VolumeSpec {
 
 /// Every address except the box's own network, where BoxLite forwards one to
 /// the host's loopback interface.
-pub fn everything_but_the_host() -> Vec<String> {
+fn everything_but_the_host() -> Vec<String> {
     let network = u32::from(Ipv4Addr::new(192, 168, 127, 0));
     let sibling = |length: u32| {
         let bit = 1 << (32 - length);
@@ -135,24 +138,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_boxs_network_is_left_out() {
-        let blocks = everything_but_the_host();
+    fn goblins_publish_no_ports_and_exclude_the_box_network() {
+        let options = options(Path::new("/image"), true);
+        assert!(options.ports.is_empty());
+        let NetworkSpec::Enabled { allow_net: blocks } = options.network else {
+            panic!("a goblin needs outbound access");
+        };
+        assert!(!blocks.is_empty(), "an empty allowlist grants full access");
         let contains = |block: &String, address: Ipv4Addr| {
             let (network, length) = block.split_once('/').unwrap();
             let network = u32::from(network.parse::<Ipv4Addr>().unwrap());
             let length: u32 = length.parse().unwrap();
             u32::from(address) >> (32 - length) == network >> (32 - length)
         };
-        for (address, allowed) in [
-            ([192, 168, 127, 0], false),
-            ([192, 168, 127, 254], false),
-            ([192, 168, 126, 255], true),
-            ([192, 168, 128, 0], true),
-            ([1, 1, 1, 1], true),
-            ([255, 255, 255, 255], true),
+        for last in 0..=255 {
+            let address = Ipv4Addr::new(192, 168, 127, last);
+            assert!(
+                !blocks.iter().any(|block| contains(block, address)),
+                "{address}"
+            );
+        }
+        for address in [
+            [0, 0, 0, 0],
+            [192, 168, 126, 255],
+            [192, 168, 128, 0],
+            [1, 1, 1, 1],
+            [255, 255, 255, 255],
         ] {
             let found = blocks.iter().any(|block| contains(block, address.into()));
-            assert_eq!(found, allowed, "{address:?}");
+            assert!(found, "{address:?}");
         }
     }
 }

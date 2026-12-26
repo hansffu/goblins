@@ -1,4 +1,5 @@
-//! The agent in a box's guest. It runs as root once the box is set up, starts
+//! The agent in a box's guest. It can mount the shared store during setup.
+//! Once the box is set up it runs as root, starts
 //! goblins-init as the goblin's user, and relays its terminals, commands and
 //! request.sock to the runner over one connection. The runner ends the box
 //! when this program or that connection ends. See docs/specs/BOXLITE.org.
@@ -25,6 +26,8 @@ use std::{
     },
     thread,
 };
+
+mod store;
 
 const REQUEST_SOCKET: &str = "/run/goblins/request.sock";
 /// Connections to request.sock at a time. Others wait to be accepted.
@@ -375,9 +378,20 @@ fn run(port: &str) -> Result<(), Box<dyn std::error::Error>> {
 
 fn main() -> ExitCode {
     let Some(port) = std::env::args().nth(1) else {
-        eprintln!("usage: goblins-guest-agent PORT | --serve");
+        eprintln!("usage: goblins-guest-agent PORT | --serve | --mount-store");
         return ExitCode::from(2);
     };
+    // Like --serve this is a one-shot helper. In particular, a failed mount
+    // must report the problem to setup, never signal the other processes.
+    if port == "--mount-store" {
+        return match store::mount() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("goblins-guest-agent: cannot mount the shared store: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     // Nix also passes --write, which the supervisor does not.
     if port == "--serve" {
         return match serve() {

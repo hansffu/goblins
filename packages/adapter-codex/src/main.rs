@@ -194,9 +194,9 @@ impl Reporter {
 /// reported together, off the proxy loop, and a failed report is retried with
 /// a bounded backoff, always with the latest values: an obsolete retry cannot
 /// overwrite a newer thread.
-fn conversation_reporter() -> Sender<(String, String)> {
+fn conversation_reporter() -> (Sender<(String, String)>, std::thread::JoinHandle<()>) {
     let (desired, updates) = mpsc::channel::<(String, String)>();
-    std::thread::spawn(move || {
+    let worker = std::thread::spawn(move || {
         let first = Duration::from_millis(500);
         let mut backoff = first;
         let mut wanted: Option<(String, String)> = None;
@@ -240,7 +240,7 @@ fn conversation_reporter() -> Sender<(String, String)> {
             }
         }
     });
-    desired
+    (desired, worker)
 }
 /// One line of text within the daemon's 256-byte variable value limit.
 fn variable_text(text: &str) -> String {
@@ -562,7 +562,7 @@ fn run(dir: &Path, socket: &Path, thread: Option<&str>, bypass: bool) -> Result<
     let mut ledger = None;
     let ledger_path = dir.join("ledger.json");
     let reporter = Reporter::start();
-    let conversation = conversation_reporter();
+    let (conversation, _) = conversation_reporter();
     let name = daemon_typed::<contract::sandbox::SessionsStatus>(contract::EmptyParams {})
         .ok()
         .and_then(|s| s.agent_name)
@@ -1102,9 +1102,9 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let endpoint = root.join("server.sock");
         let listener = UnixListener::bind(&endpoint).unwrap();
-        // Built up front: encoding it takes a debug build much of the call's
-        // deadline, which should cover only the transfer and its reading.
-        let result = json!({"padding":"x".repeat((64 << 20) + 1)}).to_string();
+        // This padding needs no JSON escaping. Keep the oversized frame
+        // without serializing 64 MiB of known ASCII for every test run.
+        let result = format!(r#"{{"padding":"{}"}}"#, "x".repeat((64 << 20) + 1));
         let remote = std::thread::spawn(move || {
             let (peer, _) = listener.accept().unwrap();
             let mut ws = tungstenite::accept(peer).unwrap();
@@ -1163,7 +1163,7 @@ mod tests {
                 peer.write_all(&rpc::encode(&reply).unwrap()).unwrap();
             }
         });
-        let reporter = conversation_reporter();
+        let (reporter, worker) = conversation_reporter();
         reporter.send(("old".into(), "Old".into())).unwrap();
         let first = received.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(first, json!({"session_id":"old","session_name":"Old"}));
@@ -1172,7 +1172,11 @@ mod tests {
         assert_eq!(retried, json!({"session_id":"new","session_name":"New"}));
         // Acknowledged values are not sent again.
         reporter.send(("new".into(), "New".into())).unwrap();
-        assert!(received.recv_timeout(Duration::from_secs(2)).is_err());
+        // Drain every update. The listener records the call before it replies,
+        // so any duplicate is already in the queue once the worker exits.
+        drop(reporter);
+        worker.join().unwrap();
+        assert!(received.try_recv().is_err());
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

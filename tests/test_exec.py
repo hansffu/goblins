@@ -31,7 +31,7 @@ def host_processes(marker):
     return found
 
 
-class ExecFixture(unittest.TestCase):
+class ExecWorkflow(unittest.TestCase):
     def setUp(self):
         self.d = Daemon(fixture_app("exec-goblins"))
         self.addCleanup(self.d.close)
@@ -52,8 +52,6 @@ class ExecFixture(unittest.TestCase):
     def execs(self):
         return self.d.get(self.agent["session"])["execs"]
 
-
-class ExecWorkflow(ExecFixture):
     def test_commands_in_a_running_goblin(self):
         d, marker = self.d, self.marker
         with step("output, errors and exit codes pass through"):
@@ -148,7 +146,7 @@ class ExecWorkflow(ExecFixture):
             agent.send(f"sleep {marker}5 &\n")
             agent.send("echo AGENT_STARTED\n")
             agent.expect(r"\nAGENT_STARTED\n")
-            d.wait(lambda: host_processes(f"sleep {marker}5"))
+            [agent_job] = d.wait(lambda: host_processes(f"sleep {marker}5"))
             # `set -m` puts a background job in a group of its own.
             self.assertEqual(self.run_exec("gribble", "--", "sh", "-c",
                                            f"set -m; sleep {marker}6 & sleep 0.2").returncode, 0)
@@ -163,19 +161,17 @@ class ExecWorkflow(ExecFixture):
                 self.assertEqual(client.wait(timeout=10), 128 + signal.SIGHUP)
             for i in (3, 4, 6):
                 self.gone(f"sleep {marker}{i}")
-            self.assertTrue(host_processes(f"sleep {marker}5"))
+            self.assertEqual(host_processes(f"sleep {marker}5"), [agent_job])
             self.assertEqual(d.get(self.agent["session"])["state"], "running")
 
+        self.check_agent_exit(agent, agent_job)
 
-class AgentExitWorkflow(ExecFixture):
-    def test_the_agent_exits(self):
+    def check_agent_exit(self, agent, agent_job):
         d, marker, session = self.d, self.marker, self.agent["session"]
         resources = d.state / session / "resources"
         roots = list((resources / "roots").iterdir())
         self.assertTrue(roots)
         with step("the agent runs commands, escaped jobs and terminals"):
-            agent = Terminal([str(d.app), "--state-dir", str(d.state), "attach", "gribble"])
-            self.addCleanup(agent.close)
             background = subprocess.Popen(self.command(
                 "gribble", "--", "sh", "-c",
                 f"trap '' HUP TERM; set -m; sleep {marker}1 & set +m; sleep {marker}2; wait"),
@@ -188,7 +184,9 @@ class AgentExitWorkflow(ExecFixture):
             notified = self.run_exec("gribble", "--", "goblin", "terminal", "create", "--name", "watched",
                                      "--notify", "--", "sleep", f"{marker}4")
             self.assertEqual(notified.returncode, 0, notified.stderr)
-            d.wait(lambda: len(host_processes(f"sleep {marker}")) == 4)
+            # Four new jobs plus the agent's own sleep that survived kill_execs.
+            d.wait(lambda: len(host_processes(f"sleep {marker}")) == 5)
+            self.assertEqual(host_processes(f"sleep {marker}5"), [agent_job])
 
         with step("the agent exits 5, and its status is recorded"):
             agent.send("exit 5\n")
@@ -206,13 +204,9 @@ class AgentExitWorkflow(ExecFixture):
             d.wait(lambda: not resources.exists())
             self.assertTrue(all(not root.exists() for root in roots))
 
-            def again():
-                try:
-                    return d.start(agent_name="gribble")
-                except ValueError:
-                    return None
-            self.assertNotEqual(d.wait(again)["session"], session)
-
+            # The stopped record can precede the release of the live name.
+            d.wait(lambda: d.rpc.call("server.status", {})["sessions"] == 0)
+            self.assertNotEqual(d.start(agent_name="gribble")["session"], session)
 
 
 class ShellStartupTests(unittest.TestCase):

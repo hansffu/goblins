@@ -40,6 +40,8 @@ class Notices:
         self.d = Daemon(self.app, env={**os.environ, "HOME": str(home)})
         self.addCleanup(self.d.close)
         self.receiver = self.d.start(self.configuration, agent_name="receiver")["session"]
+        self.event_log = []
+        self.cursor = 0
         self.d.wait(lambda: self.integration().get("state") in self.started)
 
     def goblin(self, *argv, check=True):
@@ -47,13 +49,16 @@ class Notices:
                               check=check, capture_output=True, text=True)
 
     def events(self):
-        events, after = [], 0
+        """Keep the ordered history for assertions, fetching each page only once."""
         while True:
-            page = self.d.rpc.call("communications.list", {"after": after, "session": self.receiver})
-            events += page["events"]
-            after = page["cursor"]
-            if after >= page["latest"]:
-                return events
+            page = self.d.rpc.call("communications.list", {"after": self.cursor, "session": self.receiver})
+            self.assertLessEqual(page["oldest"], self.cursor + 1, "missing communications history")
+            if page["latest"] > self.cursor:
+                self.assertGreater(page["cursor"], self.cursor, "communications cursor stalled")
+            self.event_log.extend(page["events"])
+            self.cursor = page["cursor"]
+            if self.cursor >= page["latest"]:
+                return self.event_log
 
     def handled(self, request):
         """The notice for REQUEST, once the agent has completed it."""
