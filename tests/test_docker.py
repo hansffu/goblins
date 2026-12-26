@@ -159,10 +159,13 @@ class DockerWorkflow(unittest.TestCase):
             try:
                 if Path(f"/proc/{pid}/comm").read_text().strip() == "dockerd":
                     engines.add(pid)
-                for task in Path(f"/proc/{pid}/task").iterdir():
+                tasks = list(Path(f"/proc/{pid}/task").iterdir())
+            except (FileNotFoundError, ProcessLookupError):
+                # procfs can report ENOENT on open or ESRCH on read after exit.
+                continue
+            for task in tasks:
+                with contextlib.suppress(FileNotFoundError, ProcessLookupError):
                     pending.extend((task / "children").read_text().split())
-            except FileNotFoundError:
-                pass
         return engines
 
     def temporary_stores(self):
