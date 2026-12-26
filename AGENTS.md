@@ -8,6 +8,8 @@ For a walkthrough of adding a feature, see [Adding features](docs/FEATURES.org).
 
 Work inside `nix develop`. Use the Git-backed flake, not `path:.`, so ignored build artifacts are not copied into the Nix store.
 
+During a multi-step change, use `just test-step` for staged, unstaged and untracked edits since HEAD. Use `just test-step --changed BASE` to include commits since a step began, or `just test-step --paths FILE...` to focus on specific files. Add `--plan` to preview the selection. Save the full merge gate for the final candidate.
+
 Pick the feature tasks a change touches with `just test-plan --changed BASE`, using the branch you will merge into, or `just test-plan --paths FILE...`. Unknown paths and shared protocol, lifecycle or fixture code recommend `full`; include every affected feature. `just test-features` lists the tasks.
 
 Before presenting work, run those tasks in one invocation with `just test-feature FEATURE...`, and state what passed, what failed or was skipped, and whether the merge gate has passed, failed or is still pending.

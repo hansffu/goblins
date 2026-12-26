@@ -1,54 +1,86 @@
 #+title: Goblins
 
-* EXPERIMENTAL · AI-GENERATED SOFTWARE
+Goblins is a general-purpose Linux sandbox built for running AI agents. It has built-in support for *Codex* and *Claude Code*. You can configure a sandbox to run any program, from a shell to an adapter for another agent. I've also used it to run a Herdr server.
 
-*Created for me, by me (and my agent).*
+Each running sandbox is a /goblin/. You define its tools, files and network access in Nix. Goblins can work together, ask you questions and request more access as they go. You can follow several at once from the terminal or Emacs.
 
-This is a personal experiment, built with substantial AI-generated code. It is made for my own workflow, not a polished or supported product. Expect bugs, breaking changes, and rough edges. The sandbox is experimental too: it has not had an independent security audit. Use it at your own risk.
+[[#watch-the-raid][Watch the demo (2 min 34 s)]] · [[file:docs/images/goblins-raid.mp4][MP4 video]] · [[#install][Install]] · [[#first-run][First run]] · [[#command-line][CLI]] · [[#emacs][Emacs]] · [[#security-model-and-limitations][Security]]
 
-* What is Goblins?
+[[file:docs/images/emacs-workspace.png]]
 
-Goblins runs shells and coding agents (Codex, Claude Code) in Linux sandboxes, called /goblins/. A goblin starts with a small, fixed set of packages. When it needs another tool, it asks for it:
+*Who needs you?* The red =?1= beside =fern= marks a blocking conversation. The =!2= beside the =weather= raid means two permission requests are waiting. Expand the raid to see what each goblin needs. Here =moss= wants to run a command on the host and =pip= needs a package.
 
-#+begin_src sh
-goblin request-package jq --reason "Parse the API response"
-#+end_src
+*Experimental, AI-generated software.* I built Goblins for my own workflow. It contains substantial AI-generated code and comes without support. Expect bugs and breaking changes. The sandbox has had no independent security audit. Writable project files are your real files. Use it at your own risk.
 
-You approve or deny the request in a terminal UI or in Emacs, and an approved package appears inside the running sandbox at once, without restarting it.
+* Three goblins, one bug
 
-Around that, Goblins provides:
+Your greenhouse chart says 72 °C. Is it really that hot? Three goblins work together in a /raid/. In the video, =moss= (Claude Code) checks the sample and spots the bug. The sensor reports 72 °F, about 22 °C, but the chart adds °C to every reading. =fern= (Codex) verifies the diagnosis and asks you where to convert the reading. Later, =pip= (Codex) starts a shared terminal.
 
-- *Named configurations* you declare in Nix (=shell=, =claude=, =codex=, ...), each with its own packages, files, environment and network policy.
-- *Agent integration*: Codex and Claude Code run with sandbox-only hooks and skills, so they know how to request packages, start helpers and message each other.
-- *Scopes*: trust groups of goblins sharing a network, caches and optionally a rootless Docker engine.
-- *Flake dev shells*: start a goblin inside a project's =nix develop= environment, and approve changes to it.
-- *Nix access* (=allowNix=): a goblin can run ordinary =nix= commands against the host's Nix daemon instead of requesting packages (see [[file:docs/USAGE.org::*Nix in a goblin][Nix in a goblin]]).
-- *Host commands* (=hostCommands.enable=): a goblin can ask to run a command on the host, outside its sandbox, once you approve it (see [[file:docs/USAGE.org::*Host commands][Host commands]]).
-- *Raids*: goblins group into raids to message each other, and a raid's owner can run more goblins into it.
-- *Emacs integration*: approvals, a workspace with each goblin's terminals, and TRAMP access to files inside sandboxes.
+** Watch the raid
+:PROPERTIES:
+:CUSTOM_ID: watch-the-raid
+:END:
 
-A few terms used below:
+Watch =moss= send the diagnosis from the middle pane. Its message appears on the right. When =moss= asks to run a host command, the request opens below. Switch to Inbox to answer =fern=, then approve =btop= for =pip= and open the shared terminal from the sidebar. [[file:docs/images/goblins-raid.mp4][Watch at full resolution (MP4, 2 min 34 s)]].
 
-| Term          | Meaning                                                                      |
-|---------------+------------------------------------------------------------------------------|
-| configuration | A named, reusable Nix definition, such as =shell= or =claude=                    |
-| goblin        | One running sandbox, started from a configuration                            |
-| agent name    | The goblin's name, such as =snikk=; chosen with =--name= or picked at random     |
-| server        | The background daemon that owns every goblin; run by your normal user        |
-| scope         | A named group of goblins that share a network, storage and optionally Docker |
+[[file:docs/images/goblins-raid.gif]]
+
+The screenshots and video show real Codex and Claude Code sessions in Emacs with the One Dark theme. We used a sample project and slowed down the recording for readability. We kept the question from =fern= at a fixed size while the reply appeared. Captions and highlights connect each action to the change on screen. The host command stayed pending throughout.
+
+** Coordinate a raid
+
+Goblins in the same raid can message each other directly. Here you can read what =moss= sent to =fern= without relaying messages between terminals. The raid owner can start more members using configurations you allow.
+
+[[file:docs/images/emacs-messages.png]]
+
+** Review a command on the host
+
+=moss= wants to verify the reading on the host. With =hostCommands.enable=, it can ask for one run of =make sample= using =goblin host run=. You can inspect the command, working directory, time limit and any extra environment variables before you decide. In this project the command prints =sample.yaml=.
+
+[[file:docs/images/emacs-host-run.png]]
+
+*The command runs as you on the host.* That includes whatever the Makefile tells it to do, even if a goblin changes the file after approval.
+
+** Grant a tool to a running sandbox
+
+Ask =pip= to run =btop= in a shared terminal. The program is missing, so =pip= asks for it with =goblin request-package=. The popup shows who asked and why. Approve the request and Goblins adds the package to that sandbox without restarting it.
+
+[[file:docs/images/emacs-package.png]]
+
+** Share a terminal with an agent
+
+Once =btop= is available, =pip= starts it in a shared terminal named =monitor=. Open =monitor= under =pip= in the sidebar to see the same live dashboard. You can type in the terminal or detach and leave it running.
+
+[[file:docs/images/emacs-terminal.png]]
+
+** Answer a question
+
+A goblin can message you directly with =goblin send --host= or ask for a decision with =goblin ask=. It can include Markdown, a recommendation and suggested answers. Blocking conversations come first in your inbox. You can edit a suggestion or write your own reply.
+
+=fern= asks whether to convert the reading when loading the sample or inside =chart()=. You choose =chart()= so the raw reading stays available for debugging. The thread stays marked as blocking until you or the goblin change its status. Answering a question never grants permission.
+
+* Choosing what to share
+
+- Give each agent a [[#git-worktrees][Git worktree]] for its own branch. Use [[#raids][raids]] to coordinate work across branches.
+- Put trusted goblins in a [[#scopes][scope]] to share a network, caches and optionally a rootless [[#docker][Docker]] engine. Use [[#ports][port forwarding]] to reach a development server.
+- Start in a project's [[#flake-dev-shells][flake dev shell]] or configure Nix access with =allowNix=. Read the [[#security-model-and-limitations][security implications]] before giving a goblin access to the host's Nix daemon.
+- Grant [[#secrets][secrets]] to a project or to one goblin. Use [[#goblins-in-virtual-machines][BoxLite]] when you need a separate kernel.
 
 * Requirements
 
 - x86_64 Linux. Goblins has only been tested on NixOS.
 - Nix with flakes enabled.
 - Unprivileged user namespaces and a recent kernel (it uses =openat2=, =open_tree=, =mount_setattr= and =move_mount=).
-- For scopes and Docker: =newuidmap=/=newgidmap= and at least 65536 subordinate IDs for your user in =/etc/subuid= and =/etc/subgid=. NixOS provides these for normal users.
+- Scopes and Docker need =newuidmap=, =newgidmap= and at least 65536 subordinate IDs for your user in =/etc/subuid= and =/etc/subgid=. NixOS provides these for normal users.
 
 Run Goblins as your normal user, never as root.
 
 * Install
+:PROPERTIES:
+:CUSTOM_ID: install
+:END:
 
-Add =inputs.goblins.url = "github:hansffu/goblins";= to your flake. For a per-user installation, import the Home Manager module. For a system installation, see [[*NixOS][NixOS]].
+Add =inputs.goblins.url = "github:hansffu/goblins";= to your flake. For a per-user installation, import the Home Manager module. For a system installation, see [[#nixos][NixOS]].
 
 To pin a specific [[https://github.com/hansffu/goblins/releases][release]], use its tag in the flake URL, for example =github:hansffu/goblins/v0.1.0=. During 0.x even patch releases can contain breaking changes. See [[file:docs/README.org::*Releases][Releases]] for the version policy.
 
@@ -108,6 +140,9 @@ Pass =inputs= through Home Manager's =extraSpecialArgs= or put the import direct
 Switch your Home Manager generation, then run =goblins configurations=. You should see =shell=, =codex= and =claude=. The module installs the standalone CLI and links =~/.config/goblins/manifest.json= to the generated file in the Nix store. If you customize =xdg.configHome=, set =xdg.enable = true;= and make sure the CLI and server inherit the matching =XDG_CONFIG_HOME= from your session. Switching or rolling back a generation updates the link. See [[file:docs/USAGE.org::*Home Manager options][Home Manager options]] for migration and configuration details.
 
 ** NixOS
+:PROPERTIES:
+:CUSTOM_ID: nixos
+:END:
 
 To install a system-wide launcher with built-in configurations, add the flake input to your NixOS configuration:
 
@@ -172,6 +207,9 @@ To install the CLI and configurations separately, use =inputs.goblins.packages.x
 To change a configuration later, edit it and rebuild. New and changed configurations are used by the next =goblins run=, without restarting the server; running goblins keep the configuration they started with.
 
 ** First run
+:PROPERTIES:
+:CUSTOM_ID: first-run
+:END:
 
 From the project directory you want to work in:
 
@@ -211,12 +249,12 @@ To try Goblins from a checkout without configuring anything, =nix shell .#dev-go
 | =allowedDevices= | Extra host character devices, for example =allowedDevices = [ "/dev/kvm" ];= for Android emulators. Defaults to =[]= |
 | =allowedDomains=                   | =null= (default): open internet; =[]=: no network. Domain filtering is not supported |
 | =injectedFiles=                    | Files placed read-only under =/etc= inside the sandbox                             |
-| =scope=, =allowedScopes=, =docker=     | See [[*Scopes][Scopes]] and [[*Docker][Docker]]                                                            |
+| =scope=, =allowedScopes=, =docker=     | See [[#scopes][Scopes]] and [[#docker][Docker]]                                                            |
 | =allowNix=, =hostCommands=           | Ordinary =nix= commands; approved commands on the host. See [[file:docs/USAGE.org::*Nix in a goblin][Nix in a goblin]] and [[file:docs/USAGE.org::*Host commands][Host commands]] |
-| =allowedRunTargets=                | See [[*Raids][Raids]]                                                                         |
-| =ports=                            | =forward=: host ports forwarded to the goblin while it runs; =reverse=: goblin ports that lead to the host's =127.0.0.1=; =requests = false= refuses its port requests. See [[*Ports][Ports]] |
-| =secrets=                          | Environment variables and the names of the secrets they hold. See [[*Secrets][Secrets]] |
-| =launchOptions=                    | Choices a raid owner picks when it runs this configuration, such as the model. See [[*Raids][Raids]] |
+| =allowedRunTargets=                | See [[#raids][Raids]]                                                                         |
+| =ports=                            | =forward=: host ports forwarded to the goblin while it runs; =reverse=: goblin ports that lead to the host's =127.0.0.1=; =requests = false= refuses its port requests. See [[#ports][Ports]] |
+| =secrets=                          | Environment variables and the names of the secrets they hold. See [[#secrets][Secrets]] |
+| =launchOptions=                    | Choices a raid owner picks when it runs this configuration, such as the model. See [[#raids][Raids]] |
 
 Share extra directories or files at launch with =goblins run shell --ro ../reference --rw ../project=. Repeat either flag as needed. Paths are relative to the directory where the CLI runs. The working directory stays writable. Resume reopens launch grants unless you removed them with =goblins revoke NAME PATH=.
 
@@ -256,13 +294,16 @@ Goblins is the sandbox either way, so Codex always runs with full access inside 
 Until this option, the agents always bypassed their prompts; a configuration that wants that now sets =bypassPermissions = true;=.
 
 * Scopes
+:PROPERTIES:
+:CUSTOM_ID: scopes
+:END:
 
 A scope is a named trust group. Its members share:
 
 - one network namespace, so services on =localhost= are reachable across them;
 - by default one PID namespace;
 - managed storage directories, such as a Gradle or Maven cache;
-- optionally one rootless Docker engine (see [[*Docker][Docker]]).
+- optionally one rootless Docker engine (see [[#docker][Docker]]).
 
 Each goblin keeps its own packages, environment and files. Use a scope when several goblins work on the same project and should share caches or services.
 
@@ -313,6 +354,9 @@ Only put goblins you trust equally in one scope.
 Scopes are shared-kernel confinement, not VM isolation. See [[file:docs/USAGE.org::*Scopes (Linux, no VM)][the scope reference]] for the full rules.
 
 * Docker
+:PROPERTIES:
+:CUSTOM_ID: docker
+:END:
 
 Goblins can give a scope its own rootless Docker engine. It does not use or need a Docker service on the host.
 
@@ -351,6 +395,9 @@ What to expect:
 See [[file:docs/USAGE.org::*Docker in a scope][Docker in a scope]] for all limits.
 
 * Ports
+:PROPERTIES:
+:CUSTOM_ID: ports
+:END:
 
 A server in a goblin is not reachable from the host until you forward a port to it: a host program that connects to the forward's host port is connected to the port on the goblin's =localhost=, so a dev server on =127.0.0.1:5173= opens in your browser. Forwards bind the host's =127.0.0.1= unless you give another address, and a taken port fails rather than moving.
 
@@ -390,6 +437,9 @@ goblins port free 9000                  # the forward on that host port, whoever
 A goblin asks with =goblin request-port 5173 --reason TEXT=; you approve it like a package, and can give it another host port (the TUI's =h=, =approve TOKEN 9000= in =--plain=). Its reply names the endpoint it got. =ports.requests = false= refuses its requests. Inside a goblin, =goblin port list= marks a reverse with =<-=. Mappings end when removed or when their goblin or scope stops; =goblins resume= makes configured ones again. Each goblin or scope holds at most 64, forwards and reverses together. See [[file:docs/USAGE.org::*Ports][Ports]].
 
 * Flake dev shells
+:PROPERTIES:
+:CUSTOM_ID: flake-dev-shells
+:END:
 
 Start a goblin inside a project flake's dev shell, like =nix develop=:
 
@@ -412,6 +462,9 @@ goblin flake run '#fmt' -- --check         # run the flake's apps
 The approval shows what changed: inputs, Nix files, packages, environment and what will be built. A goblin cannot change =flake.lock= behind your back; only locks you launched with or approved are trusted. See [[file:docs/USAGE.org::*Flake dev shells][the dev shell reference]].
 
 * Git worktrees
+:PROPERTIES:
+:CUSTOM_ID: git-worktrees
+:END:
 
 A goblin can work on its own branch in its own Git worktree of its repository, without planning it before the launch, and you open the same directories natively on the host:
 
@@ -425,10 +478,16 @@ mkGoblins {
 A goblin launched at a repository's root gets its worktree folder read-write and =GOBLINS_WORKTREES=. Inside the goblin, =goblin-worktree NAME= creates or enters a worktree on branch =NAME= and prints its path; Emacs follows the goblin there and =goblins resume= brings it back. The daemon never runs Git on the host. See [[file:docs/guides/WORKTREES.org][the worktrees guide]] for the layout, the checks and =goblin run --cwd=.
 
 * Goblins in virtual machines
+:PROPERTIES:
+:CUSTOM_ID: goblins-in-virtual-machines
+:END:
 
 With =runtime = "boxlite"=, a goblin, also Claude or Codex, runs in a virtual machine of its own, with its own kernel, Nix and disk. It supports only some of the settings. See [[file:docs/guides/BOXLITE.org][the guide]].
 
 * Secrets
+:PROPERTIES:
+:CUSTOM_ID: secrets
+:END:
 
 Keep tokens in one GPG-encrypted file on the host and choose which goblins get them. In a project, on the host:
 
@@ -440,6 +499,9 @@ goblins-secret grant morb NPM_TOKEN=npm-publish   # or give it to one goblin unt
 Inside the goblin, =goblin-secret run GH_TOKEN -- git push= sets the variable for that command only. The project's =.goblins= file holds the names, never the values, and a goblin that edits it gets nothing you have not approved. See [[file:docs/guides/SECRETS.org][the secrets guide]].
 
 * Raids
+:PROPERTIES:
+:CUSTOM_ID: raids
+:END:
 
 A /raid/ is a group of goblins that can message each other; goblins outside it are not reachable, apart from the host. The host invites goblins into a raid, or a goblin creates one and owns it. The owner can run new goblins into its raid with =goblin run CONFIG=, using only the configurations its =allowedRunTargets= lists, by default none, not even its own:
 
@@ -479,8 +541,11 @@ goblin send critic --message "Please review the build."
 When the owner leaves or stops, the raid pauses: its members keep running, but cannot message each other until you pick a new owner (=goblins raid set-owner=), or dissolve the raid (=goblins raid destroy=, with =--stop-members= to stop them too). The TUI and Emacs ask you when this happens. Codex and Claude Code goblins are woken when a message arrives. See [[file:docs/USAGE.org::*Raids][raids]] and [[file:docs/USAGE.org::*Manual inbox messaging][messaging]].
 
 * Command line
+:PROPERTIES:
+:CUSTOM_ID: command-line
+:END:
 
-=goblins --help= and =goblins help COMMAND= describe every command.
+The Goblins server runs as your normal user and keeps the sandboxes running when you close a client. Use =goblins --help= and =goblins help COMMAND= for the full command reference.
 
 ** On the host
 
@@ -525,7 +590,9 @@ Inside a goblin the command is =goblin=, so that a project's dev shell that ship
 
 #+begin_src sh
 goblin status                         # name, configuration, scope, raid
-goblin request-package NAME --reason TEXT
+goblin request-package yq --reason "Check the temperature units in the YAML samples"
+goblin host run --name read-sensor --timeout 30 --env PORT=/dev/ttyUSB0 \
+  --reason "Read one sample from the USB sensor" -- make sample
 goblin enable-docker --reason TEXT
 goblin request-port [HOST:]PORT --reason TEXT  # a forward from the host's 127.0.0.1
 goblin port list | remove SELECTOR    # the mappings in this goblin's network; removes forwards only
@@ -561,8 +628,11 @@ goblin terminal create|list|read|send|run|wait|close ...  # named terminals you 
 The Nix package installs completions for Fish, Bash and Zsh, including your configuration names and live goblin names. For a manual setup, use =goblins completions fish | source= or =source <(goblins completions bash)=.
 
 * Emacs
+:PROPERTIES:
+:CUSTOM_ID: emacs
+:END:
 
-The Emacs frontend is in [[file:emacs/][emacs/]]. It needs Emacs 28.1 or newer (29.1 for TRAMP), =magit-section= (part of Magit) and, for terminals, [[https://github.com/dakra/ghostel][Ghostel]] with its native module. Goblins installs no Emacs packages for you.
+The Emacs frontend is in [[file:emacs/][emacs/]]. It needs Emacs 28.1 or newer (29.1 for TRAMP), =magit-section= (part of Magit) and, for terminals, [[https://github.com/dakra/ghostel][Ghostel]] with its native module. Install =markdown-mode= for formatted messages. Goblins installs no Emacs packages for you.
 
 Add the directory to your load path, for example from the flake input in a Nix-managed Emacs configuration, or from a checkout:
 
@@ -575,11 +645,16 @@ Add the directory to your load path, for example from the flake input in a Nix-m
 
 If =goblins= is not on Emacs' =exec-path=, set =goblins-executable= to its absolute path.
 
-Main commands:
+Open =M-x goblins-workspace= for the sidebar shown at the top of this page. Use =M-x goblins-status= for an overview of requests across all goblins and the configurations you can launch.
+
+[[file:docs/images/emacs-status.png]]
 
 | Command                                      | Purpose                                                              |
 |----------------------------------------------+----------------------------------------------------------------------|
 | =goblins-workspace=                            | Sidebar of running goblins, with each goblin's terminals and windows |
+| =goblins-inbox=                                | Answer questions and read conversations with your goblins          |
+| =goblins-send-message=                         | Start a conversation with a running goblin                         |
+| =goblins-messages=                             | Follow the communications log and filter by raid or sender         |
 | =goblins-status=                               | Magit-style tree of goblins and requests; =a= / =d= accept or deny       |
 | =goblins-run=                                  | Pick a configuration and start it in a Ghostel buffer                |
 | =goblins-run-with-worktree=                    | Make a Git worktree of this repository and run a goblin in it        |
@@ -621,6 +696,9 @@ Emacs asks before opening a goblin's files (=goblins-editor-approval=). Finish e
 See [[file:emacs/README.org][the Emacs guide]] for all keys, the workspace layout, Evil bindings and options.
 
 * Security model and limitations
+:PROPERTIES:
+:CUSTOM_ID: security-model-and-limitations
+:END:
 
 - Goblins is shared-kernel confinement built on Linux namespaces and seccomp, not a virtual machine, except for a goblin with =runtime = "boxlite"=. Neither has been audited.
 - Network access is open by default. Set =allowedDomains = []= for an offline goblin.

@@ -181,7 +181,7 @@ Keep =full= for shared paths. The suggestions are to remove the feature paths th
 
 ** TODO Stop running the Rust tests twice in the merge gate
 
-The workspace and Nix package checks both use Nextest. The former shares a Cargo build and the latter uses isolated source sets, stub workspace members and per-package fixtures. Check what coverage still overlaps before removing any runs. Keep packaging validation. The separate question of sharing compiled dependencies across Nix derivations is in [[file:TODO.org][open work]].
+The workspace and Nix package checks both use Nextest. The former shares a Cargo build and the latter uses isolated source sets, stub workspace members and per-package fixtures. Check what coverage still overlaps before removing any runs. Keep packaging validation. Nix packages now [[file:../RESULTS.org][reuse compiled third-party dependencies]].
 
 ** DONE Replace the long fixed sleeps
 

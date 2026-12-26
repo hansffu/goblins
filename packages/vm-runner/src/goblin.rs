@@ -7,9 +7,7 @@
 //! box's Docker did not start, READY is followed by the exit code of the program
 //! that starts it.
 use crate::{Error, exit_code, share, terminal, vm};
-use boxlite::{
-    BoxCommand, BoxliteRuntime, LiteBox, NetworkSpec, experimental::nested_virtualization,
-};
+use boxlite::{BoxCommand, BoxliteRuntime, LiteBox, experimental::nested_virtualization};
 use futures::StreamExt;
 use goblins_init::{Command, Event};
 use goblins_tunnel::{FromGuest, OnDrop, Service, Size, Start, ToGuest, Tunnel, send_init};
@@ -48,6 +46,7 @@ const STOP: Duration = Duration::from_millis(1500);
 const SETUP: &str = concat!(
     include_str!("managed-files.sh"),
     include_str!("subordinate-ids.sh"),
+    include_str!("mount-store.sh"),
     include_str!("setup.sh")
 );
 
@@ -411,9 +410,6 @@ async fn boot(
     options.memory_mib = Some(config.memory_mib);
     options.disk_size_gb = Some(config.disk_gb);
     options.user = Some(format!("{uid}:{gid}"));
-    options.network = NetworkSpec::Enabled {
-        allow_net: vm::everything_but_the_host(),
-    };
     options.volumes = vec![
         vm::folder(&config.directory.join("files"), "/.goblins/files", false),
         vm::folder(&config.directory.join("store"), "/.goblins/store", true),
@@ -439,6 +435,16 @@ async fn boot(
         config.home,
         client,
         store.unwrap_or_default(),
+        Path::new("/.goblins/store")
+            .join(
+                config
+                    .guest_agent
+                    .file_name()
+                    .ok_or("missing guest agent name")?,
+            )
+            .join("bin/goblins-guest-agent")
+            .to_string_lossy()
+            .into_owned(),
     ];
     for path in share::outermost(&config.grants) {
         arguments.push(path.to_str().ok_or("a grant's path is not UTF-8")?.into());
@@ -579,6 +585,40 @@ pub fn run(config: &str, jail: bool) -> Result<i32, Error> {
 #[cfg(test)]
 mod tests {
     use std::{fs, process::Command};
+
+    #[test]
+    fn only_an_unavailable_agent_uses_the_image_tools_to_mount_the_store() {
+        let dir = goblins_unix::temp_directory().unwrap();
+        fs::create_dir(dir.join("shared")).unwrap();
+        fs::create_dir(dir.join("shared/package")).unwrap();
+        let script = concat!(
+            include_str!("mount-store.sh"),
+            r#"
+            mount() { echo "$@"; }
+            mount_store ./agent shared store
+            "#
+        );
+        for code in [0, 1, 126, 127] {
+            let helper = dir.join("agent");
+            fs::write(&helper, format!("#!/bin/sh\nexit {code}\n")).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::create_dir(dir.join("store")).unwrap();
+            let output = Command::new("/bin/sh")
+                .args(["-euc", script])
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(if code == 1 { 1 } else { 0 }));
+            if matches!(code, 126 | 127) {
+                assert_eq!(output.stdout, b"--bind shared/package store/package\n");
+            } else {
+                assert!(output.stdout.is_empty());
+            }
+            fs::remove_dir_all(dir.join("store")).unwrap();
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     /// The first subordinate ID beside these users and ranges, or the reason
     /// that there is none. The goblin's user is 1000.

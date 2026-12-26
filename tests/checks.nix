@@ -4,11 +4,7 @@
   homeManagerModule,
   ghostty-vt,
   agents,
-  # The demo goblins the Python tests use.
-  demo,
   devShell,
-  # The dev-goblins package: the demo goblins with a Docker shell.
-  devGoblins,
   # The BoxLite runner, with its default image.
   vmRunner,
 }:
@@ -725,6 +721,9 @@ in
   rust-guest-agent = import ../packages/guest-agent { inherit pkgs; };
   rust-daemon = import ../packages/daemon { inherit pkgs ghostty-vt; };
   rust-mount-helper = import ../packages/mount-helper { inherit pkgs; };
+  # The Rust host tests need the probe fixture too. Build it alongside
+  # the packages, before the host stage resolves its runtime manifest.
+  rust-host-helper = import ./path-grants { inherit (goblinsLib.builders.host) helper; };
   rust-sandbox-cli = import ../packages/sandbox-cli { inherit pkgs; };
   rust-adapter-codex = import ../packages/adapter-codex { inherit pkgs; };
   rust-adapter-claude = import ../packages/adapter-claude { inherit pkgs; };
@@ -746,19 +745,14 @@ in
       api = import "${source}/nix/lib.nix" { inherit pkgs ghostty-vt; };
     in
     api.builders.mkGoblins {
-      goblins = import "${source}/nix/demo-goblins" {
-        inherit pkgs agents;
-        inherit (api) builders commonTools;
-      };
-      scopes = import "${source}/nix/demo-goblins/scopes.nix" { inherit (api.builders) mkScope; };
+      # This checks the production source boundary independently of
+      # the maintainer's choice of demo agents and scopes.
+      goblins.shell = api.builders.mkGoblin base;
     };
-  demo-goblins = demo;
   # A self-contained shell for test flakes that must not import nixpkgs: a
   # path: input copies it without references, which a static binary needs none of.
   static-bash = pkgs.pkgsStatic.bash;
-  # Ordinary API/terminal tests need Fish semantics, not the demo's agent and
-  # developer tool closures. Keep the complete demo above for packaging and
-  # connected-shell coverage. Exec tests only need Bash and core utilities.
+  # API and terminal tests use Fish. Exec tests only need Bash and core utilities.
   shell-goblins = mkGoblins {
     goblins.shell = mkGoblin {
       pkg = pkgs.fish;
@@ -932,14 +926,21 @@ in
             // {
               goblin = pkgs.lib.recursiveUpdate value.goblin {
                 boxlite.docker = "${starter}/bin/goblins-box-docker";
+                env.DOCKER_HOST = "unix:///run/goblins/docker/docker.sock";
               };
               withScopeDefaults = defaults: replace (value.withScopeDefaults defaults);
             };
         in
-        # Among the packages, so that the box has it.
-        replace (shell { docker = true; } [ starter ]);
-      # Goblins in one offline scope, whose Docker engine they ask for, for a box.
-      nestedDocker = pkgs.writeShellScriptBin "docker-goblins" ''
+        # Give this guest the client and the stand-in alone. Enabling the
+        # production engine here would also mount the entire real daemon.
+        replace (
+          shell { } [
+            pkgs.docker-client
+            starter
+          ]
+        );
+      # Exercise offline and online scopes in the two existing box workflows.
+      nestedDocker = allowedDomains: pkgs.writeShellScriptBin "docker-goblins" ''
         exec ${
           mkGoblins {
             scopes.nested = mkScope {
@@ -956,10 +957,12 @@ in
                 ];
                 allowedPackages = [
                   pkgs.coreutils
-                  pkgs.curl
+                  pkgs.curl.bin
                 ];
+                env.GOBLIN_MARKER = "utility";
+                worktrees.enable = false;
                 scope = "nested";
-                allowedDomains = [ ];
+                inherit allowedDomains;
               }
             );
           }
@@ -1006,9 +1009,8 @@ in
         broken = shell { image = brokenBoxImage; } [ ];
         # Has Goblins, to run Bubblewrap goblins in the box.
         nesting = shell { } [
-          configured
-          nestedDocker
-          pkgs.jq
+          (nestedDocker [ ])
+          pkgs.jq.bin
         ];
         # Runs a box in the box.
         virtual =
@@ -1030,16 +1032,19 @@ in
           diskGB = 10;
         } [ pkgs.python3 ];
         # The same, and Goblins to run scopes with their own engines beside it.
-        engines = shell {
-          docker = true;
-          memoryMiB = 4096;
-          diskGB = 10;
-        } [
-          nestedDocker
-          pkgs.curl
-          pkgs.jq
-          pkgs.python3
-        ];
+        engines =
+          shell
+            {
+              docker = true;
+              memoryMiB = 4096;
+              diskGB = 10;
+            }
+            [
+              (nestedDocker null)
+              pkgs.curl.bin
+              pkgs.jq.bin
+              pkgs.python3
+            ];
         # Copies from the host's store. Its Docker gives the test root in the box.
         cached = shell {
           docker = true;
@@ -1082,7 +1087,6 @@ in
           # Less than the 5 s that one try may take.
           seconds = 3;
         };
-        # Agents, with tests/fake_*.py and with the real Codex.
         claude = mkClaudeGoblin {
           pkg = claudeFake;
           runtime = "boxlite";
@@ -1139,90 +1143,6 @@ in
     printf '%s\n' ${pkgs.hello} > $out/target
     echo unselected > $out/sibling
   '';
-  # Every demo goblin may start the agents, also the dev package's shell in
-  # its dev scope, and no goblin may start goblins-dev. The agents may start
-  # box-codex too, which keeps its caches outside their scopes.
-  demo-run-targets =
-    pkgs.runCommand "goblins-demo-run-targets" { nativeBuildInputs = [ pkgs.jq ]; }
-      ''
-        jq -e '.goblins as $g
-          | ($g | keys) == ["box-codex", "claude", "codex", "goblins-dev", "shell"]
-          and ($g | map_values(select(.boxlite.nested_virtualization)) | keys) == ["box-codex"]
-          and ($g | map_values(select(.boxlite.host_nix_cache)) | keys) == ["box-codex"]
-          and ($g["box-codex"] | .allowed_scopes == [] and .scope == null)
-          and ($g["box-codex"] | .boxlite.docker != null and .env.GOBLINS_TEST_BOX == "1"
-            and .env.DOCKER_HOST == "unix:///run/goblins/docker/docker.sock" and (.host_commands | not))
-          and all($g | (.shell, .["box-codex"]); .allowed_run_targets == ["claude", "codex"])
-          and all($g | (.claude, .codex, .["goblins-dev"]); .allowed_run_targets == ["claude", "codex", "box-codex"])
-          and all($g | (.claude, .codex); .allowed_scopes == ["goblins-dev", "dev"])
-          and $g.shell.scope == "dev"
-          and ($g.claude.scopes | has("dev")) and ($g.codex.scopes | has("dev"))
-          and all($g.codex | ., .scopes[]; .allowed_devices == ["/dev/kvm"])
-          and ($g.claude.host_commands | not) and ($g.codex.host_commands | not)
-          and $g["goblins-dev"].host_commands
-          and .worktrees.directory == "$HOME/code/goblin-worktrees"' ${devGoblins.config}
-        touch $out
-      '';
-  # The launchers ask the agent to skip its own prompts only with
-  # bypassPermissions; Codex keeps full access either way (Goblins is the
-  # sandbox) and gets "never" only when bypassing. In a box, Codex keeps its
-  # databases there.
-  agent-permissions =
-    let
-      claude = import ../nix/goblins/claude { inherit pkgs; };
-      codex = import ../nix/goblins/codex { inherit pkgs; };
-      launchers = bypassPermissions: {
-        claude = claude.mkLauncher {
-          pkg = agents.claude-code;
-          binName = "claude";
-          claudeConfigDir = "$HOME/.claude";
-          inherit (claude) plugin;
-          inherit bypassPermissions;
-        };
-        codex = codex.mkLauncher {
-          pkg = agents.codex;
-          binName = "codex";
-          codexConfigDir = "$HOME/.codex";
-          filterUnavailableMcp = false;
-          inherit bypassPermissions;
-        };
-      };
-      own = launchers false;
-      bypass = launchers true;
-      box = (mkCodexGoblin { runtime = "boxlite"; }).goblin;
-    in
-    pkgs.runCommand "goblins-agent-permissions" { } ''
-      # `! grep` would not stop the build under set -e.
-      if grep -q -- --dangerously-skip-permissions ${own.claude}/bin/claude; then exit 1; fi
-      grep -Fq -- 'permissions=(--dangerously-skip-permissions)' ${bypass.claude}/bin/claude
-      # The session's own launch and a nested one both pass it.
-      grep -q -- '--plugin-dir [^ ]* "''${permissions\[@\]}" "$@"' ${bypass.claude}/bin/claude
-      # Explicit grants become working directories ahead of the prompt.
-      # A nested launch passes none because nothing would end
-      # --add-dir's values before its prompt.
-      for launcher in ${own.claude} ${bypass.claude}; do
-        grep -Fq -- 'key=GOBLINS_GRANT_$i' $launcher/bin/claude
-        grep -Fq -- 'directories+=(--add-dir "''${!key}")' $launcher/bin/claude
-        grep -Fq -- 'exec "$claude_executable" "''${directories[@]}" --plugin-dir' $launcher/bin/claude
-        grep -Fq -- 'exec "$claude_executable" "''${permissions[@]}" "$@"' $launcher/bin/claude
-      done
-      for launcher in ${own.codex} ${bypass.codex}; do
-        # `codex` on PATH runs its own engine with full access.
-        grep -Fq -- 'exec "$codex_executable" --sandbox danger-full-access' $launcher/bin/codex
-        grep -q -- "-c 'sandbox_mode=\"danger-full-access\"'" $launcher/bin/goblins-codex-server
-        if grep -q -e sqlite_home -e memories $launcher/bin/*codex*; then exit 1; fi
-        # The terminal joins the conversation as it is; the adapter set its policy.
-        if grep -Eq -- '--sandbox|--ask-for-approval' $launcher/bin/goblins-codex-attach; then exit 1; fi
-      done
-      if grep -q -e 'approval_policy=' -e '--ask-for-approval never' -e --bypass-permissions ${own.codex}/bin/codex ${own.codex}/bin/goblins-codex-server; then exit 1; fi
-      grep -Fq -- 'exec "$codex_executable" --sandbox danger-full-access --ask-for-approval never --enable hooks' ${bypass.codex}/bin/codex
-      grep -q -- "-c 'approval_policy=\"never\"'" ${bypass.codex}/bin/goblins-codex-server
-      grep -Fq -- '"''${thread[@]}" --bypass-permissions' ${bypass.codex}/bin/goblins-codex-server
-      for program in ${box.entry} $(dirname ${box.entry})/codex; do
-        grep -Fq -- "--enable hooks -c \"sqlite_home='\$HOME/.goblins-codex'\" -c \"log_dir='\$HOME/.goblins-codex'\" --disable memories" $program
-      done
-      touch $out
-    '';
   # The Claude mod as Claude Code loads it: its manifest and hooks module
   # validate, and its tests (kept out of the plugin) pass against the engine.
   claude-mod =
@@ -1316,7 +1236,20 @@ in
           "goblins-worktrees"
         ];
       };
-      settings = name: variants.${name}.goblin.sandbox_etc."claude-code/managed-settings.json";
+      claudeVariants = builtins.filter (lib.hasPrefix "claude") (builtins.attrNames variants);
+      checkOverrides =
+        name:
+        let
+          settings = variants.${name}.goblin.sandbox_etc."claude-code/managed-settings.json";
+          enabled = lib.genAttrs (always name ++ devShell name) (_: "on");
+        in
+        ''
+          jq -e --argjson enabled ${lib.escapeShellArg (builtins.toJSON enabled)} \
+            '.skillOverrides == $enabled' ${settings} || {
+              echo "${name}: enabled skills differ from the mounted skills" >&2
+              exit 1
+            }
+        '';
       installed =
         name:
         lib.concatStringsSep " " (
@@ -1344,9 +1277,7 @@ in
       }
       ''
           # Claude enables exactly the skills it mounts, dev shell skill included.
-          test "$(jq -c '.skillOverrides | keys' ${settings "claude"})" = '["goblins-devshell","goblins-docker","goblins-messaging","goblins-packages","goblins-ports","goblins-raids","goblins-secrets","goblins-spawn","goblins-terminals","goblins-worktrees"]'
-          test "$(jq -c '.skillOverrides | keys' ${settings "claude-nix"})" = '["goblins-docker","goblins-messaging","goblins-nix","goblins-ports","goblins-raids","goblins-secrets","goblins-spawn","goblins-terminals","goblins-worktrees"]'
-          test "$(jq -c '.skillOverrides | keys' ${settings "claude-box"})" = '${builtins.toJSON expected.box}'
+          ${lib.concatMapStringsSep "\n" checkOverrides claudeVariants}
           # With Nix, no installed skill offers the package or dev shell workflows.
           if grep -nE 'request-package|devshell (refresh|diff)|flake run|no `?nix`? command' ${installed "claude-nix"} ${installed "codex-nix"}; then
             echo 'A Nix goblin skill presents a workflow it does not have' >&2

@@ -13,7 +13,7 @@ All nine tasks are complete. The baseline below describes =ac83ec6=. See [[file:
 6. Catalogue evaluation uses the pinned nixpkgs store path ([[file:../adr/0020-catalogue-from-the-pinned-store-path.md][ADR 0020]]).
 7. Dev-shell tests kept real nixpkgs and changed how the input is locked. The proposed static Bash replacement was dropped.
 8. The project remeasured worker counts and scheduling after the evaluation changes.
-9. The Nix check stage moved to four jobs with four cores each. [[file:TODO.org][Sharing dependencies across derivations]] remains a separate experiment.
+9. The Nix check stage moved to four jobs with four cores each. A later change let packages reuse compiled third-party Rust dependencies. See the [[file:../RESULTS.org][rebuild measurements]].
 
 ** Dev-shell measurements for task 7
 

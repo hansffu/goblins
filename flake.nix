@@ -40,17 +40,6 @@
         goblins = demoGoblins;
         scopes = demoScopes;
       };
-      # The demo goblins for the Python tests, whose shells start shells.
-      testGoblins = goblinsLib.builders.mkGoblins {
-        goblins = demoGoblins // {
-          shell = import ./nix/demo-goblins/shell.nix {
-            inherit pkgs;
-            inherit (goblinsLib.builders) mkGoblin;
-            options.allowedRunTargets = [ "shell" ];
-          };
-        };
-        scopes = demoScopes;
-      };
       # Links BoxLite. Nothing an ordinary installation holds refers to it.
       vmRunner = import ./packages/vm-runner { inherit pkgs; };
       dockerShell = import ./nix/demo-goblins/shell.nix {
@@ -163,10 +152,8 @@
           homeManagerModule
           ghostty-vt
           devShell
-          devGoblins
           vmRunner
           ;
-        demo = testGoblins;
         agents = llm-agents.packages.${system};
       };
       formatter.${system} = pkgs.nixfmt;

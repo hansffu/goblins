@@ -124,7 +124,11 @@ class NixWorkflow(unittest.TestCase):
             self.assertIn(str(link), roots)
 
         with step("nix shell runs a tool from nixpkgs"):
-            self.assertIn("jq-", self.run_ok(terminal, "nix shell \"path:$NIXPKGS#jq\" -c jq --version", timeout=600))
+            # Keep a real flake lookup, but hash only this project's flake.
+            # The pinned nixpkgs tree is already in the shared store.
+            (self.project / "flake.nix").write_text(
+                '{ outputs = { self }: { packages.x86_64-linux.jq = (import (builtins.getEnv "NIXPKGS") {}).jq; }; }\n')
+            self.assertIn("jq-", self.run_ok(terminal, 'nix shell --impure "path:$PWD#jq" -c jq --version', timeout=600))
 
         with step("asking for a package or a dev shell points the agent at Nix instead"):
             output, code = self.run_in(terminal, "goblin request-package jq --reason 'nix test'")

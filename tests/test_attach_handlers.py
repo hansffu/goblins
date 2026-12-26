@@ -11,12 +11,11 @@ import socket
 import struct
 import subprocess
 import termios
-import time
 import unittest
 import uuid
 
 from build_support import fixture_app
-from daemon_support import Daemon, RPC, receive
+from daemon_support import Daemon, RPC, frame, receive
 from support import step
 from terminal_support import Terminal
 from test_exec import host_processes
@@ -25,31 +24,20 @@ from api_contract import validate_completion, validate_notification
 BASH = ["--noprofile", "--norc", "-c"]
 
 
-def encode(value):
-    body = json.dumps(value).encode()
-    return f"Content-Length: {len(body)}\r\n\r\n".encode() + body
-
-
 class ServerAgentWorkflow(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.application = fixture_app("exec-goblins")
-
     def setUp(self):
-        self.d = Daemon(self.application)
+        self.d = Daemon(fixture_app("exec-goblins"))
         self.addCleanup(self.d.close)
-        self.marker = "4" + str(time.time_ns() % 10**8)
+        self.marker = f"4{self.d.process.pid:07d}"
 
-    def manifest(self, client, server=None, on_detach=None, timeout=30, wait_for=(), resume=None):
+    def manifest(self, client, on_detach=None):
         """The fixture's bash goblin with attach handlers."""
         config = json.loads(Path(self.d.manifest).read_text())
         goblin = config["goblins"]["shell"]
-        goblin["args"] = BASH + [server or f"echo SERVER_UP; exec sleep {self.marker}0"]
-        goblin["on_attach"] = {"command": ["bash"] + BASH + [client], "timeout": timeout,
-                               "wait_for": list(wait_for)}
+        goblin["args"] = BASH + [f"echo SERVER_UP; exec sleep {self.marker}0"]
+        goblin["resume_command"] = BASH + [f"echo RESUMED={{session_id}}; exec sleep {self.marker}5"]
+        goblin["on_attach"] = {"command": ["bash"] + BASH + [client], "timeout": 30, "wait_for": []}
         goblin["on_detach"] = on_detach
-        if resume is not None:
-            goblin["resume_command"] = resume
         path = Path(self.d.temp.name) / f"attach-{uuid.uuid4().hex}.json"
         path.write_text(json.dumps(config))
         return str(path)
@@ -75,7 +63,7 @@ class ServerAgentWorkflow(unittest.TestCase):
         params = {"version": version, "rows": rows, "cols": cols}
         if replay is not None:
             params["replay"] = replay
-        peer.sendall(encode({"jsonrpc": "2.0", "method": "attach.hello", "params": params}))
+        peer.sendall(frame({"jsonrpc": "2.0", "method": "attach.hello", "params": params}))
         self.addCleanup(peer.close)
         return peer
 
@@ -97,15 +85,20 @@ class ServerAgentWorkflow(unittest.TestCase):
     def wait_gone(self, marker):
         self.d.wait(lambda: not host_processes(marker))
 
+    def finish_attachment(self, session, peer):
+        # A frontend closes when its stream ends. Until then the next attach waits.
+        while peer.recv(4096):
+            pass
+        peer.close()
+        self.d.wait(lambda: self.d.get(session)["terminal_detached"])
+
     def test_a_server_agent_with_attach_handlers(self):
         d, marker = self.d, self.marker
         # The client reports its conversation and size; "quit" ends it,
         # anything else leaves it running.
         manifest = self.manifest(
             f"echo CLIENT={{session_id}},$(stty size | tr ' ' x); read line; "
-            f"[ \"$line\" = quit ] && exit 0; exec sleep {marker}1",
-            server=f"echo SERVER_UP; exec sleep {marker}0",
-            resume=BASH + [f"echo RESUMED={{session_id}}; exec sleep {marker}5"])
+            f"[ \"$line\" = quit ] && exit 0; exec sleep {marker}1")
         with step("the server starts without a terminal"):
             session = d.start(manifest=manifest)["session"]
             record = d.get(session)
@@ -156,11 +149,7 @@ class ServerAgentWorkflow(unittest.TestCase):
                 received += chunk
             self.assertTrue(received.startswith(b"\0\0\0\0CLIENT=c819,31x121"), received)
             d.cli("detach", session)
-            # A frontend closes when its stream ends; until then the next attach waits.
-            while peer.recv(4096):
-                pass
-            peer.close()
-            d.wait(lambda: d.get(session)["terminal_detached"])
+            self.finish_attachment(session, peer)
 
         with step("stopping the goblin ends its client"):
             d.wait(lambda: d.record(session) and d.record(session)["variables"].get("session_id"))
@@ -176,7 +165,15 @@ class ServerAgentWorkflow(unittest.TestCase):
         with step("resume runs the resume command and waits for this run's variables"):
             record = d.record(session)
             d.wait_record_released(record["id"])
-            again = d.rpc.call("sessions.start", {"key": uuid.uuid4().hex, "configuration": manifest,
+            self.wait_gone(f"sleep {marker}0")
+            # Add onDetach to the resumed run. Earlier detaches still exercise
+            # the path without a handler and cannot leave a false success marker.
+            resumed = self.manifest(
+                'echo CLIENT={session_id}; read line; [ "$line" = stubborn ] || exit 0; '
+                f"set -m; env --ignore-signal=HUP --ignore-signal=TERM sleep {marker}2 & set +m; "
+                f"echo CLIENT_UP; exec env --ignore-signal=HUP --ignore-signal=TERM sleep {marker}1",
+                on_detach=["sh", "-c", f"echo detach {{attach.pid}} > /tmp/on-detach-{marker}-{{session_id}}"])
+            again = d.rpc.call("sessions.start", {"key": uuid.uuid4().hex, "configuration": resumed,
                                                   "recreate": record["id"], "rows": 24, "cols": 100,
                                                   "detached": True})["session"]
             d.wait(lambda: d.get(again)["state"] == "running", timeout=60)
@@ -188,33 +185,30 @@ class ServerAgentWorkflow(unittest.TestCase):
             reply, _ = self.handshake(peer)
             self.assertTrue(reply["result"]["attached"])
             self.assertIn(b"CLIENT=c819", peer.recv(4096))
+            peer.sendall(b"quit\n")
+            self.finish_attachment(again, peer)
 
-    def test_detach_runs_on_detach_and_ends_a_stubborn_client(self):
-        d, marker = self.d, self.marker
-        client = (f"set -m; env --ignore-signal=HUP --ignore-signal=TERM sleep {marker}2 & set +m; "
-                  f"echo CLIENT_UP; exec env --ignore-signal=HUP --ignore-signal=TERM sleep {marker}1")
-        session = d.start(manifest=self.manifest(client, on_detach=[
-            "sh", "-c", f"echo detach {{attach.pid}} > /tmp/on-detach-{marker}"]))["session"]
-        self.set_variables(session, session_id="x")
-        other = subprocess.Popen([str(d.app), "--state-dir", str(d.state), "exec", session, "--",
-                                  "sleep", f"{marker}3"])
-        self.addCleanup(other.kill)
-        cli = self.attach(session)
-        cli.expect(r"CLIENT_UP\n")
-        d.wait(lambda: len(host_processes(f"sleep {marker}")) == 4)
-        d.cli("detach", session)
-        self.assertEqual(cli.wait(), 0)
-        # The client and what it left in its own process group are gone.
-        self.wait_gone(f"sleep {marker}1")
-        self.wait_gone(f"sleep {marker}2")
-        # onDetach ran with the client's PID; the main command and an
-        # unrelated exec are untouched.
-        written = subprocess.run([str(d.app), "--state-dir", str(d.state), "exec", session, "--",
-                                  "cat", f"/tmp/on-detach-{marker}"], capture_output=True, text=True).stdout
-        self.assertRegex(written, r"^detach \d+\n$")
-        self.assertTrue(host_processes(f"sleep {marker}0"))
-        self.assertTrue(host_processes(f"sleep {marker}3"))
-        self.assertTrue(d.get(session)["terminal_detached"])
+        with step("onDetach runs and ends a stubborn client without disturbing an unrelated exec"):
+            self.set_variables(again, session_id="x")
+            other = subprocess.Popen([str(d.app), "--state-dir", str(d.state), "exec", again, "--",
+                                      "sleep", f"{marker}3"])
+            self.addCleanup(other.wait, timeout=10)
+            self.addCleanup(other.kill)
+            cli = self.attach(again)
+            cli.expect(r"CLIENT=x\n")
+            cli.send("stubborn\n")
+            cli.expect(r"CLIENT_UP\n")
+            d.wait(lambda: len(host_processes(f"sleep {marker}")) == 4)
+            d.cli("detach", again)
+            self.assertEqual(cli.wait(), 0)
+            # Both client processes are gone, including the separate process group.
+            self.wait_gone(f"sleep {marker}1")
+            self.wait_gone(f"sleep {marker}2")
+            written = d.cli("exec", again, "--", "cat", f"/tmp/on-detach-{marker}-x").stdout
+            self.assertRegex(written, r"^detach \d+\n$")
+            self.assertTrue(host_processes(f"sleep {marker}5"))
+            self.assertTrue(host_processes(f"sleep {marker}3"))
+            self.assertTrue(d.get(again)["terminal_detached"])
 
 
 if __name__ == "__main__":

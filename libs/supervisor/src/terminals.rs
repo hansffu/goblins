@@ -89,8 +89,13 @@ impl Entry {
     /// output or the clock settled, and when its program has exited and its
     /// output is read, report the waits left and the exit. Returns whether
     /// the exit was reported by this call.
-    fn pane_tick(&mut self, id: u64, ended_goblin: bool, events: &mut VecDeque<Event>) -> bool {
-        let now = Instant::now();
+    fn pane_tick(
+        &mut self,
+        id: u64,
+        ended_goblin: bool,
+        events: &mut VecDeque<Event>,
+        now: Instant,
+    ) -> bool {
         let fed = self.io.take_fed();
         let eof = self.io.eof;
         let Some(pane) = self.pane.as_mut() else {
@@ -491,6 +496,14 @@ impl Terminals {
     /// whose exit was just reported: everything they started is to be
     /// cancelled, as a descendant may still hold the PTY.
     pub fn tick(&mut self, ended: bool, events: &mut VecDeque<Event>) -> Vec<u64> {
+        self.tick_with_clock(ended, events, Instant::now)
+    }
+    fn tick_with_clock(
+        &mut self,
+        ended: bool,
+        events: &mut VecDeque<Event>,
+        now: impl Fn() -> Instant,
+    ) -> Vec<u64> {
         let mut cancel = vec![];
         if events.len() == crate::engine::EVENTS {
             return cancel;
@@ -516,13 +529,13 @@ impl Terminals {
             if let TerminalId::Process(process) = id
                 && entry.pane.is_some()
             {
-                if entry.pane_tick(process, ended, events) {
+                if entry.pane_tick(process, ended, events, now()) {
                     cancel.push(process);
                 }
                 // The frontend of an ended terminal reads what is queued
                 // for one more second.
                 if let Some(closing) = entry.pane.as_ref().and_then(|p| p.closing) {
-                    if entry.io.connected() && Instant::now() >= closing {
+                    if entry.io.connected() && now() >= closing {
                         entry.io.close_stream();
                     }
                     left = !entry.io.connected();
@@ -767,6 +780,14 @@ mod tests {
         terminals.pane(id, master, 24, 80, None).unwrap();
         (terminals, slave, VecDeque::new())
     }
+    fn exit_time(terminals: &Terminals, id: u64) -> Instant {
+        terminals.entries[&TerminalId::Process(id)]
+            .pane
+            .as_ref()
+            .unwrap()
+            .exited_at
+            .unwrap()
+    }
     fn print(slave: &std::os::fd::OwnedFd, text: &str) {
         let mut slave = fs::File::from(slave.try_clone().unwrap());
         slave.write_all(text.as_bytes()).unwrap();
@@ -988,10 +1009,13 @@ mod tests {
         terminals.call(1, 5, wait(Condition::Exit, 60_000), &mut events);
         print(&slave, "late\r\n");
         terminals.pane_exited(5, None, Some(9));
-        terminals.tick(false, &mut events);
+        let exit = exit_time(&terminals, 5);
+        let deadline = exit + Duration::from_secs(1);
+        terminals.tick_with_clock(false, &mut events, || exit);
         assert!(events.is_empty());
-        std::thread::sleep(DRAIN + Duration::from_millis(100));
-        terminals.tick(false, &mut events);
+        terminals.tick_with_clock(false, &mut events, || deadline - Duration::from_nanos(1));
+        assert!(events.is_empty());
+        terminals.tick_with_clock(false, &mut events, || deadline);
         let exited = result(&mut events, 1).unwrap();
         assert_eq!(exited["signal"], 9);
         assert_eq!(exited["text"], "late");
@@ -1079,7 +1103,21 @@ mod tests {
         );
         terminals.detach(id, &mut events);
         assert_eq!(client.read(&mut [0; 1]).unwrap(), 0);
+        // The frontend owns the stream until it closes. A send arriving
+        // after close need not wait for another supervisor tick.
+        let send = || Call::Send {
+            text: Some("away".into()),
+            keys: vec![],
+        };
+        assert_eq!(
+            terminals.answer(1, 5, send()).unwrap().unwrap_err(),
+            "the terminal is being detached"
+        );
         drop(client);
+        assert_eq!(
+            terminals.answer(2, 5, send()).unwrap().unwrap(),
+            json!({"accepted":true})
+        );
         terminals.tick(false, &mut events);
         assert!(terminals.has(5));
         assert_eq!(terminals.status(id), TerminalStatus::default());
@@ -1124,6 +1162,20 @@ mod tests {
         let (mut terminals, slave, mut events) = pane(5);
         let id = TerminalId::Process(5);
         let (server, client) = UnixStream::pair().unwrap();
+        // Keep backpressure independent of the host's default buffer size.
+        let size: libc::c_int = 4096;
+        assert_eq!(
+            unsafe {
+                libc::setsockopt(
+                    server.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_SNDBUF,
+                    (&size as *const libc::c_int).cast(),
+                    std::mem::size_of_val(&size) as _,
+                )
+            },
+            0
+        );
         terminals.attach(id, server, 24, 80, Replay::Vt, &mut events);
         terminals.tick(false, &mut events);
         // More than a socket buffer holds, which nobody reads.
@@ -1134,20 +1186,33 @@ mod tests {
             terminals.tick(false, &mut events);
         }
         terminals.pane_exited(5, Some(0), None);
+        let exit = exit_time(&terminals, 5);
+        let drained = exit + Duration::from_secs(1);
+        let closed = drained + Duration::from_secs(1);
         drop(slave_file);
         drop(slave);
         for _ in 0..4 {
-            terminals.tick(false, &mut events);
+            terminals.tick_with_clock(false, &mut events, || exit);
         }
         assert!(terminals.has(5));
         // The queue is full, so the exit waits out its second of reading.
-        std::thread::sleep(DRAIN + Duration::from_millis(100));
-        terminals.tick(false, &mut events);
-        assert!(events.iter().any(|e| matches!(e, Event::Exited { id: 5, .. })));
+        terminals.tick_with_clock(false, &mut events, || drained - Duration::from_nanos(1));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::Exited { id: 5, .. }))
+        );
+        terminals.tick_with_clock(false, &mut events, || drained);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Exited { id: 5, .. }))
+        );
         assert!(terminals.has(5), "the frontend gets one more second");
-        std::thread::sleep(DRAIN + Duration::from_millis(100));
-        terminals.tick(false, &mut events);
-        terminals.tick(false, &mut events);
+        terminals.tick_with_clock(false, &mut events, || closed - Duration::from_nanos(1));
+        assert!(terminals.has(5));
+        terminals.tick_with_clock(false, &mut events, || closed);
+        terminals.tick_with_clock(false, &mut events, || closed);
         assert!(!terminals.has(5), "closed even though it was not read");
         drop(client);
     }
@@ -1383,9 +1448,9 @@ mod tests {
         client: &mut UnixStream,
         events: &mut VecDeque<Event>,
     ) -> Vec<u8> {
-        client
-            .set_read_timeout(Some(Duration::from_millis(100)))
-            .unwrap();
+        // Only tick writes to the stream, so once a read would block
+        // there is nothing in flight to wait for.
+        client.set_nonblocking(true).unwrap();
         let mut bytes = vec![];
         let mut buf = [0; 65536];
         loop {
@@ -1393,17 +1458,11 @@ mod tests {
             match client.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => bytes.extend_from_slice(&buf[..n]),
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    break;
-                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(e) => panic!("read the frontend's stream: {e}"),
             }
         }
+        client.set_nonblocking(false).unwrap();
         bytes
     }
     fn screen_of(terminals: &mut Terminals, id: TerminalId) -> &mut crate::screen::Screen {

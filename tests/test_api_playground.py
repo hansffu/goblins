@@ -70,7 +70,7 @@ class PlaygroundTests(unittest.TestCase):
             assets = Path(directory)
             (assets / "index.html").write_text("<title>Upstream Playground</title>")
             server = ThreadingHTTPServer(("127.0.0.1", 0), partial(playground.Handler, assets=assets))
-            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
             worker.start()
             try:
                 base = f"http://127.0.0.1:{server.server_port}"

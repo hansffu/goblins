@@ -72,9 +72,9 @@ class DevShellWorkflow(unittest.TestCase):
         # A small input for steps that add one: a path: input is hashed whole.
         cls.tools = fixture_path(FLAKE + "#checks.x86_64-linux.static-bash^out")
 
-    def setUp(self):
+    def start_daemon(self, **options):
         self.counter = 0
-        self.d = Daemon()
+        self.d = Daemon(**options)
         self.addCleanup(self.d.close)
 
     def git(self, repo, *args):
@@ -115,18 +115,6 @@ class DevShellWorkflow(unittest.TestCase):
         output, _ = self.run_in(terminal, "bash -c '. /run/goblins/devshell/env.sh >/dev/null; printf \"N=%s\\n\" $DEV_MARKER'")
         return re.search(r"N=(\S*)", output)[1]
 
-    def pending_refresh(self, session):
-        def ready():
-            time.sleep(.25)
-            rpc = self.d.host()
-            try:
-                return next((r for r in rpc.call("permissions.list", {"session": session})
-                             if r["kind"] == "devshell" and r["state"] == "pending"
-                             and r.get("preview")), None)
-            finally:
-                rpc.close()
-        return self.d.wait(ready, timeout=180)
-
     def refreshes(self):
         return [r for r in self.d.permissions() if r["kind"] == "devshell"]
 
@@ -135,6 +123,7 @@ class DevShellRefreshWorkflow(DevShellWorkflow):
     """A person works in a flake's dev shell, edits the flake and refreshes it."""
 
     def test_work_in_a_dev_shell_edit_the_flake_and_refresh(self):
+        self.start_daemon()
         root = tempfile.TemporaryDirectory(prefix="goblin-devshell-repo-")
         self.addCleanup(root.cleanup)
         repo = Path(root.name)
@@ -200,7 +189,7 @@ class DevShellRefreshWorkflow(DevShellWorkflow):
             roots = self.d.state / record["id"] / "resources/roots"
             sources = len(list(roots.glob("*-source")))
             n = self.send(shell, "goblin devshell refresh")
-            pending = self.pending_refresh(record["id"])
+            pending = self.d.pending_refresh(record["id"])
             # A Nix garbage collection while the host decides cannot remove
             # what it is shown: the candidate's source is rooted. This needs
             # real Nix, so it is checked here rather than in a unit test.
@@ -212,7 +201,7 @@ class DevShellRefreshWorkflow(DevShellWorkflow):
         with step("approve a refresh while the workspace keeps changing"):
             output, code = self.run_in(shell, "goblin devshell refresh --reason 'pick up marker' >/tmp/refresh.log 2>&1 &")
             self.assertEqual(code, 0, output)
-            pending = self.pending_refresh(record["id"])
+            pending = self.d.pending_refresh(record["id"])
             self.assertEqual(pending["package"], "refresh")
             self.assertEqual([f["path"] for f in pending["preview"]["files"]], ["marker"])
             self.assertIn({"name": "DEV_MARKER", "change": "changed", "old": "original", "new": "edited",
@@ -265,7 +254,7 @@ class DevShellRefreshWorkflow(DevShellWorkflow):
             self.assertIn(f"INPUTS    [A] extra path:{self.tools}", output)
             self.assertEqual(lock.read_text(), trusted_lock)
             n = self.send(shell, "goblin devshell refresh --lock")
-            pending = self.pending_refresh(record["id"])
+            pending = self.d.pending_refresh(record["id"])
             self.assertEqual(pending["package"], "refresh --lock")
             self.assertEqual(pending["preview"]["attention"],
                              [{"kind": "new-input", "input": "extra", "source": f"path:{self.tools}"}])
@@ -333,6 +322,7 @@ class DevShellConfinementWorkflow(DevShellWorkflow):
         return flake, safe, outside, fetch
 
     def test_launch_grants_are_visible_to_the_evaluator_until_revoked(self):
+        self.start_daemon()
         flake, safe, outside, fetch = self.project()
         cwd = outside.parent / "cwd"
         cwd.mkdir()
@@ -348,6 +338,7 @@ class DevShellConfinementWorkflow(DevShellWorkflow):
         self.assertIn("outside the sandbox", output)
 
     def test_evaluation_cannot_reach_the_host_or_build_before_approval(self):
+        self.start_daemon()
         flake, safe, outside, fetch = self.project()
 
         with step("a dev shell that reads the host does not launch"):
@@ -404,8 +395,7 @@ class DevShellConfinementWorkflow(DevShellWorkflow):
 
     def test_an_operator_limits_how_long_a_refresh_may_evaluate(self):
         flake, safe, _, _ = self.project()
-        self.d = Daemon(env={**os.environ, "GOBLINS_EVALUATION_TIMEOUT": "5"})
-        self.addCleanup(self.d.close)
+        self.start_daemon(env={**os.environ, "GOBLINS_EVALUATION_TIMEOUT": "5"})
         shell = self.run_cli(flake.parent, "--dev-shell", ".", "--name", "slow")
         shell.expect(r"(?:^|\n)hook-ran in ")
         flake.write_text(safe.replace('DEV_MARKER = "original";', ENDLESS))

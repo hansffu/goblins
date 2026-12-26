@@ -80,7 +80,7 @@ def host_server(test, port, body):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
     test.addCleanup(server.server_close)
     test.addCleanup(server.shutdown)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True).start()
 
 
 class PortsWorkflow(unittest.TestCase):
@@ -143,7 +143,7 @@ class PortsWorkflow(unittest.TestCase):
         with socket.socket() as s:
             s.bind(("127.0.0.1", port))
 
-    def test_forwards_and_host_reverses_of_an_offline_goblin(self):
+    def test_forwards_and_reverses_of_offline_goblins(self):
         launch = self.d.start("shop", agent_name="shop")
         session = launch["session"]
         with step("a configured forward reaches a server on the goblin's 127.0.0.1"):
@@ -241,6 +241,8 @@ class PortsWorkflow(unittest.TestCase):
             self.d.wait(lambda: self.d.get(resumed["session"])["state"] == "running", timeout=60)
             self.assertEqual([m["spec"] for m in self.d.get(resumed["session"])["ports"]], ["0:8000"])
 
+        self.check_configured_reverse(resumed["session"])
+
     def test_scope_mappings_outlive_the_member_that_started_the_scope(self):
         host_server(self, 18432, "scope-reverse")
         first = self.d.start("member", agent_name="first")["session"]
@@ -280,7 +282,8 @@ class PortsWorkflow(unittest.TestCase):
             self.refused(forward["host_port"])
             self.assertEqual(self.list("--scope", "work")["mappings"], [reverse])
 
-    def test_a_configured_reverse_leads_an_offline_goblin_to_one_host_port(self):
+    def check_configured_reverse(self, shop):
+        """Check desk's configured reverse and a launch that conflicts with shop's forward."""
         host_server(self, 18431, "reverse-ok")
         session = self.d.start("desk", agent_name="desk")["session"]
         with step("the reverse is recorded and reached on 127.0.0.1, ::1 and localhost, ::1 first by a Node-like client"):
@@ -311,8 +314,7 @@ class PortsWorkflow(unittest.TestCase):
 
         with step("a forward and a reverse on one goblin port, or on one host port, fail the launch naming the first"):
             self.assertIn("is the target of forward 0:7000", self.refused_launch("clash"))
-            self.d.start("shop", agent_name="shop")
-            self.d.cli("port", "forward", "shop", "18433:8000")
+            self.d.cli("port", "forward", shop, "18433:8000")
             self.assertIn("host port 18433 is bound by forward 18433:8000 held by goblin shop",
                           self.refused_launch("borrower"))
 

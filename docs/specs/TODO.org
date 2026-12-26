@@ -28,10 +28,6 @@ A detached =goblin host run= sends a completion notice. To distinguish waiting f
 
 =packages/sandbox-cli/default.nix= still links =/run/goblins/bin/goblins= for conversations recorded before the rename to =goblin=. Check resumed conversations before removing the link. See [[file:NIX-AND-HOST-COMMANDS.org][the CLI rename]].
 
-* TODO Measure sharing compiled Rust dependencies across Nix builds
-
-The workspace runner shares Cargo builds. The separate package derivations in =nix/builders/rust.nix= still compile their own dependencies. Prototype a shared dependency build and compare it with parallel Nix builds using the [[file:../RESULTS.org][recorded rebuild measurements]] as a starting point. Preserve each package's source isolation.
-
 * TODO Measure state subscriptions on a slow remote link
 
 The [[file:REMOTE-GOBLINS.org][real-machine checklist]] passed, including staying connected with many goblins on a slow link. The report gives no measurements of load, bandwidth or reconnect frequency. =Controller::publish= sends replacement snapshots with a 900 KiB target, and the daemon drops a connection when queued output exceeds 2 MiB. Measure whether Emacs repeatedly reconnects over SSH under load. If it does, try SSH compression before considering deltas or dropping superseded snapshots, which would require handling sequence gaps.

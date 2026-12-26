@@ -13,7 +13,7 @@ from support import command, lock_flake, pinned_nixpkgs, step
 from test_devshell import TEMPLATE
 
 
-class WorktreeWorkflow(unittest.TestCase):
+class WorktreeCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.application = fixture_app("worktree-goblins")
@@ -86,6 +86,8 @@ class WorktreeWorkflow(unittest.TestCase):
         self.assertEqual(resumed["state"], "running", resumed)
         return resumed
 
+
+class WorktreeDelegationWorkflow(WorktreeCase):
     def test_worktree_grants_follow_delegation_and_replay(self):
         checkout = self.repository()
         linked = self.link(checkout, "fix")
@@ -139,6 +141,8 @@ class WorktreeWorkflow(unittest.TestCase):
                 hidden = linked if path == folder else checkout / "file"
                 self.assertEqual(self.run_in(record["id"], f'test ! -e "{hidden}"')[0], 0)
 
+
+class WorktreeWorkflow(WorktreeCase):
     def test_disabled_or_forged_layout_grants_nothing(self):
         checkout = self.repository()
         linked = self.link(checkout, "fix")
@@ -305,13 +309,8 @@ class WorktreeWorkflow(unittest.TestCase):
             self.assertIsNone(record["selected_directory"])
 
 
-class DevShellWorktreeWorkflow(WorktreeWorkflow):
+class DevShellWorktreeWorkflow(WorktreeCase):
     """A dev shell whose flake is in a worktree."""
-
-    # The inherited workflow ran in the class above.
-    test_work_on_a_branch_in_a_worktree = None
-    test_worktree_grants_follow_delegation_and_replay = None
-    test_disabled_or_forged_layout_grants_nothing = None
 
     def flake(self, directory, marker):
         (directory / "flake.nix").write_text(
@@ -342,18 +341,6 @@ class DevShellWorktreeWorkflow(WorktreeWorkflow):
                                      """bash -c '. /run/goblins/devshell/env.sh >/dev/null && echo "$DEV_MARKER"'""")
         self.assertEqual((code, out.splitlines()), (0, [str(cwd), branch, marker]), err)
 
-    def test_resume_a_dev_shell_launched_in_a_linked_worktree(self):
-        checkout = self.flake_checkout()
-        worktree = self.link(checkout, "fix")
-        self.flake(worktree, "linked")
-        self.git(worktree, "add", "flake.nix")
-        record = self.launch_shell(worktree)
-        self.assert_shell(record, worktree, "fix", "linked")
-        resumed = self.resume(record["id"])
-        self.assertEqual(resumed["skipped"], [])
-        self.assertEqual(resumed["selected_directory"], {"label": "fix", "path": str(worktree)})
-        self.assert_shell(resumed, worktree, "fix", "linked")
-
     def test_selecting_a_worktree_keeps_the_main_dev_shell_on_resume(self):
         checkout = self.flake_checkout()
         worktree = self.link(checkout, "fix")
@@ -369,42 +356,45 @@ class DevShellWorktreeWorkflow(WorktreeWorkflow):
         self.assertEqual(resumed["selected_directory"], {"label": "fix", "path": str(worktree)})
         self.assert_shell(resumed, checkout, "main", "original")
 
-    def test_the_initial_launch_and_a_refresh_evaluate_a_worktree_flake(self):
+    def test_resume_and_refresh_a_dev_shell_in_a_linked_worktree(self):
         checkout = self.flake_checkout()
         worktree = self.link(checkout, "fix")
         self.assertTrue((worktree / ".git").is_file())
+        self.flake(worktree, "linked")
+        self.git(worktree, "add", "flake.nix")
         record = self.launch_shell(worktree)
-        self.assertEqual(record["dev_shell"], str(worktree))
+        self.assert_shell(record, worktree, "fix", "linked")
         # The goblin's Git also works in the worktree: its common directory is mounted.
         code, out, err = self.run_in(record["id"], f'git -C "{worktree}" rev-parse --absolute-git-dir')
         self.assertEqual((code, out), (0, f"{checkout}/.git/worktrees/fix"), err)
+
+        resumed = self.resume(record["id"])
+        self.assertEqual(resumed["skipped"], [])
+        self.assertEqual(resumed["selected_directory"], {"label": "fix", "path": str(worktree)})
+        self.assert_shell(resumed, worktree, "fix", "linked")
+
         # A refresh evaluates the edited flake with the same visibility.
         self.flake(worktree, "edited")
         self.git(worktree, "add", "flake.nix")
         refresh = subprocess.Popen(
-            [str(self.d.app), "--state-dir", str(self.d.state), "exec", record["id"], "--", "goblin", "devshell",
+            [str(self.d.app), "--state-dir", str(self.d.state), "exec", resumed["id"], "--", "goblin", "devshell",
              "refresh", "--reason", "edited flake"], env=self.d.env, text=True,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(refresh.kill)
 
-        def pending():
-            rpc = self.d.host()
-            try:
-                return next((r for r in rpc.call("permissions.list", {"session": record["id"]})
-                             if r["kind"] == "devshell" and r["state"] == "pending" and r.get("preview")), None)
-            finally:
-                rpc.close()
-        approval = self.d.wait(pending, timeout=180)
+        approval = self.d.pending_refresh(resumed["id"])
         self.d.decide(approval, True)
         stdout, stderr = refresh.communicate(timeout=180)
         self.assertEqual(refresh.returncode, 0, stdout + stderr)
         self.assertIn("generation 2 is active", stdout)
 
+        self.assert_shell(resumed, worktree, "fix", "edited")
+
         # The launch layout still names the checkout. Neither Git nor the
         # refresh evaluator can use that metadata once its grant is gone.
-        self.d.cli("revoke", record["id"], checkout)
-        self.assertEqual(self.run_in(record["id"], f'test ! -e "{checkout}/.git" && ! git rev-parse HEAD')[0], 0)
-        code, out, err = self.run_in(record["id"], "goblin devshell diff")
+        self.d.cli("revoke", resumed["id"], checkout)
+        self.assertEqual(self.run_in(resumed["id"], f'test ! -e "{checkout}/.git" && ! git rev-parse HEAD')[0], 0)
+        code, out, err = self.run_in(resumed["id"], "goblin devshell diff")
         self.assertNotEqual(code, 0, out)
         self.assertIn("outside shared paths", out + err)
 

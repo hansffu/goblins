@@ -35,11 +35,8 @@ def without(suite, modules):
 
 
 def cargo_environment():
-    # Keep debug assertions, omit debug symbols. Use the same profile for the
-    # actor binaries, test binaries and Python runner so Cargo can reuse them.
     env = os.environ.copy()
     env.setdefault("CARGO_BUILD_JOBS", "8")
-    env.setdefault("CARGO_PROFILE_DEV_DEBUG", "0")
     return env
 
 
