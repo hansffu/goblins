@@ -4,21 +4,30 @@ Goblins is a general-purpose Linux sandbox built for running AI agents. It has b
 
 Each running sandbox is a /goblin/. You define its tools, files and network access in Nix. Goblins can work together, ask you questions and request more access as they go. You can follow several at once from the terminal or Emacs.
 
-[[#watch-the-raid][Watch the 25-second demo]] · [[file:docs/images/goblins-raid.mp4][MP4 video]] · [[#install][Install]] · [[#first-run][First run]] · [[#command-line][CLI]] · [[#emacs][Emacs]] · [[#security-model-and-limitations][Security]]
+[[#watch-the-raid][Watch the 28-second demo]] · [[file:docs/images/goblins-raid.mp4][MP4 video]] · [[#install][Install]] · [[#first-run][First run]] · [[#command-line][CLI]] · [[#emacs][Emacs]] · [[#security-model-and-limitations][Security]]
 
 [[file:docs/images/emacs-workspace.png]]
 
-*Who needs you?* In the workspace sidebar, the red =?1= beside =fern= marks a blocking conversation. The =!2= beside =weather= means two permission requests are waiting. =moss= wants to run a command on the host and =pip= needs a package. The screenshots and demo use sample data in Emacs with the One Dark theme.
+*Who needs you?* In the workspace sidebar, the red =?1= beside =fern= marks a blocking conversation. The =!2= beside =weather= means two permission requests are waiting. =moss= wants to run a command on the host and =pip= needs a package. The screenshots and demo show a staged example in Emacs with the One Dark theme.
 
 *Experimental, AI-generated software.* I built Goblins for my own workflow. It contains substantial AI-generated code and comes without support. Expect bugs and breaking changes. The sandbox has had no independent security audit. Writable project files are your real files. Use it at your own risk.
 
 * Three goblins, one bug
 
-Your greenhouse chart says 72 °C. Is it really that hot? You ask =fern= to investigate. It brings in =moss= to check the sensor and =pip= to trace the reading through the chart.
+Your greenhouse chart says 72 °C. Is it really that hot? You ask =fern= to investigate. It brings in =moss= to check the sensor and =pip= to trace the reading through the chart. Together they form a /raid/.
+
+** Watch the raid
+:PROPERTIES:
+:CUSTOM_ID: watch-the-raid
+:END:
+
+Watch =fern= (Codex) and =moss= (Claude Code) compare readings. Their commands appear on the left and their messages on the right. When =moss= needs the USB sensor, Goblins asks you to approve a command on the host. [[file:docs/images/goblins-raid.mp4][Download the video (MP4, 28 seconds)]].
+
+[[file:docs/images/goblins-raid.gif]]
 
 ** Coordinate a raid
 
-A /raid/ is a group of goblins that can message each other directly. The owner can start more members using configurations you allow. Here =moss= and =pip= compare notes without you having to relay messages between their terminals.
+Goblins in the same raid can message each other directly. The owner can start more members using configurations you allow. Here =moss= and =pip= compare notes without you having to relay messages between their terminals.
 
 [[file:docs/images/emacs-messages.png]]
 
@@ -47,15 +56,6 @@ You can attach to the =samples= terminal that =pip= opened, inspect the output a
 A goblin can message you directly with =goblin send --host= or ask for a decision with =goblin ask=. It can include Markdown, a recommendation and suggested answers. Blocking conversations come first in your inbox. You can edit a suggestion or write your own reply.
 
 =fern= asks where to convert the readings. You choose the decoder so every client receives Celsius and ask =fern= to keep the raw sample for debugging. The thread stays marked as blocking until you or the goblin change its status. Answering a question never grants permission.
-
-** Watch the raid
-:PROPERTIES:
-:CUSTOM_ID: watch-the-raid
-:END:
-
-Follow the sidebar as the package and host requests clear, then watch =fern= get your answer and return to work. [[file:docs/images/goblins-raid.mp4][Download the video (MP4, 25 seconds)]].
-
-[[file:docs/images/goblins-raid.gif]]
 
 * Choosing what to share
 
