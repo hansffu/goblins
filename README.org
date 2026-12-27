@@ -10,7 +10,7 @@ Each running sandbox is a /goblin/. You define its tools, files and network acce
 
 *Who needs you?* The red =?1= beside =fern= marks a blocking conversation. The =!2= beside the =weather= raid means two permission requests are waiting. Expand the raid to see what each goblin needs. Here =moss= wants to run a command on the host and =pip= needs a package.
 
-*Experimental, AI-generated software.* I built Goblins for my own workflow. It contains substantial AI-generated code and comes without support. Expect bugs and breaking changes. The sandbox has had no independent security audit. Writable project files are your real files. Use it at your own risk.
+*Experimental, AI-generated software.* I built Goblins for my own workflow. It’s also my playground for exploring agent-based development. It contains substantial AI-generated code and comes without support. Expect bugs and breaking changes. The sandbox has had no independent security audit. Writable project files are your real files. Use it at your own risk.
 
 * Three goblins, one bug
 
