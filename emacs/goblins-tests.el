@@ -1012,7 +1012,7 @@ history, without a terminal; print the new goblin's ID."
           (goblins-status (getenv "GOBLINS_TEST_STATE"))
           (setq source (current-buffer))
           (goblins-test--wait (lambda () goblins--subscription))
-          (setq info (goblins-info-buffer source id))
+          (setq info (goblins--info-buffer source id))
           (with-current-buffer sidebar
             (goblins-sidebar-mode)
             (setq goblins--sidebar-source source
@@ -1626,7 +1626,8 @@ before the edge."
 In BODY, (terminal ID) is a fake agent terminal for session ID."
   (declare (indent 1))
   `(goblins-test--sidebar ,sessions
-     (let ((goblins--layouts (make-hash-table :test #'equal))
+     (let ((goblins--remembered-buffers (make-hash-table :test #'equal))
+           (goblins--sidebar-hidden nil)
            (goblins--terminal-buffers (make-hash-table :test #'equal))
            (goblins--last-goblin nil)
            (goblins--previous-goblin nil)
@@ -1634,9 +1635,9 @@ In BODY, (terminal ID) is a fake agent terminal for session ID."
        (save-window-excursion
          (delete-other-windows)
          (rename-buffer goblins--sidebar-buffer-name)
-         (display-buffer-in-side-window sidebar '((side . left) (window-width . 20)
-                                                  (window-parameters
-                                                   (no-delete-other-windows . t))))
+         ;; Goblins finds a server's status buffer by this name.
+         (with-current-buffer source (rename-buffer "*Goblins: /tmp/goblins-test*"))
+         (let ((goblins-sidebar-width 20)) (goblins--show sidebar 'sidebar))
          (cl-flet ((terminal (id)
                      (or (alist-get id terminals nil nil #'equal)
                          (let ((buffer (generate-new-buffer (format " *agent %s*" id))))
@@ -1655,7 +1656,7 @@ In BODY, (terminal ID) is a fake agent terminal for session ID."
   "Make every window ordinary again; restoring the window configuration
 keeps the parameters of windows that live on."
   (dolist (window (window-list nil 'no-minibuf))
-    (goblins--release-agent-window window)
+    (goblins--release-window window)
     (set-window-parameter window 'goblins-workspace nil)))
 
 (defun goblins-test--layout ()
@@ -1728,7 +1729,7 @@ keeps the parameters of windows that live on."
             ;; Re-entering the workspace shows the goblin selected last, as
             ;; left: `goblins-workspace' saves, then restores.
             (goblins-select-goblin source "session-b" dired-a)
-            (goblins--save-layout)
+            (goblins--remember-buffers)
             (delete-other-windows (goblins--agent-window))
             (goblins--workspace-restore source)
             (should (equal (goblins-test--layout) (list (terminal "session-b") dired-a))))
@@ -1752,7 +1753,7 @@ split goes where asked."
             (delete-window)
             (should (> (window-top-line (split-window agent nil 'above))
                        (window-top-line agent)))
-            (goblins--only-agent-window)
+            (delete-other-windows agent)
             (let ((goblins-workspace-quit-function #'ignore))
               (goblins-workspace-quit))
             (should (< (window-left-column (split-window agent nil 'left))
@@ -1784,43 +1785,29 @@ split goes where asked."
               (should (eq (window-buffer right) external)))))
       (mapc #'kill-buffer (list agent external file)))))
 
-(ert-deftest goblins-workspace-leaves-other-packages-windows-alone ()
-  "A window split off below everything (as shackle or popper do for
-*Messages*) is neither used, saved nor deleted for a goblin."
+(ert-deftest goblins-workspace-leaves-other-packages-side-windows-alone ()
+  "A side window of another package stays when switching; an ordinary window
+belongs to the goblin."
   (goblins-test--workspace (list (goblins-test--session "session-a")
                                  (goblins-test--session "session-b"))
-    (let ((dired (generate-new-buffer " *dired*"))
-          (file (generate-new-buffer " *file*"))
+    (let ((file (generate-new-buffer " *file*"))
           (messages (generate-new-buffer " *messages*"))
-          (split-width-threshold 20)
-          popup)
+          (split-width-threshold 20))
       (unwind-protect
           (progn
             (mapc #'terminal '("session-a" "session-b"))
             (goblins-select-goblin source "session-a")
-            ;; Below everything while the agent is alone...
-            (setq popup (split-window (window-main-window) -4 'below))
-            (set-window-buffer popup messages)
-            (goblins-select-goblin source "session-a" dired)
-            (should (eq (window-buffer popup) messages))
-            (should (eq (window-buffer (goblins--right-window)) dired))
-            ;; ...and while the goblin has windows of its own.
-            (delete-window popup)
-            (setq popup (split-window (window-main-window) -4 'below))
-            (set-window-buffer popup messages)
-            (select-window popup)
-            (goblins--display-right file)
-            (should (eq (window-buffer popup) messages))
-            ;; (The layout lists the popup second: it starts at the agent's column.)
-            (should (equal (goblins-test--layout) (list (terminal "session-a") messages file)))
-            ;; Switching goblins keeps it, and doesn't save it.
-            (goblins-select-goblin source "session-b")
-            (should (window-live-p popup))
-            (should (equal (goblins-test--layout) (list (terminal "session-b") messages)))
-            (delete-window popup)
-            (goblins-select-goblin source "session-a")
-            (should (equal (goblins-test--layout) (list (terminal "session-a") file))))
-        (mapc #'kill-buffer (list dired file messages))))))
+            (let ((side (display-buffer-in-side-window messages '((side . bottom) (slot . 5)))))
+              (set-window-buffer (split-window (goblins--agent-window)) file)
+              (goblins-select-goblin source "session-b")
+              (should (equal (goblins-test--layout) (list (terminal "session-b"))))
+              (should (eq (window-buffer side) messages))
+              (goblins-workspace-refresh)
+              (should (eq (window-buffer side) messages))
+              (goblins-select-goblin source "session-a")
+              (should (equal (goblins-test--layout) (list (terminal "session-a") file)))
+              (should (eq (window-buffer side) messages))))
+        (mapc #'kill-buffer (list file messages))))))
 
 (ert-deftest goblins-workspace-splits-by-the-split-thresholds ()
   (goblins-test--workspace (list (goblins-test--session "session-a")
@@ -1848,10 +1835,11 @@ split goes where asked."
             (let ((split-width-threshold 1000) (window-min-height 100))
               (goblins-select-goblin source "session-c" dired))
             (should (equal (goblins-test--layout) (list dired)))
-            ;; Restoring keeps the arrangement saved, whatever the thresholds.
+            ;; Restored buffers go where they fit now.
             (let ((split-width-threshold 1000))
               (goblins-select-goblin source "session-a"))
-            (should (funcall side-by-side)))
+            (should (equal (goblins-test--layout) (list (terminal "session-a") dired)))
+            (should-not (funcall side-by-side)))
         (kill-buffer dired)))))
 
 (ert-deftest goblins-views-quit-with-q ()
@@ -2000,9 +1988,7 @@ split goes where asked."
             (should-not (funcall sidebar-window))
             (should (eq (window-buffer) (terminal "session-a")))
             ;; Another tab's windows are not the workspace.
-            (goblins--release-agent-window (goblins--agent-window))
-            (dolist (window (window-list nil 'no-minibuf))
-              (set-window-parameter window 'goblins-workspace nil))
+            (goblins-test--leave-workspace-windows)
             (should-not (goblins--in-workspace-p)))
         (kill-buffer dired)))))
 
@@ -2242,7 +2228,7 @@ bound to a buffer in `goblins-external-agent-mode'."
               (should (equal goblins--last-goblin (cons 'external agent)))
               (should (equal (goblins-test--layout) (list agent)))
               (should (eq (window-buffer) agent))
-              (should (window-parameter (selected-window) 'goblins-agent))
+              (should (eq (selected-window) (goblins--agent-window)))
               ;; Shown, it has the bar; it never has the attached one.
               (let ((bar (lambda ()
                            (with-current-buffer sidebar
@@ -2278,14 +2264,14 @@ bound to a buffer in `goblins-external-agent-mode'."
               (should (eq (goblins--workspace-source) source))
               (should-not (goblins--selected-directory))
               ;; Re-entering the workspace brings it back.
-              (goblins--save-layout)
+              (goblins--remember-buffers)
               (delete-other-windows (goblins--agent-window))
               (goblins--workspace-restore source)
               (should (equal (goblins-test--layout) (list agent notes)))
               ;; Killed, it is forgotten; the agent window stays.
               (kill-buffer agent)
               (should-not goblins--last-goblin)
-              (should-not (gethash (cons 'external agent) goblins--layouts))
+              (should-not (gethash (cons 'external agent) goblins--remembered-buffers))
               (should (equal (car (goblins-test--layout)) source)))
           (kill-buffer notes))))))
 
@@ -2306,11 +2292,11 @@ bound to a buffer in `goblins-external-agent-mode'."
   (goblins-test--workspace (list (goblins-test--session "session-a"))
     (terminal "session-a")
     (goblins-select-goblin source "session-a")
-    (should (window-parameter (goblins--agent-window) 'goblins-agent))
+    (should (window-dedicated-p (goblins--agent-window)))
     (let ((goblins-workspace-quit-function #'ignore))
       (goblins-workspace-quit))
     (should-not (cl-some (lambda (w) (or (window-parameter w 'goblins-workspace)
-                                         (window-parameter w 'goblins-agent)
+                                         (window-parameter w 'goblins-key)
                                          (window-dedicated-p w)))
                          (goblins--main-windows)))))
 
@@ -2330,6 +2316,325 @@ bound to a buffer in `goblins-external-agent-mode'."
             (should (equal (goblins-test--layout) (list (terminal "session-a") file))))
         (with-current-buffer source (rename-buffer name))
         (kill-buffer file)))))
+
+;;;; The workspace's options
+
+(defun goblins-test--named (name text)
+  "Buffer NAME with TEXT, as a function of a user's configuration returns it."
+  (with-current-buffer (get-buffer-create name)
+    (erase-buffer)
+    (insert text)
+    (current-buffer)))
+
+(defmacro goblins-test--configured (buffers rules &rest body)
+  "Run BODY in a workspace of session-a and session-b, neither asking for
+anything, with BUFFERS and RULES before the default entries of the options.
+Buffers called \" *test ...\" are killed afterwards."
+  (declare (indent 2))
+  `(goblins-test--workspace (list (goblins-test--session "session-a" :cwd "/p")
+                                  (goblins-test--session "session-b" :cwd "/p"))
+     (let ((goblins-workspace-buffer-alist (append ,buffers goblins-workspace-buffer-alist))
+           (goblins-workspace-display-buffer-alist
+            (append ,rules goblins-workspace-display-buffer-alist))
+           (split-width-threshold 20))
+       (with-current-buffer source
+         (setq goblins--snapshot (plist-put goblins--snapshot :permissions [])))
+       (mapc #'terminal '("session-a" "session-b"))
+       (unwind-protect (progn ,@body)
+         (dolist (buffer (buffer-list))
+           (when (string-prefix-p " *test " (buffer-name buffer)) (kill-buffer buffer)))))))
+
+(defun goblins-test--window-side (buffer)
+  "The side BUFFER's window is on, `main' for no side window, nil if hidden."
+  (when-let* ((window (get-buffer-window buffer)))
+    (or (window-parameter window 'window-side) 'main)))
+
+(ert-deftest goblins-workspace-shows-configured-buffers-by-the-rules ()
+  (let ((note (lambda (goblin)
+                (when goblin
+                  (goblins-test--named (format " *test note %s*" (goblins-goblin-id goblin))
+                                       (plist-get (goblins-goblin-session goblin) :agent_name)))))
+        (global (lambda (goblin)
+                  (when (equal (goblins-goblin-id goblin) "session-a")
+                    (goblins-test--named " *test global*" "")))))
+    (goblins-test--configured `((note . ,note) (extra . ,global))
+        '(((category . note) (display-buffer-in-side-window) (side . right) (window-width . 15))
+          ;; A rule without a category covers what you open yourself too.
+          (" \\*test docs" (display-buffer-in-side-window) (side . top)))
+      ;; The global rules do not apply here.
+      (let ((display-buffer-alist '((".*" display-buffer-same-window))))
+        (goblins-select-goblin source "session-a")
+        (let ((window (get-buffer-window " *test note session-a*")))
+          (should (eq (window-parameter window 'window-side) 'right))
+          (should (equal (with-current-buffer (window-buffer window) (buffer-string)) "session-a"))
+          ;; The agent is selected, with an entry without a rule beside it.
+          (should (eq (window-buffer) (terminal "session-a")))
+          (should (equal (goblins-test--layout)
+                         (list (terminal "session-a") (get-buffer " *test global*"))))
+          (goblins--display-main (goblins-test--named " *test docs*" ""))
+          (should (eq (goblins-test--window-side " *test docs*") 'top))
+          ;; Another goblin: the same window shows its note; the entry that
+          ;; returns nothing for it loses its window.
+          (goblins-select-goblin source "session-b")
+          (should (eq (get-buffer-window " *test note session-b*") window))
+          (should (equal (goblins-test--layout) (list (terminal "session-b"))))
+          ;; A window you close comes back with the next goblin.
+          (delete-window window)
+          (goblins-select-goblin source "session-a")
+          (should (eq (goblins-test--window-side " *test note session-a*") 'right)))))))
+
+(ert-deftest goblins-workspace-refresh-applies-changed-options ()
+  (goblins-test--configured
+      (list (cons 'note (lambda (_) (list (goblins-test--named " *test one*" "")
+                                          (goblins-test--named " *test two*" "")))))
+      nil
+    (goblins-select-goblin source "session-a")
+    (should (eq (goblins-test--window-side " *test one*") 'main))
+    ;; Two buffers with one rule: each gets a slot of its own.
+    (push '((category . note) (display-buffer-in-side-window) (side . bottom) (slot . 0))
+          goblins-workspace-display-buffer-alist)
+    (push '((category . sidebar) (display-buffer-in-side-window) (side . right))
+          goblins-workspace-display-buffer-alist)
+    (goblins-workspace-refresh)
+    (should (equal (mapcar #'goblins-test--window-side (list " *test one*" " *test two*" sidebar))
+                   '(bottom bottom right)))
+    (should (equal (goblins-test--layout) (list (terminal "session-a"))))
+    ;; The default entries can be left out; other ones keep working.
+    (setq goblins-workspace-buffer-alist
+          (cl-remove 'sidebar (cl-remove 'agent goblins-workspace-buffer-alist :key #'car)
+                     :key #'car))
+    (goblins-workspace-refresh)
+    (goblins-select-goblin source "session-b")
+    (should-not (get-buffer-window sidebar))
+    (should-not (get-buffer-window (terminal "session-b")))
+    (should (get-buffer-window " *test two*"))
+    (should (goblins--in-workspace-p))
+    ;; Without an agent, the other entries have the main windows.
+    (pop goblins-workspace-display-buffer-alist)
+    (pop goblins-workspace-display-buffer-alist)
+    (dotimes (_ 2)
+      (goblins-workspace-refresh)
+      (should (equal (goblins-test--layout)
+                     (list (get-buffer " *test one*") (get-buffer " *test two*")))))))
+
+(ert-deftest goblins-workspace-agent-stays-in-a-main-window ()
+  (goblins-test--configured
+      (list (cons 'note (lambda (_) (goblins-test--named " *test note*" ""))))
+      '(((category . agent) (display-buffer-in-side-window) (side . right))
+        ((category . note) (display-buffer-in-direction) (direction . left)))
+    (goblins-select-goblin source "session-a")
+    (should (eq (goblins-test--window-side (terminal "session-a")) 'main))
+    ;; Left of the agent, which is still the agent's window.
+    (should (equal (goblins-test--layout)
+                   (list (get-buffer " *test note*") (terminal "session-a"))))
+    (goblins-select-goblin source "session-b")
+    (should (eq (window-buffer) (terminal "session-b")))
+    (should (equal (goblins-test--layout)
+                   (list (get-buffer " *test note*") (terminal "session-b"))))
+    ;; Also when the agent has its window first.
+    (setq goblins-workspace-buffer-alist
+          (append (cdr goblins-workspace-buffer-alist)
+                  (list (car goblins-workspace-buffer-alist))))
+    (goblins-workspace-refresh)
+    (should (equal (goblins-test--layout)
+                   (list (get-buffer " *test note*") (terminal "session-b"))))))
+
+(ert-deftest goblins-workspace-restores-the-buffers-that-fit-once ()
+  (goblins-test--configured
+      (list (cons 'note (lambda (_) (get-buffer " *test shared*"))))
+      nil
+    (let ((files (mapcar (lambda (n) (goblins-test--named (format " *test file %d*" n) ""))
+                         '(1 2 3))))
+      (goblins-select-goblin source "session-a" (car files))
+      (set-window-buffer (split-window nil nil 'below) (nth 1 files))
+      (goblins-select-goblin source "session-b")
+      ;; An entry returns a remembered buffer: it shows once, for that entry.
+      (with-current-buffer (car files) (rename-buffer " *test shared*"))
+      (goblins-select-goblin source "session-a")
+      (should (equal (goblins-test--layout)
+                     (list (terminal "session-a") (car files) (nth 1 files))))
+      ;; Only what fits: here one window beside the agent.
+      (goblins-select-goblin source "session-b")
+      (let ((window-min-height 12))
+        (goblins-select-goblin source "session-a")
+        (should (equal (goblins-test--layout) (list (terminal "session-a") (car files))))))))
+
+(ert-deftest goblins-workspace-keeps-the-dashboard-beside-a-new-agent ()
+  "The dashboard holds the agent's place until its terminal attaches, and then
+shows for its own entry."
+  (goblins-test--configured nil nil
+    (setq goblins-workspace-buffer-alist
+          (append goblins-workspace-buffer-alist '((dashboard . goblins-dashboard-buffer))))
+    (goblins--update-workspace nil)
+    (should (equal (goblins-test--layout) (list source)))
+    ;; A terminal is registered only after it shows.
+    (let ((registered goblins--terminal-buffers)
+          (goblins--terminal-buffers (make-hash-table :test #'equal)))
+      (goblins--display-new-agent (terminal "session-a"))
+      (should (equal (goblins-test--layout) (list (terminal "session-a") source)))
+      (setq goblins--terminal-buffers registered))
+    (goblins-workspace-refresh)
+    (should (equal (goblins-test--layout) (list (terminal "session-a") source)))))
+
+(ert-deftest goblins-workspace-restores-each-buffer-by-its-own-rule ()
+  (goblins-test--configured nil
+      '((" \\*test side" (display-buffer-in-side-window) (side . right)))
+    (let ((side (goblins-test--named " *test side*" ""))
+          (main (goblins-test--named " *test main*" "")))
+      (puthash (cons "/tmp/goblins-test" "session-a") (list side) goblins--remembered-buffers)
+      (puthash (cons "/tmp/goblins-test" "session-b") (list main) goblins--remembered-buffers)
+      (goblins-select-goblin source "session-a")
+      (should (eq (goblins-test--window-side side) 'right))
+      (goblins-select-goblin source "session-b")
+      (should (eq (goblins-test--window-side main) 'main))
+      (goblins-select-goblin source "session-a")
+      (should (eq (goblins-test--window-side side) 'right)))))
+
+(ert-deftest goblins-workspace-rules-cover-status-and-the-reader ()
+  "The dashboard follows the rules, and a message opens beside the agent when
+its list is in a side window, which cannot be split."
+  (goblins-test--configured nil
+      '(("\\*Goblins: " (display-buffer-in-side-window) (side . top))
+        (" \\*test messages" (display-buffer-in-side-window) (side . bottom)))
+    (goblins-select-goblin source "session-a")
+    (let ((goblins--connection t))
+      (cl-letf (((symbol-function 'goblins-refresh) #'ignore))
+        (goblins-status "/tmp/goblins-test")))
+    (should (eq (goblins-test--window-side source) 'top))
+    (unwind-protect
+        (progn
+          (goblins--display-main
+           (goblins-messages-buffer (goblins-selected-goblin) " *test messages*"))
+          (goblins-messages-read)
+          (should (equal (buffer-name (window-buffer)) goblins--message-buffer-name))
+          (should (eq (goblins-test--window-side (window-buffer)) 'main))
+          (should (get-buffer-window " *test messages*")))
+      (kill-buffer goblins--message-buffer-name))))
+
+(ert-deftest goblins-workspace-keeps-editor-approvals-without-a-request-entry ()
+  (goblins-test--configured nil nil
+    (setq goblins-workspace-buffer-alist
+          (cl-remove 'request goblins-workspace-buffer-alist :key #'car))
+    (with-current-buffer source
+      (setq goblins--snapshot
+            (plist-put goblins--snapshot :permissions
+                       (vector (goblins-test--request-in "r" "session-b" "pending")))))
+    (let ((goblins--pending-edits
+           (list (list :goblin "gribble" :files '("/tmp/msg") :live #'always))))
+      (goblins-select-goblin source "session-a")
+      (goblins-select-goblin source "session-b")
+      (should (string-match-p "gribble wants to open"
+                              (with-current-buffer
+                                  (window-buffer (get-buffer-window goblins--popup-buffer-name))
+                                (buffer-string))))
+      ;; Settled: the permission request stays out of the way.
+      (setq goblins--pending-edits nil)
+      (goblins--popup-edits-changed)
+      (should-not (get-buffer-window goblins--popup-buffer-name)))))
+
+(ert-deftest goblins-workspace-survives-a-failing-entry ()
+  (goblins-test--configured
+      (list (cons 'broken (lambda (_) (error "No notes")))
+            (cons 'note (lambda (_) (goblins-test--named " *test note*" ""))))
+      nil
+    (let (said)
+      (cl-letf (((symbol-function 'message) (lambda (&rest args) (push (apply #'format args) said))))
+        (goblins-select-goblin source "session-a"))
+      (should (cl-some (lambda (text) (string-match-p "broken.*No notes" text)) said))
+      (should (equal (goblins-test--layout)
+                     (list (terminal "session-a") (get-buffer " *test note*")))))))
+
+(ert-deftest goblins-workspace-shows-a-later-request-by-its-rule ()
+  (goblins-test--configured nil
+      '(((category . request) (display-buffer-in-side-window) (side . top)))
+    (goblins-select-goblin source "session-a")
+    (should-not (get-buffer-window goblins--popup-buffer-name))
+    (with-current-buffer source
+      (setq goblins--snapshot
+            (plist-put goblins--snapshot :permissions
+                       (vector (goblins-test--request-in "r" "session-a" "pending"))))
+      (run-hook-with-args 'goblins-request-hook (aref (plist-get goblins--snapshot :permissions) 0)))
+    (should (eq (goblins-test--window-side goblins--popup-buffer-name) 'top))
+    (should (eq (window-buffer) (terminal "session-a")))))
+
+(ert-deftest goblins-workspace-keeps-a-hidden-sidebar-hidden ()
+  (goblins-test--configured nil nil
+    (goblins-select-goblin source "session-a")
+    (goblins-sidebar-toggle)
+    (goblins-select-goblin source "session-b")
+    (goblins-workspace-refresh)
+    (should-not (get-buffer-window sidebar))
+    (goblins-sidebar-toggle)
+    (should (get-buffer-window sidebar))))
+
+(ert-deftest goblins-workspace-inboxes-update-side-by-side ()
+  "Two inboxes, of all goblins and of the selected one, both follow the
+conversations, and opening one leaves them in view."
+  (goblins-test--configured
+      (list (cons 'inbox (lambda (_) (goblins-inbox-buffer)))
+            (cons 'mine (lambda (goblin) (goblins-inbox-buffer goblin " *test mine*"))))
+      '(((category . inbox) (display-buffer-in-side-window) (side . bottom))
+        ((category . mine) (display-buffer-in-side-window) (side . top)))
+    (unwind-protect
+        (let ((text (lambda (name) (with-current-buffer name (buffer-string))))
+              (ask (lambda (id subject)
+                     (list :id (concat "c-" id) :sender id :name id :subject subject :status "open"
+                           :created 1000 :unread 1
+                           :messages (list (list :id (concat "m-" id) :sender id :body subject))))))
+          (goblins-select-goblin source "session-b")
+          (goblins-select-goblin source "session-a")
+          (with-current-buffer source
+            (setq goblins--questions-instance goblins--instance
+                  goblins--questions (list (funcall ask "session-a" "Mine")
+                                           (funcall ask "session-b" "Theirs")))
+            (goblins--questions-changed))
+          (should (string-match-p "Mine" (funcall text goblins--questions-list)))
+          (should (string-match-p "Theirs" (funcall text goblins--questions-list)))
+          (should (string-match-p "Mine" (funcall text " *test mine*")))
+          (should-not (string-match-p "Theirs" (funcall text " *test mine*")))
+          (select-window (get-buffer-window goblins--questions-list))
+          (goto-char (point-min))
+          (call-interactively (key-binding (kbd "RET")))
+          (should (eq (window-buffer) (get-buffer goblins--question-reader)))
+          (should (get-buffer-window goblins--questions-list))
+          (should (get-buffer-window " *test mine*")))
+      (dolist (name (list goblins--questions-list goblins--question-reader))
+        (when (get-buffer name) (kill-buffer name))))))
+
+(ert-deftest goblins-view-functions-return-named-buffers ()
+  "The building blocks return buffers without showing them, several of a
+view at once, and nothing for an external agent."
+  (goblins-test--configured nil nil
+    (goblins-test--externals ((agent " *test agent*" "/p/"))
+      (goblins-select-goblin source "session-a")
+      (let* ((windows (window-list))
+             (goblin (goblins-selected-goblin))
+             (views (list (goblins-info-buffer goblin " *test info*")
+                          (goblins-info-buffer '("/tmp/goblins-test" . "session-b") " *test info b*")
+                          (goblins-permissions-buffer goblin " *test permissions*")
+                          (goblins-messages-buffer goblin " *test messages*")
+                          (goblins-messages-buffer nil " *test all messages*"))))
+        (should (equal (mapcar #'buffer-name views)
+                       '(" *test info*" " *test info b*" " *test permissions*" " *test messages*"
+                         " *test all messages*")))
+        (should (eq (goblins-dashboard-buffer goblin) source))
+        (should-not (goblins-raid-buffer goblin))
+        (should (equal (window-list) windows))
+        ;; Each follows the snapshot.
+        (with-current-buffer source
+          (setq goblins--snapshot
+                (plist-put goblins--snapshot :sessions
+                           (vector (goblins-test--session "session-a" :agent_name "first")
+                                   (goblins-test--session "session-b" :agent_name "second"))))
+          (goblins--views-after-snapshot))
+        (should (string-match-p "first" (with-current-buffer " *test info*" (buffer-string))))
+        (should (string-match-p "second" (with-current-buffer " *test info b*" (buffer-string))))
+        (goblins-select-external agent)
+        (should (eq (goblins-goblin-id (goblins-selected-goblin)) agent))
+        (dolist (function '(goblins-goblin-session goblins-goblin-snapshot goblins-info-buffer
+                                                   goblins-permissions-buffer goblins-raid-buffer
+                                                   goblins-inbox-buffer goblins-messages-buffer))
+          (should-not (funcall function (goblins-selected-goblin))))))))
 
 ;;; Views
 
@@ -2366,7 +2671,7 @@ bound to a buffer in `goblins-external-agent-mode'."
                             (goblins-test--request-in "r2" "session-b" "pending" "other")
                             (goblins-test--request-in "r3" "session-a" "denied" "curl")
                             (goblins-test--request-in "r4" "session-a" "pending" "ripgrep"))
-    (with-current-buffer (goblins-permissions-buffer source "session-a")
+    (with-current-buffer (goblins--permissions-buffer source "session-a")
       (let ((text (buffer-string)))
         ;; Scoped to the selected goblin.
         (should-not (string-match-p "other" text))
@@ -2383,7 +2688,7 @@ bound to a buffer in `goblins-external-agent-mode'."
 
 (ert-deftest goblins-permissions-view-focuses-newly-arrived-requests ()
   (goblins-test--view (list (goblins-test--request-in "r1" "session-a" "ready"))
-    (with-current-buffer (goblins-permissions-buffer source "session-a")
+    (with-current-buffer (goblins--permissions-buffer source "session-a")
       (should (equal (plist-get (goblins--view-session-record) :id) "session-a"))
       (with-current-buffer source
         (setq goblins--snapshot
@@ -2399,7 +2704,7 @@ bound to a buffer in `goblins-external-agent-mode'."
       (cl-letf (((symbol-function 'goblins--decide-record)
                  (lambda (record approved &optional _shown)
                    (setq decided (list (current-buffer) (plist-get record :id) approved)))))
-        (with-current-buffer (goblins-permissions-buffer source "session-a")
+        (with-current-buffer (goblins--permissions-buffer source "session-a")
           (goblins-permissions-accept)
           (should (equal decided (list source "r1" t)))
           (goblins-permissions-deny)
@@ -2408,7 +2713,7 @@ bound to a buffer in `goblins-external-agent-mode'."
 (ert-deftest goblins-info-view-shows-what-the-daemon-knows ()
   (goblins-test--view (list (goblins-test--request-in "r1" "session-a" "ready" "fish")
                             (goblins-test--request-in "r2" "session-a" "denied" "curl"))
-    (with-current-buffer (goblins-info-buffer source "session-a")
+    (with-current-buffer (goblins--info-buffer source "session-a")
       (let ((text (buffer-string)))
         (should (string-match-p "Directory +/p/one" text))
         (should (string-match-p "Granted +fish" text))
@@ -2813,7 +3118,7 @@ project's root, a directory inside it and a directory in no project."
 
 (ert-deftest goblins-raid-page-lists-members-and-who-could-join ()
   (goblins-test--raid-sidebar
-    (let ((page (goblins-raid-buffer source "crew")))
+    (let ((page (goblins--raid-buffer source "crew")))
       (unwind-protect
           (with-current-buffer page
             (let ((text (substring-no-properties (buffer-string))))
@@ -2841,7 +3146,7 @@ project's root, a directory inside it and a directory in no project."
 (ert-deftest goblins-raid-page-invites-and-kicks ()
   (goblins-test--raid-sidebar
     (goblins-test--raid-calls calls
-      (let ((page (goblins-raid-buffer source "crew")))
+      (let ((page (goblins--raid-buffer source "crew")))
         (unwind-protect
             (with-current-buffer page
               ;; On a candidate line, i invites that goblin.
@@ -2889,7 +3194,7 @@ project's root, a directory inside it and a directory in no project."
       (setq goblins--snapshot
             (plist-put goblins--snapshot :messaging '(:audit_failed :false
                                                       :raid_audit_failed t))))
-    (let ((page (goblins-raid-buffer source "crew")))
+    (let ((page (goblins--raid-buffer source "crew")))
       (unwind-protect
           (with-current-buffer page
             (should (string-match-p "^Raid messages stopped: raid events could not be logged"
@@ -2903,7 +3208,7 @@ project's root, a directory inside it and a directory in no project."
 (ert-deftest goblins-raid-page-makes-the-member-at-point-owner ()
   (goblins-test--raid-sidebar
     (goblins-test--raid-calls calls
-      (let ((page (goblins-raid-buffer source "crew")))
+      (let ((page (goblins--raid-buffer source "crew")))
         (unwind-protect
             (with-current-buffer page
               (goto-char (point-min))
@@ -2989,7 +3294,7 @@ project's root, a directory inside it and a directory in no project."
       (beginning-of-line)
       (let (page)
         (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "fresh"))
-                  ((symbol-function 'goblins-raid-buffer)
+                  ((symbol-function 'goblins--raid-buffer)
                    (lambda (_source name) (setq page name) (current-buffer))))
           (call-interactively #'goblins-raid))
         (should (equal (pop calls) '(raids.invite :raid "fresh" :sessions ["session-c"])))
@@ -3007,7 +3312,7 @@ project's root, a directory inside it and a directory in no project."
                      (if (string-match-p "around" prompt)
                          (progn (setq asked (goblins-test--choices choices)) (car asked))
                        "crew")))
-                  ((symbol-function 'goblins-raid-buffer)
+                  ((symbol-function 'goblins--raid-buffer)
                    (lambda (_source name) (setq page name) (current-buffer))))
           (call-interactively #'goblins-raid))
         (should (equal (length asked) 1))
@@ -3024,7 +3329,7 @@ project's root, a directory inside it and a directory in no project."
               (setq-local goblins--session-key (list "/tmp/goblins-test" "daemon-a" "session-c"))
               (cl-letf (((symbol-function 'goblins--status-buffer) (lambda (&optional _) source))
                         ((symbol-function 'completing-read) (lambda (&rest _) "crew"))
-                        ((symbol-function 'goblins-raid-buffer)
+                        ((symbol-function 'goblins--raid-buffer)
                          (lambda (&rest _) (current-buffer))))
                 (call-interactively #'goblins-raid))
               (should (equal (pop calls) '(raids.invite :raid "crew" :sessions ["session-c"]))))
@@ -3395,7 +3700,7 @@ project's root, a directory inside it and a directory in no project."
     ;; the next one starts afresh.
     (goblins--sidebar-buffer source)
     (goblins-sidebar-cycle)
-    (cl-letf (((symbol-function 'goblins--save-layout) #'ignore))
+    (cl-letf (((symbol-function 'goblins--remember-buffers) #'ignore))
       (let ((goblins-workspace-quit-function #'ignore))
         (goblins-workspace-quit)))
     (should-not (buffer-live-p sidebar))
@@ -3425,7 +3730,7 @@ project's root, a directory inside it and a directory in no project."
         (should (equal (pop calls) '(raids.destroy :raid "crew" :id "r1")))
         (forward-line 1)
         (should-error (goblins-sidebar-destroy-raid) :type 'user-error)
-        (with-current-buffer (goblins-raid-buffer source "crew")
+        (with-current-buffer (goblins--raid-buffer source "crew")
           (goblins-raid-destroy)
           (should (equal (pop calls) '(raids.destroy :raid "crew" :id "r1")))
           (kill-buffer))))))
@@ -3460,7 +3765,7 @@ project's root, a directory inside it and a directory in no project."
             (goblins--terminal-buffers (make-hash-table :test #'equal)))
         (puthash (list "/tmp/goblins-test" "daemon-a" "session-b") terminal goblins--terminal-buffers)
         (unwind-protect
-            (with-current-buffer (goblins-raid-buffer source "crew")
+            (with-current-buffer (goblins--raid-buffer source "crew")
               (should (string-match-p "session-b (shell)  reviewer  /p/one  \\[term\\]"
                                       (buffer-string)))
               (should-not (string-match-p "session-a[^\n]*\\[term\\]" (buffer-string)))
@@ -4184,6 +4489,28 @@ sees the new baseline: neither the same nor a newer snapshot repeats one."
         (should (overlays-at (point)))
         (kill-buffer terminal)
         (setq ghostel-used t)))
+    ;; A customized workspace: each goblin's info at the right edge, no sidebar.
+    (let ((goblins-workspace-buffer-alist
+           '((agent . goblins-workspace-agent-buffer) (info . goblins-info-buffer)))
+          (goblins-workspace-display-buffer-alist
+           (cons '((category . info) (display-buffer-in-side-window)
+                   (side . right) (window-width . 40))
+                 goblins-workspace-display-buffer-alist))
+          (info (lambda ()
+                  (let ((window (get-buffer-window goblins--info-buffer-name)))
+                    (should (eq (window-parameter window 'window-side) 'right))
+                    (should (= (window-total-width window) 40))
+                    (with-current-buffer (window-buffer window) (buffer-string))))))
+      (goblins-workspace-refresh)
+      (should-not (get-buffer-window goblins--sidebar-buffer-name))
+      (goblins-select-goblin source (plist-get (goblins-test--live-session source "beta") :id))
+      (should (string-match-p "beta" (funcall info)))
+      (goblins-select-goblin source (plist-get (goblins-test--live-session source "gamma") :id))
+      (should (string-match-p "gamma" (funcall info)))
+      (should-not (goblins-test--window-side goblins--sidebar-buffer-name)))
+    ;; The options as they were: refreshing brings the sidebar back.
+    (goblins-workspace-refresh)
+    (should-not (get-buffer-window goblins--info-buffer-name))
     (goblins-attention-mode -1)
     ;; q leaves the workspace.
     (goblins-test--in-sidebar)
@@ -4291,7 +4618,7 @@ sees the new baseline: neither the same nor a newer snapshot repeats one."
 (ert-deftest goblins-permissions-view-remembers-each-pending-request-once ()
   (goblins-test--view (list (goblins-test--request-in "r1" "session-a" "pending")
                             (goblins-test--request-in "r2" "session-a" "ready"))
-    (with-current-buffer (goblins-permissions-buffer source "session-a")
+    (with-current-buffer (goblins--permissions-buffer source "session-a")
       (dotimes (_ 50) (goblins--permissions-render))
       (should (equal goblins--permissions-seen '("r1")))
       ;; Settled requests are forgotten.
@@ -6568,7 +6895,7 @@ drops what was typed before it took over the terminal."
                                                 (append (list :activity_problem problem) s)
                                               s))
                                           (plist-get goblins--snapshot :sessions))))))
-      (with-current-buffer (goblins-info-buffer source "session-a")
+      (with-current-buffer (goblins--info-buffer source "session-a")
         (should (string-match-p (regexp-quote warning) (buffer-string)))))
     ;; The dashboard row.
     (should (equal (goblins--activity silent) '("unknown" "⚠" goblins-status-input)))
@@ -6681,6 +7008,26 @@ m2, and m3, which failed when beta stopped."
 
 (defun goblins-test--lines ()
   (split-string (string-trim-right (buffer-substring-no-properties (point-min) (point-max))) "\n"))
+
+(ert-deftest goblins-messages-lists-keep-their-own-filters-and-reader ()
+  (goblins-test--messages
+    (let* ((other (goblins--view-buffer " *other messages*" #'goblins-messages-mode
+                                        #'goblins--messages-refresh source nil)))
+      (unwind-protect
+          (let ((lines (length (goblins-test--lines))))
+            (goto-char (point-min))
+            (goblins--messages-follow)
+            (with-current-buffer other
+              (goblins--messages-reset source "i")
+              (mapc #'goblins--messages-ingest (goblins-test--message-events))
+              ;; A command in a list filters that list.
+              (goblins-goblin-messages source "gone")
+              (should (string-match-p "No message passes" (buffer-string)))
+              (should (eq (buffer-local-value 'goblins--message-list
+                                              (get-buffer goblins--message-buffer-name))
+                          (get-buffer goblins--messages-buffer-name))))
+            (should (= (length (goblins-test--lines)) lines)))
+        (kill-buffer other)))))
 
 (ert-deftest goblins-messages-list-threads-folded ()
   (goblins-test--messages

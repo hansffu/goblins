@@ -32,18 +32,24 @@
   (when (fboundp 'goblins--sidebar-render-for)
     (goblins--sidebar-render-for (current-buffer)))
   (let ((source (current-buffer)))
-    (dolist (name (list goblins--questions-list goblins--question-reader))
-      (when-let* ((buffer (get-buffer name)))
-        (with-current-buffer buffer
-          (when (eq source goblins--view-source)
-            (if (derived-mode-p 'goblins-questions-mode)
-                (goblins--questions-render)
-              (let ((id (plist-get goblins--question :id)))
-                (unless (with-current-buffer source (goblins--find-thread id))
-                  (setf (plist-get goblins--question :messages) nil)))
-              (if (derived-mode-p 'goblins-question-draft-mode)
-                  (force-mode-line-update)
-                (goblins--question-render)))))))))
+    (dolist (buffer (goblins--inboxes source))
+      (with-current-buffer buffer (goblins--questions-render)))
+    (when-let* ((buffer (get-buffer goblins--question-reader)))
+      (with-current-buffer buffer
+        (when (eq source goblins--view-source)
+          (let ((id (plist-get goblins--question :id)))
+            (unless (with-current-buffer source (goblins--find-thread id))
+              (setf (plist-get goblins--question :messages) nil)))
+          (if (derived-mode-p 'goblins-question-draft-mode)
+              (force-mode-line-update)
+            (goblins--question-render)))))))
+
+(defun goblins--inboxes (source)
+  "The inboxes that show SOURCE's conversations."
+  (cl-remove-if-not (lambda (buffer)
+                      (and (eq (buffer-local-value 'major-mode buffer) 'goblins-questions-mode)
+                           (eq (buffer-local-value 'goblins--view-source buffer) source)))
+                    (buffer-list)))
 
 (defun goblins--questions-selection ()
   (when-let* ((reader (get-buffer goblins--question-reader))
@@ -144,15 +150,14 @@
 (defun goblins--questions-watch ()
   (when (or (get-buffer-window goblins--sidebar-buffer-name t)
             (goblins--questions-selection)
-            (when-let* ((list (get-buffer goblins--questions-list))
-                        ((get-buffer-window list t)))
-              (eq (current-buffer) (buffer-local-value 'goblins--view-source list))))
+            (cl-some (lambda (inbox) (get-buffer-window inbox t))
+                     (goblins--inboxes (current-buffer))))
     (goblins--questions-fetch)))
 
 (defun goblins--messaging-windows-changed (&rest _)
   (dolist (source (goblins--connected-sources))
     (with-current-buffer source (goblins--questions-watch)))
-  (when-let* ((list (get-buffer goblins--messages-buffer-name)))
+  (dolist (list (goblins--messages-lists))
     (with-current-buffer list (goblins--messages-refresh))))
 
 (add-hook 'window-state-change-functions #'goblins--messaging-windows-changed)
@@ -218,13 +223,32 @@
   (with-current-buffer source
     (goblins--questions-watch)
     (goblins--questions-fetch))
-  (let ((buffer (get-buffer-create goblins--questions-list)))
+  (goblins--display-right (goblins--inbox-buffer source sender nil t)))
+
+(defun goblins--inbox-buffer (source &optional sender name reset)
+  "Return the inbox NAME of SOURCE's server, for goblin SENDER or all goblins.
+RESET, or another goblin or server than before, drops its filters."
+  (let ((buffer (get-buffer-create (or name goblins--questions-list))))
     (with-current-buffer buffer
-      (goblins-questions-mode)
-      (setq goblins--view-source source goblins--question-sender sender
-            goblins--view-render #'goblins--questions-render)
+      (when (or reset (not (derived-mode-p 'goblins-questions-mode))
+                (not (eq goblins--view-source source))
+                (not (equal goblins--view-session sender)))
+        (goblins-questions-mode)
+        (setq goblins--view-source source goblins--view-session sender
+              goblins--question-sender sender
+              goblins--view-render #'goblins--questions-render))
       (goblins--questions-render))
-    (pop-to-buffer buffer)))
+    buffer))
+
+;;;###autoload
+(defun goblins-inbox-buffer (&optional goblin name)
+  "The buffer with your conversations with GOBLIN, or with all goblins, not shown.
+Nil for an external agent, which has none.  Without GOBLIN it covers the
+workspace's server.  GOBLIN is what `goblins-workspace-buffer-alist' passes.
+With NAME it is a buffer of that name, so that you can keep several; by
+default it is the one \\[goblins-inbox] uses."
+  (when-let* ((source (if goblin (goblins--goblin-source goblin) (goblins--workspace-source))))
+    (goblins--inbox-buffer source (goblins-goblin-id goblin) name)))
 
 ;;;###autoload
 (defun goblins-questions ()
@@ -387,9 +411,12 @@
       (goblins-question-mode)
       (setq goblins--view-source source goblins--question q goblins--chat-cache nil)
       (goblins--question-render t))
-    (when-let* ((window (get-buffer-window goblins--questions-list)))
-      (quit-window nil window))
-    (pop-to-buffer buffer)
+    ;; The workspace keeps the inbox in view; elsewhere the conversation
+    ;; takes its place.
+    (unless (goblins--in-workspace-p)
+      (when-let* ((window (get-buffer-window goblins--questions-list)))
+        (quit-window nil window)))
+    (goblins--display-right buffer '((inhibit-same-window . t)))
     (with-current-buffer source (goblins--questions-fetch))
     (goblins--question-mark-read (plist-get q :messages) t)))
 

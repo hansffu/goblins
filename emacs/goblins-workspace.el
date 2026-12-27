@@ -1,7 +1,7 @@
 ;;; goblins-workspace.el --- Sidebar workspace for Goblins -*- lexical-binding: t; -*-
 
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "28.1") (magit-section "4.0.0") (transient "0.4.0"))
+;; Package-Requires: ((emacs "29.1") (magit-section "4.0.0") (transient "0.4.0"))
 ;; Keywords: tools, processes
 
 ;;; Commentary:
@@ -253,9 +253,9 @@ change how the sidebar shows it."
   (goblins-external-agent-mode -1))
 
 (defun goblins--external-agent-forget (buffer)
-  "Forget BUFFER as the selected agent and its saved windows."
+  "Forget BUFFER as the selected agent, and the buffers left beside it."
   (let ((key (cons 'external buffer)))
-    (remhash key goblins--layouts)
+    (remhash key goblins--remembered-buffers)
     (when (equal goblins--last-goblin key) (setq goblins--last-goblin nil))
     (when (equal goblins--previous-goblin key) (setq goblins--previous-goblin nil))))
 
@@ -1519,7 +1519,7 @@ the sidebar as needed."
     (goblins-sidebar-daemon))
    ((get-text-property (line-beginning-position) 'goblins-raid)
     (goblins--display-main
-     (goblins-raid-buffer (goblins--sidebar-ensure-source)
+     (goblins--raid-buffer (goblins--sidebar-ensure-source)
                           (get-text-property (line-beginning-position) 'goblins-raid))))
    (t (goblins-sidebar-fold))))
 
@@ -1551,7 +1551,7 @@ A click on a blank line does nothing."
 The current request is focused; earlier ones follow as history."
   (interactive)
   (let ((goblin (goblins--sidebar-goblin-at-point)))
-    (goblins--show-in-main (goblins-permissions-buffer (car goblin) (cdr goblin)))))
+    (goblins--display-main (goblins--permissions-buffer (car goblin) (cdr goblin)))))
 
 (defun goblins-sidebar-invite ()
   "Invite the goblin at point into a raid you choose.
@@ -1676,7 +1676,7 @@ On a raid heading, invite a goblin you choose into that raid."
   "Show what the daemon knows about the goblin at point in the main window."
   (interactive)
   (let ((goblin (goblins--sidebar-goblin-at-point)))
-    (goblins--show-in-main (goblins-info-buffer (car goblin) (cdr goblin)))))
+    (goblins--display-main (goblins--info-buffer (car goblin) (cdr goblin)))))
 
 (defun goblins--sidebar-directory-at-point ()
   "Return the project directory of the goblin or directory group on this line."
@@ -1933,22 +1933,25 @@ running; with a prefix argument STOP, they are stopped too."
       (goblins--sidebar-ensure-source))))
 
 (defun goblins-workspace-default-quit ()
-  "Close the sidebar and restore the saved window configuration."
-  (when-let* ((window (goblins--sidebar-window))) (delete-window window))
-  (when (get-buffer goblins--sidebar-buffer-name)
-    (kill-buffer goblins--sidebar-buffer-name))
+  "Restore the window configuration saved when the workspace opened."
   (when-let* ((config (frame-parameter nil 'goblins-workspace-saved-config)))
     (set-frame-parameter nil 'goblins-workspace-saved-config nil)
     (set-window-configuration config)))
 
+(defvar goblins--sidebar-hidden nil
+  "Whether `goblins-sidebar-toggle' hid the sidebar.")
+
 (defun goblins-workspace-quit ()
-  "Leave the Goblins workspace, saving the selected goblin's windows."
+  "Leave the Goblins workspace, remembering the selected goblin's buffers."
   (interactive)
-  (goblins--save-layout)
+  (goblins--remember-buffers)
   (dolist (window (window-list nil 'no-minibuf))
-    (when (window-parameter window 'goblins-workspace)
-      (goblins--release-agent-window window)
-      (set-window-parameter window 'goblins-workspace nil)))
+    (set-window-parameter window 'goblins-workspace nil)
+    (when (goblins--window-key window)
+      (if (window-parameter window 'window-side)
+          (delete-window window)
+        (goblins--release-window window))))
+  (setq goblins--sidebar-hidden nil)
   (funcall goblins-workspace-quit-function)
   ;; Whatever the quit function does with it, the next sidebar starts afresh:
   ;; its folds, and its modes and Evil state, which a stray key may have
@@ -1956,38 +1959,37 @@ running; with a prefix argument STOP, they are stopped too."
   (when-let* ((sidebar (get-buffer goblins--sidebar-buffer-name)))
     (kill-buffer sidebar)))
 
-(defun goblins--workspace-source ()
-  "The status buffer of the workspace's server: the sidebar's, else that of
-the goblin selected last, else the default server's."
-  (let ((sidebar (get-buffer goblins--sidebar-buffer-name)))
-    (if (and sidebar (buffer-live-p (buffer-local-value 'goblins--sidebar-source sidebar)))
-        (buffer-local-value 'goblins--sidebar-source sidebar)
-      (goblins--status-buffer (goblins--selected-directory)))))
+(defun goblins-workspace-sidebar-buffer (_goblin)
+  "The sidebar, or nil while `goblins-sidebar-toggle' hides it."
+  (unless goblins--sidebar-hidden
+    (let ((sidebar (get-buffer goblins--sidebar-buffer-name)))
+      (if (and sidebar (buffer-live-p (buffer-local-value 'goblins--sidebar-source sidebar)))
+          sidebar
+        (goblins--sidebar-buffer (goblins--workspace-source))))))
+
+(defun goblins-sidebar-fit-width (window)
+  "Make WINDOW as wide as the sidebar was last resized to, by default
+`goblins-sidebar-width'."
+  (window-resize window (- (or goblins--sidebar-resized-width goblins-sidebar-width)
+                           (window-total-width window))
+                 t))
 
 (defun goblins--sidebar-show (source)
-  "Show the sidebar of SOURCE's server on the left, and return its window."
-  (let ((sidebar (goblins--sidebar-buffer source)))
-    (or (goblins--sidebar-window)
-        (let ((window (display-buffer-in-side-window
-                       sidebar `((side . left) (slot . 0)
-                                 (window-width . ,(or goblins--sidebar-resized-width
-                                                      goblins-sidebar-width))
-                                 ;; Other windows' splits and balancing
-                                 ;; leave its width alone; you may resize it.
-                                 (preserve-size . (t . nil))
-                                 (window-parameters (no-delete-other-windows . t))))))
-          (set-window-dedicated-p window t)
-          (goblins--sidebar-update-active)
-          window))))
+  "Show the sidebar of SOURCE's server, and return its window."
+  (setq goblins--sidebar-hidden nil)
+  (let ((window (goblins--show (goblins--sidebar-buffer source) 'sidebar)))
+    (goblins--sidebar-update-active)
+    (or window (user-error "No room for the sidebar"))))
 
 (defun goblins-sidebar-toggle ()
   "Hide the sidebar, or show it and select it.
-Hiding it keeps the workspace: goblins keep their windows, and what Goblins
-opens still goes beside the agent.  Without a workspace, open it."
+Hiding it keeps the workspace, and it stays hidden when you select another
+goblin.  Without a workspace, open it."
   (interactive)
   (cond
    ((goblins--sidebar-window)
     (let ((selected (eq (selected-window) (goblins--sidebar-window))))
+      (setq goblins--sidebar-hidden t)
       (delete-window (goblins--sidebar-window))
       (when selected (select-window (goblins--agent-window)))))
    (t (goblins-workspace-select-sidebar))))
@@ -2013,13 +2015,13 @@ them, the next."
   (interactive)
   (unless (goblins--in-workspace-p) (user-error "Not in the Goblins workspace"))
   (let* ((agent (goblins--agent-window))
-         (area (goblins--area-windows agent))
-         (others (cl-remove-if-not (lambda (w) (and (memq w area) (not (eq w agent))))
+         (main (remq agent (goblins--main-windows)))
+         (others (cl-remove-if-not (lambda (w) (memq w main))
                                    (window-list nil 'no-minibuf agent))))
     (unless others (user-error "Nothing beside the agent"))
     (select-window (if (memq (selected-window) others)
                        (or (cadr (memq (selected-window) others)) (car others))
-                     (goblins--right-window)))))
+                     (goblins--latest-window others)))))
 
 (defun goblins--sidebar-order (source)
   "The IDs of the running goblins a sidebar of SOURCE lists, and the buffers of
@@ -2137,6 +2139,7 @@ Moving keeps the menu open; any other key closes it and runs as usual."
     ("r" "all requests" goblins-request-popup-all)]
    ["Workspace"
     ("t" "hide/show sidebar" goblins-sidebar-toggle)
+    ("R" "arrange anew" goblins-workspace-refresh)
     ("Q" "leave" goblins-workspace-quit)]])
 
 ;;;; Mode
@@ -2312,43 +2315,34 @@ On a raid, show those sent within it."
     buffer))
 
 (defun goblins--workspace-restore (source)
-  "Show the goblin of SOURCE's server, or the external agent, selected last,
-with its saved windows.  Else the most recently used goblin terminal, else
-the status buffer alone."
-  (if (and (eq (car goblins--last-goblin) 'external)
-           (goblins--external-agent-p (cdr goblins--last-goblin)))
-      (progn (goblins--enter-external (cdr goblins--last-goblin))
-             (goblins--popup-close))
-    (goblins--workspace-restore-goblin source)))
-
-(defun goblins--workspace-restore-goblin (source)
-  "Show the goblin of SOURCE's server selected last, with its saved windows.
-Else the most recently used goblin terminal, else the status buffer alone."
+  "Show the goblin of SOURCE's server, or the external agent, selected last.
+Else the one with the most recently used terminal, else no goblin."
   (let* ((directory (buffer-local-value 'goblins--directory source))
-         (last (and (equal (car goblins--last-goblin) directory)
-                    (with-current-buffer source
-                      (goblins--terminal-buffer (cdr goblins--last-goblin)))
-                    (cdr goblins--last-goblin)))
-         (recent (cl-find-if (lambda (buffer)
-                               (let ((key (buffer-local-value 'goblins--session-key buffer)))
-                                 (and key (equal (car key) directory) (buffer-live-p buffer))))
-                             (buffer-list)))
-         (id (or last (and recent (nth 2 (buffer-local-value 'goblins--session-key recent))))))
-    (if id
-        (progn (goblins--enter-goblin source id)
-               (goblins--popup-follow source id))
-      (setq goblins--last-goblin nil)
-      (let ((window (goblins--only-agent-window)))
-        (goblins--set-agent-buffer window source)
-        (select-window window)))))
+         (last goblins--last-goblin)
+         (key (cl-some (lambda (buffer)
+                         (let ((key (buffer-local-value 'goblins--session-key buffer)))
+                           (and (equal (car key) directory) key)))
+                       (buffer-list)))
+         (goblin (if (or (goblins--external-agent-p (cdr last))
+                         (and (equal (car last) directory)
+                              (with-current-buffer source
+                                (goblins--terminal-buffer (cdr last)))))
+                     last
+                   (and key (cons directory (nth 2 key))))))
+    (if goblin
+        (goblins--note-selected goblin)
+      (setq goblins--last-goblin nil))
+    (goblins--update-workspace goblin)))
 
 ;;;###autoload
 (defun goblins-workspace (&optional directory)
   "Open the Goblins workspace and select its sidebar of goblins.
-Beside it the goblin selected last: its agent terminal on the left and its
-saved windows on the right.  Without any goblin terminal the status buffer
-shows until the first agent opens.  In the workspace, open
+Beside it the goblin selected last: its agent terminal on the left and the
+buffers you left beside it on the right.  Without any goblin terminal the
+status buffer shows until the first agent opens.  In the workspace, open
 `goblins-workspace-menu' for moving around it.
+`goblins-workspace-buffer-alist' and `goblins-workspace-display-buffer-alist'
+change what shows and where.
 With a prefix argument, choose the daemon: an endpoint or a state directory.
 Switching or creating the workspace is delegated to
 `goblins-workspace-switch-or-create-function'."
@@ -2356,7 +2350,8 @@ Switching or creating the workspace is delegated to
                        (goblins--read-daemon "Goblins daemon"))))
   (if (and (goblins--in-workspace-p) (not directory))
       (goblins-workspace-menu)
-    (select-window (goblins--sidebar-show (goblins--workspace-open directory)))))
+    (goblins--workspace-open directory)
+    (when-let* ((window (goblins--sidebar-window))) (select-window window))))
 
 (defun goblins--workspace-open (&optional directory)
   "Open the workspace of DIRECTORY's server and return its status buffer.
@@ -2364,12 +2359,14 @@ The goblin selected last comes back, its agent window selected."
   (let ((source (goblins--status-buffer directory)))
     (if (goblins--in-workspace-p)
         ;; Already shown: these windows are the selected goblin's.
-        (goblins--save-layout)
+        (goblins--remember-buffers)
       (funcall goblins-workspace-switch-or-create-function goblins-workspace-name))
     (with-current-buffer source
       (unless (or goblins--connection (process-live-p goblins--server-process))
         (goblins-refresh)))
-    (goblins--sidebar-show source)
+    (setq goblins--sidebar-hidden nil)
+    ;; The sidebar's buffer says which server the workspace is for.
+    (goblins--sidebar-buffer source)
     (goblins--workspace-restore source)
     (goblins--sidebar-update-active)
     source))
@@ -2377,8 +2374,8 @@ The goblin selected last comes back, its agent window selected."
 ;;;###autoload
 (defun goblins-show-in-workspace (source id)
   "Show goblin ID of SOURCE's server in the workspace, opening it if needed.
-Its agent terminal, attached if needed, and its saved windows come back, the
-agent window selected."
+Its agent terminal, attached if needed, and the buffers left beside it come
+back, the agent window selected."
   (interactive (let ((goblin (goblins--read-goblin "Show in workspace: "
                                                    (goblins--default-source))))
                  (list (car goblin) (cdr goblin))))
