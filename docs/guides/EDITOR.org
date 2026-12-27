@@ -11,4 +11,31 @@ goblin editor open --no-wait /tmp/plot.png
 git commit          # opens the message in your Emacs and waits for C-x #
 #+end_src
 
-The daemon runs =emacsclient -a false= (=editor.emacs.command=, by default from the daemon's =PATH=) without a shell, always with =/goblins:<agent name>:/abs/path= names it builds itself, so a goblin cannot open another goblin's files or host paths. It first pins that name in Emacs to the requesting goblin of this daemon (=goblins-pin-host=, so goblins.el must be loaded in the Emacs that runs the server), whatever daemon Emacs is configured for. When Emacs has the name pinned to another goblin the edit fails and nothing is opened. goblins.el then asks you before it opens the files (=goblins-editor-approval=, default =ask=); until you decide the edit waits, and refused it fails. Blocking edits end when you are done with every file (=C-x #=), with emacsclient's exit status; closing the waiting command kills the client. Without a running Emacs server the edit fails at once. =emacsclient= finds the server as usual, from the daemon's environment (=EMACS_SOCKET_NAME= or =XDG_RUNTIME_DIR=).
+The daemon runs =emacsclient -a false= (=editor.emacs.command=, by default from the daemon's =PATH=) without a shell, always with =/goblins:<agent name>:/abs/path= names it builds itself, so a goblin cannot open another goblin's files or host paths. It first pins that name in Emacs to the requesting goblin of this daemon (=goblins-pin-host=, so goblins.el must be loaded in the Emacs that runs the server), whatever daemon Emacs is configured for. When Emacs has the name pinned to another goblin the edit fails and nothing is opened. goblins.el then opens the files or [[*When Emacs asks first][asks you first]]; until you decide the edit waits, and refused it fails. Blocking edits end when you are done with every file (=C-x #=), with emacsclient's exit status; closing the waiting command kills the client. Without a running Emacs server the edit fails at once. =emacsclient= finds the server as usual, from the daemon's environment (=EMACS_SOCKET_NAME= or =XDG_RUNTIME_DIR=).
+
+* When Emacs asks first
+
+=goblins-editor-approval= decides what happens when a goblin wants to open files:
+
+| Value                 | Behaviour                                                      |
+|-----------------------+----------------------------------------------------------------|
+| =ask-unless-selected= | Opens small files from the selected goblin; asks about the rest |
+| =ask=                 | Always asks                                                    |
+| =approve=             | Always opens                                                   |
+| =deny=                | Always refuses                                                 |
+
+With =ask-unless-selected=, the default, Emacs opens the files without asking when all of these hold:
+
+- The selected frame shows the [[file:../../emacs/README.org::*Workspace][workspace]].
+- The goblin is the one selected there. You need not be in its terminal, and a goblin with the same name on another server does not count.
+- Every file is smaller than =goblins-editor-approval-max-size=, in bytes (default 5 MB).
+- Every file is a regular file, or does not exist yet.
+
+Otherwise one question covers the whole request. Emacs also asks when it cannot read a file's size. Reading the size of the first file in a goblin may briefly block Emacs.
+
+A file opened without asking shows where the [[file:../../emacs/README.org::*Choosing what shows and where][workspace's rules]] put it, and the focus stays where it was. Files you approve, and those =approve= opens, are selected.
+
+#+begin_src emacs-lisp
+(setq goblins-editor-approval 'ask)                          ; ask every time
+(setq goblins-editor-approval-max-size (* 20 1024 1024))     ; or raise the limit
+#+end_src
