@@ -32,6 +32,7 @@
 (declare-function goblins-goblin-mode "goblins-terminal" (&optional arg))
 (declare-function goblins--sidebar-render-all "goblins-workspace" ())
 (defvar server-window)
+(defvar server-raise-frame)
 (declare-function server-send-string "server" (proc string))
 (declare-function server-quote-arg "server" (arg))
 (declare-function server-delete-client "server" (proc &optional noframe))
@@ -428,28 +429,94 @@ From its host's pin, when Emacs has a status buffer for the pin's daemon."
               (source (get-buffer (format "*Goblins: %s*" (car pin)))))
     (cons source (nth 2 pin))))
 
+(defvar goblins-tramp--opening-unasked nil
+  "Non-nil while files of the selected goblin open without a question.")
+
 (defun goblins-tramp--server-switch-buffer (function &optional next-buffer &rest args)
   "Around `server-switch-buffer': in the workspace, files from a goblin's
-editor (emacsclient) open right of its agent and are remembered for it."
-  (let ((goblin (and (goblins--in-workspace-p) (buffer-live-p next-buffer)
-                     (goblins-tramp--editor-goblin next-buffer))))
-    (if (not goblin)
+editor (emacsclient) open right of its agent and are remembered for it.
+Those that open unasked leave the selected window's buffer alone."
+  (let* ((goblin (and (goblins--in-workspace-p) (buffer-live-p next-buffer)
+                      (goblins-tramp--editor-goblin next-buffer)))
+         (show (cond (goblins-tramp--opening-unasked
+                      (lambda (buffer)
+                        (goblins--display-right buffer '((inhibit-same-window . t)))))
+                     (goblin
+                      (lambda (buffer)
+                        (goblins-select-goblin (car goblin) (cdr goblin) buffer))))))
+    (if (not show)
         (apply function next-buffer args)
-      (let ((server-window (lambda (buffer)
-                             (goblins-select-goblin (car goblin) (cdr goblin) buffer))))
+      (let ((server-window show))
         (apply function next-buffer args)))))
 (with-eval-after-load 'server
   (advice-add 'server-switch-buffer :around #'goblins-tramp--server-switch-buffer))
 
-(defcustom goblins-editor-approval 'ask
+(defcustom goblins-editor-approval 'ask-unless-selected
   "What happens when a goblin's editor asks to open files in this Emacs.
-`ask' pops the request up at the bottom for you to open or refuse, `approve'
-opens the files, and `deny' refuses them.  The goblin's editor waits, and a
-refusal fails it with an explanation."
-  :type '(choice (const :tag "Ask" ask)
+`ask-unless-selected' opens them without asking, and without selecting their
+window, when this frame shows the workspace, the goblin is the one selected
+there, and each file is new or a regular file smaller than
+`goblins-editor-approval-max-size'.  It asks about all others, also when a
+file's size cannot be read.  `ask' always asks: the request pops up at the
+bottom for you to open or refuse.  `approve' always opens the files, and
+`deny' always refuses them.  The goblin's editor waits, and a refusal fails it
+with an explanation."
+  :type '(choice (const :tag "Open small files from the selected goblin, else ask"
+                        ask-unless-selected)
+                 (const :tag "Always ask" ask)
                  (const :tag "Always open" approve)
                  (const :tag "Always refuse" deny))
   :group 'goblins)
+
+(defcustom goblins-editor-approval-max-size (* 5 1024 1024)
+  "The size in bytes from which Emacs asks before opening a goblin's file.
+Used when `goblins-editor-approval' is `ask-unless-selected'."
+  :type 'natnum
+  :group 'goblins)
+
+(defun goblins-tramp--from-selected-goblin-p (name)
+  "Whether /goblins: file NAME is pinned to the goblin selected in the workspace."
+  (when-let* ((vec (goblins-tramp--vec name))
+              (pin (goblins-pin (tramp-file-name-host vec))))
+    (equal (cons (nth 0 pin) (nth 2 pin)) (goblins-selected-goblin))))
+
+(defun goblins-tramp--small-file-p (name)
+  "Whether NAME is a regular file below the size limit, or does not exist."
+  (let* ((name (file-truename name))
+         (attributes (file-attributes name)))
+    (if attributes
+        ;; The type is nil for devices, pipes and sockets too; the modes tell.
+        (and (string-prefix-p "-" (file-attribute-modes attributes))
+             (< (file-attribute-size attributes) goblins-editor-approval-max-size))
+      ;; It may also be out of reach, in a directory that cannot be searched.
+      (while (not (file-exists-p name))
+        (setq name (file-name-directory (directory-file-name name))))
+      (file-executable-p name))))
+
+(defun goblins-tramp--open-unasked-p (files)
+  "Whether `ask-unless-selected' opens FILES, as the server passes them."
+  (let ((names (mapcar #'car files))
+        (remote-file-name-inhibit-cache t))
+    (and (goblins--in-workspace-p)
+         (cl-every #'goblins-tramp--from-selected-goblin-p names)
+         (or
+          ;; A failed lookup asks, and so does C-g during a slow one.
+          (with-local-quit
+            (ignore-errors (cl-every #'goblins-tramp--small-file-p names)))
+          ;; No buffer may follow whose end closes the lookup's connection.
+          (ignore
+           (goblins-tramp--close-unused
+            (tramp-file-name-host (goblins-tramp--vec (car names)))))))))
+
+(defun goblins-tramp--open-unasked (open)
+  "Call OPEN, which opens files of the selected goblin, and keep the focus."
+  (let ((goblins-tramp--opening-unasked t)
+        (server-raise-frame nil))
+    (save-selected-window
+      ;; The server shows no file while the current buffer is a minibuffer or
+      ;; in Isearch, and you would not know that the goblin waits for you.
+      (with-current-buffer (goblins--workspace-source)
+        (funcall open)))))
 
 (defun goblins-tramp--goblin-label (name)
   "The goblin of /goblins: file NAME, as its agent name when Emacs knows it."
@@ -472,33 +539,38 @@ refusal fails it with an explanation."
 (defun goblins-tramp--server-execute (function proc files &rest args)
   "Around `server-execute': files a goblin's editor asks to open wait for
 `goblins-editor-approval'.  Until then the emacsclient waits; refused, it fails."
-  (if (or (eq goblins-editor-approval 'approve)
-          (not (cl-some (lambda (file) (goblins-tramp-file-p (car file))) files)))
-      (apply function proc files args)
-    (if (eq goblins-editor-approval 'deny)
-        (goblins-tramp--refuse-edit proc)
-      (let (edit)
-        (setq edit
-              ;; The server keeps FILES last first.
-              (list :goblin (goblins-tramp--goblin-label (caar files))
-                    :files (mapcar (lambda (file)
-                                     (concat (tramp-file-local-name (car file))
-                                             (if-let* ((line (car-safe (cdr file))))
-                                                 (format ":%s" line)
-                                               "")))
-                                   (reverse files))
-                    :live (lambda () (process-live-p proc))
-                    :approve (lambda ()
-                               (setq goblins--pending-edits (delq edit goblins--pending-edits))
-                               (when (process-live-p proc)
-                                 (apply function proc files args))
-                               (goblins--popup-edits-changed))
-                    :deny (lambda ()
-                            (setq goblins--pending-edits (delq edit goblins--pending-edits))
-                            (goblins-tramp--refuse-edit proc)
-                            (goblins--popup-edits-changed))))
-        (setq goblins--pending-edits (append goblins--pending-edits (list edit)))
-        (goblins--popup-edits-changed)))))
+  (cond
+   ((or (eq goblins-editor-approval 'approve)
+        (not (cl-some (lambda (file) (goblins-tramp-file-p (car file))) files)))
+    (apply function proc files args))
+   ((eq goblins-editor-approval 'deny)
+    (goblins-tramp--refuse-edit proc))
+   ((and (eq goblins-editor-approval 'ask-unless-selected)
+         (goblins-tramp--open-unasked-p files))
+    (goblins-tramp--open-unasked (lambda () (apply function proc files args))))
+   (t
+    (let (edit)
+      (setq edit
+            ;; The server keeps FILES last first.
+            (list :goblin (goblins-tramp--goblin-label (caar files))
+                  :files (mapcar (lambda (file)
+                                   (concat (tramp-file-local-name (car file))
+                                           (if-let* ((line (car-safe (cdr file))))
+                                               (format ":%s" line)
+                                             "")))
+                                 (reverse files))
+                  :live (lambda () (process-live-p proc))
+                  :approve (lambda ()
+                             (setq goblins--pending-edits (delq edit goblins--pending-edits))
+                             (when (process-live-p proc)
+                               (apply function proc files args))
+                             (goblins--popup-edits-changed))
+                  :deny (lambda ()
+                          (setq goblins--pending-edits (delq edit goblins--pending-edits))
+                          (goblins-tramp--refuse-edit proc)
+                          (goblins--popup-edits-changed))))
+      (setq goblins--pending-edits (append goblins--pending-edits (list edit)))
+      (goblins--popup-edits-changed)))))
 
 ;;; Files a goblin wrote
 
