@@ -1951,9 +1951,10 @@ belongs to the goblin."
 (defmacro goblins-test--editor (files &rest body)
   "Run BODY in a workspace with session-a, called gribble, selected.
 FILES maps paths in goblins to (MODES . SIZE), or `error' for a failed lookup;
-others do not exist.  In BODY, (edit HOST PATH...) asks to open files as
-emacsclient does, (opened HOST PATH) is the buffer of an open file, and (asked)
-says whether the popup asks about files; it then drops the question."
+others do not exist, and /locked/ cannot be searched.  In BODY, (edit HOST
+PATH...) asks to open files as emacsclient does, (opened HOST PATH) is the
+buffer of an open file, and (asked) says whether the popup asks about files; it
+then drops the question."
   (declare (indent 1))
   `(goblins-test--workspace (list (goblins-test--session "session-a" :agent_name "gribble")
                                   (goblins-test--session "session-b" :agent_name "snaga"))
@@ -1963,6 +1964,8 @@ says whether the popup asks about files; it then drops the question."
             (split-width-threshold 20)
             (attributes (symbol-function 'file-attributes))
             (truename (symbol-function 'file-truename))
+            (exists (symbol-function 'file-exists-p))
+            (executable (symbol-function 'file-executable-p))
             (find (symbol-function 'find-file-noselect))
             clients buffers)
        (goblins-pin-host "gribble" "/tmp/goblins-test" "daemon-a" "session-a")
@@ -1978,6 +1981,14 @@ says whether the popup asks about files; it then drops the question."
                       (pcase (alist-get (tramp-file-local-name name) ,files nil nil #'equal)
                         ('error (error "Connection lost"))
                         (`(,modes . ,size) (list nil 1 0 0 nil nil nil size modes nil 1 1))))))
+                 ((symbol-function 'file-exists-p)
+                  (lambda (name)
+                    (if (not (goblins-tramp-file-p name)) (funcall exists name)
+                      (member (tramp-file-local-name name) '("/" "/locked/")))))
+                 ((symbol-function 'file-executable-p)
+                  (lambda (name)
+                    (if (not (goblins-tramp-file-p name)) (funcall executable name)
+                      (equal (tramp-file-local-name name) "/"))))
                  ((symbol-function 'find-file-noselect)
                   (lambda (name &rest args)
                     (if (not (goblins-tramp-file-p name)) (apply find name args)
@@ -2045,7 +2056,7 @@ says whether the popup asks about files; it then drops the question."
                           ("/dir" "drwxr-xr-x" . 10) ("/pipe" "prw-r--r--" . 0)
                           ("/lost" . error))
     (let ((goblins-editor-approval-max-size 100))
-      (dolist (path '("/limit" "/dir" "/pipe" "/lost"))
+      (dolist (path '("/limit" "/dir" "/pipe" "/lost" "/locked/file"))
         (ert-info (path :prefix "with ")
           ;; One question for the whole request.
           (edit "gribble" "/small" path)

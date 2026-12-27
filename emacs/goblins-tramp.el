@@ -436,14 +436,17 @@ From its host's pin, when Emacs has a status buffer for the pin's daemon."
   "Around `server-switch-buffer': in the workspace, files from a goblin's
 editor (emacsclient) open right of its agent and are remembered for it.
 Those that open unasked leave the selected window's buffer alone."
-  (let ((goblin (and (goblins--in-workspace-p) (buffer-live-p next-buffer)
-                     (goblins-tramp--editor-goblin next-buffer))))
-    (if (not goblin)
+  (let* ((goblin (and (goblins--in-workspace-p) (buffer-live-p next-buffer)
+                      (goblins-tramp--editor-goblin next-buffer)))
+         (show (cond (goblins-tramp--opening-unasked
+                      (lambda (buffer)
+                        (goblins--display-right buffer '((inhibit-same-window . t)))))
+                     (goblin
+                      (lambda (buffer)
+                        (goblins-select-goblin (car goblin) (cdr goblin) buffer))))))
+    (if (not show)
         (apply function next-buffer args)
-      (let ((server-window
-             (if goblins-tramp--opening-unasked
-                 (lambda (buffer) (goblins--display-right buffer '((inhibit-same-window . t))))
-               (lambda (buffer) (goblins-select-goblin (car goblin) (cdr goblin) buffer)))))
+      (let ((server-window show))
         (apply function next-buffer args)))))
 (with-eval-after-load 'server
   (advice-add 'server-switch-buffer :around #'goblins-tramp--server-switch-buffer))
@@ -479,11 +482,16 @@ Used when `goblins-editor-approval' is `ask-unless-selected'."
 
 (defun goblins-tramp--small-file-p (name)
   "Whether NAME is a regular file below the size limit, or does not exist."
-  (let ((attributes (file-attributes (file-truename name))))
-    (or (null attributes)
+  (let* ((name (file-truename name))
+         (attributes (file-attributes name)))
+    (if attributes
         ;; The type is nil for devices, pipes and sockets too; the modes tell.
         (and (string-prefix-p "-" (file-attribute-modes attributes))
-             (< (file-attribute-size attributes) goblins-editor-approval-max-size)))))
+             (< (file-attribute-size attributes) goblins-editor-approval-max-size))
+      ;; It may also be out of reach, in a directory that cannot be searched.
+      (while (not (file-exists-p name))
+        (setq name (file-name-directory (directory-file-name name))))
+      (file-executable-p name))))
 
 (defun goblins-tramp--open-unasked-p (files)
   "Whether `ask-unless-selected' opens FILES, as the server passes them."
@@ -491,9 +499,14 @@ Used when `goblins-editor-approval' is `ask-unless-selected'."
         (remote-file-name-inhibit-cache t))
     (and (goblins--in-workspace-p)
          (cl-every #'goblins-tramp--from-selected-goblin-p names)
-         ;; A failed lookup asks, and so does C-g during a slow one.
-         (with-local-quit
-           (ignore-errors (cl-every #'goblins-tramp--small-file-p names))))))
+         (or
+          ;; A failed lookup asks, and so does C-g during a slow one.
+          (with-local-quit
+            (ignore-errors (cl-every #'goblins-tramp--small-file-p names)))
+          ;; No buffer may follow whose end closes the lookup's connection.
+          (ignore
+           (goblins-tramp--close-unused
+            (tramp-file-name-host (goblins-tramp--vec (car names)))))))))
 
 (defun goblins-tramp--open-unasked (open)
   "Call OPEN, which opens files of the selected goblin, and keep the focus."
