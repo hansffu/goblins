@@ -48,7 +48,7 @@ class DirectChat:
 
     def send(self, body, **params):
         # A connection of its own: an unconfirmed send outlasts the usual timeout.
-        host = RPC(self.d.host)
+        host = self.d.host()
         host.peer.settimeout(20)
         try:
             return host.call("messages.send", {"key": uuid.uuid4().hex, "to": "receiver", "kind": "host",
@@ -236,7 +236,11 @@ class Native(DirectChat):
         self.addCleanup(models.wait)
         self.addCleanup(models.kill)
         self.d.wait(lambda: self.execute("sh", "-c", "test -d /tmp/models && echo up", check=False))
-        self.d.wait(lambda: self.d.get("receiver")["agent_state"] == "idle", timeout=60)
+        try:
+            self.d.wait(lambda: self.d.get("receiver")["agent_state"] == "idle", timeout=60)
+        except AssertionError:
+            # The agent's own screen says what it is waiting for.
+            screen_wait(self.attach(), lambda _: False, timeout=5)
 
         with step("detached: a direct message invokes the skill, with its exact arguments"):
             self.send(f"{self.skill} detached\n  second line")
