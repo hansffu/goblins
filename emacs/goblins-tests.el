@@ -5639,6 +5639,55 @@ programs started, each as (ARGS IDENTITY BUFFER)."
             (should (eq terminal (goblins-terminal-attach "t1" session #'ignore source)))
             (should (= (length execs) 2))))))))
 
+;; Regression test for #23.
+(ert-deftest goblins-sidebar-stays-selected-after-detaching-to-attach ()
+  (goblins-test--workspace
+      (list (goblins-test--session "session-a" :agent_name "gribble" :terminal_attached t)
+            (goblins-test--session "session-b" :agent_name "snark" :terminal_attached t))
+    (let ((goblins-request-popups nil) calls attached)
+      (cl-flet ((snapshot (attached)
+                  (with-current-buffer source
+                    (setq goblins--snapshot
+                          (plist-put goblins--snapshot :sessions
+                                     (vector (goblins-test--session
+                                              "session-a" :agent_name "gribble" :terminal_attached t)
+                                             (goblins-test--session
+                                              "session-b" :agent_name "snark"
+                                              :terminal_attached attached)))))
+                  (with-current-buffer sidebar (goblins--sidebar-render))))
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
+                  ((symbol-function 'goblins--host-call)
+                   (lambda (_source method params)
+                     (push (cons method params) calls)
+                     (snapshot :json-false)))
+                  ((symbol-function 'goblins--open-terminal)
+                   (lambda (id _name _cwd display)
+                     (push id attached)
+                     (funcall display (terminal id)))))
+          ;; First with no goblin selected, then with this one already selected.
+          (dotimes (_ 2)
+            (snapshot t)
+            (setq calls nil)
+            (select-window (get-buffer-window sidebar))
+            (goto-char (goblins--sidebar-find '(id . "session-b")))
+            (goblins-sidebar-dwim)
+            (should (equal calls '((sessions.detach :session "session-b"))))
+            (should-not attached)
+            (should (eq (window-buffer) sidebar))
+            (should (equal (get-text-property (window-point) 'goblins-id) "session-b")))
+          ;; The same key again attaches it and moves to its terminal.
+          (goblins-sidebar-dwim)
+          (should (equal attached '("session-b")))
+          (should (eq (window-buffer) (terminal "session-b")))
+          ;; Without a sidebar entry the switch closes the sidebar.
+          (let ((goblins-workspace-buffer-alist
+                 (assq-delete-all 'sidebar (copy-sequence goblins-workspace-buffer-alist))))
+            (select-window (goblins--sidebar-window))
+            (goto-char (goblins--sidebar-find '(id . "session-a")))
+            (goblins-sidebar-dwim)
+            (should-not (goblins--sidebar-window))
+            (should (eq (selected-window) (goblins--agent-window)))))))))
+
 (ert-deftest goblins-shell-creates-a-terminal-and-attaches-it ()
   (goblins-test--with-terminal-daemon
     (dolist (program '(nil "fish" ("bash" "--norc")))
