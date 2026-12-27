@@ -367,7 +367,8 @@ that window keeps its buffer and BUFFER is not shown."
   "Show BUFFER by the workspace's rules and return its window, or nil if none
 fits.  KEY is the entry it is shown for, if any, and ALIST adds to the action
 alist.  A buffer already visible keeps its window."
-  (or (and (not (eq key 'agent)) (get-buffer-window buffer))
+  (or (and (not (eq key 'agent))
+           (car (remq goblins--vacant-window (get-buffer-window-list buffer 'no-minibuf))))
       (let ((window (goblins--display-by-rule buffer key alist)))
         (when (and window (eq key 'agent) (window-parameter window 'window-side))
           (message "The agent window cannot be a side window")

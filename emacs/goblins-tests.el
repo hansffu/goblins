@@ -2408,7 +2408,14 @@ Buffers called \" *test ...\" are killed afterwards."
     (should-not (get-buffer-window sidebar))
     (should-not (get-buffer-window (terminal "session-b")))
     (should (get-buffer-window " *test two*"))
-    (should (goblins--in-workspace-p))))
+    (should (goblins--in-workspace-p))
+    ;; Without an agent, the other entries have the main windows.
+    (pop goblins-workspace-display-buffer-alist)
+    (pop goblins-workspace-display-buffer-alist)
+    (dotimes (_ 2)
+      (goblins-workspace-refresh)
+      (should (equal (goblins-test--layout)
+                     (list (get-buffer " *test one*") (get-buffer " *test two*")))))))
 
 (ert-deftest goblins-workspace-agent-stays-in-a-main-window ()
   (goblins-test--configured
@@ -2451,6 +2458,17 @@ Buffers called \" *test ...\" are killed afterwards."
       (let ((window-min-height 12))
         (goblins-select-goblin source "session-a")
         (should (equal (goblins-test--layout) (list (terminal "session-a") (car files))))))))
+
+(ert-deftest goblins-workspace-keeps-the-dashboard-beside-a-new-agent ()
+  "The dashboard holds the agent's place until its terminal attaches, and then
+shows for its own entry."
+  (goblins-test--configured '((dashboard . goblins-dashboard-buffer)) nil
+    (goblins--update-workspace nil)
+    (should (equal (goblins-test--layout) (list source)))
+    (goblins--display-new-agent (terminal "session-a"))
+    (should (equal (goblins-test--layout) (list (terminal "session-a") source)))
+    (goblins-workspace-refresh)
+    (should (equal (goblins-test--layout) (list (terminal "session-a") source)))))
 
 (ert-deftest goblins-workspace-survives-a-failing-entry ()
   (goblins-test--configured
@@ -6912,6 +6930,26 @@ m2, and m3, which failed when beta stopped."
 
 (defun goblins-test--lines ()
   (split-string (string-trim-right (buffer-substring-no-properties (point-min) (point-max))) "\n"))
+
+(ert-deftest goblins-messages-lists-keep-their-own-filters-and-reader ()
+  (goblins-test--messages
+    (let* ((other (goblins--view-buffer " *other messages*" #'goblins-messages-mode
+                                        #'goblins--messages-refresh source nil)))
+      (unwind-protect
+          (let ((lines (length (goblins-test--lines))))
+            (goto-char (point-min))
+            (goblins--messages-follow)
+            (with-current-buffer other
+              (goblins--messages-reset source "i")
+              (mapc #'goblins--messages-ingest (goblins-test--message-events))
+              ;; A command in a list filters that list.
+              (goblins-goblin-messages source "gone")
+              (should (string-match-p "No message passes" (buffer-string)))
+              (should (eq (buffer-local-value 'goblins--message-list
+                                              (get-buffer goblins--message-buffer-name))
+                          (get-buffer goblins--messages-buffer-name))))
+            (should (= (length (goblins-test--lines)) lines)))
+        (kill-buffer other)))))
 
 (ert-deftest goblins-messages-list-threads-folded ()
   (goblins-test--messages
