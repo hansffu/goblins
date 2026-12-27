@@ -421,6 +421,8 @@ class RaidResumeWorkflow(RaidWorkflow):
         first = d.member(owner, agent_name="bob")["session"]
         self.goblin(first, "goblin variable set session_id=review21")
         line = self.stop_helper(first)
+        # Stopping a released session by retained ID is a no-op.
+        d.rpc.call("sessions.stop", {"session": first})
         self.assertEqual(self.history(), [dict(id=line, session=first, agent_name="bob", configuration="shell")])
         with self.assertRaisesRegex(ValueError, "no recorded goblin"):
             self.sandbox(owner, "sessions.resume", dict(key="name", target="bob"))

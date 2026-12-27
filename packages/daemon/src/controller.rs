@@ -1483,6 +1483,17 @@ impl Controller {
         }
         store.retain(keep, &running);
     }
+    // Until startup succeeds, the previous session still selects the record.
+    // A human intervention in an owner's launch must revoke both sessions.
+    // A host launch has no member right and can still fail without consuming it.
+    fn revoke_member_resume(&mut self, id: &str) {
+        if self.resume_rights.remove(id).is_some()
+            && let Some(previous) = &self.sessions[id].recreated_from
+        {
+            self.resume_rights.remove(previous.latest());
+        }
+    }
+
     fn owner_history(
         &self,
         owner: &str,
@@ -3380,7 +3391,9 @@ impl Controller {
             contract::host::SessionsStop::NAME => {
                 let p = contract_params::<contract::host::SessionsStop>(value)?;
                 let id = self.resolve_session(&p.session)?;
-                self.resume_rights.remove(&id);
+                if self.sessions[&id].live() {
+                    self.revoke_member_resume(&id);
+                }
                 self.stop(&id, Some("stopped by host".into()))
             }
             contract::host::SessionsDetach::NAME => {
@@ -9376,6 +9389,53 @@ mod tests {
         fs::remove_dir_all(path).unwrap();
     }
     #[test]
+    fn host_intervention_during_owner_resume_prevents_retry() {
+        for kick in [false, true] {
+            let mut d = daemon();
+            let path = d.state.clone();
+            d.open_history(Ok(path.join("history")), 100);
+            let (owner, _events, _commands) = raid_owner(&mut d);
+            let (mut host, _peer) = host_connection();
+
+            // Seed a stopped member, then hold its replacement at starting
+            // with the fake runtime so the host action cannot race startup.
+            let first = run_member(&mut d, &owner, "first");
+            let a = d.sessions.get_mut(&first).unwrap();
+            a.runtime.take();
+            a.record.state = "stopped".into();
+            let mut record = crate::history::Record::new(&a.line, "shell", "bob", 1);
+            record.ran_as(&first);
+            record.stopped = Some(2);
+            d.history.as_mut().unwrap().write(record);
+            d.reconcile_raids();
+            let resume = |d: &mut Controller, key: &str| {
+                d.sandbox_control_for_test(
+                    &owner,
+                    "sessions.resume",
+                    json!({"key":key,"target":first}),
+                )
+            };
+            let launch = resume(&mut d, "resume").unwrap();
+            let id = launch["session"].as_str().unwrap();
+            assert_eq!(d.sessions[id].record.state, "starting");
+            if kick {
+                d.host(&mut host, "raids.kick", json!({"raid":"crew","session":id}))
+                    .unwrap();
+                d.sessions.get_mut(id).unwrap().fail_launch("launch failed");
+            } else {
+                d.host(&mut host, "sessions.stop", json!({"session":id}))
+                    .unwrap();
+            }
+            d.sessions.get_mut(id).unwrap().runtime.take();
+            d.reconcile_raids();
+            assert_eq!(d.member_history(&owner).unwrap()["records"], json!([]));
+            assert_eq!(resume(&mut d, "retry").unwrap_err().0, -32004);
+            drop(d);
+            fs::remove_dir_all(path).unwrap();
+        }
+    }
+
+    #[test]
     fn a_record_is_refused_while_a_goblin_runs_it_and_retries_return_the_launch() {
         use crate::history::Record;
         let mut d = daemon();
@@ -11282,7 +11342,6 @@ mod tests {
         let directory = store.directory.clone();
         d.history = Ok(store);
         assert_eq!(
-
             d.history_list().unwrap(),
             json!({"directory":directory,"records":[],"truncated":false})
         );
@@ -11379,6 +11438,7 @@ mod tests {
         assert!(
             d.history_prune(&mut c, json!(3), json!({"keep":0}))
                 .unwrap()
+
                 .is_none()
         );
         assert!(c.waiting.is_some());
@@ -11460,20 +11520,17 @@ mod tests {
         assert_eq!(start.recorded.as_deref(), Some(&record));
         d.history.as_mut().unwrap().deleting.insert("record".into());
         assert_eq!(
-            d.prepare_recreate(&mut make_start(), "record", None)
-                .unwrap_err(),
+            d.prepare_recreate(&mut make_start(), "record", None).unwrap_err(),
             (-32009, "record record is being removed".into())
         );
         d.history.as_mut().unwrap().deleting.clear();
         let live = session_with_results_id(&mut d, "live", vec![]);
         d.sessions.get_mut(&live).unwrap().line = "record".into();
         assert_eq!(
-            d.prepare_recreate(&mut make_start(), "record", None)
-                .unwrap_err(),
+            d.prepare_recreate(&mut make_start(), "record", None).unwrap_err(),
             (
                 -32009,
-                "record record cannot be resumed now: goblin snikk (live) is live and runs it"
-                    .into()
+                "record record cannot be resumed now: goblin snikk (live) is live and runs it".into()
             )
         );
         d.sessions.get_mut(&live).unwrap().record.state = "stopped".into();
@@ -11489,14 +11546,10 @@ mod tests {
         let mut optioned = make_start();
         optioned.options = BTreeMap::from([("mode".into(), "fast".into())]);
         assert_eq!(
-            d.prepare_recreate(&mut optioned, "record", None)
-                .unwrap_err(),
+            d.prepare_recreate(&mut optioned, "record", None).unwrap_err(),
             (-32602, "resume takes no launch options".into())
         );
-        assert!(
-            d.prepare_recreate(&mut make_start(), "record", None)
-                .is_ok()
-        );
+        assert!(d.prepare_recreate(&mut make_start(), "record", None).is_ok());
         assert_eq!(d.history.as_ref().unwrap().records["record"], record);
         drop(d);
         fs::remove_dir_all(path).unwrap();
@@ -11546,7 +11599,6 @@ mod tests {
                 "grants":[],"selected_directory":{"label":"fix","path":"/trees/fix"},"created":1,"updated":u64::MAX,"stopped":null,"running":true});
         store.records.insert("full".into(), record.clone());
         let mut nullable = record;
-
         nullable.id = "nullable".into();
         nullable.cwd = None;
         nullable.scope = Some("scope".into());
@@ -11650,6 +11702,7 @@ mod tests {
             conflict()
         );
         assert_eq!(
+
             d.host(&mut b, "state.unsubscribe", json!({"subscription":b_id}))
                 .unwrap(),
             json!({"accepted":true})

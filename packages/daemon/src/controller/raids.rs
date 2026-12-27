@@ -230,7 +230,9 @@ impl Controller {
                 raid::Change::Left {
                     session, reason, ..
                 } => {
-                    if *reason != Reason::Stopped {
+                    if *reason == Reason::Kicked {
+                        self.revoke_member_resume(session);
+                    } else if *reason != Reason::Stopped {
                         self.resume_rights.remove(session);
                     }
                     self.release_path_pins(session);
