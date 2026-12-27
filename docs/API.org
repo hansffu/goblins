@@ -405,7 +405,7 @@ Removes records that are not running. Every given criterion must match; at least
 - Input :: ={"older_than"?, "before"?, "keep"?, "dry_run"?}=. =older_than= is milliseconds since the last update; =before= is a Unix millisecond; =keep= keeps the N most recently updated.
 - Output :: ={"removed": [id], "failed": [{"id", "reason"}], "dry_run"}=. A real prune replies after the deletes finish.
 
-History methods are host-only. Invalid parameter shapes or a missing prune criterion return -32602; an unavailable history store returns -32009. Individual durable-delete failures appear in failed rather than changing a successful RPC into an error. Named parameter objects are closed; history.list accepts the original empty positional form, and history.prune accepts =[older_than?, before?, keep?, dry_run?]= with null/null/null/false defaults. Null params are refused. These two methods retain direct Serde decoding of objects and positional arrays: excess elements produce the original length diagnostic, and invalid positional fields are checked in older_than/before/keep/dry_run order rather than sorted-object order. Decode precedes the no-criterion check, which precedes store availability. Age/before comparisons are strict; age subtraction saturates at zero, all specified criteria conjoin, keep uses newest-first ordering and selected IDs return oldest-first. Live and already-deleting records are excluded. A dry-run or empty selection replies immediately; durable deletion reports successes and individual failures after the existing writer finishes, with dry_run:false on that completion.
+Only the host can prune or list the complete history. Invalid parameter shapes or a missing prune criterion return -32602; an unavailable history store returns -32009. Individual durable-delete failures appear in failed rather than changing a successful RPC into an error. Named parameter objects are closed; history.list accepts the original empty positional form, and history.prune accepts =[older_than?, before?, keep?, dry_run?]= with null/null/null/false defaults. Null params are refused. These two methods retain direct Serde decoding of objects and positional arrays: excess elements produce the original length diagnostic, and invalid positional fields are checked in older_than/before/keep/dry_run order rather than sorted-object order. Decode precedes the no-criterion check, which precedes store availability. Age/before comparisons are strict; age subtraction saturates at zero, all specified criteria conjoin, keep uses newest-first ordering and selected IDs return oldest-first. Live and already-deleting records are excluded. A dry-run or empty selection replies immediately; durable deletion reports successes and individual failures after the existing writer finishes, with dry_run:false on that completion.
 
 List records sort descending by updated then id and omit deleting records. The 900-KiB cap sums each serialized record including running, excluding the wrapper, and stops before the first over-budget row. The daemon emits version 4 and boolean running; the unlocked offline reader emits running:null. Generated public projections do not rewrite persisted files or change store ownership, recreate reservations, pruning locks or writer ordering.
 
@@ -726,6 +726,20 @@ A raid owner sees and stops only the goblins it ran in its raid, while it owns i
 
 - Input :: ={}= / ={"session"}=
 - Output :: =[SandboxSession]= / =SandboxSession=. List includes only live controlled members: their runtime has not yet been released, so a retiring member can still have a stopped lifecycle state. Released-but-retained records are omitted. Get resolves an ID or live agent name and returns =-32004= when the member is absent or outside the caller's control. The record is a subset of =Session=: =id, agent_name, name, created_by, description, state, agent_state, activity_problem, initial_packages, packages, auto_approve, scope, docker_enabled, exit_code, stop_reason, terminal_complete, terminal_interrupted, terminal_detached, terminal_attached, selected_directory, options, ports, grants=.
+
+*** =history.list=
+
+Accepts ={}= or =[]= and returns ={"records": [...], "truncated": false}=, newest first. Each entry has the history =id=, latest goblin =session= ID, =agent_name= and =configuration= name. The daemon sets =truncated= when the next entry would exceed the 900 KiB list budget. Only the host can call =history.prune=.
+
+The caller must own the raid. Only members created during this uninterrupted ownership and stopped as created members without a host stop request qualify. A pause, owner change or dissolution ends these rights, including for members still running. Kicking and inviting a member back cannot restore them. Live, reserved and deleting records are hidden. Invalid parameters return =-32602=. A non-owner or unavailable history returns =-32009=.
+
+*** =sessions.resume=
+
+Accepts ={"key": "operation-id", "target": "id"}= or =[key, target]=. The same visibility rules as sandbox =history.list= apply before exact and prefix matching. A target can be a record ID, any retained session ID, an agent conversation ID or a unique record or session ID prefix. Names do not select records.
+
+Returns ={"session": "...", "agent_name": "...", "state": "starting"}= on acceptance. A matching retry with the same key returns that acceptance. The detached session joins as a created member. It uses the current daemon manifest and host recovery rules for the recorded environment and access, independently of fresh run targets and delegation. Check =sessions.get= for startup status. A failed start releases the reservation. A successful host resume starts outside the raid and ends the old permission.
+
+Invalid parameters return =-32602=, missing or ambiguous targets =-32004=, ownership, history, manifest, key or recovery conflicts =-32009=, and capacity or runtime failures =-32010=.
 
 *** =sessions.start=
 

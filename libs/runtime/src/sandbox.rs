@@ -113,6 +113,8 @@ pub fn check(
             | "sessions.status"
             | "sessions.list"
             | "sessions.get"
+            | contract::sandbox::HistoryList::NAME
+            | contract::sandbox::SessionsResume::NAME
             | "sessions.start"
             | "sessions.stop"
             | "targets.list"
@@ -201,6 +203,11 @@ pub fn check(
             }
             Some(Operation::DevShellDiff)
         }
+        contract::sandbox::SessionsResume::NAME => {
+            contract::decode_params::<contract::sandbox::SessionsResume>(call.params.clone())
+                .map_err(|e| invalid(e.to_string()))?;
+            None
+        }
         "sessions.start" => {
             let p = goblins_protocol::contract::decode_params::<
                 goblins_protocol::contract::sandbox::SessionsStart,
@@ -232,7 +239,7 @@ pub fn check(
             }
             None
         }
-        "sessions.status" | "sessions.list" => {
+        "sessions.status" | "sessions.list" | contract::sandbox::HistoryList::NAME => {
             let _: goblins_protocol::contract::EmptyParams = parse(&call.params)?;
             None
         }

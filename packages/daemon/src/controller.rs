@@ -956,7 +956,7 @@ impl Connection {
         }
     }
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Start {
     key: String,
@@ -1180,6 +1180,9 @@ pub struct Controller {
     dirty: bool,
     /// Never persisted: raids end with the daemon.
     raids: crate::raid::Raids,
+    /// Created sessions, including stopped ones, indexed by session ID.
+    /// A history line changes its latest session only on successful startup.
+    resume_rights: BTreeMap<String, (String, u64)>,
     /// Raid events not yet accepted by the messaging worker, in order.
     raid_outbox: VecDeque<crate::raid::Event>,
     raid_events: usize,
@@ -1290,6 +1293,7 @@ impl Controller {
             shutdown: None,
             dirty: false,
             raids: Default::default(),
+            resume_rights: Default::default(),
             raid_outbox: VecDeque::new(),
             raid_events: 0,
             operation_outbox: VecDeque::new(),
@@ -1479,9 +1483,67 @@ impl Controller {
         }
         store.retain(keep, &running);
     }
+    fn owner_history(
+        &self,
+        owner: &str,
+    ) -> std::result::Result<impl Fn(&crate::history::Record) -> bool + '_, Fault> {
+        let raid = self
+            .raids
+            .of(owner)
+            .filter(|r| r.owner.as_deref() == Some(owner))
+            .ok_or((-32009, "only a raid owner can resume members".into()))?;
+        let store = self
+            .history
+            .as_ref()
+            .map_err(|reason| (-32009, format!("no session history: {reason}")))?;
+        let live = self.live_lines();
+        Ok(move |record| {
+            record.stopped.is_some()
+                && !live.contains(&record.id)
+                && !store.deleting.contains(&record.id)
+                && self
+                    .resume_rights
+                    .get(record.latest())
+                    .is_some_and(|(id, generation)| {
+                        *id == raid.id && *generation == raid.generation
+                    })
+        })
+    }
+
+    fn member_history(&self, owner: &str) -> std::result::Result<Value, Fault> {
+        let visible = self.owner_history(owner)?;
+        let store = self.history.as_ref().unwrap();
+        let mut records = Vec::new();
+        let mut size = 0;
+        let mut truncated = false;
+        for r in crate::history::newest_first(&store.records)
+            .into_iter()
+            .filter(|r| visible(r))
+        {
+            let entry = contract::MemberHistoryEntry {
+                id: r.id.clone(),
+                session: r.latest().into(),
+                configuration: r.configuration.clone(),
+                agent_name: r.agent_name.clone(),
+            };
+            size += serde_json::to_vec(&entry).map_or(0, |v| v.len());
+            if size > 900 * 1024 {
+                truncated = true;
+                break;
+            }
+            records.push(entry);
+        }
+        Ok(json!(contract::MemberHistoryResult { records, truncated }))
+    }
+
     /// Fill a recreate launch from its record, refusing what cannot be
     /// recreated now.
-    fn prepare_recreate(&self, p: &mut Start, target: &str) -> std::result::Result<(), Fault> {
+    fn prepare_recreate(
+        &self,
+        p: &mut Start,
+        target: &str,
+        owner: Option<&str>,
+    ) -> std::result::Result<(), Fault> {
         if !p.name.is_empty()
             || p.agent_name.is_some()
             || p.cwd.is_some()
@@ -1511,7 +1573,11 @@ impl Controller {
             .history
             .as_ref()
             .map_err(|reason| (-32009, format!("no session history: {reason}")))?;
-        let record = store.resolve(target).map_err(|e| (-32004, e))?;
+        let record = match owner {
+            Some(owner) => store.resolve_visible(target, self.owner_history(owner)?),
+            None => store.resolve(target),
+        }
+        .map_err(|e| (-32004, e))?;
         // A prune or retention queued it: it is gone once the writer
         // confirms, so a goblin must not take it over now.
         if store.deleting.contains(&record.id) {
@@ -2369,11 +2435,20 @@ impl Controller {
                     Err(conflict())
                 };
             }
-            self.prepare_recreate(&mut p, &target)?;
+            self.prepare_recreate(&mut p, &target, scope)?;
+            if scope.is_some() {
+                p.configuration = self
+                    .current_manifest
+                    .as_ref()
+                    .ok_or((-32009, NO_MANIFEST.to_string()))?
+                    .path
+                    .display()
+                    .to_string();
+            }
         }
         // A sandbox launch is a raid owner running a member: no tree, but
         // the owner's workspace, scope, dev shell and approvals are shared.
-        let member = scope.is_some();
+        let member = scope.is_some() && p.recreate.is_none();
         if !goblins_protocol::identifier(&p.key)
             || !goblins_protocol::identifier(&p.name)
             || !(member || Path::new(&p.configuration).is_absolute())
@@ -2400,7 +2475,7 @@ impl Controller {
                 Err(conflict())
             };
         }
-        let owner = match scope {
+        let owner = match scope.filter(|_| member) {
             Some(owner) => Some(self.member_owner(owner, &p.name)?),
             None => None,
         };
@@ -2444,7 +2519,7 @@ impl Controller {
                 .map_err(|e| (-32602, e))?
             }
         };
-        let join = self.launch_raid(&p, owner.as_ref().map(|o| o.id.as_str()))?;
+        let join = self.launch_raid(&p, scope)?;
         let agent_name = self.allocate_name(p.agent_name.as_deref())?;
         if self.launches.len() >= 4096
             || self.sessions.values().filter(|a| a.live()).count() >= SESSIONS
@@ -2503,8 +2578,14 @@ impl Controller {
                 .map_err(|e| (-32010, e.to_string()))?
             }
         };
-        let sequence = self.manifest_sequence + 1;
-        let launch_manifest = manifest.clone();
+        // Only host calls publish a new current manifest. Hold the selected
+        // lease through resume even when a later host launch replaces it.
+        let sequence = if scope.is_none() {
+            self.manifest_sequence + 1
+        } else {
+            0
+        };
+        let launch_manifest = scope.and(self.current_manifest.clone());
         let source = match (owner.clone(), manifest) {
             (Some(owner), Some(manifest)) => Source::Member {
                 scope: owner
@@ -2545,7 +2626,7 @@ impl Controller {
                 manifest_digest,
             },
         };
-        if owner.is_none() {
+        if scope.is_none() {
             self.manifest_sequence = sequence;
         }
         let cwd = match &owner {
@@ -2599,9 +2680,9 @@ impl Controller {
             cwd,
             id: id.clone(),
             agent_name,
-            created_by: owner.as_ref().map(|o| CreatedBy {
-                id: o.id.clone(),
-                agent_name: self.sessions[&o.id].record.agent_name.clone(),
+            created_by: scope.map(|id| CreatedBy {
+                id: id.into(),
+                agent_name: self.sessions[id].record.agent_name.clone(),
             }),
             name: p.name.clone(),
             description: String::new(),
@@ -3020,9 +3101,23 @@ impl Controller {
                 }
                 Ok(json!(self.run_targets(scope)))
             }
-            contract::sandbox::SessionsStart::NAME => {
-                let p = contract_params::<contract::sandbox::SessionsStart>(value)?;
-                let result = self.start(
+            contract::sandbox::HistoryList::NAME => {
+                let _ = contract_params::<contract::sandbox::HistoryList>(value)?;
+                self.member_history(scope)
+            }
+            contract::sandbox::SessionsStart::NAME | contract::sandbox::SessionsResume::NAME => {
+                let start = if method == contract::sandbox::SessionsResume::NAME {
+                    let p = contract_params::<contract::sandbox::SessionsResume>(value)?;
+                    Start {
+                        key: p.key,
+                        recreate: Some(p.target),
+                        detached: true,
+                        rows: 24,
+                        cols: 80,
+                        ..Default::default()
+                    }
+                } else {
+                    let p = contract_params::<contract::sandbox::SessionsStart>(value)?;
                     Start {
                         grants: p.grants,
                         key: p.key,
@@ -3039,9 +3134,9 @@ impl Controller {
                         recreate: None,
                         recorded: None,
                         options: p.options,
-                    },
-                    Some(scope),
-                )?;
+                    }
+                };
+                let result = self.start(start, Some(scope))?;
                 let result: contract::HostLaunchResult =
                     serde_json::from_value(result).expect("controller launch acceptance");
                 Ok(json!(contract::MemberLaunchResult {
@@ -3285,6 +3380,7 @@ impl Controller {
             contract::host::SessionsStop::NAME => {
                 let p = contract_params::<contract::host::SessionsStop>(value)?;
                 let id = self.resolve_session(&p.session)?;
+                self.resume_rights.remove(&id);
                 self.stop(&id, Some("stopped by host".into()))
             }
             contract::host::SessionsDetach::NAME => {
@@ -11186,6 +11282,7 @@ mod tests {
         let directory = store.directory.clone();
         d.history = Ok(store);
         assert_eq!(
+
             d.history_list().unwrap(),
             json!({"directory":directory,"records":[],"truncated":false})
         );
@@ -11282,7 +11379,6 @@ mod tests {
         assert!(
             d.history_prune(&mut c, json!(3), json!({"keep":0}))
                 .unwrap()
-
                 .is_none()
         );
         assert!(c.waiting.is_some());
@@ -11324,13 +11420,13 @@ mod tests {
         let mut conflicting = make_start();
         conflicting.name = "shell".into();
         assert_eq!(
-            d.prepare_recreate(&mut conflicting, "absent")
+            d.prepare_recreate(&mut conflicting, "absent", None)
                 .unwrap_err()
                 .0,
             -32602
         );
         assert_eq!(
-            d.prepare_recreate(&mut make_start(), "absent")
+            d.prepare_recreate(&mut make_start(), "absent", None)
                 .unwrap_err()
                 .0,
             -32009
@@ -11349,13 +11445,13 @@ mod tests {
         store.records.insert(record.id.clone(), record.clone());
         d.history = Ok(store);
         assert_eq!(
-            d.prepare_recreate(&mut make_start(), "absent")
+            d.prepare_recreate(&mut make_start(), "absent", None)
                 .unwrap_err()
                 .0,
             -32004
         );
         let mut start = make_start();
-        d.prepare_recreate(&mut start, "record").unwrap();
+        d.prepare_recreate(&mut start, "record", None).unwrap();
         assert_eq!(start.name, record.configuration);
         assert_eq!(start.agent_name, Some(record.agent_name.clone()));
         assert_eq!(start.cwd, record.cwd);
@@ -11364,23 +11460,26 @@ mod tests {
         assert_eq!(start.recorded.as_deref(), Some(&record));
         d.history.as_mut().unwrap().deleting.insert("record".into());
         assert_eq!(
-            d.prepare_recreate(&mut make_start(), "record").unwrap_err(),
+            d.prepare_recreate(&mut make_start(), "record", None)
+                .unwrap_err(),
             (-32009, "record record is being removed".into())
         );
         d.history.as_mut().unwrap().deleting.clear();
         let live = session_with_results_id(&mut d, "live", vec![]);
         d.sessions.get_mut(&live).unwrap().line = "record".into();
         assert_eq!(
-            d.prepare_recreate(&mut make_start(), "record").unwrap_err(),
+            d.prepare_recreate(&mut make_start(), "record", None)
+                .unwrap_err(),
             (
                 -32009,
-                "record record cannot be resumed now: goblin snikk (live) is live and runs it".into()
+                "record record cannot be resumed now: goblin snikk (live) is live and runs it"
+                    .into()
             )
         );
         d.sessions.get_mut(&live).unwrap().record.state = "stopped".into();
         // A displayed stopped state does not release the runtime reservation.
         assert_eq!(
-            d.prepare_recreate(&mut make_start(), "record")
+            d.prepare_recreate(&mut make_start(), "record", None)
                 .unwrap_err()
                 .0,
             -32009
@@ -11390,10 +11489,14 @@ mod tests {
         let mut optioned = make_start();
         optioned.options = BTreeMap::from([("mode".into(), "fast".into())]);
         assert_eq!(
-            d.prepare_recreate(&mut optioned, "record").unwrap_err(),
+            d.prepare_recreate(&mut optioned, "record", None)
+                .unwrap_err(),
             (-32602, "resume takes no launch options".into())
         );
-        assert!(d.prepare_recreate(&mut make_start(), "record").is_ok());
+        assert!(
+            d.prepare_recreate(&mut make_start(), "record", None)
+                .is_ok()
+        );
         assert_eq!(d.history.as_ref().unwrap().records["record"], record);
         drop(d);
         fs::remove_dir_all(path).unwrap();
@@ -11443,6 +11546,7 @@ mod tests {
                 "grants":[],"selected_directory":{"label":"fix","path":"/trees/fix"},"created":1,"updated":u64::MAX,"stopped":null,"running":true});
         store.records.insert("full".into(), record.clone());
         let mut nullable = record;
+
         nullable.id = "nullable".into();
         nullable.cwd = None;
         nullable.scope = Some("scope".into());
@@ -11546,7 +11650,6 @@ mod tests {
             conflict()
         );
         assert_eq!(
-
             d.host(&mut b, "state.unsubscribe", json!({"subscription":b_id}))
                 .unwrap(),
             json!({"accepted":true})

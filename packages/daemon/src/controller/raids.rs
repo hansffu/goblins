@@ -218,7 +218,23 @@ impl Controller {
         }
         for event in &events {
             match &event.change {
-                raid::Change::Left { session, .. } => self.release_path_pins(session),
+                raid::Change::Joined {
+                    session,
+                    created_by: Some(_),
+                    ..
+                } => {
+                    let raid = self.raids.of(session).expect("created member");
+                    self.resume_rights
+                        .insert(session.clone(), (raid.id.clone(), raid.generation));
+                }
+                raid::Change::Left {
+                    session, reason, ..
+                } => {
+                    if *reason != Reason::Stopped {
+                        self.resume_rights.remove(session);
+                    }
+                    self.release_path_pins(session);
+                }
                 raid::Change::Dissolved { members, .. } => {
                     for id in members {
                         self.release_path_pins(id);
