@@ -3,7 +3,7 @@
 //! The caller supplies authenticated identity and trusted session metadata.
 //! Execute this core on a serialized host worker: its audit sink may block.
 //! A transition is published only after the sink accepts its audit record.
-use goblins_protocol::contract::{self, MessageType, ThreadKind, ThreadStatus};
+use goblins_protocol::contract::{self, MessageDelivery, MessageType, ThreadKind, ThreadStatus};
 
 use goblins_protocol::messages::{Message, Mutation, NOTICE_SENDER, Operation, RaidNotice, State};
 use serde::{Deserialize, Serialize};
@@ -198,6 +198,14 @@ struct Outstanding {
     subject: String,
     /// `pending` awaits a decision, `running` is approved and executing.
     state: &'static str,
+}
+
+/// What a direct send needs next.
+pub enum Direct {
+    /// This session's agent has to take it.
+    Deliver(String),
+    /// It was recorded before, with this result.
+    Recorded(Value),
 }
 
 struct Change {
@@ -737,6 +745,31 @@ impl Mailbox {
         })
     }
 
+    /// Whether a direct send can be recorded once its agent took it, and to
+    /// whom it goes. Changes nothing; `execute` records it afterwards.
+    pub fn check_direct(
+        &self,
+        command: &Mutation,
+        directory: &Directory,
+        now: u64,
+    ) -> Result<Direct> {
+        let key = ("host".into(), command.method().into(), command.key().into());
+        if let Some(receipt) = self.receipts.get(&key) {
+            return if receipt.command == *command {
+                Ok(Direct::Recorded(receipt.result.clone()))
+            } else {
+                Err(conflict())
+            };
+        }
+        if self.audit_failed {
+            return Err((-32009, "mailbox audit unavailable".into()));
+        }
+        let sequence = self.sequence.checked_add(1).ok_or_else(capacity)?;
+        let change = self.prepare("host", command, directory, sequence, now)?;
+        self.check_capacity(&change.messages, true)?;
+        Ok(Direct::Deliver(change.messages[0].recipient.clone()))
+    }
+
     /// Identical retries are recovered before target resolution or liveness
     /// checks. Reused names therefore cannot redirect a committed operation.
     pub fn execute(
@@ -845,6 +878,12 @@ impl Mailbox {
         sequence: u64,
         now: u64,
     ) -> Result<Message> {
+        if actor != "host" && p.delivery == Some(MessageDelivery::Direct) {
+            return Err((
+                -32602,
+                "only the host can deliver a message directly".into(),
+            ));
+        }
         // "host" in a name slot always means a goblin. Only the authenticated
         // side of the connection selects the implicit host destination.
         let (session, recipient) = match (actor, p.to.as_deref()) {
@@ -897,6 +936,12 @@ impl Mailbox {
             &mut message,
             p.thread_status.unwrap_or_else(|| reopen(previous)),
         );
+        if p.delivery == Some(MessageDelivery::Direct) {
+            // The agent has it already: nothing to claim or read.
+            message.delivery = p.delivery;
+            message.state = State::Completed;
+            message.read_at = Some(now);
+        }
         Ok(message)
     }
 
@@ -1372,6 +1417,7 @@ impl Mailbox {
             subject: None,
             read_at: None,
             raid_name: None,
+            delivery: None,
             failure: None,
             operation: None,
             raid: None,

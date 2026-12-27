@@ -1730,6 +1730,19 @@ in
         allowedPackages = [ pkgs.coreutils ];
         env.GOBLINS_TEST_COMPOSER = "  ❯ ";
       };
+      # Real Claude Code with a scripted model (test_direct_chat.py).
+      native = mkClaudeGoblin {
+        allowedDomains = [ ];
+        allowedPackages = [
+          pkgs.coreutils
+          pkgs.python3
+        ];
+        env = {
+          ANTHROPIC_BASE_URL = "http://127.0.0.1:18766";
+          ANTHROPIC_AUTH_TOKEN = "goblins-test-not-a-real-token";
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
+        };
+      };
       # An agent learning the outcome of its requests, host commands
       # included (tests/test_operation_notices.py).
       host-notifier = mkClaudeGoblin {

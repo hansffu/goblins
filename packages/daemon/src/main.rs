@@ -118,6 +118,7 @@ fn execute(cli: Cli) -> Result<i32> {
         Command::Send {
             recipient,
             source,
+            direct,
             key,
         } => {
             let body =
@@ -126,8 +127,12 @@ fn execute(cli: Cli) -> Result<i32> {
             return mailbox_command(
                 &state,
                 goblins_protocol::contract::host::MessagesSend::NAME,
-                goblins_protocol::messages::send_request(key, recipient, body)
-                    .map_err(|e| e.to_string())?,
+                if direct {
+                    goblins_protocol::messages::direct_request(key, recipient, body)
+                } else {
+                    goblins_protocol::messages::send_request(key, recipient, body)
+                }
+                .map_err(|e| e.to_string())?,
             );
         }
         Command::Reply {
@@ -609,11 +614,14 @@ fn mailbox_command(
     if let Some(key) = &key {
         eprintln!("{}", serde_json::json!({"key":key}));
     }
+    let direct = params["delivery"] == "direct";
     let result = client.mailbox_call(method, params);
-    Ok(goblins_protocol::messages::print_outcome(
-        result,
-        key.as_deref(),
-    ))
+    let print = if direct {
+        goblins_protocol::messages::print_direct_outcome
+    } else {
+        goblins_protocol::messages::print_outcome
+    };
+    Ok(print(result, key.as_deref()))
 }
 
 /// `goblins list` prints the reply as the daemon sent it, once it reads as

@@ -1490,6 +1490,27 @@ Use =--blocking= when work must wait for input. A reply leaves a blocking thread
 
 The user can read and answer in the [[file:../emacs/README.org][Emacs inbox]] or [[file:HOST-MESSAGING.org][a separate host client]]. The [[file:API.org][API reference]] describes thread status, read receipts and delivery. Host conversations use the same sandbox claim queue as other work. The daemon protects queued and claimed work and unread, completed host messages. When it needs room, it evicts the oldest consumed or failed messages. A thread disappears with its last message.
 
+** Send to an agent's own chat
+
+An agent cannot invoke a skill that is reserved for the person, not even when a message asks it to. With =--direct= the host submits the text to the agent's own chat instead, as if you typed it there:
+
+#+begin_src sh
+goblins send reviewer --direct --message '/review'
+#+end_src
+
+It works for Claude and Codex goblins, attached or not, and also while they work. The agent gets exactly the text, decides itself whether to queue it or use it at once, and answers in its chat. Goblins does not wait for an idle agent, and nothing reaches the inbox. The message appears in a new conversation with the goblin and in the communications log. Only the host can do this. Without =--direct= a message goes to the inbox as before. In Emacs, use =M-x goblins-question-send-direct= in a [[file:../emacs/README.org][draft]].
+
+The command exits 1 when the message was not delivered, and says why:
+
+- the agent waits for an answer in its chat, or its chat has an unfinished draft. Codex does not tell others about a draft, but the message leaves it as it is.
+- the text is a shell command (=!=), or for Codex one of the =/= commands of its terminal. Name a Codex skill as =$name=.
+- you pressed Esc in Claude Code: it takes no prompt from elsewhere until you type in the chat again.
+- the goblin has no agent integration, or it has not started yet.
+
+It exits 2 when the agent did not confirm the message. Look in its chat before you send it again: Goblins never does, and a second one may invoke the skill twice.
+
+Pausing inbox reminders does not affect direct messages.
+
 ** Claim and reply
 
 Inside the receiving sandbox, claim and answer an item:
@@ -1576,7 +1597,7 @@ just test-cache-clean             # release fixture cache roots after tests stop
 just test-roots-clean             # prune dangling root links; keep store outputs
 #+end_src
 
-Tests require host Nix, Unix sockets and ordinary-user namespace access. An outer execution sandbox may require running those checks with its normal host-access approval mechanism. The default suite runs fake Codex workflows. =just test-feature real-agents= (or =GOBLINS_TEST_CODEX=1= for direct Python runs) opts into tests against the real Codex App Server and native terminal, with synthetic credentials and a local mock provider. No production Python is used: Python is a test driver only.
+Tests require host Nix, Unix sockets and ordinary-user namespace access. An outer execution sandbox may require running those checks with its normal host-access approval mechanism. The default suite runs fake Codex workflows. =just test-feature real-agents= (or =GOBLINS_TEST_CODEX=1= for direct Python runs) opts into tests against the real Codex App Server and native terminal, and with =GOBLINS_TEST_CLAUDE=1= against real Claude Code, with synthetic credentials and a local mock provider. No production Python is used: Python is a test driver only.
 
 The ignored Rust Session harness supports fault-injected mount and namespace probes; production API/terminal tests use Cargo's incremental host controller and Nix-built sandbox executables. =just test-packaged= exercises the same assertions with Nix-built controllers and installed scripts; =just test-nix= also verifies the packaged completion scripts byte-for-byte. See [[file:README.org::*Test][the test workflow]] for fixture caching and resource limits.
 

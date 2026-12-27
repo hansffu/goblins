@@ -106,6 +106,20 @@ Use these calls inside the open connection after initialization. Treat IDs as op
 - Under capacity pressure the daemon can evict read, completed messages and messages failed on recipient exit. A reply can still name an evicted parent. An open, blocking or resolved thread disappears when its last message is evicted. A lookup or new reply referencing an evicted record returns =-32004=.
 - A reply preserves blocking and reopens a resolved thread by default. The host can resolve any thread. Goblins can resolve only threads they started. A stopped session’s retained history remains readable on the same daemon. Sends require a live destination.
 
+* Send to the agent's own chat
+
+A message normally waits in the goblin's inbox until its agent claims it. Add =delivery="direct"= to =messages.send= to submit the text to the agent's chat instead, as if the person typed it there. That is how to invoke a skill that only the person may invoke:
+
+#+begin_src python
+sock.settimeout(20)
+call("messages.send", key=uuid.uuid4().hex, kind="host", to=session, body="/review", delivery="direct")
+#+end_src
+
+Offer it as a choice for each message, and only when the person makes it. The agent gets exactly the text, answers in its own chat and sends nothing back here. The conversation shows the message with =delivery= =direct=, already completed.
+
+- Error =-32009= means it was not delivered, and says why, such as an open dialog or an unfinished draft. Keep the text so the person can try again.
+- Error =-32011=, or no answer at all, means the agent may have it. Do not retry it. Ask the person to look in the agent's chat and decide.
+
 * Keep a client synchronized
 
 For a long-lived client, run =goblins rpc --stdio= over the existing SSH connection or use the local socket. Use one frame reader that routes replies by request ID and handles =state.changed= notifications even while waiting for a reply. The simple =call= example above expects only replies. Send one request at a time on each connection.

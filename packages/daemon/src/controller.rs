@@ -36,6 +36,7 @@ mod host;
 pub(crate) mod policy;
 mod ports;
 mod paths;
+mod prompts;
 mod raids;
 mod terminals;
 pub use raids::{RaidMemberRecord, RaidMembership, RaidRecord};
@@ -1170,6 +1171,7 @@ pub struct Controller {
     execs: BTreeMap<u64, exec::Exec>,
     /// Calls on terminals the supervisors have yet to answer, by request.
     terminal_calls: BTreeMap<u64, terminals::Pending>,
+    prompts: prompts::Prompts,
     edits: Vec<editor::Edit>,
     host_jobs: Vec<host::Job>,
     /// Finished host commands' results, by request.
@@ -1282,6 +1284,7 @@ impl Controller {
             scope_port_calls: vec![],
             execs: BTreeMap::new(),
             terminal_calls: BTreeMap::new(),
+            prompts: Default::default(),
             edits: Vec::new(),
             host_jobs: Vec::new(),
             host_outcomes: BTreeMap::new(),
@@ -2312,10 +2315,28 @@ impl Controller {
             }
         }
     }
+    /// Answer the waiting call `id` of `connection`, if it is still there. A
+    /// host connection stays open.
+    fn reply_call(
+        &mut self,
+        connection: u64,
+        id: Value,
+        result: std::result::Result<Value, Fault>,
+    ) {
+        if let Some(c) = self.connections.iter_mut().find(|c| c.id == connection) {
+            c.waiting = None;
+            c.close = matches!(c.role, Role::Sandbox(_));
+            c.queue(match result {
+                Ok(result) => rpc::result(id, result),
+                Err((code, message)) => rpc::error(id, code, &message),
+            });
+        }
+    }
     fn withdraw(&mut self, connection: u64) {
         self.exec_withdraw(connection);
         self.terminal_withdraw(connection);
         self.edit_withdraw(connection);
+        self.prompt_withdraw(connection);
         self.host_withdraw(connection);
         self.withdraw_preparing(connection);
         // A disconnected caller no longer wants its app or preview.
@@ -3673,6 +3694,14 @@ impl Controller {
                             "goblins do not attach to other goblins' terminals; the host can, with goblins attach NAME".into(),
                         ));
                     }
+                    if call.method == contract::sandbox::PromptsNext::NAME {
+                        return self.prompts_next(c, &session, id.clone(), call.params);
+                    }
+                    if call.method == contract::sandbox::PromptsFinish::NAME {
+                        let result = self.prompts_finish(&session, call.params)?;
+                        c.close = true;
+                        return Ok(Some(result));
+                    }
                     if call.method == contract::sandbox::EditorOpen::NAME {
                         return self
                             .editor_open(c, &session, id.clone(), call.params)
@@ -4092,19 +4121,14 @@ impl Controller {
         }
         let responses: Vec<_> = self.messaging.results.try_iter().collect();
         for response in responses {
-            if let Some(c) = self
-                .connections
-                .iter_mut()
-                .find(|c| c.id == response.connection)
-            {
-                c.waiting = None;
-                c.close = matches!(c.role, Role::Sandbox(_));
-                c.queue(match response.result {
-                    Ok(result) => rpc::result(response.id, result),
-                    Err((code, message)) => rpc::error(response.id, code, &message),
-                });
+            match response.direct {
+                Some((session, command)) => {
+                    self.prompt_offer((response.connection, response.id), session, command);
+                }
+                None => self.reply_call(response.connection, response.id, response.result),
             }
         }
+        self.prompts_tick(Instant::now());
         // Drain every runtime's round. Process events go first, as they did
         // when the daemon read every init channel before the sessions, and
         // in order with the start that opened init.
@@ -4891,6 +4915,7 @@ mod tests {
     mod attachment;
     mod pinning;
     mod port_calls;
+    mod prompts;
     mod supervised;
     mod terminals;
     use super::*;
@@ -8931,6 +8956,7 @@ mod tests {
             .flat_map(|work| match work {
                 crate::messaging::Work::Sync { operations, .. }
                 | crate::messaging::Work::Call { operations, .. } => operations,
+                crate::messaging::Work::Record { .. } => vec![],
             })
             .collect()
     }
@@ -10554,6 +10580,7 @@ mod tests {
             .flat_map(|work| match work {
                 crate::messaging::Work::Sync { raids, .. }
                 | crate::messaging::Work::Call { raids, .. } => raids,
+                crate::messaging::Work::Record { .. } => vec![],
             })
             .map(|e| (e.kind().to_string(), e.data()))
             .collect()

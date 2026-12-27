@@ -1938,3 +1938,76 @@ fn rejected_notices_keep_both_histories_and_delivered_notices_evict_only_as_need
         }
     }
 }
+
+#[test]
+fn a_direct_message_is_recorded_read_and_never_reaches_the_inbox() {
+    let mut f = Fixture::new();
+    let direct = |key: &str| json!({"key":key,"to":"scout","kind":"host","body":"/review\n  now","delivery":"direct"});
+    let command = Mutation::parse("messages.send", direct("k")).unwrap();
+    let Direct::Deliver(session) = f
+        .mailbox
+        .check_direct(&command, &f.directory, 1000)
+        .unwrap()
+    else {
+        panic!("nothing was recorded yet")
+    };
+    assert_eq!(session, "c");
+    // Checking leaves no trace: a refused prompt creates no conversation.
+    assert!(f.audit.events.is_empty());
+    assert!(f.mailbox.threads.is_empty());
+    let sent = f.call("host", "messages.send", direct("k")).unwrap();
+    assert_eq!(sent["delivery"], "direct");
+    assert_eq!(sent["state"], "completed");
+    assert_eq!(sent["read_at"], 1000);
+    assert_eq!(sent["body"], "/review\n  now");
+    assert_eq!(f.audit.events.last().unwrap().kind, "message.accepted");
+    assert_eq!(f.mailbox.status("c")["queued"], 0);
+    assert!(f.next("c", "fetch")["message"].is_null());
+    // The same operation is answered from its receipt, not delivered again.
+    assert!(matches!(
+        f.mailbox.check_direct(&command, &f.directory, 1000).unwrap(),
+        Direct::Recorded(result) if result == sent
+    ));
+    // Choosing direct delivery once changes nothing for the next message.
+    let next = f
+        .call(
+            "host",
+            "messages.send",
+            json!({"key":"n","to":"scout","kind":"host","body":"hi","conversation":sent["conversation"]}),
+        )
+        .unwrap();
+    assert!(next.get("delivery").is_none());
+    assert_eq!(next["state"], "queued");
+}
+
+#[test]
+fn only_the_host_delivers_directly_and_only_text_in_host_conversations() {
+    let mut f = Fixture::new();
+    // Even the raid's owner.
+    let refused = f
+        .call(
+            "p",
+            "messages.send",
+            json!({"key":"k","kind":"host","body":"/review","delivery":"direct"}),
+        )
+        .unwrap_err();
+    assert_eq!(
+        refused,
+        (
+            -32602,
+            "only the host can deliver a message directly".into()
+        )
+    );
+    for params in [
+        json!({"key":"k","to":"scout","body":"x","delivery":"direct"}),
+        json!({"key":"k","to":"scout","kind":"host","type":"question","body":"Which?",
+            "question":{"context":"c","options":[]},"delivery":"direct"}),
+        json!({"key":"k","to":"scout","kind":"host","body":"x","delivery":null}),
+    ] {
+        assert_eq!(
+            f.call("host", "messages.send", params).unwrap_err().0,
+            -32602
+        );
+    }
+    assert!(f.audit.events.is_empty());
+}

@@ -73,6 +73,8 @@ function daemon(
   status: Record<string, unknown>,
   mail: Record<string, unknown>[],
   answer: (input: any) => unknown = () => ({}),
+  // Other goblins-claude commands.
+  other: (command: string, input: any) => unknown = () => undefined,
 ) {
   const calls: string[][] = []
   on('process.run', async (_, e) => {
@@ -86,6 +88,10 @@ function daemon(
     if (CLAUDE.test(e.argv[0] ?? '') && e.argv[1] === 'mod') {
       const result = await answer(JSON.parse(e.init?.stdin ?? 'null'))
       return result === undefined ? ran('', 1) : ran(JSON.stringify(result))
+    }
+    if (CLAUDE.test(e.argv[0] ?? '')) {
+      const result = other(e.argv[1] ?? '', JSON.parse(e.init?.stdin ?? 'null'))
+      if (result !== undefined) return ran(JSON.stringify(result))
     }
     return ran('', 127)
   })
@@ -817,5 +823,69 @@ for (const [what, meanwhile] of [
     await $.session.state({ status: 'busy' })
     await clock.settle()
     expect(log.slice(2)).toEqual(['reserve m1', 'submit Message [goblins-inbox m1].'])
+  })
+}
+
+// One direct message: the daemon hands out `body`, and `outcome` gets what
+// the mod reports for it.
+async function deliver($: any, on: On, body: string, chat: { state?: object; draft?: string; hangs?: boolean } = {}) {
+  const clock = mock.clock(on)
+  const outcome: unknown[] = []
+  let isOffered = true
+  daemon(on, STATUS, [], undefined, (command, input) => {
+    if (command === 'prompt') {
+      const prompt = isOffered ? { id: 'p1', body } : null
+      isOffered = false
+      return { prompt }
+    }
+    if (command !== 'prompt-done') return undefined
+    outcome.push(input)
+    return { accepted: true }
+  })
+  engine(on)
+  const submitted: unknown[] = []
+  on('session.info', () => ({ value: { state: chat.state ?? { status: 'idle' } } }) as never)
+  on('prompt.read', () => ({ value: { text: chat.draft ?? '', cursor: 0 } }) as never)
+  on('prompt.submit', (_, e) => {
+    submitted.push({ text: e.text, wait: e.wait, asUser: (e.origin as any).asUser })
+    return e.text === 'stopped' ? { drop: 'the session was stopped' } : { text: e.text }
+  })
+  on('command.run', async (_, e) => {
+    submitted.push({ command: e.command, args: e.args })
+    if (e.command === 'nope') throw new Error('no such command')
+    if (chat.hangs) await new Promise(() => {})
+    return {}
+  })
+  await $.session.start({ cwd: '/w', surfaces: ['terminal'], source: 'startup' } as never)
+  await clock.advance(1000)
+  await clock.settle()
+  await clock.advance(1500)
+  await clock.settle()
+  return { submitted, outcome }
+}
+
+test('a direct message is submitted once as the person\u2019s own words', async ($, on) => {
+  const { submitted, outcome } = await deliver($, on, 'Use the review skill\n  now', { state: { status: 'busy' } })
+  expect(submitted).toEqual([{ text: 'Use the review skill\n  now', wait: false, asUser: true }])
+  expect(outcome).toEqual([{ id: 'p1' }])
+})
+
+test('a direct slash command runs as typed, accepted while it still waits for the turn', async ($, on) => {
+  const { submitted, outcome } = await deliver($, on, '/team:review two\nlines', { hangs: true })
+  expect(submitted).toEqual([{ command: 'team:review', args: 'two\nlines' }])
+  expect(outcome).toEqual([{ id: 'p1' }])
+})
+
+for (const [what, body, chat, why, tries] of [
+  ['an open dialog', 'x', { state: { status: 'waiting', waitingFor: 'permission prompt' } }, /waiting for an answer/, 0],
+  ['a draft', 'x', { draft: 'half' }, /unfinished draft/, 0],
+  ['a shell command', '!ls', {}, /shell command/, 0],
+  ['an unknown command', '/nope', {}, /command/, 1],
+  ['a stopped session', 'stopped', {}, /the session was stopped/, 1],
+] as const) {
+  test(`a direct message is refused for ${what}`, async ($, on) => {
+    const { submitted, outcome } = await deliver($, on, body, chat)
+    expect(submitted).toHaveLength(tries)
+    expect(outcome).toEqual([{ id: 'p1', refused: expect.stringMatching(why) }])
   })
 }

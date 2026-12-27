@@ -190,6 +190,82 @@ impl Reporter {
         }
     }
 }
+/// Direct delivery (ADR 0029): the messages the person sends to this
+/// conversation, each with when the daemon handed it over.
+fn direct_prompts() -> Receiver<(contract::DirectPrompt, Instant)> {
+    let (taken, prompts) = mpsc::channel();
+    std::thread::spawn(move || {
+        loop {
+            // The daemon holds the call open for 25 s.
+            let next = daemon_connect().and_then(|mut daemon| {
+                Ok(
+                    contract::exchange_waiting::<contract::sandbox::PromptsNext>(
+                        &mut daemon,
+                        json!(1),
+                        contract::EmptyParams {},
+                    )?,
+                )
+            });
+            match next {
+                Ok(contract::PromptsNextResult {
+                    prompt: Some(prompt),
+                }) => {
+                    if taken.send((prompt, Instant::now())).is_err() {
+                        break;
+                    }
+                }
+                _ => std::thread::sleep(Duration::from_secs(1)),
+            }
+        }
+    });
+    prompts
+}
+/// Submit `body` to `thread` as the person's own prompt: Codex starts a turn
+/// with it or steers the running one. `Ok(Some(why))` when it was refused;
+/// an error leaves the outcome unknown. The terminal's draft is its own and
+/// stays as it is.
+fn submit_direct(
+    server: &Server,
+    state: AgentState,
+    thread: &str,
+    body: &str,
+) -> Result<Option<String>> {
+    let refused = |why: &str| Ok(Some(why.to_owned()));
+    match state {
+        AgentState::Idle | AgentState::Working => (),
+        AgentState::Unknown => return refused("its Codex conversation is not ready"),
+        _ => return refused("its chat is waiting for an answer"),
+    }
+    // Codex's terminal runs these itself; as a prompt they would be text.
+    let command = body.split_whitespace().next().unwrap_or_default();
+    if body.starts_with('!') {
+        return refused("a shell command must be typed in its chat");
+    }
+    if body.starts_with('/') && !command[1..].contains('/') {
+        return refused(&format!(
+            "{command} is not a prompt: type Codex's own commands in its chat, and name a skill as ${}",
+            &command[1..]
+        ));
+    }
+    let id = goblins_protocol::messages::operation_key(None)?;
+    match server.call(
+        "turn/start",
+        json!({"threadId":thread,"clientUserMessageId":id,"input":[{"type":"text","text":body}]}),
+    ) {
+        Ok(_) => Ok(None),
+        Err(e) => match e.downcast_ref::<Rejected>() {
+            // Codex's error object, as text.
+            Some(Rejected(error)) => refused(
+                serde_json::from_str::<Value>(error)
+                    .ok()
+                    .as_ref()
+                    .and_then(|e| e["message"].as_str())
+                    .unwrap_or(error),
+            ),
+            None => Err(e),
+        },
+    }
+}
 /// The foreground thread's id and name, for `goblins recreate`. They are
 /// reported together, off the proxy loop, and a failed report is retried with
 /// a bounded backoff, always with the latest values: an obsolete retry cannot
@@ -590,6 +666,7 @@ fn run(dir: &Path, socket: &Path, thread: Option<&str>, bypass: bool) -> Result<
     let mut joined: BTreeMap<String, Value> = BTreeMap::new();
     let mut ignored: BTreeSet<String> = BTreeSet::new();
     let mut follow = Follow::default();
+    let prompts = direct_prompts();
     let mut report_error = None;
     let mut status_error = None;
     let mut logged_error = None;
@@ -778,6 +855,24 @@ fn run(dir: &Path, socket: &Path, thread: Option<&str>, bypass: bool) -> Result<
         })();
         if let Err(e) = result {
             diagnostic = Some(e.to_string());
+        }
+        for (prompt, taken) in prompts.try_iter() {
+            // The daemon gives up on an answer after seven seconds: never
+            // submit one the person was already told about.
+            let outcome = if taken.elapsed() > Duration::from_secs(3) {
+                Ok(Some("its Codex conversation is busy loading".to_owned()))
+            } else {
+                submit_direct(&s, s.activity().state, &bound, &prompt.body)
+            };
+            let reported = outcome.and_then(|refused| {
+                daemon_typed::<contract::sandbox::PromptsFinish>(contract::PromptsFinishParams {
+                    id: prompt.id,
+                    refused,
+                })
+            });
+            if let Err(e) = reported {
+                diagnostic = Some(format!("direct message unconfirmed: {e}"));
+            }
         }
         if let Some(ledger) = &ledger
             && let Err(e) = atomic(&ledger_path, ledger)

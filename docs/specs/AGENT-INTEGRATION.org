@@ -284,6 +284,13 @@ existing limits.
 
 When a delivery needs space, the daemon evicts the oldest eligible messages. Ordinary completed messages and notices, read and completed host messages, and deliveries failed on recipient exit are eligible. Unresolved items stay protected. The reservation covers two operations per queued item and one per claim. Receipts and messages expire independently, and a retained receipt still identifies an evicted message for retry auditing. [[file:../adr/0026-bounded-messaging.md][ADR 0026]] describes the retention policy.
 
+* Direct messages
+
+The person can deliver a message straight to the agent's chat ([[file:../adr/0029-direct-messages.md][ADR 0029]]). The integration keeps one =prompts.next= call open to the daemon, submits the body of what it gets once, and reports with =prompts.finish= whether the harness took it. It never retries, and a prompt has nothing to do with the inbox, its reminders or a pause.
+
+- Claude Code: the mod runs =goblins-claude prompt=. It refuses the prompt while a dialog waits or the composer has text. =/name arguments= runs as that command, which is how Claude Code invokes a skill reserved for the person; other text is submitted as the person's prompt. Claude Code confirms a command only when it has run, so one it has not refused within 1.5 seconds counts as taken.
+- Codex: the adapter starts a turn in the conversation that reminders follow, which steers a running turn. It refuses the prompt while Codex waits for an answer. The App Server treats =$name= as naming a skill, as the terminal does.
+
 * Communications log
 
 The host-private JSONL file at =STATE/communications-INSTANCE.jsonl= survives session cleanup and daemon shutdown. The worker retains a contiguous suffix in memory and on disk. When a write and its reservations would exceed 128 MiB, or the next auxiliary record would exceed 16,384 retained auxiliary events, it writes the suffix and new event to a private file and renames it over the old file. Audit acceptance precedes mailbox publication. An uncertain write freezes new messaging mutations and suspends wakeups. Terminal control and committed retry receipts remain available. The file provides no restart recovery or power-loss durability guarantee.

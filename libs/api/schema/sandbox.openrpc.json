@@ -1339,7 +1339,7 @@
     {
       "name": "messages.send",
       "x-rust-name": "MessagesSend",
-      "description": "Authenticated sandbox mailbox mutation. Closed named parameters and original positional forms; null params refused. The caller-chosen key identifies an exact retry, recovered before target/liveness resolution. Caller identity never comes from parameters. Existing semantic validation keeps 1..64 ASCII identifier keys/IDs, positive claim generations, recipient/reason limits of 512 UTF-8 bytes, and bodies (including empty strings) up to 8192 UTF-8 bytes (schema x-max-bytes records these limits; runtime semantic enforcement stays handwritten, including escaped JSON). Each request uses the existing 65536-byte frame limit. Shared unpaused logged raid membership authorizes goblin routes, while host routes remain independent. Audit acceptance precedes publication; stale claims, capacity, audit failures, no-reply notices, name reuse, and deterministic retry behavior stay in the state machine. Successful CLI bodies remain uninterpreted and are printed unchanged, with the local operation key added only by the CLI. Send CLI omits absent conversation; raw API accepts absent/null conversation. Explicit kind host starts or continues a private conversation. The sandbox omits to, the host supplies the goblin. Type is text by default. A question carries structured question metadata.",
+      "description": "Authenticated sandbox mailbox mutation. Closed named parameters and original positional forms; null params refused. The caller-chosen key identifies an exact retry, recovered before target/liveness resolution. Caller identity never comes from parameters. Existing semantic validation keeps 1..64 ASCII identifier keys/IDs, positive claim generations, recipient/reason limits of 512 UTF-8 bytes, and bodies (including empty strings) up to 8192 UTF-8 bytes (schema x-max-bytes records these limits; runtime semantic enforcement stays handwritten, including escaped JSON). Each request uses the existing 65536-byte frame limit. Shared unpaused logged raid membership authorizes goblin routes, while host routes remain independent. Audit acceptance precedes publication; stale claims, capacity, audit failures, no-reply notices, name reuse, and deterministic retry behavior stay in the state machine. Successful CLI bodies remain uninterpreted and are printed unchanged, with the local operation key added only by the CLI. Send CLI omits absent conversation; raw API accepts absent/null conversation. Explicit kind host starts or continues a private conversation. The sandbox omits to, the host supplies the goblin. Type is text by default. A question carries structured question metadata. delivery direct is refused here.",
       "paramStructure": "either",
       "params": [
         {
@@ -1371,6 +1371,9 @@
         },
         {
           "$ref": "common.json#/components/contentDescriptors/MailboxSendParamsPropertiesIn_Reply_ToParameter"
+        },
+        {
+          "$ref": "common.json#/components/contentDescriptors/MailboxSendParamsPropertiesDeliveryParameter"
         }
       ],
       "result": {
@@ -1763,6 +1766,75 @@
         "items": false,
         "minItems": 0,
         "maxItems": 0
+      }
+    },
+    {
+      "name": "prompts.next",
+      "x-rust-name": "PromptsNext",
+      "description": "For the goblin's agent integration: wait up to 25 seconds for a directly delivered message (messages.send with delivery direct on the host endpoint) and take it. A prompt is handed out once and must be finished with prompts.finish. A newer call replaces a waiting one, which answers null.",
+      "paramStructure": "either",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "common.json#/definitions/PromptsNextResult"
+        }
+      },
+      "errors": [
+        {
+          "$ref": "common.json#/components/errors/InvalidParameters"
+        },
+        {
+          "$ref": "common.json#/components/errors/StaleOrConflictingOperation"
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/EmptyParams"
+      },
+      "x-positional-schema": {
+        "type": "array",
+        "items": false,
+        "minItems": 0,
+        "maxItems": 0
+      }
+    },
+    {
+      "name": "prompts.finish",
+      "x-rust-name": "PromptsFinish",
+      "description": "Report what the agent did with the prompt prompts.next handed out: took it, or, with refused, why not. Taking it records the message; a refusal records nothing.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/PromptsFinishParams/properties/id"
+          }
+        },
+        {
+          "name": "refused",
+          "required": false,
+          "schema": {
+            "$ref": "common.json#/definitions/PromptsFinishParams/properties/refused"
+          }
+        }
+      ],
+      "result": {
+        "$ref": "common.json#/components/contentDescriptors/ServerStopResultResultDescriptor"
+      },
+      "errors": [
+        {
+          "$ref": "common.json#/components/errors/InvalidParameters"
+        },
+        {
+          "$ref": "common.json#/components/errors/StaleOrConflictingOperation"
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/PromptsFinishParams"
+      },
+      "x-positional-schema": {
+        "not": {}
       }
     },
     {

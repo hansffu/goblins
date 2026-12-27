@@ -1641,7 +1641,7 @@
     {
       "name": "messages.send",
       "x-rust-name": "MessagesSend",
-      "description": "Authenticated host mailbox mutation. Closed named parameters and original positional forms; null params refused. The caller-chosen key identifies an exact retry, recovered before target/liveness resolution. Caller identity never comes from parameters. Existing semantic validation keeps 1..64 ASCII identifier keys/IDs, positive claim generations, recipient/reason limits of 512 UTF-8 bytes, and bodies (including empty strings) up to 8192 UTF-8 bytes (schema x-max-bytes records these limits; runtime semantic enforcement stays handwritten, including escaped JSON). Each request uses the existing 65536-byte frame limit. Shared unpaused logged raid membership authorizes goblin routes, while host routes remain independent. Audit acceptance precedes publication; stale claims, capacity, audit failures, no-reply notices, name reuse, and deterministic retry behavior stay in the state machine. Successful CLI bodies remain uninterpreted and are printed unchanged, with the local operation key added only by the CLI. Send CLI omits absent conversation; raw API accepts absent/null conversation. Explicit kind host starts or continues a private conversation. The sandbox omits to, the host supplies the goblin. Type is text by default. A question carries structured question metadata.",
+      "description": "Authenticated host mailbox mutation. Closed named parameters and original positional forms; null params refused. The caller-chosen key identifies an exact retry, recovered before target/liveness resolution. Caller identity never comes from parameters. Existing semantic validation keeps 1..64 ASCII identifier keys/IDs, positive claim generations, recipient/reason limits of 512 UTF-8 bytes, and bodies (including empty strings) up to 8192 UTF-8 bytes (schema x-max-bytes records these limits; runtime semantic enforcement stays handwritten, including escaped JSON). Each request uses the existing 65536-byte frame limit. Shared unpaused logged raid membership authorizes goblin routes, while host routes remain independent. Audit acceptance precedes publication; stale claims, capacity, audit failures, no-reply notices, name reuse, and deterministic retry behavior stay in the state machine. Successful CLI bodies remain uninterpreted and are printed unchanged, with the local operation key added only by the CLI. Send CLI omits absent conversation; raw API accepts absent/null conversation. Explicit kind host starts or continues a private conversation. The sandbox omits to, the host supplies the goblin. Type is text by default. A question carries structured question metadata. delivery direct, for the host only, submits a text message of a host conversation (kind host) to the agent's own chat instead of its inbox and answers once the agent took it or refused it, within 10 seconds.",
       "paramStructure": "either",
       "params": [
         {
@@ -1673,6 +1673,9 @@
         },
         {
           "$ref": "common.json#/components/contentDescriptors/MailboxSendParamsPropertiesIn_Reply_ToParameter"
+        },
+        {
+          "$ref": "common.json#/components/contentDescriptors/MailboxSendParamsPropertiesDeliveryParameter"
         }
       ],
       "result": {
@@ -1690,6 +1693,9 @@
         },
         {
           "$ref": "common.json#/components/errors/MailboxAuditCapacityReached"
+        },
+        {
+          "$ref": "common.json#/components/errors/DirectDeliveryUnconfirmed"
         }
       ],
       "x-params-schema": {
