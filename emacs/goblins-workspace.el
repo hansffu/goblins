@@ -1479,12 +1479,14 @@ only the headings, then every goblin on its name line, then everything."
 
 (defun goblins-sidebar-dwim ()
   "Act on the sidebar line at point, or select the sidebar.
-On a goblin show it beside the sidebar, attaching if necessary; on a terminal
-show or attach it; on a running host command follow its output; on a forward
-open it in the browser, or on a reverse or the line counting more, the goblin's ports; on
-an external agent show it as a goblin; on a raid heading open its page; on a
-directory heading fold or unfold it.  Outside the sidebar, select it, opening the workspace or showing
-the sidebar as needed."
+On a goblin show it beside the sidebar, attaching if necessary.  If it is
+attached elsewhere, only offer to detach it and keep the sidebar selected, so
+the command can be repeated to attach it.  On a terminal show or attach it; on
+a running host command follow its output; on a forward open it in the browser,
+or on a reverse or the line counting more, the goblin's ports; on an external
+agent show it as a goblin; on a raid heading open its page; on a directory
+heading fold or unfold it.  Outside the sidebar, select it, opening the
+workspace or showing the sidebar as needed."
   (interactive)
   (cond
    ((not (derived-mode-p 'goblins-sidebar-mode))
@@ -1512,9 +1514,14 @@ the sidebar as needed."
     (goblins-select-external (get-text-property (line-beginning-position) 'goblins-external)))
    ((or (get-text-property (line-beginning-position) 'goblins-id)
         (get-text-property (line-beginning-position) 'goblins-detail))
-    (goblins-open-session (goblins--sidebar-ensure-source)
-                          (or (get-text-property (line-beginning-position) 'goblins-id)
-                              (get-text-property (line-beginning-position) 'goblins-detail))))
+    (let ((source (goblins--sidebar-ensure-source))
+          (id (or (get-text-property (line-beginning-position) 'goblins-id)
+                  (get-text-property (line-beginning-position) 'goblins-detail)))
+          (window (selected-window)))
+      (goblins-open-session source id)
+      ;; Attached elsewhere, it was at most detached: stay here to try again.
+      (unless (with-current-buffer source (goblins--terminal-buffer id))
+        (select-window window))))
    ((get-text-property (line-beginning-position) 'goblins-daemon-heading)
     (goblins-sidebar-daemon))
    ((get-text-property (line-beginning-position) 'goblins-raid)
