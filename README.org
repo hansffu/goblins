@@ -691,7 +691,7 @@ mkGoblins {
 (server-start)
 #+end_src
 
-Emacs asks before opening a goblin's files (=goblins-editor-approval=). Finish editing with =C-x #=.
+Emacs opens small files from the goblin selected in the workspace, and [[file:docs/guides/EDITOR.org::*When Emacs asks first][asks before opening others]] (=goblins-editor-approval=). Finish editing with =C-x #=.
 
 See [[file:emacs/README.org][the Emacs guide]] for all keys, the workspace layout, Evil bindings and options.
 
