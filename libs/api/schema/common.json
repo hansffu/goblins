@@ -9441,11 +9441,25 @@
               },
               "then": {
                 "if": {
-                  "properties": {
-                    "recipient": {
-                      "const": "host"
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "recipient": {
+                          "const": "host"
+                        }
+                      }
+                    },
+                    {
+                      "required": [
+                        "delivery"
+                      ],
+                      "properties": {
+                        "delivery": {
+                          "const": "direct"
+                        }
+                      }
                     }
-                  }
+                  ]
                 },
                 "then": {
                   "properties": {

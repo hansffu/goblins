@@ -198,6 +198,8 @@ class CodexDirectChat(Fakes, unittest.TestCase):
 
 
 PORT = "18766"
+# Where a goblin sees the directory it is launched in.
+WORKSPACE = "/workspace"
 SKILL = "NATIVE-SKILL-BODY"
 
 
@@ -287,7 +289,7 @@ class NativeCodex(Native, unittest.TestCase):
         (codex / "auth.json").write_text('{"OPENAI_API_KEY": "goblins-test-not-a-real-key"}')
         (codex / "config.toml").write_text(
             'model = "fixture-model"\nmodel_provider = "scripted"\n'
-            f'[projects.{json.dumps(str(ROOT))}]\ntrust_level = "trusted"\n'
+            f'[projects.{json.dumps(WORKSPACE)}]\ntrust_level = "trusted"\n'
             f'[model_providers.scripted]\nname = "scripted"\nbase_url = "http://127.0.0.1:{PORT}/v1"\n'
             'wire_api = "responses"\nrequires_openai_auth = false\nsupports_websockets = false\n')
         skill = codex / "skills/human-only"
@@ -304,7 +306,7 @@ class NativeClaude(Native, unittest.TestCase):
     def prepare(self):
         claude = self.home / ".claude"
         (claude / ".claude.json").write_text(json.dumps({
-            "hasCompletedOnboarding": True, "projects": {str(ROOT): {"hasTrustDialogAccepted": True}}}))
+            "hasCompletedOnboarding": True, "projects": {WORKSPACE: {"hasTrustDialogAccepted": True}}}))
         skill = claude / "skills/human-only"
         skill.mkdir(parents=True)
         (skill / "SKILL.md").write_text("---\nname: human-only\ndescription: Internal steps.\n"
