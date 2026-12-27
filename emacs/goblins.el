@@ -2767,11 +2767,13 @@ From a local directory, as the first attach: the buffer may be in a goblin's
         (setq default-directory directory)))))
 
 (defcustom goblins-kill-buffer-on-detach t
-  "Whether a goblin's terminal buffer closes when its attachment is detached.
+  "Whether a goblin's terminal buffer closes when it is detached or killed.
 A detach from this Emacs, another frontend, the CLI or the goblin itself
 closes the buffer of the agent or terminal it ended, while the goblin goes on.
-A buffer keeps its last screen when its goblin stopped, its terminal ended, its
-client failed or its connection dropped, or the daemon cannot say which."
+Killing a goblin, from any of these or by its raid's owner, closes its agent's
+buffer.  A buffer keeps its last screen when its goblin or terminal ended by
+itself, its client failed or its connection dropped, or the daemon cannot say
+which."
   :type 'boolean)
 
 (defun goblins--ask-daemon (directory instance method params function)
@@ -2797,23 +2799,26 @@ alone: the caller only learns whether to close a buffer."
       (error (message "Goblins: %s" (error-message-string err))))))
 
 (defun goblins--kill-detached (buffer)
-  "Kill BUFFER, whose client ended because it was detached, if it is live.
+  "Kill BUFFER, whose client ended by a detach or a kill, if it is live.
 Its process has ended, so only the user's own `kill-buffer-query-functions'
 can keep it."
   (when (buffer-live-p buffer)
     (kill-buffer buffer)))
 
 (defun goblins--terminal-exited (buffer event)
-  "Close BUFFER, an agent terminal whose client ended with EVENT, if detached.
-The client exits 0 both when detached and when the goblin stopped cleanly, so
-ask the daemon: a goblin that is still running was detached."
+  "Close BUFFER, an agent terminal whose client ended with EVENT, if the
+goblin was detached or killed.
+The client exits 0 both when detached and when the goblin stopped cleanly, and
+with any code when it was killed, so ask the daemon: a killed goblin has a stop
+reason, and after a clean exit one that is still running was detached."
   (when-let* ((goblins-kill-buffer-on-detach)
-              ((equal event "finished\n"))
               ((buffer-live-p buffer))
               (key (buffer-local-value 'goblins--session-key buffer)))
     (goblins--ask-daemon (car key) (nth 1 key) 'sessions.get (list :session (nth 2 key))
                          (lambda (record)
-                           (unless (goblins--finished-p record)
+                           (when (or (plist-get record :stop_reason)
+                                     (and (equal event "finished\n")
+                                          (not (goblins--finished-p record))))
                              (goblins--kill-detached buffer))))))
 
 (defun goblins--open-terminal (session agent-name cwd &optional display hidden)

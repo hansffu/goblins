@@ -5787,10 +5787,25 @@ request as (METHOD PARAMS SUCCESS ERROR), newest first."
     (should (buffer-live-p agent))
     (should (eq (buffer-local-value 'goblins--connection status) 'connection))))
 
-(ert-deftest goblins-an-agent-buffer-is-kept-without-a-clean-exit-or-daemon ()
-  ;; A failed client, a disconnected daemon, another instance or the option off.
+(ert-deftest goblins-an-agent-buffer-whose-goblin-was-killed-closes ()
+  ;; The client of a killed goblin rarely exits 0.
+  (dolist (event '("finished\n" "exited abnormally with code 1\n"))
+    (goblins-test--detach
+      (goblins--terminal-exited agent event)
+      (funcall (nth 2 (car requests))
+               (goblins-test--session "session-a" :state "stopped"
+                                      :stop_reason "stopped by host"))
+      (should-not (buffer-live-p agent)))))
+
+(ert-deftest goblins-an-agent-buffer-whose-client-failed-is-kept ()
   (goblins-test--detach
     (goblins--terminal-exited agent "exited abnormally with code 1\n")
+    (funcall (nth 2 (car requests)) (goblins-test--session "session-a"))
+    (should (buffer-live-p agent))))
+
+(ert-deftest goblins-an-agent-buffer-is-kept-without-a-daemon ()
+  ;; A disconnected daemon, another instance or the option off.
+  (goblins-test--detach
     (with-current-buffer status (setq goblins--connection nil))
     (goblins--terminal-exited agent "finished\n")
     (with-current-buffer status (setq goblins--connection 'connection goblins--instance "daemon-b"))
@@ -6936,8 +6951,9 @@ drops what was typed before it took over the terminal."
                                 (buffer-local-value 'goblins--snapshot remote) launched)))
                    (and (equal (plist-get record :state) "running")
                         (equal (plist-get record :cwd) (directory-file-name work))))))
+              ;; Killing it closes its buffer.
               (goblins-test--stop-goblin remote launched)
-              (kill-buffer terminal)))
+              (goblins-test--wait (lambda () (not (buffer-live-p terminal))))))
           (goblins-tramp-release host))
         (kill-buffer remote)))
     (if ghostel-used "ok ghostel" "ok")))
