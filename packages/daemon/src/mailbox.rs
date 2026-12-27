@@ -200,14 +200,6 @@ struct Outstanding {
     state: &'static str,
 }
 
-/// What a direct send needs next.
-pub enum Direct {
-    /// This session's agent has to take it.
-    Deliver(String),
-    /// It was recorded before, with this result.
-    Recorded(Value),
-}
-
 struct Change {
     messages: Vec<Message>,
     result: Value,
@@ -745,21 +737,18 @@ impl Mailbox {
         })
     }
 
-    /// Whether a direct send can be recorded once its agent took it, and to
-    /// whom it goes. Changes nothing; `execute` records it afterwards.
+    /// The session whose agent has to take a direct send before `execute`
+    /// records it, once it is sure that it can be recorded; None when its key
+    /// was used, which `execute` answers. Changes nothing.
     pub fn check_direct(
         &self,
         command: &Mutation,
         directory: &Directory,
         now: u64,
-    ) -> Result<Direct> {
+    ) -> Result<Option<String>> {
         let key = ("host".into(), command.method().into(), command.key().into());
-        if let Some(receipt) = self.receipts.get(&key) {
-            return if receipt.command == *command {
-                Ok(Direct::Recorded(receipt.result.clone()))
-            } else {
-                Err(conflict())
-            };
+        if self.receipts.contains_key(&key) {
+            return Ok(None);
         }
         if self.audit_failed {
             return Err((-32009, "mailbox audit unavailable".into()));
@@ -767,7 +756,7 @@ impl Mailbox {
         let sequence = self.sequence.checked_add(1).ok_or_else(capacity)?;
         let change = self.prepare("host", command, directory, sequence, now)?;
         self.check_capacity(&change.messages, true)?;
-        Ok(Direct::Deliver(change.messages[0].recipient.clone()))
+        Ok(Some(change.messages[0].recipient.clone()))
     }
 
     /// Identical retries are recovered before target resolution or liveness

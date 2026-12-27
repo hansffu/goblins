@@ -423,8 +423,8 @@ impl<L: Log> State<L> {
                         return mailbox.execute(&actor, command, &directory, now(), journal);
                     }
                     match mailbox.check_direct(&command, &directory, now())? {
-                        mailbox::Direct::Recorded(result) => Ok(result),
-                        mailbox::Direct::Deliver(session) => {
+                        None => mailbox.execute(&actor, command, &directory, now(), journal),
+                        Some(session) => {
                             direct = Some((session, command));
                             Ok(Value::Null)
                         }

@@ -282,7 +282,7 @@ In the permissions view the current request is focused: =a= accepts, =d= denies,
 
 ** User inbox
 
-=m s= in the sidebar, or =M-x goblins-compose-message= anywhere, opens a draft to a goblin in the conversation view. Sending it starts the conversation; cancelling it leaves nothing. =M-x goblins-send-message= sends a line from the minibuffer instead. Neither visits the terminal.
+=s= in the sidebar, or =M-x goblins-compose-message= anywhere, opens a draft to a goblin in the conversation view. Sending it starts the conversation; cancelling it leaves nothing. =M-x goblins-send-message= sends a line from the minibuffer instead. Neither visits the terminal.
 
 =M-x goblins-inbox= (also =M-x goblins-questions=) or sidebar =m Q= lists active conversations across raids on the current daemon, blocking first. Threads with unread messages for you stay in the inbox even after resolution or when the goblin stops. Once read, those threads move to the archive. =●= indicates unread messages. The sidebar shows =?N= beside each goblin with active conversations, red when any is blocking. Click the badge or use =m q= for that goblin. In the list, =j= and =k= move, =a= toggles the archive of resolved conversations and threads from stopped goblins and =w= clears the goblin filter.
 

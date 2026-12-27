@@ -1944,14 +1944,8 @@ fn a_direct_message_is_recorded_read_and_never_reaches_the_inbox() {
     let mut f = Fixture::new();
     let direct = |key: &str| json!({"key":key,"to":"scout","kind":"host","body":"/review\n  now","delivery":"direct"});
     let command = Mutation::parse("messages.send", direct("k")).unwrap();
-    let Direct::Deliver(session) = f
-        .mailbox
-        .check_direct(&command, &f.directory, 1000)
-        .unwrap()
-    else {
-        panic!("nothing was recorded yet")
-    };
-    assert_eq!(session, "c");
+    let check = |f: &Fixture| f.mailbox.check_direct(&command, &f.directory, 1000);
+    assert_eq!(check(&f).unwrap().as_deref(), Some("c"));
     // Checking leaves no trace: a refused prompt creates no conversation.
     assert!(f.audit.events.is_empty());
     assert!(f.mailbox.threads.is_empty());
@@ -1964,10 +1958,7 @@ fn a_direct_message_is_recorded_read_and_never_reaches_the_inbox() {
     assert_eq!(f.mailbox.status("c")["queued"], 0);
     assert!(f.next("c", "fetch")["message"].is_null());
     // The same operation is answered from its receipt, not delivered again.
-    assert!(matches!(
-        f.mailbox.check_direct(&command, &f.directory, 1000).unwrap(),
-        Direct::Recorded(result) if result == sent
-    ));
+    assert_eq!(check(&f).unwrap(), None);
     // Choosing direct delivery once changes nothing for the next message.
     let next = f
         .call(

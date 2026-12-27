@@ -12028,7 +12028,7 @@ those parameters, newest first, and `source' the status buffer."
                (let ((inhibit-read-only t)) (insert (propertize "scout\n" 'goblins-id "s")))
                (goto-char (point-min))
                (cl-letf (((symbol-function 'goblins--sidebar-ensure-source) (lambda () source)))
-                 (call-interactively (lookup-key goblins-sidebar-mode-map "ms"))))
+                 (call-interactively (lookup-key goblins-sidebar-mode-map "s"))))
              (switch-to-buffer goblins--question-reader)
              ,@body)
          (dolist (buffer (list source goblins--questions-list goblins--question-reader))

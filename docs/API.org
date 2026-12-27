@@ -514,7 +514,7 @@ For =kind: "host"= the sandbox must omit =to= and the daemon routes to the authe
 
 - Taken: the =Message= is recorded and returned with state =completed=, =read_at= set and =delivery= =direct=. It never enters the goblin's inbox. The agent answers in its own chat.
 - Refused, =-32009= with the reason: the agent waits for an answer, its chat has an unfinished draft, the agent does not accept the text, another direct message is being delivered, or the goblin has no agent integration that can deliver it or none that asked for it within three seconds. Nothing is recorded and no conversation is created.
-- Unconfirmed, =-32011=: the integration took the prompt, and no answer came within seven seconds. The daemon does not submit it again. Repeating the same =key= returns the recorded message if the answer arrived later, and =-32011= again otherwise, but never submits. A new =key= is a new message, which can reach the agent twice.
+- Unconfirmed, =-32011=: the integration took the prompt, and no answer came within seven seconds. The daemon does not submit it again. Repeating the same =key= returns the recorded message if the answer arrived later, and =-32011= again otherwise, but never submits, for the last 1024 direct messages. A new =key= is a new message, which can reach the agent twice.
 
 *** =threads.list=
 
@@ -807,7 +807,7 @@ Waits for a message the person delivers directly to this goblin (ADR 0029), for 
 Reports what the agent did with a prompt.
 
 - Input :: ={"id", "refused"?}=, named only. Without =refused= the agent took the prompt. Otherwise =refused= is a reason to show the person.
-- Output :: ={"accepted": true}=. =-32009= for a prompt that is not this goblin's or is already settled. A report after the seven seconds still records a taken message.
+- Output :: ={"accepted": true}=. =-32009= for a prompt that is not this goblin's or is already settled. A report after the seven seconds still records a taken message, unless 32 later ones are waiting for theirs too.
 
 * Records
 

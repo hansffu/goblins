@@ -1,5 +1,6 @@
 //! Direct delivery: a host message waits for the goblin's agent to take it.
 use super::*;
+use goblins_protocol::messages::Mutation;
 use std::time::Duration;
 
 /// A daemon with goblin `a`, whose agent has an integration, and one host
@@ -117,6 +118,17 @@ fn a_taken_prompt_is_recorded_and_answers_the_host() {
     assert_eq!(sent["delivery"], "direct");
     assert_eq!(sent["state"], "completed");
     assert_eq!(finish(&mut d, 6, done)["error"]["code"], -32009);
+    // Repeated, it is answered and logged like any other retry.
+    send(&mut d, "k");
+    assert_eq!(reply(&mut d, 1).unwrap()["result"], sent);
+    assert!(take(&mut d, 7).is_none());
+    call(&mut d, 1, "communications.list", json!({}));
+    work(&mut d);
+    let events = reply(&mut d, 1).unwrap()["result"]["events"].clone();
+    assert_eq!(
+        events.as_array().unwrap().last().unwrap()["kind"],
+        "operation.retried"
+    );
     end(d);
 }
 
@@ -161,11 +173,23 @@ fn an_unconfirmed_prompt_is_reported_and_recorded_only_if_confirmed_late() {
     finish(&mut d, 3, json!({"id":prompt["id"]}));
     assert_eq!(threads(&mut d), 1);
     assert!(reply(&mut d, 1).is_none(), "the host was answered already");
+    // A check made before the first was recorded is not offered again.
+    let again =
+        json!({"key":"k","to":"a","kind":"host","body":"/review\n now","delivery":"direct"});
+    let command = Mutation::parse("messages.send", again).unwrap();
+    d.prompt_offer((1, json!("stale")), "a".into(), command);
+    assert_eq!(reply(&mut d, 1).unwrap()["error"]["code"], -32011);
+    assert!(take(&mut d, 5).is_none());
     // The goblin stops before its agent confirms.
     send(&mut d, "k2");
-    take(&mut d, 4).unwrap();
+    assert!(!reply(&mut d, 5).unwrap()["result"]["prompt"].is_null());
     d.sessions.get_mut("a").unwrap().record.state = "stopped".into();
     d.prompts_tick(Instant::now());
     assert_eq!(reply(&mut d, 1).unwrap()["error"]["code"], -32011);
+    // Nor does its operation reach the next goblin of that name.
+    d.sessions.get_mut("a").unwrap().record.state = "running".into();
+    send(&mut d, "k2");
+    assert_eq!(reply(&mut d, 1).unwrap()["error"]["code"], -32011);
+    assert!(take(&mut d, 6).is_none());
     end(d);
 }

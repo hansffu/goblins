@@ -8,7 +8,7 @@ use goblins_protocol::contract::{self, sandbox};
 use goblins_protocol::messages::{Mutation, UNCONFIRMED};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     time::{Duration, Instant},
 };
 
@@ -18,9 +18,16 @@ const PICKUP: Duration = Duration::from_secs(3);
 const CONFIRM: Duration = Duration::from_secs(7);
 /// How long `prompts.next` waits.
 const PARK: Duration = Duration::from_secs(25);
+/// How many operation keys are remembered, and how many prompts can still be
+/// confirmed late.
+const USED: usize = 1024;
+const LATE: usize = 32;
 
 #[derive(Default)]
 pub(super) struct Prompts {
+    /// The keys of the prompts agents were handed and did not refuse, oldest
+    /// first: whatever happens to such a prompt, its operation never runs again.
+    used: VecDeque<String>,
     pending: BTreeMap<String, Prompt>,
     /// The parked `prompts.next` call of each session.
     waiters: BTreeMap<String, Waiter>,
@@ -68,6 +75,7 @@ impl Controller {
             self.reply_call(reply.0, reply.1, Err(fault));
             return;
         }
+        self.prompts_forget();
         let serial = self.number();
         let id = format!("{}-p{serial}", self.instance);
         self.prompts.pending.insert(
@@ -100,18 +108,29 @@ impl Controller {
                 "this goblin has no agent integration to deliver a message directly",
             ));
         }
-        let mut pending = self.prompts.pending.values();
-        // Never a second submission for the same operation key.
-        if pending
-            .clone()
-            .any(|p| p.command.key() == command.key() && p.reply.is_none())
-        {
+        if self.prompts.used.iter().any(|key| key == command.key()) {
             return Err(unconfirmed());
         }
-        if pending.any(|p| p.session == session && p.reply.is_some()) {
+        if self.prompts.pending.values().any(|p| {
+            p.reply.is_some() && (p.session == session || p.command.key() == command.key())
+        }) {
             return Err(refused("another direct message is being delivered"));
         }
         Ok(())
+    }
+    /// Give up on the oldest late confirmation when there are too many.
+    fn prompts_forget(&mut self) {
+        let late = |p: &Prompt| p.state == State::Taken && p.reply.is_none();
+        let pending = &mut self.prompts.pending;
+        if pending.values().filter(|p| late(p)).count() >= LATE
+            && let Some(id) = pending
+                .iter()
+                .filter(|(_, p)| late(p))
+                .min_by_key(|(_, p)| p.since)
+                .map(|(id, _)| id.clone())
+        {
+            pending.remove(&id);
+        }
     }
     /// The answer to `prompts.next`: the prompt offered to `session`, now taken.
     fn prompt_take(&mut self, session: &str) -> Value {
@@ -123,6 +142,10 @@ impl Controller {
             .map(|(id, p)| {
                 p.state = State::Taken;
                 p.since = Instant::now();
+                if self.prompts.used.len() == USED {
+                    self.prompts.used.pop_front();
+                }
+                self.prompts.used.push_back(p.command.key().into());
                 let Mutation::Send(send) = &p.command else {
                     unreachable!("only sends are delivered directly")
                 };
@@ -172,6 +195,8 @@ impl Controller {
             }
             Some(reason) => {
                 let prompt = self.prompts.pending.remove(&p.id).unwrap();
+                // Nothing was submitted, so the operation may be tried again.
+                self.prompts.used.retain(|key| key != prompt.command.key());
                 self.prompt_reply(prompt, refused(bounded(&reason)));
             }
         }

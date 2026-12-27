@@ -674,6 +674,8 @@ fn run(dir: &Path, socket: &Path, thread: Option<&str>, bypass: bool) -> Result<
         let tick = Instant::now();
         let mut diagnostic = None;
         let mut paused = false;
+        // Whether `bound` is the conversation the person is in.
+        let mut settled = false;
         let result = (|| -> Result<()> {
             if ledger.is_none() {
                 ledger = Some(match read::<Ledger>(&ledger_path) {
@@ -815,6 +817,7 @@ fn run(dir: &Path, socket: &Path, thread: Option<&str>, bypass: bool) -> Result<
                 let _ = conversation.send((bound.clone(), name.to_owned()));
                 s.bind(&bound)?;
             }
+            settled = true;
             if s.activity().state == AgentState::Unknown {
                 return Ok(());
             }
@@ -861,6 +864,8 @@ fn run(dir: &Path, socket: &Path, thread: Option<&str>, bypass: bool) -> Result<
             // submit one the person was already told about.
             let outcome = if taken.elapsed() > Duration::from_secs(3) {
                 Ok(Some("its Codex conversation is busy loading".to_owned()))
+            } else if !settled {
+                Ok(Some("its Codex conversation could not be opened".to_owned()))
             } else {
                 submit_direct(&s, s.activity().state, &bound, &prompt.body)
             };
