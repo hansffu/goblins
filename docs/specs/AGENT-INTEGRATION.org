@@ -288,7 +288,7 @@ When a delivery needs space, the daemon evicts the oldest eligible messages. Ord
 
 The person can deliver a message straight to the agent's chat ([[file:../adr/0029-direct-messages.md][ADR 0029]]). The integration keeps one =prompts.next= call open to the daemon, submits the body of what it gets once, and reports with =prompts.finish= whether the harness took it. It never retries, and a prompt has nothing to do with the inbox, its reminders or a pause.
 
-- Claude Code: the mod runs =goblins-claude prompt=. It refuses the prompt while a dialog waits or the composer has text. =/name arguments= runs as that command, which is how Claude Code invokes a skill reserved for the person; other text is submitted as the person's prompt. Claude Code confirms a command only when it has run, so one it has not refused within 1.5 seconds counts as taken.
+- Claude Code: the mod runs =goblins-claude prompt=. It refuses the prompt while a dialog waits or the composer has text. =/name arguments= runs as that command, which is how Claude Code invokes a skill reserved for the person; other text is submitted as the person's prompt. Claude Code refuses either at once, but confirms a command only when it has run and a prompt only when the running turn reads it, so what it has not refused within 1.5 seconds counts as taken.
 - Codex: the adapter starts a turn in the conversation that reminders follow, which steers a running turn. It refuses the prompt while Codex waits for an answer. The App Server treats =$name= as naming a skill, as the terminal does.
 
 * Communications log

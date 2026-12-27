@@ -313,14 +313,12 @@ async function submitDirect($: EngineInterface, text: string): Promise<string | 
     if ((await $.prompt.read()).text !== '') return 'its chat has an unfinished draft'
     if (text.startsWith('!')) return 'a shell command must be typed in its chat'
     const command = /^\/(\S+)(?:\s([\s\S]*))?$/.exec(text)
-    if (!command) return (await $.prompt.submit({ text, asUser: true, wait: false })).drop
-    // It settles when the command has run, perhaps after the running turn;
-    // a refusal comes at once.
-    const run = $.command.run({ command: command[1]!, args: command[2] ?? '' }).then(
-      () => undefined,
-      error => reason(error),
-    )
-    return await Promise.race([run, $.clock.sleep(1500).then(() => undefined)])
+    const taken = command
+      ? $.command.run({ command: command[1]!, args: command[2] ?? '' }).then(() => undefined)
+      : $.prompt.submit({ text, asUser: true, wait: false }).then(result => result.drop)
+    // It settles when a running turn has read the prompt or the command has
+    // run, perhaps much later; a refusal comes at once.
+    return await Promise.race([taken.catch(reason), $.clock.sleep(1500).then(() => undefined)])
   } catch (error) {
     return reason(error)
   }

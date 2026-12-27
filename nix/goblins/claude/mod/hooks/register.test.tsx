@@ -846,8 +846,9 @@ async function deliver($: any, on: On, body: string, chat: { state?: object; dra
   const submitted: unknown[] = []
   on('session.info', () => ({ value: { state: chat.state ?? { status: 'idle' } } }) as never)
   on('prompt.read', () => ({ value: { text: chat.draft ?? '', cursor: 0 } }) as never)
-  on('prompt.submit', (_, e) => {
+  on('prompt.submit', async (_, e) => {
     submitted.push({ text: e.text, wait: e.wait, asUser: (e.origin as any).asUser })
+    if (chat.hangs) await new Promise(() => {})
     return e.text === 'stopped' ? { drop: 'the session was stopped' } : { text: e.text }
   })
   on('command.run', async (_, e) => {
@@ -864,8 +865,8 @@ async function deliver($: any, on: On, body: string, chat: { state?: object; dra
   return { submitted, outcome }
 }
 
-test('a direct message is submitted once as the person\u2019s own words', async ($, on) => {
-  const { submitted, outcome } = await deliver($, on, 'Use the review skill\n  now', { state: { status: 'busy' } })
+test('a direct message is submitted once as the person\u2019s own words, accepted before the turn reads it', async ($, on) => {
+  const { submitted, outcome } = await deliver($, on, 'Use the review skill\n  now', { state: { status: 'busy' }, hangs: true })
   expect(submitted).toEqual([{ text: 'Use the review skill\n  now', wait: false, asUser: true }])
   expect(outcome).toEqual([{ id: 'p1' }])
 })
