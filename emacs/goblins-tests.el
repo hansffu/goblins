@@ -4409,6 +4409,28 @@ sees the new baseline: neither the same nor a newer snapshot repeats one."
         (should (overlays-at (point)))
         (kill-buffer terminal)
         (setq ghostel-used t)))
+    ;; A customized workspace: each goblin's info at the right edge, no sidebar.
+    (let ((goblins-workspace-buffer-alist
+           '((agent . goblins-workspace-agent-buffer) (info . goblins-info-buffer)))
+          (goblins-workspace-display-buffer-alist
+           (cons '((category . info) (display-buffer-in-side-window)
+                   (side . right) (window-width . 40))
+                 goblins-workspace-display-buffer-alist))
+          (info (lambda ()
+                  (let ((window (get-buffer-window goblins--info-buffer-name)))
+                    (should (eq (window-parameter window 'window-side) 'right))
+                    (should (= (window-total-width window) 40))
+                    (with-current-buffer (window-buffer window) (buffer-string))))))
+      (goblins-workspace-refresh)
+      (should-not (get-buffer-window goblins--sidebar-buffer-name))
+      (goblins-select-goblin source (plist-get (goblins-test--live-session source "beta") :id))
+      (should (string-match-p "beta" (funcall info)))
+      (goblins-select-goblin source (plist-get (goblins-test--live-session source "gamma") :id))
+      (should (string-match-p "gamma" (funcall info)))
+      (should-not (goblins-test--window-side goblins--sidebar-buffer-name)))
+    ;; The options as they were: refreshing brings the sidebar back.
+    (goblins-workspace-refresh)
+    (should-not (get-buffer-window goblins--info-buffer-name))
     (goblins-attention-mode -1)
     ;; q leaves the workspace.
     (goblins-test--in-sidebar)

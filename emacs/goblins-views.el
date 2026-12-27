@@ -249,7 +249,7 @@ terminal is shown by `goblins-display-agent-function'."
      (t
       (goblins--switch-goblin goblin)
       (when (and attach (not terminal))
-        (goblins--attach source id #'goblins--show-agent))
+        (goblins--attach source id #'goblins--display-new-agent))
       (when right (goblins--display-right right))
       (or right (window-buffer (goblins--agent-window)))))))
 

@@ -518,12 +518,6 @@ Return the buffers without a window."
                    key (or buffers (goblins--entry-buffers key goblins--last-goblin))))
     (goblins--show buffer key)))
 
-(defun goblins--show-agent (buffer)
-  "Show BUFFER, the selected goblin's new terminal, for the `agent' entry."
-  (if (goblins--entry-p 'agent)
-      (goblins--show-entry 'agent (list buffer))
-    (goblins--display-right buffer)))
-
 (defun goblins--update-workspace (goblin &optional agent)
   "Show what `goblins-workspace-buffer-alist' returns for GOBLIN, and select
 the agent window.  With the buffer AGENT, that shows for the `agent' entry.
