@@ -442,7 +442,7 @@ Besides Emacs's own display actions, a rule can use =goblins-display-buffer-in-a
 | =(goblins-goblin-session GOBLIN)= | its session record, a plist with =:agent_name=, =:state=, =:cwd= and more |
 | =(goblins-goblin-snapshot GOBLIN)= | the last snapshot of its server, with =:sessions=, =:raids= and =:permissions= |
 
-[[file:../docs/API.org][API.org]] describes the records. The view functions return a buffer without showing it. With =NAME= it is a buffer of that name, so you can keep several of one view, and each updates itself; without it, it is the buffer the view's command uses. There is one dashboard per server. An external agent has no session, snapshot or views, so these return nil for it.
+[[file:../docs/API.org][API.org]] describes the records. The view functions return a buffer without showing it. With =NAME= it is a buffer of that name, so you can keep several of one view, and each updates itself; without it, it is the buffer the view's command uses. There is one dashboard per server. An external agent has no session or snapshot, so for it these functions return nil, except the dashboard, which is then that of the workspace's server.
 
 *** Examples
 

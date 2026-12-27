@@ -2462,13 +2462,75 @@ Buffers called \" *test ...\" are killed afterwards."
 (ert-deftest goblins-workspace-keeps-the-dashboard-beside-a-new-agent ()
   "The dashboard holds the agent's place until its terminal attaches, and then
 shows for its own entry."
-  (goblins-test--configured '((dashboard . goblins-dashboard-buffer)) nil
+  (goblins-test--configured nil nil
+    (setq goblins-workspace-buffer-alist
+          (append goblins-workspace-buffer-alist '((dashboard . goblins-dashboard-buffer))))
     (goblins--update-workspace nil)
     (should (equal (goblins-test--layout) (list source)))
-    (goblins--display-new-agent (terminal "session-a"))
-    (should (equal (goblins-test--layout) (list (terminal "session-a") source)))
+    ;; A terminal is registered only after it shows.
+    (let ((registered goblins--terminal-buffers)
+          (goblins--terminal-buffers (make-hash-table :test #'equal)))
+      (goblins--display-new-agent (terminal "session-a"))
+      (should (equal (goblins-test--layout) (list (terminal "session-a") source)))
+      (setq goblins--terminal-buffers registered))
     (goblins-workspace-refresh)
     (should (equal (goblins-test--layout) (list (terminal "session-a") source)))))
+
+(ert-deftest goblins-workspace-restores-each-buffer-by-its-own-rule ()
+  (goblins-test--configured nil
+      '((" \\*test side" (display-buffer-in-side-window) (side . right)))
+    (let ((side (goblins-test--named " *test side*" ""))
+          (main (goblins-test--named " *test main*" "")))
+      (puthash (cons "/tmp/goblins-test" "session-a") (list side) goblins--remembered-buffers)
+      (puthash (cons "/tmp/goblins-test" "session-b") (list main) goblins--remembered-buffers)
+      (goblins-select-goblin source "session-a")
+      (should (eq (goblins-test--window-side side) 'right))
+      (goblins-select-goblin source "session-b")
+      (should (eq (goblins-test--window-side main) 'main))
+      (goblins-select-goblin source "session-a")
+      (should (eq (goblins-test--window-side side) 'right)))))
+
+(ert-deftest goblins-workspace-rules-cover-status-and-the-reader ()
+  "The dashboard follows the rules, and a message opens beside the agent when
+its list is in a side window, which cannot be split."
+  (goblins-test--configured nil
+      '(("\\*Goblins: " (display-buffer-in-side-window) (side . top))
+        (" \\*test messages" (display-buffer-in-side-window) (side . bottom)))
+    (goblins-select-goblin source "session-a")
+    (let ((goblins--connection t))
+      (cl-letf (((symbol-function 'goblins-refresh) #'ignore))
+        (goblins-status "/tmp/goblins-test")))
+    (should (eq (goblins-test--window-side source) 'top))
+    (unwind-protect
+        (progn
+          (goblins--display-main
+           (goblins-messages-buffer (goblins-selected-goblin) " *test messages*"))
+          (goblins-messages-read)
+          (should (equal (buffer-name (window-buffer)) goblins--message-buffer-name))
+          (should (eq (goblins-test--window-side (window-buffer)) 'main))
+          (should (get-buffer-window " *test messages*")))
+      (kill-buffer goblins--message-buffer-name))))
+
+(ert-deftest goblins-workspace-keeps-editor-approvals-without-a-request-entry ()
+  (goblins-test--configured nil nil
+    (setq goblins-workspace-buffer-alist
+          (cl-remove 'request goblins-workspace-buffer-alist :key #'car))
+    (with-current-buffer source
+      (setq goblins--snapshot
+            (plist-put goblins--snapshot :permissions
+                       (vector (goblins-test--request-in "r" "session-b" "pending")))))
+    (let ((goblins--pending-edits
+           (list (list :goblin "gribble" :files '("/tmp/msg") :live #'always))))
+      (goblins-select-goblin source "session-a")
+      (goblins-select-goblin source "session-b")
+      (should (string-match-p "gribble wants to open"
+                              (with-current-buffer
+                                  (window-buffer (get-buffer-window goblins--popup-buffer-name))
+                                (buffer-string))))
+      ;; Settled: the permission request stays out of the way.
+      (setq goblins--pending-edits nil)
+      (goblins--popup-edits-changed)
+      (should-not (get-buffer-window goblins--popup-buffer-name)))))
 
 (ert-deftest goblins-workspace-survives-a-failing-entry ()
   (goblins-test--configured

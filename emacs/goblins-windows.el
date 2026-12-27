@@ -30,6 +30,7 @@
 (declare-function goblins--external-agent-p "goblins-workspace" (buffer))
 (declare-function goblins-workspace-sidebar-buffer "goblins-workspace" (goblin))
 (declare-function goblins-workspace-request-buffer "goblins-views" (goblin))
+(declare-function goblins--live-edits "goblins-views" ())
 
 (defconst goblins--sidebar-buffer-name "*Goblins Sidebar*")
 
@@ -464,13 +465,19 @@ If its function fails, say so and return none."
     (setq buffers (cl-remove-if-not #'buffer-live-p buffers))
     (if (eq key 'agent) (take 1 buffers) buffers)))
 
-(defun goblins--wanted-buffers (goblin)
+(defun goblins--wanted-buffers (goblin &optional agent)
   "What the workspace shows for GOBLIN, as ((KEY . BUFFERS)...), each buffer
 once: for the first entry that returns it, and for `restore' only if no other
-entry does."
-  (let ((wanted (mapcar (lambda (key) (cons key (goblins--entry-buffers key goblin)))
+entry does.  The buffer AGENT shows for the `agent' entry instead of its own."
+  (let ((wanted (mapcar (lambda (key)
+                          (cons key (if (and agent (eq key 'agent)) (list agent)
+                                      (goblins--entry-buffers key goblin))))
                         (delete-dups (mapcar #'car goblins-workspace-buffer-alist))))
         seen)
+    ;; An editor waits for its approval, also without a `request' entry.
+    (when (and (not (goblins--entry-p 'request)) (goblins--live-edits))
+      (setq wanted (append wanted (list (list 'request (goblins-workspace-request-buffer
+                                                        goblin))))))
     (dolist (entry (append (assq-delete-all 'restore (copy-sequence wanted))
                            (list (assq 'restore wanted))))
       (when entry
@@ -504,11 +511,15 @@ entry does."
 
 (defun goblins--reuse-entry-windows (key buffers)
   "Show BUFFERS in the windows of the entry KEY and close the windows left over.
-Return the buffers without a window."
+A window is only reused for a buffer of the same rule.  Return the buffers
+without a window."
   (dolist (window (goblins--windows-in-order
                    (cl-remove key (window-list nil 'no-minibuf)
                               :key #'goblins--window-key :test-not #'eq)))
-    (if buffers
+    (if (and buffers
+             (or (eq key 'agent)
+                 (eq (goblins--display-rule (window-buffer window) key)
+                     (goblins--display-rule (car buffers) key))))
         (goblins--reuse-window window (pop buffers))
       (if (eq key 'agent) (goblins--release-window window) (goblins--close-window window))))
   buffers)
@@ -524,9 +535,7 @@ Return the buffers without a window."
 the agent window.  With the buffer AGENT, that shows for the `agent' entry.
 The windows of the goblin shown so far are closed, see
 `goblins--remember-buffers'."
-  (let ((wanted (goblins--wanted-buffers goblin)))
-    (when (and agent (assq 'agent wanted))
-      (setcdr (assq 'agent wanted) (list agent)))
+  (let ((wanted (goblins--wanted-buffers goblin agent)))
     ;; One main window always stays: the agent's, if there is one.
     (dolist (window (remq (goblins--agent-window) (window-list nil 'no-minibuf)))
       (let ((key (goblins--window-key window)))

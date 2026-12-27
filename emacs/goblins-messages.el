@@ -595,7 +595,8 @@ list \\[goblins-messages] opens, else any other."
                      (window-width . ,(/ (window-total-width window) 2))
                      (window-height . ,(/ (window-total-height window) 2)))))
         (if (goblins--in-workspace-p)
-            (goblins--show reader nil alist)
+            ;; A list in a side window cannot be split.
+            (or (goblins--show reader nil alist) (goblins--show reader))
           (display-buffer reader `((display-buffer-in-direction) ,@alist)))))))
 
 (defun goblins--messages-display (buffer)

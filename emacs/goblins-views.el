@@ -967,8 +967,11 @@ Files a goblin's editor wants to open come first.  With
       (and (> (buffer-size buffer) 0) buffer))))
 
 (defun goblins--popup-edits-changed ()
-  "Pop up an edit that arrived, or move on after one was settled."
-  (goblins--popup-display (goblins--popup-buffer)))
+  "Pop up an edit that arrived, or move on after one was settled.
+A workspace without a `request' entry shows no permission request next."
+  (if (or (goblins--live-edits) (goblins--entry-p 'request) (not (goblins--in-workspace-p)))
+      (goblins--popup-display (goblins--popup-buffer))
+    (goblins--popup-close)))
 
 (defun goblins--popup-close ()
   "Close the request popup if it is shown."

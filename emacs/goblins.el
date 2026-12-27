@@ -1896,6 +1896,7 @@ name have their candidates numbered apart."
 
 (declare-function goblins--review-request "goblins-views" (source record))
 (declare-function goblins--popup-show "goblins-views" (source id))
+(declare-function goblins--display-right "goblins-windows" (buffer &optional alist))
 
 (defun goblins--decide-record (record approved &optional shown port)
   "Send the decision APPROVED for RECORD, a pending request, from a status buffer.
@@ -3274,7 +3275,7 @@ on the machine of a remote `default-directory', else the configured default."
 (defun goblins--ensure-status-buffer ()
   "Switch to initialized status before changing any frontend state."
   (unless (and (derived-mode-p 'goblins-status-mode) goblins--directory)
-    (pop-to-buffer (goblins--status-buffer))))
+    (goblins--display-right (goblins--status-buffer))))
 
 (defun goblins--connect (&optional directory)
   "Return DIRECTORY's status buffer, connected and with a snapshot.
@@ -3332,7 +3333,7 @@ Unlike `goblins-status' this never displays the buffer."
 With a prefix argument, choose the daemon: an endpoint or a state directory."
   (interactive (list (when current-prefix-arg
                        (goblins--read-daemon "Goblins daemon"))))
-  (pop-to-buffer (goblins--status-buffer directory))
+  (goblins--display-right (goblins--status-buffer directory))
   (unless (or goblins--connection (process-live-p goblins--server-process))
     (goblins-refresh)))
 
