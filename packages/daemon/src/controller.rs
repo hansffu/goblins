@@ -1497,7 +1497,7 @@ impl Controller {
             .as_ref()
             .map_err(|reason| (-32009, format!("no session history: {reason}")))?;
         let live = self.live_lines();
-        Ok(move |record| {
+        Ok(move |record: &crate::history::Record| {
             record.stopped.is_some()
                 && !live.contains(&record.id)
                 && !store.deleting.contains(&record.id)
