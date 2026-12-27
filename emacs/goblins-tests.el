@@ -5209,7 +5209,7 @@ programs started, each as (ARGS IDENTITY BUFFER)."
                    (lambda (id _name _cwd display)
                      (push id attached)
                      (funcall display (terminal id)))))
-          ;; First with another goblin shown, then with this one already selected.
+          ;; First with no goblin selected, then with this one already selected.
           (dotimes (_ 2)
             (snapshot t)
             (setq calls nil)
