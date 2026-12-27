@@ -1,7 +1,7 @@
 ;;; goblins.el --- Goblins agent status and approvals -*- lexical-binding: t; -*-
 
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "28.1") (magit-section "4.0.0"))
+;; Package-Requires: ((emacs "29.1") (magit-section "4.0.0"))
 ;; Keywords: tools, processes
 
 ;;; Commentary:
@@ -2833,7 +2833,10 @@ On failure the buffer is killed and the error re-signalled."
         (progn
           ;; Spawn from a local directory: Ghostel would otherwise run the
           ;; client itself through TRAMP.
-          (with-current-buffer buffer (setq default-directory (expand-file-name "~/")))
+          (with-current-buffer buffer
+            (setq default-directory (expand-file-name "~/"))
+            ;; Tells the workspace whose terminal it shows.
+            (setq-local goblins--session-key key))
           (unless hidden (funcall (or display #'goblins--display-new-agent) buffer))
           (let ((ghostel-kill-buffer-on-exit nil))
             (goblins--run-attach buffer executable
@@ -3306,6 +3309,9 @@ Unlike `goblins-status' this never displays the buffer."
 (autoload 'goblins-show-in-workspace "goblins-workspace" nil t)
 (autoload 'goblins-external-agent-mode "goblins-workspace" nil t)
 (autoload 'goblins-inbox "goblins-questions" nil t)
+(autoload 'goblins-inbox-buffer "goblins-questions")
+(autoload 'goblins-messages-buffer "goblins-messages")
+(autoload 'goblins-raid-buffer "goblins-raids")
 (autoload 'goblins-send-message "goblins-questions" nil t)
 (autoload 'goblins-questions "goblins-questions" nil t)
 (autoload 'goblins-messages "goblins-messages" nil t)

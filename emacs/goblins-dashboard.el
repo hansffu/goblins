@@ -1,7 +1,7 @@
 ;;; goblins-dashboard.el --- The status buffer's overview -*- lexical-binding: t; -*-
 
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "28.1") (magit-section "4.0.0"))
+;; Package-Requires: ((emacs "29.1") (magit-section "4.0.0"))
 ;; Keywords: tools, processes
 
 ;;; Commentary:
@@ -1070,7 +1070,7 @@ heading's, or that of the goblin at point."
 (defun goblins-status-permissions ()
   "Show the requests of the goblin at point, the current one first."
   (interactive)
-  (pop-to-buffer (goblins-permissions-buffer (current-buffer)
+  (goblins--display-right (goblins--permissions-buffer (current-buffer)
                                              (plist-get (goblins--status-goblin) :id))))
 
 (defun goblins-status-messages ()
@@ -1082,7 +1082,7 @@ heading's, or that of the goblin at point."
 (defun goblins-status-info ()
   "Show what the daemon knows about the goblin at point."
   (interactive)
-  (pop-to-buffer (goblins-info-buffer (current-buffer) (plist-get (goblins--status-goblin) :id))))
+  (goblins--display-right (goblins--info-buffer (current-buffer) (plist-get (goblins--status-goblin) :id))))
 
 (defun goblins-status-stop ()
   "Stop the goblin at point, after confirming."
@@ -1113,7 +1113,7 @@ On a raid heading, invite a goblin you choose into that raid."
   "Show the page of the raid at point: its members, to kick, make owner or
 give a role."
   (interactive)
-  (pop-to-buffer (goblins-raid-buffer (current-buffer) (plist-get (goblins--status-raid) :name))))
+  (goblins--display-right (goblins--raid-buffer (current-buffer) (plist-get (goblins--status-raid) :name))))
 
 (defun goblins-status-dissolve (&optional stop)
   "Dissolve the raid at point after confirming; its goblins keep running.
@@ -1169,6 +1169,13 @@ point or the raid of the goblin at point."
   "Open the workspace of this buffer's server."
   (interactive)
   (goblins-workspace goblins--directory))
+
+;;;; For the workspace
+
+(defun goblins-dashboard-buffer (&optional goblin)
+  "The dashboard of GOBLIN's server, or of the workspace's, not shown.
+Each server has one dashboard, which holds the connection to it."
+  (or (goblins--goblin-source goblin) (goblins--workspace-source)))
 
 (provide 'goblins-dashboard)
 ;;; goblins-dashboard.el ends here

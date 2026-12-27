@@ -1,7 +1,7 @@
 ;;; goblins-terminal.el --- goblins-goblin-mode for Goblins terminal buffers -*- lexical-binding: t; -*-
 
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "28.1") (magit-section "4.0.0"))
+;; Package-Requires: ((emacs "29.1") (magit-section "4.0.0"))
 ;; Keywords: tools, processes
 
 ;;; Commentary:
@@ -46,13 +46,13 @@
   "Show what the daemon knows about this goblin."
   (interactive)
   (let ((goblin (goblins--terminal-goblin)))
-    (goblins--display-main (goblins-info-buffer (car goblin) (cdr goblin)))))
+    (goblins--display-main (goblins--info-buffer (car goblin) (cdr goblin)))))
 
 (defun goblins-permissions ()
   "Show this goblin's permission requests, the current one focused."
   (interactive)
   (let ((goblin (goblins--terminal-goblin)))
-    (goblins--display-main (goblins-permissions-buffer (car goblin) (cdr goblin)))))
+    (goblins--display-main (goblins--permissions-buffer (car goblin) (cdr goblin)))))
 
 (defun goblins-stop ()
   "Stop this goblin after confirming."
