@@ -337,33 +337,31 @@ pub fn prepare(
     let (root, flake, lock) = if let Some(approved) = approved {
         // Prefetch copies local source without evaluating flake.nix. Only
         // evaluate the immutable copy whose full identity the owner approved.
-        let verify = || -> Result<_> {
-            let tree = visible_tree(&path, cwd, |tree| evaluator.covers(tree))?;
-            let args = [
-                "flake".into(),
-                "prefetch".into(),
-                "--json".into(),
-                path.clone().into_os_string(),
-            ];
-            let data: Value = serde_json::from_str(&evaluator.nix(
-                &args,
-                std::slice::from_ref(&tree),
-                directory,
-                cancel,
-            )?)?;
-            let root = store_path(Path::new(data["storePath"].as_str().ok_or("no source")?))?;
-            let flake = if path == tree {
-                root.clone()
-            } else {
-                root.join(path.strip_prefix(&tree)?)
-            };
-            let lock = read_lock(&flake)?;
-            if identity(&flake, &attr, &lock) != approved {
-                return Err("unapproved dev shell".into());
-            }
-            Ok((root, flake, lock))
+        let tree = visible_tree(&path, cwd, |tree| evaluator.covers(tree))?;
+        let args = [
+            "flake".into(),
+            "prefetch".into(),
+            "--json".into(),
+            path.clone().into_os_string(),
+        ];
+        let data: Value = serde_json::from_str(&evaluator.nix(
+            &args,
+            std::slice::from_ref(&tree),
+            directory,
+            cancel,
+        )?)?;
+        let root = store_path(Path::new(data["storePath"].as_str().ok_or("no source")?))?;
+        let flake = if path == tree {
+            root.clone()
+        } else {
+            root.join(path.strip_prefix(&tree)?)
         };
-        verify().map_err(|_| goblins_runtime::devshell::REFRESH_BEFORE_RESUME)?
+        let lock = read_lock(&flake)
+            .map_err(|_| goblins_runtime::devshell::REFRESH_BEFORE_RESUME)?;
+        if identity(&flake, &attr, &lock) != approved {
+            return Err(goblins_runtime::devshell::REFRESH_BEFORE_RESUME.into());
+        }
+        (root, flake, lock)
     } else {
         if !fs::metadata(&path)?.is_dir() {
             return Err(format!("dev shell flake {} is not a directory", path.display()).into());
