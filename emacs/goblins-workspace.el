@@ -1519,8 +1519,10 @@ workspace or showing the sidebar as needed."
                   (get-text-property (line-beginning-position) 'goblins-detail)))
           (window (selected-window)))
       (goblins-open-session source id)
-      ;; Attached elsewhere, it was at most detached: stay here to try again.
-      (unless (with-current-buffer source (goblins--terminal-buffer id))
+      ;; Attached elsewhere, it was at most detached: stay here to try again,
+      ;; unless `goblins-workspace-buffer-alist' has no sidebar and closed it.
+      (when (and (window-live-p window)
+                 (not (with-current-buffer source (goblins--terminal-buffer id))))
         (select-window window))))
    ((get-text-property (line-beginning-position) 'goblins-daemon-heading)
     (goblins-sidebar-daemon))

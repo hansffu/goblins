@@ -5550,7 +5550,15 @@ programs started, each as (ARGS IDENTITY BUFFER)."
           ;; The same key again attaches it and moves to its terminal.
           (goblins-sidebar-dwim)
           (should (equal attached '("session-b")))
-          (should (eq (window-buffer) (terminal "session-b"))))))))
+          (should (eq (window-buffer) (terminal "session-b")))
+          ;; Without a sidebar entry the switch closes the sidebar.
+          (let ((goblins-workspace-buffer-alist
+                 (assq-delete-all 'sidebar (copy-sequence goblins-workspace-buffer-alist))))
+            (select-window (goblins--sidebar-window))
+            (goto-char (goblins--sidebar-find '(id . "session-a")))
+            (goblins-sidebar-dwim)
+            (should-not (goblins--sidebar-window))
+            (should (eq (selected-window) (goblins--agent-window)))))))))
 
 (ert-deftest goblins-shell-creates-a-terminal-and-attaches-it ()
   (goblins-test--with-terminal-daemon
