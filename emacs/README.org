@@ -282,7 +282,7 @@ In the permissions view the current request is focused: =a= accepts, =d= denies,
 
 ** User inbox
 
-=M-x goblins-send-message= chooses a running goblin and sends text from the minibuffer. In the sidebar, =m s= targets the goblin at point. Both start a host conversation without visiting the terminal.
+=m s= in the sidebar, or =M-x goblins-compose-message= anywhere, opens a draft to a goblin in the conversation view. Sending it starts the conversation; cancelling it leaves nothing. =M-x goblins-send-message= sends a line from the minibuffer instead. Neither visits the terminal.
 
 =M-x goblins-inbox= (also =M-x goblins-questions=) or sidebar =m Q= lists active conversations across raids on the current daemon, blocking first. Threads with unread messages for you stay in the inbox even after resolution or when the goblin stops. Once read, those threads move to the archive. =●= indicates unread messages. The sidebar shows =?N= beside each goblin with active conversations, red when any is blocking. Click the badge or use =m q= for that goblin. In the list, =j= and =k= move, =a= toggles the archive of resolved conversations and threads from stopped goblins and =w= clears the goblin filter.
 
@@ -305,6 +305,13 @@ The full conversation stays visible. Press =RET= on an earlier message to reply 
 In Evil, =s= remains available for evil-snipe, =m= sets a mark, and =j= and =k= retain their normal motions. Use visual selection and =y= to copy, or use =C-SPC= and =M-w= in Emacs.
 
 In the draft, =RET= or =C-c C-c= sends, =Shift-RET= or =C-j= adds a newline and =C-c C-k= cancels. Use =C-j= in terminals that send the same key for =Shift-RET= and =RET=. If a new message arrives while you type, the header tells you and your draft stays attached to the original message. Sending or cancelling shows the updated conversation. A reply leaves a blocking thread blocking and reopens a resolved thread. You can resolve any thread. A goblin can unblock any of its threads and resolve only those it started.
+
+=M-x goblins-question-send-direct= in a draft submits the text to the agent's own chat, as if you typed it there, for example to invoke a skill that only you may invoke. The agent answers in its chat. The conversation marks the message =Direct=, and the next one is an ordinary one again. If the agent refuses it, the draft stays and the echo area says why. If the agent did not confirm it, look in its chat before you send it again. See [[file:../docs/USAGE.org][Send to an agent's own chat]]. The command has no key by default:
+
+#+begin_src emacs-lisp
+(with-eval-after-load 'goblins-questions
+  (define-key goblins-question-draft-mode-map (kbd "C-c C-d") #'goblins-question-send-direct))
+#+end_src
 
 Set =goblins-chat-markdown-mode= to choose a formatter. The default is =markdown-mode=. Set it to =nil= for plain text. Both tree-sitter alternatives were tested with Emacs 31.1 and need the =markdown= and =markdown-inline= grammars. Install the selected mode and its grammars separately. Reopen the conversation to render existing messages with the new setting.
 

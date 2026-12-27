@@ -113,6 +113,7 @@ A reply belongs to the raid of the message it answers."
                      :reply-to (and (stringp reply-to) reply-to)
                      :state (goblins-api-message-state message)
                      :failure (goblins-api-message-failure message)
+                     :delivery (goblins-api-message-delivery message)
                      :raid (if (stringp raid) raid
                              (plist-get (goblins--messages-get reply-to) :raid)))
                goblins--messages))))
@@ -751,6 +752,8 @@ directory."
                         (concat (propertize "replied to by " 'face 'goblins-dim)
                                 (mapconcat (lambda (r) (goblins--message-ref (plist-get r :id)))
                                            replies ", ")))
+                   (when (equal (plist-get record :delivery) "direct")
+                     (propertize "directly to the agent's chat" 'face 'goblins-dim))
                    (pcase (plist-get record :state)
                      ("queued" (propertize "waiting in the inbox" 'face 'goblins-dim))
                      ("failed" (propertize (format "failed: %s"

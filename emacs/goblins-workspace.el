@@ -2189,7 +2189,7 @@ On a raid, show those sent within it."
 
 (defvar goblins-sidebar-messages-map
   (let ((map (make-sparse-keymap)))
-    (define-key map "s" #'goblins-send-message)
+    (define-key map "s" #'goblins-compose-message)
     (define-key map "q" #'goblins-sidebar-questions)
     (define-key map "Q" (lambda () (interactive)
                           (goblins--questions-show (goblins--sidebar-ensure-source))))
