@@ -36,8 +36,6 @@ you cannot reach them. A goblin belongs to at most one raid.
 
 As owner, use `goblin history` and then `goblin resume ID`. The new session starts detached in your raid with the recorded environment and access. Check readiness with `goblin list` before sending work. Only helpers you created during your current uninterrupted ownership qualify. A host stop, successful host resume, kick, ownership change or raid dissolution ends that permission.
 
-If resume refuses a changed dev shell, run `goblin devshell refresh`, wait for approval, then retry `goblin resume ID`.
-
 ## Find members and message them
 
 `goblin raid members` lists each member's name and role, then configuration,

@@ -13,6 +13,8 @@ Evaluation sees files and directories shared explicitly with `--ro` or `--rw` re
 There is no Nix executable in the sandbox. Use the Goblins commands below.
 Other Nix operations, such as build or flake check, are not available.
 
+If `goblin resume ID` refuses a changed dev shell, follow the refresh steps below. Retry the resume after the approved generation is active.
+
 ## Change the environment
 
 Edit `flake.nix` and related source files as needed. Never edit `flake.lock`
