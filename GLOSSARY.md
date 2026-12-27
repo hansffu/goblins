@@ -22,6 +22,10 @@ _Avoid_: Frontend, host client
 Whoever is connected to a **Server** through a **Client**: the person who starts **Goblins**, decides their **Host requests** and answers anything else the **Server** asks.
 _Avoid_: Host, user (which also means the Unix account, and an agent's own user), operator
 
+**Workspace**:
+The arrangement of windows in Emacs where the **Human** works with one selected **Goblin** at a time, with whatever else they choose to keep in view.
+_Avoid_: Layout, dashboard (which is the overview of a **Server**)
+
 ### Core and features
 
 **Core**:

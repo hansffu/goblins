@@ -1,7 +1,7 @@
 ;;; goblins-views.el --- Per-goblin info and permission views -*- lexical-binding: t; -*-
 
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "28.1") (magit-section "4.0.0"))
+;; Package-Requires: ((emacs "29.1") (magit-section "4.0.0"))
 ;; Keywords: tools, processes
 
 ;;; Commentary:
@@ -18,6 +18,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'goblins)
+(require 'goblins-windows)
 
 (declare-function goblins--external-agent-directory "goblins-workspace" (buffer))
 (declare-function evil-set-initial-state "evil-core" (mode state))
@@ -139,8 +140,6 @@ warning."
       (goblins--safe (plist-get session :agent_name))
     (goblins--safe id)))
 
-(defconst goblins--sidebar-buffer-name "*Goblins Sidebar*")
-
 (defun goblins-stop-goblin (source id)
   "Stop goblin ID of SOURCE's server after confirming."
   (let ((session (goblins--snapshot-session (buffer-local-value 'goblins--snapshot source) id)))
@@ -220,404 +219,46 @@ confirming."
                             (goblins--safe (plist-get session :agent_name))))
       (goblins--host-call source 'sessions.kill_execs (list :session id)))))
 
-;;;; Workspace windows
-;;
-;; Beside the sidebar the workspace has an agent window on the left, dedicated
-;; to the selected goblin's agent terminal (the status buffer stands in until
-;; the first agent opens).  Everything else goes right of it (or below it, in
-;; a narrow frame; see `split-width-threshold'): what Goblins opens, and
-;; whatever you show, split and arrange there yourself.  Each goblin keeps
-;; those windows: leaving it saves them, selecting it again brings them back.
-;; The info, permissions and raid views are never saved; they are shared
-;; between goblins.
+;;;; Selecting goblins
 
-(defvar goblins--layouts (make-hash-table :test #'equal)
-  "(DIRECTORY . SESSION-ID) to that goblin's saved windows, see
-`goblins--layout-tree'.")
-
-(defvar goblins--last-goblin nil
-  "(DIRECTORY . SESSION-ID) of the selected goblin, whose windows show.
-For an external agent, see `goblins-external-agent-mode', (external . BUFFER).")
-
-(defvar goblins--previous-goblin nil
-  "(DIRECTORY . SESSION-ID) of the goblin selected before `goblins--last-goblin',
-or (external . BUFFER).")
-
-(defun goblins--selected-directory ()
-  "The server state directory of the selected goblin; nil when none, or an
-external agent, is selected."
-  (and (stringp (car goblins--last-goblin)) (car goblins--last-goblin)))
-
-(defun goblins--note-selected (key)
-  "Make KEY, (DIRECTORY . SESSION-ID), the selected goblin."
-  (unless (equal key goblins--last-goblin)
-    (setq goblins--previous-goblin goblins--last-goblin
-          goblins--last-goblin key)))
-
-(defun goblins--in-workspace-p ()
-  "Whether this frame shows the workspace: its sidebar, or with the sidebar
-hidden, the agent window.  Window parameters belong to the window
-configuration, so another tab of the frame is not in the workspace."
-  (and (or (get-buffer-window goblins--sidebar-buffer-name)
-           (cl-some (lambda (w) (window-parameter w 'goblins-workspace))
-                    (window-list nil 'no-minibuf)))
-       t))
-
-(defun goblins--main-windows ()
-  "This frame's windows other than side windows and the minibuffer."
-  (cl-remove-if (lambda (w) (or (window-parameter w 'window-side) (window-minibuffer-p w)))
-                (window-list)))
-
-(defun goblins--agent-window ()
-  "The workspace's agent window: the one claimed for it, else the leftmost."
-  (let ((windows (goblins--main-windows)))
-    (or (cl-find-if (lambda (w) (window-parameter w 'goblins-agent)) windows)
-        (car (sort windows
-                   (lambda (a b) (or (< (window-left-column a) (window-left-column b))
-                                     (and (= (window-left-column a) (window-left-column b))
-                                          (< (window-top-line a) (window-top-line b))))))))))
-
-(defun goblins--window-children (window)
-  (cl-loop for child = (window-child window) then (window-next-sibling child)
-           while child collect child))
-
-(defun goblins--area (agent)
-  "The goblin's windows: the outermost combination around AGENT made for them,
-or AGENT alone.  Windows outside it, such as popups another package split
-off below everything, are never used, saved or deleted for a goblin."
-  (let ((window agent) area)
-    (while (setq window (window-parent window))
-      (when (window-parameter window 'goblins-area) (setq area window)))
-    (or area
-        ;; Deleting other windows rebuilds the combination without its tag;
-        ;; the agent's side by side partner is still its own.
-        (let ((parent (window-parent agent)))
-          (when (and parent (window-combined-p agent t)
-                     (not (cl-some (lambda (w) (window-parameter w 'window-side))
-                                   (goblins--window-children parent))))
-            (set-window-parameter parent 'goblins-area t)
-            parent))
-        agent)))
-
-(defun goblins--area-windows (agent)
-  "The live windows of AGENT's area, AGENT included."
-  (let (windows)
-    (walk-window-subtree (lambda (w) (push w windows)) (goblins--area agent))
-    windows))
-
-(defun goblins--claim-area (agent)
-  "Tag the combination holding AGENT that was just made for the goblin's windows."
-  (let ((parent (window-parent agent)))
-    (when (and parent (not (window-parameter parent 'goblins-area)))
-      (set-window-parameter parent 'goblins-area t))))
-
-(defun goblins--right-window ()
-  "The most recently used window of the goblin's area other than the agent's."
-  (let ((agent (goblins--agent-window)))
-    (car (sort (remq agent (goblins--area-windows agent))
-               (lambda (a b) (> (window-use-time a) (window-use-time b)))))))
-
-(defun goblins--main-window ()
-  "The agent window in the workspace, else the most recently used window."
-  (if (goblins--in-workspace-p)
-      (goblins--agent-window)
-    (car (sort (goblins--main-windows)
-               (lambda (a b) (> (window-use-time a) (window-use-time b)))))))
-
-(defun goblins--refuse-agent-window-delete (_window)
-  "The `delete-window' parameter of the agent window."
-  (user-error "The agent window stays; select another goblin to change it"))
-
-(defun goblins--split-agent-window-aside (window size side)
-  "The `split-window' parameter of the agent window WINDOW.
-Split it like `split-window', but with the new window right of or below it:
-the agent window stays on the left, whichever command splits it."
-  (let ((ignore-window-parameters t))
-    (split-window window size (pcase side ('left 'right) ('above 'below) (_ side)))))
-
-(defun goblins--release-agent-window (window)
-  "Make WINDOW an ordinary window again."
-  (set-window-dedicated-p window nil)
-  (dolist (parameter '(goblins-agent no-delete-other-windows delete-window split-window))
-    (set-window-parameter window parameter nil)))
-
-(defun goblins--set-agent-buffer (window buffer)
-  "Show BUFFER in WINDOW and dedicate WINDOW to the agent.
-Deleting the other windows keeps it, deleting it is refused, and splitting it
-puts the new window right of or below it.  WINDOW also
-marks the frame as the workspace, while the sidebar is hidden too."
-  (goblins--release-agent-window window)
-  (set-window-buffer window buffer)
-  (set-window-dedicated-p window t)
-  (set-window-parameter window 'goblins-workspace t)
-  (set-window-parameter window 'goblins-agent t)
-  (set-window-parameter window 'no-delete-other-windows t)
-  (set-window-parameter window 'delete-window #'goblins--refuse-agent-window-delete)
-  (set-window-parameter window 'split-window #'goblins--split-agent-window-aside))
-
-(defun goblins--agent-buffer-killed ()
-  "Keep an agent window whose buffer dies, showing the status buffer instead.
-Emacs would delete the dedicated window otherwise."
-  (let ((dying (current-buffer)))
-    (dolist (window (get-buffer-window-list dying nil t))
-      (when (window-parameter window 'goblins-agent)
-        (goblins--set-agent-buffer
-         window
-         (let ((source (and (get-buffer goblins--sidebar-buffer-name)
-                            (buffer-local-value 'goblins--sidebar-source
-                                                (get-buffer goblins--sidebar-buffer-name)))))
-           (if (and (buffer-live-p source) (not (eq source dying)))
-               source
-             (get-scratch-buffer-create))))))))
-(add-hook 'kill-buffer-hook #'goblins--agent-buffer-killed)
-
-(defun goblins--only-agent-window ()
-  "Delete the windows of the goblin's area other than the agent window.
-Return the agent window."
-  (let ((agent (goblins--agent-window)))
-    (dolist (window (goblins--area-windows agent))
-      (unless (eq window agent) (delete-window window)))
-    agent))
-
-(defun goblins--split-agent-window (agent)
-  "Split a window off AGENT for the other buffers and return it, or nil.
-Right of the agent when AGENT is at least `split-width-threshold' wide, else
-below it when at least `split-height-threshold' high, else below it if it
-fits at all.  In a frame too small for two windows, nil."
-  ;; Always a new combination, never a sibling in one with other windows.
-  (let* ((window-combination-limit t)
-         (window (cond ((window-splittable-p agent t) (split-window agent nil 'right))
-                       ((window-splittable-p agent) (split-window agent nil 'below))
-                       ((let ((split-height-threshold 0)) (window-splittable-p agent))
-                        (split-window agent nil 'below)))))
-    (when window (goblins--claim-area agent))
-    window))
-
-;;;;; Saving and restoring a goblin's windows
-
-(defun goblins--view-buffer-p (buffer)
-  "Whether BUFFER is one of the views shared between goblins."
-  (with-current-buffer buffer
-    (derived-mode-p 'goblins-info-mode 'goblins-permissions-mode 'goblins-raid-mode
-                    'goblins-messages-mode 'goblins-message-mode)))
-
-(defun goblins--layout-leaf (window)
-  "WINDOW's saved state, as a leaf of `goblins--layout-tree', or nil.
-A view is saved as the buffer it replaced there, if any."
-  (let ((buffer (window-buffer window)))
-    (if (not (goblins--view-buffer-p buffer))
-        (list :buffer buffer :start (window-start window) :point (window-point window))
-      (let ((quit (window-parameter window 'quit-restore)))
-        (when-let* (((eq (car quit) 'other))
-                    (previous (nth 1 quit))
-                    ((buffer-live-p (car previous))))
-          (list :buffer (car previous) :start (nth 1 previous) :point (nth 2 previous)))))))
-
-(defun goblins--layout-tree (window agent)
-  "The saved form of WINDOW, a window tree with the agent window AGENT.
-A leaf is (:agent t) or (:buffer B :start S :point P); a combination is
-\(:horizontal H :children ((SHARE . TREE)...)), SHARE its children's sizes."
-  (if (window-live-p window)
-      (if (eq window agent) (list :agent t) (goblins--layout-leaf window))
-    (let* ((horizontal (window-combined-p (window-child window) t))
-           (children (cl-loop for child = (window-child window) then (window-next-sibling child)
-                              while child
-                              for tree = (goblins--layout-tree child agent)
-                              when tree
-                              collect (cons (window-total-size child horizontal) tree))))
-      (if (cdr children)
-          (list :horizontal horizontal :children children)
-        (cdar children)))))
-
-(defun goblins--layout-live (tree)
-  "TREE without the windows whose buffer was killed."
-  (cond ((plist-get tree :agent) tree)
-        ((plist-get tree :buffer) (and (buffer-live-p (plist-get tree :buffer)) tree))
-        (t (let ((children (cl-loop for (share . child) in (plist-get tree :children)
-                                    for live = (goblins--layout-live child)
-                                    when live collect (cons share live))))
-             (if (cdr children)
-                 (list :horizontal (plist-get tree :horizontal) :children children)
-               (cdar children))))))
-
-(defun goblins--layout-put (window tree)
-  "Rebuild TREE in the live WINDOW.  Return the window for the agent, if placed."
-  (cond
-   ((plist-get tree :agent) window)
-   ((plist-get tree :buffer)
-    (set-window-buffer window (plist-get tree :buffer))
-    (set-window-start window (plist-get tree :start) t)
-    (set-window-point window (plist-get tree :point))
-    nil)
-   (t
-    (let* ((horizontal (plist-get tree :horizontal))
-           (children (plist-get tree :children))
-           (total (float (apply #'+ (mapcar #'car children))))
-           (size (window-total-size window horizontal))
-           (current window)
-           placed)
-      ;; Split off each child's share in turn; one that doesn't fit is left out.
-      (while (and children current)
-        (let* ((child (pop children))
-               (next (and children
-                          (ignore-errors
-                            (let ((window-combination-limit t))
-                              (split-window current (max 1 (round (* size (/ (car child) total))))
-                                            (if horizontal 'right 'below)))))))
-          (push (cons current (cdr child)) placed)
-          (setq current next)))
-      (let (agent)
-        (dolist (entry (nreverse placed) agent)
-          (setq agent (or (goblins--layout-put (car entry) (cdr entry)) agent))))))))
-
-(defun goblins--save-layout ()
-  "Save the selected goblin's windows, if the workspace shows them."
-  (when (and goblins--last-goblin (goblins--in-workspace-p))
-    (let ((agent (goblins--agent-window)))
-      (puthash goblins--last-goblin
-               (goblins--layout-tree (goblins--area agent) agent)
-               goblins--layouts))))
-
-(defun goblins--restore-layout (key buffer)
-  "Rebuild goblin KEY's saved windows, with BUFFER in the agent window.
-Return the agent window."
-  (let* ((window (goblins--only-agent-window))
-         (outer (window-parent window))
-         (tree (goblins--layout-live (gethash key goblins--layouts))))
-    (goblins--release-agent-window window)
-    (let ((agent (or (and tree (goblins--layout-put window tree))
-                     window)))
-      ;; Tag the combination built in WINDOW's place as the goblin's.
-      (let ((root agent))
-        (while (and (window-parent root) (not (eq (window-parent root) outer)))
-          (setq root (window-parent root)))
-        (unless (window-live-p root)
-          (set-window-parameter root 'goblins-area t)))
-      (goblins--set-agent-buffer agent buffer)
-      agent)))
-
-(defun goblins--forget-stopped-layouts ()
-  "Forget the saved windows of this status buffer's goblins that stopped."
-  (let ((directory goblins--directory)
-        (sessions (append (plist-get goblins--snapshot :sessions) nil)))
-    (maphash (lambda (key _)
-               (when (and (equal (car key) directory)
-                          (member (plist-get (cl-find (cdr key) sessions
-                                                      :key (lambda (s) (plist-get s :id))
-                                                      :test #'equal)
-                                             :state)
-                                  '(nil "stopped" "failed")))
-                 (remhash key goblins--layouts)))
-             goblins--layouts)))
-(add-hook 'goblins-snapshot-hook #'goblins--forget-stopped-layouts)
-
-;;;;; Showing buffers
-
-(defun goblins--display-buffer-right (buffer alist)
-  "A `display-buffer' action: BUFFER in the right window used last, else in
-one split off the agent window."
-  (if-let* ((window (goblins--right-window)))
-      (window--display-buffer buffer window 'reuse alist)
-    (when-let* ((window (goblins--split-agent-window (goblins--agent-window))))
-      (window--display-buffer buffer window 'window alist))))
-
-(defun goblins--display-right (buffer)
-  "Show BUFFER beside the agent window and select it, splitting if needed.
-In a frame too small for two windows it replaces the agent for now.
-Outside the workspace, pop it up."
-  (if (not (goblins--in-workspace-p))
-      (pop-to-buffer buffer)
-    (select-window
-     (or (goblins--display-buffer-right buffer nil)
-         (let ((agent (goblins--agent-window)))
-           (goblins--release-agent-window agent)
-           (set-window-buffer agent buffer)
-           agent))))
-  buffer)
-
-(defun goblins--display-main (buffer)
-  "Show BUFFER, a view such as info or permissions, beside the agent.
-\\[quit-window] there puts back what the window showed before.  Outside the
-workspace, pop it up."
-  (goblins--display-right buffer))
-
-(defun goblins--show-in-main (buffer)
-  "Like `goblins--display-main'."
-  (goblins--display-right buffer))
-
-(defun goblins--display-new-agent (buffer)
-  "Show BUFFER, a new agent terminal, alone beside the sidebar and select it.
-That also hides the status buffer the workspace showed before any agent.
-Outside the workspace, `goblins-display-agent-function' shows it."
-  (if (goblins--in-workspace-p)
-      (let ((window (goblins--only-agent-window)))
-        (goblins--save-layout)
-        (goblins--set-agent-buffer window buffer)
-        (select-window window))
-    (funcall goblins-display-agent-function buffer))
-  buffer)
-
-(defun goblins--enter-goblin (source id &optional attach)
-  "Show goblin ID of SOURCE's server in the workspace: its agent terminal,
-attached if ATTACH and needed, and its saved windows.  Without a terminal
-the status buffer holds the agent's place."
-  (let* ((key (cons (buffer-local-value 'goblins--directory source) id))
-         (terminal (with-current-buffer source (goblins--terminal-buffer id))))
-    (goblins--note-selected key)
-    (let ((agent (goblins--restore-layout key (or terminal source))))
-      (when (and attach (not terminal))
-        (goblins--attach source id (lambda (b) (goblins--set-agent-buffer agent b))))
-      (select-window agent))))
+(defun goblins--switch-goblin (goblin)
+  "Show GOBLIN in the workspace, remembering the buffers beside the last one.
+For the goblin already shown, bring back its agent and its request."
+  (if (equal goblin goblins--last-goblin)
+      (dolist (key '(agent request))
+        (when (goblins--entry-p key) (goblins--show-entry key)))
+    (goblins--remember-buffers)
+    (goblins--note-selected goblin)
+    (goblins--update-workspace goblin))
+  (select-window (goblins--agent-window)))
 
 (defun goblins-select-goblin (source id &optional right attach)
   "Show goblin ID of SOURCE's daemon, and return the buffer shown for it.
-In the workspace the windows of the goblin shown so far are saved, and this
-goblin's agent terminal and saved windows come back; RIGHT then shows beside
-the agent.  Without an Emacs terminal for the goblin, ATTACH attaches one.
-Outside the workspace RIGHT is popped up, or the terminal is shown by
-`goblins-display-agent-function'."
-  (let* ((key (cons (buffer-local-value 'goblins--directory source) id))
-         (terminal (with-current-buffer source (goblins--terminal-buffer id))))
+In the workspace the buffers beside the goblin shown so far are remembered,
+and what `goblins-workspace-buffer-alist' returns for this one shows; RIGHT
+then shows beside the agent.  Without an Emacs terminal for the goblin,
+ATTACH attaches one.  Outside the workspace RIGHT is popped up, or the
+terminal is shown by `goblins-display-agent-function'."
+  (let ((goblin (cons (buffer-local-value 'goblins--directory source) id))
+        (terminal (with-current-buffer source (goblins--terminal-buffer id))))
     (cond
      ((not (goblins--in-workspace-p))
       (cond (right (pop-to-buffer right))
             (terminal (funcall goblins-display-agent-function terminal))
             (attach (goblins--attach source id goblins-display-agent-function))))
      (t
-      (if (equal key goblins--last-goblin)
-          (let ((agent (goblins--agent-window)))
-            (cond ((and terminal (not (eq (window-buffer agent) terminal)))
-                   (goblins--set-agent-buffer agent terminal))
-                  ((and attach (not terminal))
-                   (goblins--attach source id (lambda (b) (goblins--set-agent-buffer agent b)))))
-            (select-window agent))
-        (goblins--save-layout)
-        (goblins--enter-goblin source id attach))
+      (goblins--switch-goblin goblin)
+      (when (and attach (not terminal))
+        (goblins--attach source id #'goblins--display-new-agent))
       (when right (goblins--display-right right))
-      (goblins--popup-follow source id)
       (or right (window-buffer (goblins--agent-window)))))))
-
-(defun goblins--enter-external (buffer)
-  "Show BUFFER, an external agent, in the workspace's agent window, with its
-saved windows."
-  (goblins--note-selected (cons 'external buffer))
-  (select-window (goblins--restore-layout (cons 'external buffer) buffer)))
 
 (defun goblins-select-external (buffer)
   "Show BUFFER, an external agent, as `goblins-select-goblin' shows a goblin.
-In the workspace the windows of the goblin shown so far are saved, and
-BUFFER's saved windows come back; outside it,
-`goblins-display-agent-function' shows BUFFER."
-  (cond
-   ((not (goblins--in-workspace-p)) (funcall goblins-display-agent-function buffer))
-   ((equal (cons 'external buffer) goblins--last-goblin)
-    (let ((agent (goblins--agent-window)))
-      (unless (eq (window-buffer agent) buffer) (goblins--set-agent-buffer agent buffer))
-      (select-window agent)))
-   (t (goblins--save-layout)
-      (goblins--enter-external buffer)))
-  ;; No request waits for an external agent.
-  (goblins--popup-close)
+Outside the workspace, `goblins-display-agent-function' shows it."
+  (if (goblins--in-workspace-p)
+      (goblins--switch-goblin (cons 'external buffer))
+    (funcall goblins-display-agent-function buffer))
   buffer)
 
 (defun goblins--attach (source id display)
@@ -638,19 +279,22 @@ If attached elsewhere, offer to detach and return nil without attaching."
 
 (defun goblins-open-session (source id)
   "Show the terminal of session ID of SOURCE's server, attaching if needed.
-In the workspace the goblin's saved windows come back beside it."
+In the workspace the buffers left beside the goblin come back too."
   (goblins-select-goblin source id nil t))
 
 (defun goblins--describe-keys (title groups)
   "Show TITLE and GROUPS of (HEADING (KEY . DESCRIPTION)...) in a help window."
-  (with-help-window "*Goblins Keys*"
-    (with-current-buffer standard-output
-      (insert (propertize title 'face 'bold) "\n")
-      (dolist (group groups)
-        (insert "\n" (propertize (car group) 'face 'goblins-heading) "\n")
-        (dolist (key (cdr group))
-          (insert "  " (propertize (format "%-8s" (car key)) 'face 'help-key-binding)
-                  " " (cdr key) "\n"))))))
+  (let ((display-buffer-overriding-action
+         (if (goblins--in-workspace-p) '(goblins--display-buffer-by-rules)
+           display-buffer-overriding-action)))
+    (with-help-window "*Goblins Keys*"
+      (with-current-buffer standard-output
+        (insert (propertize title 'face 'bold) "\n")
+        (dolist (group groups)
+          (insert "\n" (propertize (car group) 'face 'goblins-heading) "\n")
+          (dolist (key (cdr group))
+            (insert "  " (propertize (format "%-8s" (car key)) 'face 'help-key-binding)
+                    " " (cdr key) "\n")))))))
 
 (defun goblins--view-goto (position)
   "Move point, and the point of every window showing this buffer, to POSITION."
@@ -858,10 +502,18 @@ end of the buffer.  Add your own to show more."
   (interactive)
   (goblins--info-render))
 
-(defun goblins-info-buffer (source session)
-  "Return the info buffer for SESSION, an ID in SOURCE's snapshot."
-  (goblins--view-buffer goblins--info-buffer-name #'goblins-info-mode
+(defun goblins--info-buffer (source session &optional name)
+  "Return the info buffer NAME for SESSION, an ID in SOURCE's snapshot."
+  (goblins--view-buffer (or name goblins--info-buffer-name) #'goblins-info-mode
                         #'goblins--info-render source session))
+
+(defun goblins-info-buffer (goblin &optional name)
+  "The buffer with what the server knows about GOBLIN, not shown.
+Nil without a goblin and for an external agent.  GOBLIN is what
+`goblins-workspace-buffer-alist' passes.  With NAME it is a buffer of that
+name, by default the one \\[goblins-info] uses."
+  (when-let* ((source (goblins--goblin-source goblin)))
+    (goblins--info-buffer source (goblins-goblin-id goblin) name)))
 
 ;;;; Permissions
 
@@ -964,7 +616,7 @@ end of the buffer.  Add your own to show more."
 (defun goblins--review-request (source record)
   "Show RECORD, a pending request of SOURCE's server, with all its details,
 for a decision there."
-  (let ((buffer (goblins-permissions-buffer source (plist-get record :session))))
+  (let ((buffer (goblins--permissions-buffer source (plist-get record :session))))
     (goblins--display-main buffer)
     (with-current-buffer buffer
       (when-let* ((section (goblins--find-request-section (plist-get record :id))))
@@ -1044,10 +696,16 @@ Accept it when APPROVED is non-nil, otherwise deny it."
   (interactive)
   (goblins--permissions-render))
 
-(defun goblins-permissions-buffer (source session)
+(defun goblins--permissions-buffer (source session &optional name)
   "Return the permissions buffer for SESSION, an ID in SOURCE's snapshot."
-  (goblins--view-buffer goblins--permissions-buffer-name #'goblins-permissions-mode
+  (goblins--view-buffer (or name goblins--permissions-buffer-name) #'goblins-permissions-mode
                         #'goblins--permissions-render source session))
+
+(defun goblins-permissions-buffer (goblin &optional name)
+  "The buffer with GOBLIN's permission requests, not shown.
+See `goblins-info-buffer' for GOBLIN, NAME and when it is nil."
+  (when-let* ((source (goblins--goblin-source goblin)))
+    (goblins--permissions-buffer source (goblins-goblin-id goblin) name)))
 
 ;;;; Request popup
 ;;
@@ -1266,9 +924,9 @@ request.  Close it once nothing waits."
           (pending (goblins--popup-insert-request (goblins--view-session-record) pending)))
     (goto-char (point-min))
     (when-let* ((window (get-buffer-window (current-buffer) t)))
-      (if (or edits pending)
-          (fit-window-to-buffer window 12 2)
-        (delete-window window)))))
+      (cond ((not (or edits pending)) (delete-window window))
+            ((goblins--window-key window) (goblins--fit-window window))
+            (t (goblins-fit-request-window window))))))
 
 (defun goblins--popup-buffer ()
   "The popup buffer, created if needed."
@@ -1281,17 +939,12 @@ request.  Close it once nothing waits."
     buffer))
 
 (defun goblins--popup-display (buffer)
-  "Render BUFFER and pop it up at the bottom, without selecting it.
+  "Render BUFFER and pop it up, without selecting it.
 Return BUFFER, or nil and close the popup when nothing waits."
   (with-current-buffer buffer (goblins--popup-render))
-  (if (zerop (buffer-size buffer))
-      (progn (goblins--popup-close) nil)
-    (display-buffer buffer
-                    '((display-buffer-in-side-window)
-                      (side . bottom) (slot . 0)
-                      (window-height . (lambda (w) (fit-window-to-buffer w 12 2)))
-                      (window-parameters (no-delete-other-windows . t))))
-    buffer))
+  (cond ((zerop (buffer-size buffer)) (goblins--popup-close) nil)
+        ((goblins--in-workspace-p) (goblins--show buffer 'request) buffer)
+        (t (display-buffer buffer goblins--request-display-action) buffer)))
 
 (defun goblins--popup-show (source id)
   "Pop up what waits, with goblin ID of SOURCE's daemon as the selected goblin."
@@ -1299,24 +952,37 @@ Return BUFFER, or nil and close the popup when nothing waits."
                         #'goblins--popup-render source id)
   (goblins--popup-display (goblins--popup-buffer)))
 
+(defun goblins-workspace-request-buffer (goblin)
+  "What GOBLIN asks you to decide, or nil while nothing waits.
+Files a goblin's editor wants to open come first.  With
+`goblins-request-popups' nil only those show."
+  (let ((source (goblins--goblin-source goblin)))
+    (if source
+        (goblins--view-buffer goblins--popup-buffer-name #'goblins-request-popup-mode
+                              #'goblins--popup-render source (goblins-goblin-id goblin))
+      (with-current-buffer (goblins--popup-buffer)
+        (setq goblins--view-source nil goblins--view-session nil)
+        (goblins--popup-render)))
+    (let ((buffer (goblins--popup-buffer)))
+      (and (> (buffer-size buffer) 0) buffer))))
+
 (defun goblins--popup-edits-changed ()
-  "Pop up an edit that arrived, or move on after one was settled."
-  (goblins--popup-display (goblins--popup-buffer)))
+  "Pop up an edit that arrived, or move on after one was settled.
+A workspace without a `request' entry shows no permission request next."
+  (if (or (goblins--live-edits) (goblins--entry-p 'request) (not (goblins--in-workspace-p)))
+      (goblins--popup-display (goblins--popup-buffer))
+    (goblins--popup-close)))
 
 (defun goblins--popup-close ()
   "Close the request popup if it is shown."
   (when-let* ((window (get-buffer-window goblins--popup-buffer-name t)))
     (delete-window window)))
 
-(defun goblins--popup-follow (source id)
-  "Show what waits after goblin ID was selected, or close the popup."
-  (goblins--popup-show source id))
-
 (defun goblins--popup-on-request (record)
-  "Pop up RECORD, a request that became pending, if the selected goblin asks."
-  (when (and goblins-request-popups (goblins--in-workspace-p)
+  "Show RECORD, a request that became pending, if the selected goblin asks."
+  (when (and (goblins--in-workspace-p) (goblins--entry-p 'request)
              (equal goblins--last-goblin (cons goblins--directory (plist-get record :session))))
-    (goblins--popup-show (current-buffer) (plist-get record :session))))
+    (goblins--show-entry 'request)))
 (add-hook 'goblins-request-hook #'goblins--popup-on-request)
 
 (defun goblins-request-popup ()
@@ -1463,7 +1129,7 @@ SOURCE's server, after confirming.  STOP also stops each of its members."
          (id (buffer-local-value 'goblins--view-session popup)))
     (unless (and (buffer-live-p source) id) (user-error "No goblin selected"))
     (goblins--popup-close)
-    (goblins--display-main (goblins-permissions-buffer source id))))
+    (goblins--display-main (goblins--permissions-buffer source id))))
 
 (defvar goblins-request-popup-mode-map
   (let ((map (make-sparse-keymap)))
@@ -2342,7 +2008,7 @@ TARGET is (session . ID) or (scope . NAME)."
                                           (buffer-local-value 'goblins--snapshot source)))))
                       nil t))
              (cons 'session (cdr (goblins--read-goblin "Ports of goblin: " source)))))))
-  (pop-to-buffer (goblins--ports-buffer source target)))
+  (goblins--display-right (goblins--ports-buffer source target)))
 
 (defun goblins--ports-buffer (source target)
   "The ports buffer of TARGET's network on SOURCE's server, read afresh.

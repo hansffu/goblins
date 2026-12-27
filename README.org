@@ -10,7 +10,7 @@ Each running sandbox is a /goblin/. You define its tools, files and network acce
 
 *Who needs you?* The red =?1= beside =fern= marks a blocking conversation. The =!2= beside the =weather= raid means two permission requests are waiting. Expand the raid to see what each goblin needs. Here =moss= wants to run a command on the host and =pip= needs a package.
 
-*Experimental, AI-generated software.* I built Goblins for my own workflow. It contains substantial AI-generated code and comes without support. Expect bugs and breaking changes. The sandbox has had no independent security audit. Writable project files are your real files. Use it at your own risk.
+*Experimental, AI-generated software.* I built Goblins for my own workflow. It’s also my playground for exploring agent-based development. It contains substantial AI-generated code and comes without support. Expect bugs and breaking changes. The sandbox has had no independent security audit. Writable project files are your real files. Use it at your own risk.
 
 * Three goblins, one bug
 
@@ -632,7 +632,7 @@ The Nix package installs completions for Fish, Bash and Zsh, including your conf
 :CUSTOM_ID: emacs
 :END:
 
-The Emacs frontend is in [[file:emacs/][emacs/]]. It needs Emacs 28.1 or newer (29.1 for TRAMP), =magit-section= (part of Magit) and, for terminals, [[https://github.com/dakra/ghostel][Ghostel]] with its native module. Install =markdown-mode= for formatted messages. Goblins installs no Emacs packages for you.
+The Emacs frontend is in [[file:emacs/][emacs/]]. It needs Emacs 29.1 or newer, =magit-section= (part of Magit) and, for terminals, [[https://github.com/dakra/ghostel][Ghostel]] with its native module. Install =markdown-mode= for formatted messages. Goblins installs no Emacs packages for you.
 
 Add the directory to your load path, for example from the flake input in a Nix-managed Emacs configuration, or from a checkout:
 
@@ -645,7 +645,7 @@ Add the directory to your load path, for example from the flake input in a Nix-m
 
 If =goblins= is not on Emacs' =exec-path=, set =goblins-executable= to its absolute path.
 
-Open =M-x goblins-workspace= for the sidebar shown at the top of this page. Use =M-x goblins-status= for an overview of requests across all goblins and the configurations you can launch.
+Open =M-x goblins-workspace= for the sidebar shown at the top of this page. You can [[file:emacs/README.org::*Choosing what shows and where][choose what else it shows]], such as your inbox. Use =M-x goblins-status= for an overview of requests across all goblins and the configurations you can launch.
 
 [[file:docs/images/emacs-status.png]]
 

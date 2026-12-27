@@ -1,7 +1,7 @@
 ;;; goblins-raids.el --- Raid pages and commands for Goblins -*- lexical-binding: t; -*-
 
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "28.1") (magit-section "4.0.0"))
+;; Package-Requires: ((emacs "29.1") (magit-section "4.0.0"))
 ;; Keywords: tools, processes
 
 ;;; Commentary:
@@ -343,10 +343,20 @@ prefix argument STOP, they are stopped too."
   (hl-line-mode 1)
   (setq-local revert-buffer-function (lambda (&rest _) (goblins-raid-refresh))))
 
-(defun goblins-raid-buffer (source name)
-  "Return the page of the raid called NAME on SOURCE's server."
-  (goblins--view-buffer goblins--raid-buffer-name #'goblins-raid-mode
-                        #'goblins--raid-render source name))
+(defun goblins--raid-buffer (source raid &optional name)
+  "Return the page, called NAME, of the raid called RAID on SOURCE's server."
+  (goblins--view-buffer (or name goblins--raid-buffer-name) #'goblins-raid-mode
+                        #'goblins--raid-render source raid))
+
+;;;###autoload
+(defun goblins-raid-buffer (goblin &optional name)
+  "The buffer with the page of GOBLIN's raid, not shown, or nil outside a raid.
+See `goblins-info-buffer' for GOBLIN, NAME and when else it is nil."
+  (when-let* ((source (goblins--goblin-source goblin))
+              (raid (plist-get (goblins-goblin-session goblin) :raid))
+              ((listp raid))
+              (called (plist-get raid :name)))
+    (goblins--raid-buffer source called name)))
 
 ;;;; Creating and joining
 
@@ -398,7 +408,7 @@ choose, and open the raid's page."
     (let ((name (string-trim (completing-read "Raid (new or existing): " names))))
       (when (string-empty-p name) (user-error "Name the raid"))
       (goblins--raid-invite source name (plist-get session :id))
-      (goblins--display-main (goblins-raid-buffer source name)))))
+      (goblins--display-main (goblins--raid-buffer source name)))))
 
 (defun goblins-invite-to-raid (source session-id raid-name)
   "Add SESSION-ID to the existing raid RAID-NAME on SOURCE's server."
