@@ -12063,6 +12063,27 @@ those parameters, newest first, and `source' the status buffer."
     (should (string-match-p "hello" (buffer-string)))
     (should-not (string-match-p "Direct" (buffer-string)))))
 
+(ert-deftest goblins-a-new-conversation-goes-on-once-the-daemon-lists-it ()
+  ;; A refresh under way at the first send does not know the conversation yet.
+  (dolist (stale '(nil t))
+    (goblins-test--first-draft #'goblins-test--sent
+      (insert "hello")
+      (call-interactively (key-binding (kbd "RET")))
+      (with-current-buffer source
+        (when stale (goblins--questions-apply nil "c1" nil))
+        (goblins--questions-apply
+         '((:id "c1" :session "s" :status "open" :subject "hello" :created_at 1000 :unread 1))
+         "c1" (list (list :id "m2" :sender "s" :recipient "host" :body "hi there" :created_at 1001)
+                    (list :id "m1" :sender "host" :recipient "s" :body "hello" :created_at 1000))))
+      (dolist (text '("hello" "hi there"))
+        (should (= 1 (how-many text (point-min) (point-max)))))
+      (goblins-question-compose)
+      (insert "and more")
+      (call-interactively (key-binding (kbd "RET")))
+      (should (equal (plist-get (car sent) :body) "and more"))
+      (should (equal (plist-get (car sent) :conversation) "c1"))
+      (should (equal (plist-get (car sent) :in_reply_to) "m2")))))
+
 (ert-deftest goblins-direct-send-is-chosen-per-message-and-shown ()
   (goblins-test--first-draft #'goblins-test--sent
     (should-not (where-is-internal #'goblins-question-send-direct goblins-question-draft-mode-map))

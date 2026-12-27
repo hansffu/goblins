@@ -37,8 +37,13 @@
     (when-let* ((buffer (get-buffer goblins--question-reader)))
       (with-current-buffer buffer
         (when (eq source goblins--view-source)
-          (let ((id (plist-get goblins--question :id)))
-            (unless (or (null id) (with-current-buffer source (goblins--find-thread id)))
+          (when-let* ((shown goblins--question) (id (plist-get shown :id)))
+            (if-let* ((q (with-current-buffer source (goblins--find-thread id))))
+                ;; A conversation started here can get a new record.
+                (unless (eq q shown)
+                  (unless (eq (plist-get q :messages) (plist-get shown :messages))
+                    (setf (plist-get q :rebuild) t))
+                  (setq goblins--question q))
               (setf (plist-get goblins--question :messages) nil)))
           (if (derived-mode-p 'goblins-question-draft-mode)
               (force-mode-line-update)
