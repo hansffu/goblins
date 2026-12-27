@@ -399,6 +399,15 @@ Two options arrange the workspace. =goblins-workspace-buffer-alist= says what it
 
 (add-to-list 'goblins-workspace-buffer-alist '(inbox . my-inbox) t)
 (add-to-list 'goblins-workspace-display-buffer-alist
+             '("\\*Goblins Inbox\\*"
+               (display-buffer-in-side-window)
+               (side . right) (window-width . 80)))
+#+end_src
+
+The rule matches the buffer's name with a regexp. It can match the entry's key instead, here =inbox=, whatever its buffers are called:
+
+#+begin_src emacs-lisp
+(add-to-list 'goblins-workspace-display-buffer-alist
              '((category . inbox)
                (display-buffer-in-side-window)
                (side . right) (window-width . 80)))
@@ -421,7 +430,7 @@ When you select another goblin, an entry's window shows the entry's new buffer, 
 
 *** Where: =goblins-workspace-display-buffer-alist=
 
-It has the format of =display-buffer-alist=, and the first rule that matches a buffer decides. =(category . KEY)= matches the buffers of an entry, on Emacs 29 too. The rules also cover what you open in the workspace yourself, such as info, a shell or a conversation; match those by buffer name or mode. In the workspace they come instead of =display-buffer-alist=, which still applies outside it and to buffers other commands show.
+It has the format of =display-buffer-alist=, and the first rule that matches a buffer decides. A condition is usually a regexp for the buffer's name, but can be any that =display-buffer-alist= takes, such as =(derived-mode . MODE)=. The rules also cover what you open in the workspace yourself, such as info, a shell or a conversation, so a regexp for the inbox also places the one =M-x goblins-inbox= opens. =(category . KEY)=, a condition of Emacs 30 that works here on Emacs 29 too, matches only the buffers an entry shows. It suits an entry whose buffers change name. Keep regexps specific: rules you add in front come before the default ones, and ="\\*Goblin"= would also match the sidebar and the agents' terminals. In the workspace these rules come instead of =display-buffer-alist=, which still applies outside it and to buffers other commands show.
 
 Besides Emacs's own display actions, a rule can use =goblins-display-buffer-in-agent-window= and =goblins-display-buffer-beside-agent=, the default for buffers without another rule. A buffer that is already visible keeps its window, and buffers of entries never replace each other: a side window that is taken gets a neighbour in the next slot, and a buffer that fits nowhere is left out. The agent window can be anywhere in the main area, but not a side window.
 
