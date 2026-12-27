@@ -38,6 +38,9 @@ pub const NIX_DEV_SHELL: &str =
 /// What a recreated goblin takes from its record.
 #[derive(Serialize, Deserialize)]
 pub struct Recreate {
+    /// Owner resume may only enter this exact approved generation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_dev_shell: Option<String>,
     #[serde(default)]
     pub inherited_cwd: Option<goblins_protocol::contract::InheritedCwd>,
     #[serde(default)]

@@ -459,7 +459,7 @@ goblin devshell refresh --update nixpkgs   # update a lock input
 goblin flake run '#fmt' -- --check         # run the flake's apps
 #+end_src
 
-The approval shows what changed: inputs, Nix files, packages, environment and what will be built. A goblin cannot change =flake.lock= behind your back; only locks you launched with or approved are trusted. See [[file:docs/USAGE.org::*Flake dev shells][the dev shell reference]].
+The approval shows what changed: inputs, Nix files, packages, environment and what will be built. A goblin cannot change =flake.lock= behind your back; only locks you launched with or approved are trusted. A raid owner resuming a helper must [[file:docs/guides/RAID-RESUME.org][refresh a changed dev shell]] before retrying. See [[file:docs/USAGE.org::*Flake dev shells][the dev shell reference]].
 
 * Git worktrees
 :PROPERTIES:

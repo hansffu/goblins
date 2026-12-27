@@ -739,6 +739,8 @@ Accepts ={"key": "operation-id", "target": "id"}= or =[key, target]=. The same v
 
 Returns ={"session": "...", "agent_name": "...", "state": "starting"}= on acceptance. A matching retry with the same key returns that acceptance. The detached session joins as a created member. It uses the current daemon manifest and host recovery rules for the recorded environment and access, independently of fresh run targets and delegation. Check =sessions.get= for startup status. A failed start releases the reservation. A successful host resume starts outside the raid and ends the old permission.
 
+For a recorded dev shell the caller must have the same flake reference. The reply waits for startup so the supervisor can check the workspace snapshot against the caller’s current approved generation. A mismatch returns =-32009= with instructions to run =goblin devshell refresh= and retry with a new key. No changed generation is evaluated. A failed launch releases its reservation before this error is sent.
+
 Invalid parameters return =-32602=, missing or ambiguous targets =-32004=, ownership, history, manifest, key or recovery conflicts =-32009=, and capacity or runtime failures =-32010=.
 
 *** =sessions.start=
@@ -1299,7 +1301,7 @@ All methods in this table are supervisor-to-daemon notifications. There is no co
 | =TerminalCall= | An enum: =Read= with =source:"Visible"\vert{}"Recent"= and =lines:U64_OR_NULL=; =Send= with =text:STRING_OR_NULL= and =keys:[STRING,...]=; =Wait= with =condition:Condition=, =timeout:U64= (milliseconds) and =lines:U64_OR_NULL=. =Condition= is =Match:STRING=, =Regex:STRING= or ="Exit"=. The supervisor checks the parameters again. |
 | =TerminalStatus= | =eof:BOOL=, =complete:BOOL=, =interrupted:BOOL=, =attached:BOOL=, =detached:BOOL=, =connected:BOOL=. Connected includes a half-closed frontend that still holds its outcome; attached excludes a detached stream. |
 | =Identity= | =pid:U32=, =helper_userns:U64=, =mount_owner:U64=, =source_mountns:U64=, =mountns:U64=. These identify the payload/helper namespaces, not the supervisor process. |
-| =Recreate= | =packages:[STRING,...]=, =auto_approve:[STRING,...]=, =docker:BOOL=, =variables:{KEY:STRING,...}= and =selected_directory:SelectedDirectory_OR_NULL=, the recorded selection (absent decodes as null), plus =grants:[PathGrant,...]_OR_NULL= (absent or null means empty) and optional =inherited_cwd:{source_path:PATH, readonly:BOOL}=. |
+| =Recreate= | Optional =approved_dev_shell= is the exact generation identity required for an owner resume with a dev shell. Host launches omit it. =packages:[STRING,...]=, =auto_approve:[STRING,...]=, =docker:BOOL=, =variables:{KEY:STRING,...}= and =selected_directory:SelectedDirectory_OR_NULL=, the recorded selection (absent decodes as null), plus =grants:[PathGrant,...]_OR_NULL= (absent or null means empty) and optional =inherited_cwd:{source_path:PATH, readonly:BOOL}=. |
 | =Recreated= | =packages:[[NAME,PATH],...]=, =auto_approve:[[NAME,PATH],...]=, =skipped:[Skipped,...]=, =fresh:STRING_OR_NULL= and =selected_directory:SelectedDirectory_OR_NULL= after revalidation. |
 | =Auto= | =rooted:[[NAME,PATH],...]=, =skipped:[Skipped,...]=. |
 | =Skipped= | =name:STRING= and =reason:STRING=, existing bounded plain-text history diagnostics. |

@@ -17,6 +17,7 @@ fn host() -> Source {
         state: "/state".into(),
         history: Some("/history".into()),
         recreate: Some(Recreate {
+            approved_dev_shell: None,
             inherited_cwd: None,
             grants: vec![],
             packages: vec!["hello".into()],

@@ -2530,6 +2530,18 @@ impl Controller {
                 .map_err(|e| (-32602, e))?
             }
         };
+        let approved_dev_shell = match (scope, &p.dev_shell) {
+            (Some(id), Some(reference)) => {
+                let caller = &self.sessions[id];
+                if caller.record.dev_shell.as_ref() != Some(reference) {
+                    return Err((-32009, "this dev shell requires a host resume".into()));
+                }
+                Some(caller.dev_identity.clone().ok_or_else(|| {
+                    (-32009, goblins_runtime::devshell::REFRESH_BEFORE_RESUME.into())
+                })?)
+            }
+            _ => None,
+        };
         let join = self.launch_raid(&p, scope)?;
         let agent_name = self.allocate_name(p.agent_name.as_deref())?;
         if self.launches.len() >= 4096
@@ -2624,6 +2636,7 @@ impl Controller {
                 state: self.state.clone(),
                 history: self.history_directory.clone(),
                 recreate: recorded.as_ref().map(|r| goblins_runtime::Recreate {
+                    approved_dev_shell,
                     inherited_cwd: r.inherited_cwd.clone(),
                     grants: r.grants.clone(),
                     packages: r.packages.approved.clone(),
@@ -3848,6 +3861,16 @@ impl Controller {
                     }
                     if call.method != contract::sandbox::PermissionsRequest::NAME {
                         let result = self.sandbox_control(&session, &call.method, call.params)?;
+                        // The supervisor checks the workspace against the approved
+                        // source. Keep this RPC open so a refusal reaches the owner.
+                        if call.method == contract::sandbox::SessionsResume::NAME
+                            && let Some(target) = result["session"].as_str()
+                            && let Some(a) = self.sessions.get(target)
+                            && a.recreated_from.as_ref().is_some_and(|r| r.dev_shell.is_some())
+                        {
+                            c.waiting = Some((format!("resume-{target}"), id.clone()));
+                            return Ok(None);
+                        }
                         c.close = true;
                         return Ok(Some(result));
                     }
@@ -4786,6 +4809,44 @@ impl Controller {
             }
         }
         self.reconcile_raids();
+        for c in &mut self.connections {
+            let Some((key, rpc_id)) = &c.waiting else {
+                continue;
+            };
+            let Some(target) = key.strip_prefix("resume-") else {
+                continue;
+            };
+            let response = match self.sessions.get(target) {
+                Some(a) if a.started => rpc::result(
+                    rpc_id.clone(),
+                    json!(contract::MemberLaunchResult {
+                        session: target.into(),
+                        agent_name: a.record.agent_name.clone(),
+                        state: contract::LaunchState::Starting,
+                    }),
+                ),
+                Some(a) if a.live() => continue,
+                Some(a)
+                    if a.record.detail.as_deref().is_some_and(|detail| {
+                        detail.contains(goblins_runtime::devshell::REFRESH_BEFORE_RESUME)
+                    }) =>
+                {
+                    rpc::error(
+                        rpc_id.clone(),
+                        -32009,
+                        goblins_runtime::devshell::REFRESH_BEFORE_RESUME,
+                    )
+                }
+                _ => rpc::error(
+                    rpc_id.clone(),
+                    -32009,
+                    "resume failed, ask the host to inspect the session",
+                ),
+            };
+            c.waiting = None;
+            c.close = true;
+            c.queue(response);
+        }
         self.approve_inherited_requests();
         let directory = self.message_directory();
         // Queued raid events go out even when the directory is unchanged. A

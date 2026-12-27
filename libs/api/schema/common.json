@@ -11024,6 +11024,13 @@
     "SupervisorRecreate": {
       "type": "object",
       "properties": {
+        "approved_dev_shell": {
+          "type": "string",
+          "x-rust-type": "Option<String>",
+          "x-rust-field-name": "approved_dev_shell",
+          "x-rust-default": true,
+          "x-rust-skip-serializing-if": "Option::is_none"
+        },
         "packages": {
           "type": "array",
           "items": {
@@ -11105,6 +11112,7 @@
         "variables",
         "selected_directory",
         "grants",
+        "approved_dev_shell",
         "inherited_cwd"
       ],
       "x-rust-derives": [
