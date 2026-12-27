@@ -1,6 +1,6 @@
 #+title: Goblins for Emacs
 
-A small Magit-style status buffer for the Goblins daemon. Requires Emacs 28.1+
+A small Magit-style status buffer for the Goblins daemon. Requires Emacs 29.1+
 and =magit-section= (included with Magit). Uses Emacs' built-in =jsonrpc= and
 connects to the server through the Goblins CLI (=goblins rpc --stdio=), so
 =goblins-executable= must be a build that has that command.
@@ -149,7 +149,7 @@ A raid opens at most one window by default. Members with =:detached t= get no te
 | =workspace= | the focus member, in the Goblins workspace with the launch daemon's sidebar; the others attach hidden and are reached from the sidebar | the focus member's agent window |
 | =none= | nothing; every terminal attaches hidden | nothing changes |
 
-The focus member is the member with =:focus t=, or else the first member without =:detached t=. A hidden terminal is attached like any other and the sidebar shows it as attached but not shown; it does not change the selected goblin or its saved windows. The focus member is displayed as soon as its terminal opens, so with =one= and =workspace= members before it attach hidden; with =workspace= the workspace opens only then, and inside an open workspace its sidebar switches to the launch daemon and shows if it was hidden. Once every member runs, the focus member's window is selected; a focus terminal no longer shown, as with =all= when a later member replaced it, is displayed again first, while one still shown keeps the windows opened beside it; Emacs reports which members' terminals are hidden. =:show= is refused in a single-goblin preset, as are two =:focus= members and =:focus= on a detached member; with =:show none= =:focus= has no effect. A raid whose members are all detached displays nothing.
+The focus member is the member with =:focus t=, or else the first member without =:detached t=. A hidden terminal is attached like any other and the sidebar shows it as attached but not shown; it does not change the selected goblin or the buffers beside it. The focus member is displayed as soon as its terminal opens, so with =one= and =workspace= members before it attach hidden; with =workspace= the workspace opens only then, and inside an open workspace its sidebar switches to the launch daemon and shows if it was hidden. Once every member runs, the focus member's window is selected; a focus terminal no longer shown, as with =all= when a later member replaced it, is displayed again first, while one still shown keeps the windows opened beside it; Emacs reports which members' terminals are hidden. =:show= is refused in a single-goblin preset, as are two =:focus= members and =:focus= on a detached member; with =:show none= =:focus= has no effect. A raid whose members are all detached displays nothing.
 
 A project names its presets and the one to start in its =.dir-locals.el=:
 
@@ -223,7 +223,7 @@ directly; there is no need to download another copy of Magit.
 
 =M-x goblins-workspace= opens a sidebar listing the running goblins, grouped by raid and then by project directory, and selects it; in the workspace it opens a menu for moving around (see [[*Moving around][Moving around]]).  Stopped and failed goblins are hidden (the status buffer still lists them; set =goblins-sidebar-show-finished= to show them, one dimmed line each).
 
-A raid's heading is the raid icon and its name (=⚔ crew=, from =goblins-sidebar-raid-icon=, crossed swords where Emacs draws SVG), with =· paused= while it waits for a new owner.  A directory's heading names its project and the directory's path, =goblins (~/code/goblins)=, for a project's root and for directories inside it alike; a directory in no project shows its path in grey (=goblins-sidebar-project= and =goblins-sidebar-directory=).  The name comes from project.el (=project-name=, or the root's name before Emacs 29); remote and missing directories are not looked up, and projects are looked up again when the sidebar opens.  A goblin that works in a Git worktree (see /Git worktrees/ in the usage guide) is grouped by it, under =goblins ⎇ fix-login (~/code/worktrees/goblins/fix-login)=, named by the folder of its repository and the worktree, apart from the goblins in the main checkout; starting a goblin from that heading starts it in the worktree.  When all of a raid's goblins share one directory the two headings are one, =⚔ crew · goblins=, and its goblins sit right under it; the full path shows when you hover a heading.  When that merged heading is too wide for the sidebar, its directory or worktree moves to a second line of the heading, =goblins ⎇ sidebar-mouse= under =⚔ sidebar-mouse=, which movement, folding and =RET= treat as part of it.  Paths are cut with … to fit the sidebar, and so is a goblin's line: its role first, then its name, so what it shows at the right edge keeps its place.  A host command the goblin runs outside its sandbox shows below its shells, folded or not, as its icon (=goblins-sidebar-host-command-icon=: a red warning shield, =⚠= where Emacs cannot draw SVG, because the command runs with your rights), its name and how long it has run, =⚠ docker-tests     3m12s=; it leaves the sidebar when it ends, and its outcome stays in the goblin's permissions and info views.  While a shown sidebar lists one, it redraws every second instead of every 30.  =RET= on the line follows the command's =output.log= in a read-only buffer, which says "No output yet" until the file exists; =K= stops the command after you confirm.  A request waiting for approval stays above the shells as =! docker-tests (host command)=.  =goblins-sidebar-line-spacing= (a quarter of a line by default) puts some room around the sidebar's lines, half above and half below.
+A raid's heading is the raid icon and its name (=⚔ crew=, from =goblins-sidebar-raid-icon=, crossed swords where Emacs draws SVG), with =· paused= while it waits for a new owner.  A directory's heading names its project and the directory's path, =goblins (~/code/goblins)=, for a project's root and for directories inside it alike; a directory in no project shows its path in grey (=goblins-sidebar-project= and =goblins-sidebar-directory=).  The name comes from project.el (=project-name=); remote and missing directories are not looked up, and projects are looked up again when the sidebar opens.  A goblin that works in a Git worktree (see /Git worktrees/ in the usage guide) is grouped by it, under =goblins ⎇ fix-login (~/code/worktrees/goblins/fix-login)=, named by the folder of its repository and the worktree, apart from the goblins in the main checkout; starting a goblin from that heading starts it in the worktree.  When all of a raid's goblins share one directory the two headings are one, =⚔ crew · goblins=, and its goblins sit right under it; the full path shows when you hover a heading.  When that merged heading is too wide for the sidebar, its directory or worktree moves to a second line of the heading, =goblins ⎇ sidebar-mouse= under =⚔ sidebar-mouse=, which movement, folding and =RET= treat as part of it.  Paths are cut with … to fit the sidebar, and so is a goblin's line: its role first, then its name, so what it shows at the right edge keeps its place.  A host command the goblin runs outside its sandbox shows below its shells, folded or not, as its icon (=goblins-sidebar-host-command-icon=: a red warning shield, =⚠= where Emacs cannot draw SVG, because the command runs with your rights), its name and how long it has run, =⚠ docker-tests     3m12s=; it leaves the sidebar when it ends, and its outcome stays in the goblin's permissions and info views.  While a shown sidebar lists one, it redraws every second instead of every 30.  =RET= on the line follows the command's =output.log= in a read-only buffer, which says "No output yet" until the file exists; =K= stops the command after you confirm.  A request waiting for approval stays above the shells as =! docker-tests (host command)=.  =goblins-sidebar-line-spacing= (a quarter of a line by default) puts some room around the sidebar's lines, half above and half below.
 
 Each goblin's line is its agent's icon, its name and, in a raid, its role in parentheses (=✻ brakka (builder)=).  Unfolded, the goblin is a block: that line, then, starting under its name, its configuration (=goblins-claude=, in =goblins-sidebar-configuration=), then what its agent is doing and for how long (=◐ working · 4m=, =◆ needs input=, =◆ needs approval=, =○ idle=; no line while that is unknown), each pending permission request (=! jq (package)=), its queued inbox messages (=✉ 2 messages=), the shells and TRAMP connections opened elsewhere (=⇄ 1 shell · Tramp connected=), the forwards that reach it, and last its terminals.  Folded, the line says the same in short at its right edge (=⇄ ✉2 ◐ 4m=), and only the pending requests and the terminals follow it; a folded goblin lists no forwards.  A blank line parts the groups.  =!N= on a heading counts the pending permission requests below it.
 
@@ -286,7 +286,7 @@ In the permissions view the current request is focused: =a= accepts, =d= denies,
 
 =M-x goblins-inbox= (also =M-x goblins-questions=) or sidebar =m Q= lists active conversations across raids on the current daemon, blocking first. Threads with unread messages for you stay in the inbox even after resolution or when the goblin stops. Once read, those threads move to the archive. =●= indicates unread messages. The sidebar shows =?N= beside each goblin with active conversations, red when any is blocking. Click the badge or use =m q= for that goblin. In the list, =j= and =k= move, =a= toggles the archive of resolved conversations and threads from stopped goblins and =w= clears the goblin filter.
 
-Both =*Goblins Inbox*= and =*Goblins Conversation*= use normal Emacs buffer display rules. Use =display-buffer-alist= to choose a window for either buffer.
+Outside the workspace both =*Goblins Inbox*= and =*Goblins Conversation*= use normal Emacs buffer display rules: use =display-buffer-alist= to choose a window for either buffer. In the workspace [[*Choosing what shows and where][its own rules]] apply, and opening a conversation leaves the inbox in view.
 
 =RET= opens one scrollable conversation, oldest messages first. Use the mouse wheel or =M-v= and =C-v= to scroll. New messages follow at the end and leave your position alone while you read earlier messages. The conversation uses normal Emacs navigation and Evil motion state, including numeric counts. Opening the conversation marks its messages read. New messages are marked read when you are at the end of the selected conversation with no active selection.
 
@@ -354,56 +354,31 @@ The list's other keys: =j= / =k= move, =gr= (=g= without Evil) reads the whole l
 | =a= / =d= / =r= | accept / deny what the request popup shows, or show all its goblin's requests |
 | =h= / =0= | approve the popup's port request with another host side / on any free host port |
 | =t= | hide or show the sidebar |
+| =R= | arrange the windows anew (=goblins-workspace-refresh=) |
 | =Q= | leave the workspace |
 
 Showing a goblin moves the sidebar's selection to it, unfolding its groups.  Each move is a command you can also bind yourself: =goblins-workspace-select-sidebar=, =-select-agent=, =-select-right=, =-next-goblin=, =-previous-goblin=, =-next-waiting=, =-previous-waiting= and =-last-goblin=; =goblins-request-popup-accept= and =-deny= decide what the shown popup asks from any window.
 
 ** Windows
 
-Beside the sidebar:
+This is the default arrangement; [[*Choosing what shows and where][the next section]] changes it. Beside the sidebar:
 
-- *Left: the agent window.* It belongs to the selected goblin's agent
-  terminal; before any agent exists the status buffer stands in.  It is
-  dedicated: other buffers are shown elsewhere, deleting the other windows
-  keeps it, and deleting it is refused.
-- *Right: everything else.* What Goblins opens for the goblin (shells =t=,
-  Eshell =e=, Dired =d=, =C-c g f= files, files its =goblins-editor= opens) goes
-  into the right window used last, and you show, split and arrange anything
-  you like there.
+- *Left: the agent window.* It belongs to the selected goblin's agent terminal; before any agent exists the status buffer stands in. It is dedicated: other buffers are shown elsewhere, deleting the other windows keeps it, and deleting it is refused.
+- *Right: everything else.* What Goblins opens for the goblin (shells =t=, Eshell =e=, Dired =d=, =C-c g f= files, files its =goblins-editor= opens) goes into the right window used last, and you show, split and arrange anything you like there.
 
-=goblins-sidebar-dwim= is =RET= in the sidebar; elsewhere it selects the sidebar, opening the workspace or showing the sidebar as needed, so it suits a global key.  =M-x goblins-show-in-workspace= shows a goblin you choose in the workspace, opening it if needed, with its agent window selected.
+=goblins-sidebar-dwim= is =RET= in the sidebar; elsewhere it selects the sidebar, opening the workspace or showing the sidebar as needed, so it suits a global key. =M-x goblins-show-in-workspace= shows a goblin you choose in the workspace, opening it if needed, with its agent window selected.
 
-=M-x goblins-sidebar-toggle= hides the sidebar, or shows it and selects it (opening the workspace if needed).  Hiding it keeps the workspace: each goblin keeps its windows and what Goblins opens still goes beside the agent.  =q= in the sidebar, or =M-x goblins-workspace-quit=, leaves the workspace.
+=M-x goblins-sidebar-toggle= hides the sidebar, or shows it and selects it (opening the workspace if needed). Hiding it keeps the workspace, and it stays hidden when you select another goblin. =q= in the sidebar, or =M-x goblins-workspace-quit=, leaves the workspace.
 
-Only windows Goblins split off the agent belong to the goblin: a window
-another package splits below everything (shackle or popper showing
-=*Messages*=, say) is never used for a goblin's buffers, saved, or closed on a
-switch.
+Each goblin keeps its buffers. Leaving it (selecting another goblin with =RET=, =goblins-switch=, =t=/=e=/=d=, an approved edit or a new agent, or quitting the workspace) remembers the buffers in its windows and closes them. Selecting it again, or =M-x goblins-workspace=, brings the buffers back in their order, each in a window of its own stacked beside the agent. Those that do not fit are left out. Splits, sizes and scroll positions are not kept. A goblin's buffers are forgotten when it stops, and never kept across Emacs sessions.
 
-Each goblin keeps its windows.  Leaving it (selecting another goblin with =RET=,
-=goblins-switch=, =t=/=e=/=d=, an approved edit or a new agent, or quitting the
-workspace) saves them: splits, sizes, buffers and positions.  Selecting it
-again, or =M-x goblins-workspace=, brings them back beside its agent.  Windows
-whose buffer was killed are dropped; a goblin's windows are forgotten when it
-stops, and never kept across Emacs sessions.
+Every window belongs to the goblin except side windows, so a popup of another package (shackle or popper showing =*Messages*=, say) stays on a switch only when it is a side window (=display-buffer-in-side-window=).
 
-The info, permissions and raid views open on the right too, but are never
-saved, as they are shared between goblins: =q= puts back what their window
-showed before, and leaving the goblin saves that instead.
+The info, permissions, raid, messages and inbox views open on the right too, but are not remembered, as they are shared between goblins: =q= puts back what their window showed before, and leaving the goblin remembers that instead.
 
-The first window on the right goes beside the agent when the agent window is
-at least =split-width-threshold= wide, else below it (=split-height-threshold=,
-or below anyway when it fits).  In a frame too small for two windows a buffer
-you open takes the agent's place until you select a goblin again.
+The first window on the right goes beside the agent when the agent window is at least =split-width-threshold= wide, else below it (=split-height-threshold=, or below anyway when it fits). In a frame too small for two windows a buffer you open takes the agent's place until you select a goblin again.
 
-A pending permission request of the selected goblin pops up in a small
-window at the bottom: what it asks for, the reason and a one-line preview.  It
-opens when you select a goblin that is waiting and when the goblin on the left
-asks for something, never takes the focus, isn't remembered, and closes once
-nothing is waiting.  In it =a= accepts, =d= denies, =p= (or =RET=) shows all of
-the goblin's requests and =q= closes it.  =M-x goblins-request-popup= opens it
-for the goblin at hand; set =goblins-request-popups= to nil to turn it off.  The
-=p= permissions view is unchanged.
+A pending permission request of the selected goblin pops up in a small window at the bottom: what it asks for, the reason and a one-line preview. It opens when you select a goblin that is waiting and when the goblin on the left asks for something, never takes the focus, isn't remembered, and closes once nothing is waiting. In it =a= accepts, =d= denies, =p= (or =RET=) shows all of the goblin's requests and =q= closes it. =M-x goblins-request-popup= opens it for the goblin at hand; set =goblins-request-popups= to nil to turn it off. The =p= permissions view is unchanged.
 
 Bring your own workspace package by setting
 =goblins-workspace-switch-or-create-function= (called with the name
@@ -413,6 +388,119 @@ the whole frame; =goblins-workspace-quit-function= restores it.
 #+begin_src emacs-lisp
 (setq goblins-workspace-switch-or-create-function
       #'tabspaces-switch-or-create-workspace)
+#+end_src
+
+** Choosing what shows and where
+
+Two options arrange the workspace. =goblins-workspace-buffer-alist= says what it shows and =goblins-workspace-display-buffer-alist= says where. For example, this keeps an inbox for all goblins at the right edge:
+
+#+begin_src emacs-lisp
+(defun my-inbox (_goblin) (goblins-inbox-buffer))
+
+(add-to-list 'goblins-workspace-buffer-alist '(inbox . my-inbox) t)
+(add-to-list 'goblins-workspace-display-buffer-alist
+             '("\\*Goblins Inbox\\*"
+               (display-buffer-in-side-window)
+               (side . right) (window-width . 80)))
+#+end_src
+
+The rule matches the buffer's name with a regexp. It can match the entry's key instead, here =inbox=, whatever its buffers are called:
+
+#+begin_src emacs-lisp
+(add-to-list 'goblins-workspace-display-buffer-alist
+             '((category . inbox)
+               (display-buffer-in-side-window)
+               (side . right) (window-width . 80)))
+#+end_src
+
+*** What: =goblins-workspace-buffer-alist=
+
+Each entry is =(KEY . FUNCTION)=. The function gets the selected goblin, or nil when none is selected, and returns a buffer, a list of buffers or nil. It creates the buffers if needed but does not show them. All functions run when the workspace opens, when you select another goblin and on =M-x goblins-workspace-refresh=; then their buffers are shown in the order of the list. A function that fails is reported in the echo area and the other entries still show.
+
+| Key | Shows |
+|-----+-------|
+| =sidebar= | the sidebar, unless =goblins-sidebar-toggle= hides it |
+| =agent= | the goblin's terminal, a single buffer in the agent window |
+| =request= | what the goblin asks you to decide, only while something waits; also shown when a request arrives later |
+| =restore= | the buffers you left beside the goblin |
+
+The first entry of a key counts, so an entry you add in front replaces a default one, and you can remove default entries. A buffer that several entries return is shown once, for the first of them; =restore= gives way to every other entry.
+
+When you select another goblin, an entry's window shows the entry's new buffer, or closes if there is none. A window of an entry that you closed yourself comes back.
+
+*** Where: =goblins-workspace-display-buffer-alist=
+
+It has the format of =display-buffer-alist=, and the first rule that matches a buffer decides. A condition is usually a regexp for the buffer's name, but can be any that =display-buffer-alist= takes, such as =(derived-mode . MODE)=. The rules also cover what you open in the workspace yourself, such as info, a shell or a conversation, so a regexp for the inbox also places the one =M-x goblins-inbox= opens. =(category . KEY)=, a condition of Emacs 30 that works here on Emacs 29 too, matches only the buffers an entry shows. It suits an entry whose buffers change name. Keep regexps specific: rules you add in front come before the default ones, and ="\\*Goblin"= would also match the sidebar and the agents' terminals. In the workspace these rules come instead of =display-buffer-alist=, which still applies outside it and to buffers other commands show.
+
+Besides Emacs's own display actions, a rule can use =goblins-display-buffer-in-agent-window= and =goblins-display-buffer-beside-agent=, the default for buffers without another rule. A buffer that is already visible keeps its window, and buffers of entries never replace each other: a side window that is taken gets a neighbour in the next slot, and a buffer that fits nowhere is left out. The agent window can be anywhere in the main area, but not a side window.
+
+=M-x goblins-workspace-refresh= (=R= in the menu) opens the windows anew, after you change the options or move to another screen.
+
+*** Functions for your entries
+
+| Function | Returns |
+|----------+---------|
+| =(goblins-inbox-buffer &optional GOBLIN NAME)= | your conversations with a goblin, or with all |
+| =(goblins-messages-buffer &optional GOBLIN NAME)= | the messages a goblin sent or received, or all |
+| =(goblins-info-buffer GOBLIN &optional NAME)= | what the server knows about a goblin |
+| =(goblins-permissions-buffer GOBLIN &optional NAME)= | a goblin's permission requests |
+| =(goblins-raid-buffer GOBLIN &optional NAME)= | the page of a goblin's raid, or nil outside a raid |
+| =(goblins-dashboard-buffer &optional GOBLIN)= | the dashboard of a goblin's server, or of the workspace's |
+| =(goblins-selected-goblin)= | the goblin the workspace shows, or nil |
+| =(goblins-goblin-id GOBLIN)= | its session ID; for an external agent, its buffer |
+| =(goblins-goblin-session GOBLIN)= | its session record, a plist with =:agent_name=, =:state=, =:cwd= and more |
+| =(goblins-goblin-snapshot GOBLIN)= | the last snapshot of its server, with =:sessions=, =:raids= and =:permissions= |
+
+[[file:../docs/API.org][API.org]] describes the records. The view functions return a buffer without showing it. With =NAME= it is a buffer of that name, so you can keep several of one view, and each updates itself; without it, it is the buffer the view's command uses. There is one dashboard per server. An external agent has no session or snapshot, so for it these functions return nil, except the dashboard, which is then that of the workspace's server.
+
+*** Examples
+
+An inbox for the selected goblin and its info, stacked beside the agent:
+
+#+begin_src emacs-lisp
+(defun my-goblin-inbox (goblin)
+  (when goblin (goblins-inbox-buffer goblin "*My goblin's inbox*")))
+
+(add-to-list 'goblins-workspace-buffer-alist '(goblin-inbox . my-goblin-inbox) t)
+(add-to-list 'goblins-workspace-buffer-alist '(info . goblins-info-buffer) t)
+#+end_src
+
+The dashboard along the top:
+
+#+begin_src emacs-lisp
+(add-to-list 'goblins-workspace-buffer-alist '(dashboard . goblins-dashboard-buffer) t)
+(add-to-list 'goblins-workspace-display-buffer-alist
+             '((category . dashboard)
+               (display-buffer-in-side-window)
+               (side . top) (window-height . 12)))
+#+end_src
+
+An inbox that only opens on a wide frame. The frame's width is read when the entries run, so refresh after resizing it:
+
+#+begin_src emacs-lisp
+(defun my-inbox-buffer (_goblin)
+  (when (> (frame-width) 250)
+    (goblins-inbox-buffer)))
+
+(add-to-list 'goblins-workspace-buffer-alist '(inbox . my-inbox-buffer) t)
+#+end_src
+
+A buffer of your own, here the directories of all goblins, that follows every change of the server through =goblins-snapshot-hook=. The hook runs in the server's status buffer:
+
+#+begin_src emacs-lisp
+(defun my-directories-buffer (goblin)
+  (when-let* ((snapshot (goblins-goblin-snapshot goblin)))
+    (with-current-buffer (get-buffer-create "*Goblin directories*")
+      (erase-buffer)
+      (seq-doseq (session (plist-get snapshot :sessions))
+        (insert (format "%s  %s\n" (plist-get session :agent_name) (plist-get session :cwd))))
+      (current-buffer))))
+
+(add-hook 'goblins-snapshot-hook
+          (lambda ()
+            (when (get-buffer "*Goblin directories*")
+              (my-directories-buffer (goblins-selected-goblin)))))
+(add-to-list 'goblins-workspace-buffer-alist '(directories . my-directories-buffer) t)
 #+end_src
 
 ** Anywhere
@@ -603,7 +691,7 @@ Enter =nix develop= once.  The tests run the dev shell's own Emacs, =$GOBLINS_TE
 home=$(mktemp -d)
 "$GOBLINS_TEST_EMACS" --batch -Q --init-directory="$home" -L emacs \
   --eval '(setq byte-compile-error-on-warn t)' \
-  -f batch-byte-compile emacs/goblins.el emacs/goblins-views.el \
+  -f batch-byte-compile emacs/goblins.el emacs/goblins-windows.el emacs/goblins-views.el \
   emacs/goblins-raids.el emacs/goblins-terminal.el emacs/goblins-workspace.el \
   emacs/goblins-tramp.el emacs/goblins-completion.el emacs/goblins-messages.el
 "$GOBLINS_TEST_EMACS" --batch -Q --init-directory="$home" \

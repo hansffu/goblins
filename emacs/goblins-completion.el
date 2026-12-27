@@ -1,7 +1,7 @@
 ;;; goblins-completion.el --- Goblins in Consult, Embark and Marginalia -*- lexical-binding: t; -*-
 
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "28.1") (magit-section "4.0.0"))
+;; Package-Requires: ((emacs "29.1") (magit-section "4.0.0"))
 ;; Keywords: tools, processes
 
 ;;; Commentary:
@@ -100,12 +100,12 @@ In the workspace its saved windows come back beside it."
 (defun goblins-goblin-permissions (source id)
   "Show the permission requests of goblin ID of SOURCE's server."
   (interactive (goblins--choose-goblin "Permissions of goblin: "))
-  (goblins--display-main (goblins-permissions-buffer source id)))
+  (goblins--display-main (goblins--permissions-buffer source id)))
 
 (defun goblins-goblin-info (source id)
   "Show what the daemon knows about goblin ID of SOURCE's server."
   (interactive (goblins--choose-goblin "Info on goblin: "))
-  (goblins--display-main (goblins-info-buffer source id)))
+  (goblins--display-main (goblins--info-buffer source id)))
 
 (defun goblins-goblin-shell (source id)
   "Open a shell terminal inside goblin ID of SOURCE's server."
@@ -213,7 +213,7 @@ none is connected, the server at hand is connected first."
 focused.  RECORD is the request of SOURCE's server.  With Embark, act on it
 instead: accept, deny or show its goblin."
   (interactive (goblins--choose-request "Request: "))
-  (let ((buffer (goblins-permissions-buffer source (plist-get record :session))))
+  (let ((buffer (goblins--permissions-buffer source (plist-get record :session))))
     (goblins--display-main buffer)
     (with-current-buffer buffer
       (when-let* ((section (goblins--find-request-section (plist-get record :id))))

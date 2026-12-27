@@ -1,7 +1,7 @@
 ;;; goblins-messages.el --- The messages goblins send each other -*- lexical-binding: t; -*-
 
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "28.1") (magit-section "4.0.0") (transient "0.4.0"))
+;; Package-Requires: ((emacs "29.1") (magit-section "4.0.0") (transient "0.4.0"))
 ;; Keywords: tools, processes
 
 ;;; Commentary:
@@ -217,7 +217,8 @@ A reply belongs to the raid of the message it answers."
 
 (defun goblins--messages-refresh ()
   (when (or (get-buffer-window (current-buffer) t)
-            (get-buffer-window goblins--message-buffer-name t))
+            (and (goblins--messages-reader-p)
+                 (get-buffer-window goblins--message-buffer-name t)))
     (when (and (buffer-live-p goblins--view-source)
                (or (not (eq goblins--messages-loaded
                             (buffer-local-value 'goblins--connection goblins--view-source)))
@@ -230,6 +231,9 @@ A reply belongs to the raid of the message it answers."
   (when goblins--view-fresh
     (setq goblins--view-fresh nil)
     (goblins--messages-render)))
+
+(defvar-local goblins--messages-goblin nil
+  "The goblin `goblins-messages-buffer' last filtered this list for, or nil.")
 
 (defvar goblins--messages-timer nil
   "Local display timer for the rolling time filter.")
@@ -247,17 +251,24 @@ A reply belongs to the raid of the message it answers."
 (defun goblins--messages-tick ()
   "Redraw the visible list when time took
 messages out of the last-minutes filter."
-  (let ((list (get-buffer goblins--messages-buffer-name)))
-    (if (not list)
-        (goblins--messages-stop-timer)
-      (when (get-buffer-window list t)
-        (with-current-buffer list
-          (condition-case err
-              (when (and (plist-get goblins--messages-filters :last) goblins--messages
-                         (/= (cl-count-if #'goblins--messages-match-p (goblins--messages-records))
-                             (or goblins--messages-matching 0)))
-                (goblins--messages-render))
-            (error (message "goblins messages: %s" (error-message-string err)))))))))
+  (goblins--messages-update-timer)
+  (dolist (list (goblins--messages-lists))
+    (when (get-buffer-window list t)
+      (with-current-buffer list
+        (condition-case err
+            (when (and (plist-get goblins--messages-filters :last) goblins--messages
+                       (/= (cl-count-if #'goblins--messages-match-p (goblins--messages-records))
+                           (or goblins--messages-matching 0)))
+              (goblins--messages-render))
+          (error (message "goblins messages: %s" (error-message-string err))))))))
+
+(defun goblins--messages-update-timer ()
+  "Run the timer while a list has the last-minutes filter."
+  (if (cl-some (lambda (list)
+                 (plist-get (buffer-local-value 'goblins--messages-filters list) :last))
+               (goblins--messages-lists))
+      (goblins--messages-start-timer)
+    (goblins--messages-stop-timer)))
 
 ;;;; Names
 
@@ -531,16 +542,33 @@ and each window's scroll position."
                         t)
       (set-window-point window (or (and at (goblins--messages-position 'goblins-message at))
                                    (point))))
-    (if (plist-get goblins--messages-filters :last)
-        (goblins--messages-start-timer)
-      (goblins--messages-stop-timer))
+    (goblins--messages-update-timer)
     (setq goblins--messages-matching (length shown))
-    (goblins--messages-follow t)))
+    ;; Another list's redraw leaves the reader alone.
+    (when (goblins--messages-reader-p) (goblins--messages-follow t))))
+
+(defun goblins--messages-lists ()
+  "Every message list."
+  (cl-remove-if-not (lambda (buffer)
+                      (eq (buffer-local-value 'major-mode buffer) 'goblins-messages-mode))
+                    (buffer-list)))
 
 (defun goblins--messages-list ()
-  "The message list, or an error."
-  (or (get-buffer goblins--messages-buffer-name)
+  "The message list at hand, or an error.
+That is this buffer, the list whose message this reader shows, else the
+list \\[goblins-messages] opens, else any other."
+  (or (and (derived-mode-p 'goblins-messages-mode) (current-buffer))
+      (and (derived-mode-p 'goblins-message-mode) (buffer-live-p goblins--message-list)
+           goblins--message-list)
+      (get-buffer goblins--messages-buffer-name)
+      (car (goblins--messages-lists))
       (user-error "No message list; open one with M-x goblins-messages")))
+
+(defun goblins--messages-reader-p ()
+  "Whether the reader shows this list's messages, or no list's yet."
+  (let* ((reader (get-buffer goblins--message-buffer-name))
+         (list (and reader (buffer-local-value 'goblins--message-list reader))))
+    (or (not (buffer-live-p list)) (eq list (current-buffer)))))
 
 (defun goblins--messages-id-at ()
   (get-text-property (line-beginning-position) 'goblins-message))
@@ -558,16 +586,18 @@ and each window's scroll position."
   (let ((window (get-buffer-window list))
         (reader (goblins--message-buffer)))
     (when (and window (not (get-buffer-window reader)))
-      (display-buffer
-       reader
-       `((display-buffer-in-direction)
-         (window . ,window)
-         (direction . ,(if (>= (window-total-width window) goblins-messages-reader-side-width)
-                           'right
-                         'below))
-         ;; Half the list's window; a fraction would be of the frame.
-         (window-width . ,(/ (window-total-width window) 2))
-         (window-height . ,(/ (window-total-height window) 2)))))))
+      (let ((alist `((window . ,window)
+                     (direction . ,(if (>= (window-total-width window)
+                                           goblins-messages-reader-side-width)
+                                       'right
+                                     'below))
+                     ;; Half the list's window; a fraction would be of the frame.
+                     (window-width . ,(/ (window-total-width window) 2))
+                     (window-height . ,(/ (window-total-height window) 2)))))
+        (if (goblins--in-workspace-p)
+            ;; A list in a side window cannot be split.
+            (or (goblins--show reader nil alist) (goblins--show reader))
+          (display-buffer reader `((display-buffer-in-direction) ,@alist)))))))
 
 (defun goblins--messages-display (buffer)
   "Select BUFFER's window, else show BUFFER beside the agent in the
@@ -579,7 +609,10 @@ workspace, else in the selected window."
 (defun goblins--messages-open (source filters &optional keep)
   "Show the message list of SOURCE's server with FILTERS, a plist.
 With KEEP, FILTERS join the filters already set; else they replace them."
-  (let ((buffer (goblins--view-buffer goblins--messages-buffer-name #'goblins-messages-mode
+  (let ((buffer (goblins--view-buffer (if (goblins--messages-keep-p)
+                                          (buffer-name (goblins--messages-list))
+                                        goblins--messages-buffer-name)
+                                      #'goblins-messages-mode
                                       #'goblins--messages-refresh source nil)))
     (with-current-buffer buffer
       (let ((merged (if keep (copy-sequence goblins--messages-filters) nil)))
@@ -593,11 +626,28 @@ With KEEP, FILTERS join the filters already set; else they replace them."
 
 (defun goblins--messages-source ()
   "The status buffer of the server at hand: the list's, else the default."
-  (let ((list (get-buffer goblins--messages-buffer-name)))
-    (if (and list (derived-mode-p 'goblins-messages-mode 'goblins-message-mode)
-             (buffer-live-p (buffer-local-value 'goblins--view-source list)))
-        (buffer-local-value 'goblins--view-source list)
-      (goblins--default-source))))
+  (let ((source (and (goblins--messages-keep-p)
+                     (buffer-local-value 'goblins--view-source (goblins--messages-list)))))
+    (if (buffer-live-p source) source (goblins--default-source))))
+
+;;;###autoload
+(defun goblins-messages-buffer (&optional goblin name)
+  "The buffer with the messages GOBLIN sent or received, or all, not shown.
+Nil for an external agent, which has none.  Without GOBLIN it covers the
+workspace's server.  GOBLIN is what `goblins-workspace-buffer-alist' passes.
+With NAME it is a buffer of that name, so that you can keep several; by
+default it is the one \\[goblins-messages] uses."
+  (when-let* ((source (if goblin (goblins--goblin-source goblin) (goblins--workspace-source))))
+    (let* ((id (goblins-goblin-id goblin))
+           (buffer (goblins--view-buffer (or name goblins--messages-buffer-name)
+                                         #'goblins-messages-mode
+                                         #'goblins--messages-refresh source id)))
+      (with-current-buffer buffer
+        (unless (equal id goblins--messages-goblin)
+          (setq goblins--messages-goblin id
+                goblins--messages-filters (and id (list :goblin id)))
+          (goblins--messages-render)))
+      buffer)))
 
 (defun goblins--messages-keep-p ()
   "Whether a filter set now joins the list's filters: in the list or reader."
