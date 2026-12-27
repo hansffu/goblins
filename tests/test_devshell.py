@@ -186,6 +186,7 @@ class DevShellRefreshWorkflow(DevShellWorkflow):
             self.assertNotEqual(code, 0, output)
             self.assertIn("goblin devshell refresh", output)
             self.assertIn("try goblin resume again", output)
+            self.assertIn("If your goblin has Nix, ask the user to resume the helper from the host", output)
             self.assertEqual(self.d.permissions(), [])
 
         with step("diff the edit without requesting anything"):

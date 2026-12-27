@@ -739,7 +739,7 @@ Accepts ={"key": "operation-id", "target": "id"}= or =[key, target]=. The same v
 
 Returns ={"session": "...", "agent_name": "...", "state": "starting"}= on acceptance. A matching retry with the same key returns that acceptance. The detached session joins as a created member. It uses the current daemon manifest and host recovery rules for the recorded environment and access, independently of fresh run targets and delegation. Check =sessions.get= for startup status. A failed start releases the reservation. A successful host resume starts outside the raid and ends the old permission.
 
-For a recorded dev shell the caller must have the same flake reference. The reply waits for startup so the supervisor can check the workspace snapshot against the caller’s current approved generation. A mismatch returns =-32009= with instructions to run =goblin devshell refresh= and retry with a new key. No changed generation is evaluated. A failed launch releases its reservation before this error is sent.
+For a recorded dev shell the caller must have the same flake reference. The reply waits for startup so the supervisor can check the workspace snapshot against the caller’s current approved generation. A mismatch returns =-32009= with instructions to ask the user for a host resume if the owner has Nix, or to run =goblin devshell refresh= and retry with a new key otherwise. No changed generation is evaluated. A failed launch releases its reservation before this error is sent.
 
 Invalid parameters return =-32602=, missing or ambiguous targets =-32004=, ownership, history, manifest, key or recovery conflicts =-32009=, and capacity or runtime failures =-32010=.
 
