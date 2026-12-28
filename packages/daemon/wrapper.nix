@@ -1,5 +1,6 @@
 { pkgs, ghostty-vt }:
 let
+  version = pkgs.lib.removeSuffix "\n" (builtins.readFile ./VERSION);
   helper = import ../mount-helper { inherit pkgs; };
   controller = import ./. { inherit pkgs ghostty-vt; };
   supervisor = import ../supervisor-bwrap { inherit pkgs ghostty-vt; };
@@ -7,12 +8,16 @@ let
   # Both launchers exec the controller directly, with the same pinned tools.
   launcher =
     fallback:
-    pkgs.writeShellScriptBin "goblins" ''
+    (pkgs.writeShellScriptBin "goblins" ''
       ${fallback}
       export GOBLINS_SUPERVISOR_RUNTIME=${supervisor}/bin/goblins-supervisor-bwrap
       export PATH=${pkgs.nix}/bin:$PATH
       exec ${controller}/bin/goblins "$@"
-    '';
+    '').overrideAttrs {
+      pname = "goblins";
+      inherit version;
+      name = "goblins-${version}";
+    };
   host = (launcher "unset GOBLINS_DEFAULT_MANIFEST").overrideAttrs (old: {
     nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.installShellFiles ];
     buildCommand = old.buildCommand + ''

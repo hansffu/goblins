@@ -2145,6 +2145,13 @@ in
     assert manifest.drvPath == configured.config.drvPath;
     assert manifest.drvPath != recordGoblins.config.drvPath;
     pkgs.runCommand "goblins-host-manifest" { nativeBuildInputs = [ pkgs.jq ]; } ''
+      version=$(cat ${../packages/daemon/VERSION})
+      test "${host.version}" = "$version"
+      test "${configured.version}" = "$version"
+      for package in ${host} ${configured}; do
+        test "''${package#*-}" = "goblins-$version"
+        test "$("$package/bin/goblins" --version)" = "goblins $version"
+      done
       for path in ${manifest} ${recordGoblins.config} ${firstTool} ${splitTool.bin} ${splitTool.dev}; do
         if grep -Fx "$path" ${closure host}/store-paths; then
           echo "Configuration dependency in generic host: $path" >&2
