@@ -461,6 +461,11 @@ class ContractTests(unittest.TestCase):
                        in_reply_to="m1", created_sequence=2, created_at=10, state="queued",
                        claim_generation=0, failure=None)
         accepted.validate(dict(message=message, route="host", raid=None))
+        # Delivered directly: it was never queued.
+        direct = dict(message, delivery="direct", state="completed", read_at=10)
+        accepted.validate(dict(message=direct, route="host", raid=None))
+        with self.assertRaises(ValidationError):
+            accepted.validate(dict(message=dict(direct, state="queued"), route="host", raid=None))
         with self.assertRaises(ValidationError):
             accepted.validate(dict(message=dict(message, kind="goblin"), route="raid", raid="r"))
         response = dict(message, id="m3", sender="s", recipient="host", state="completed", in_reply_to="m2")

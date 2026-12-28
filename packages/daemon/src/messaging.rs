@@ -6,7 +6,7 @@ use crate::mailbox::Directory;
 use crate::mailbox::Event;
 use crate::mailbox::Limits;
 use crate::mailbox::Mailbox;
-use goblins_protocol::messages::Mutation;
+use goblins_protocol::messages::{Mutation, UNCONFIRMED};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -153,6 +153,13 @@ pub enum Work {
         raids: Vec<crate::raid::Event>,
         operations: Vec<crate::operation::Event>,
     },
+    /// Record a direct message its agent has taken, and answer the host
+    /// connection still waiting for it.
+    Record {
+        reply: Option<(u64, Value)>,
+        command: Mutation,
+        directory: Directory,
+    },
     /// Session metadata, raid and operation events queued since the last
     /// batch. An accepted batch is never resent.
     Sync {
@@ -166,6 +173,9 @@ pub struct Completed {
     pub id: Value,
     pub result: mailbox::Result<Value>,
     pub actor: String,
+    /// The call is a direct send that this session's agent has to take
+    /// before it is recorded; `result` is unused.
+    pub direct: Option<(String, Mutation)>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Report {
@@ -292,6 +302,29 @@ impl<L: Log> State<L> {
     }
 
     fn handle(&mut self, work: Work) -> Option<Completed> {
+        if let Work::Record {
+            reply,
+            command,
+            directory,
+        } = work
+        {
+            let result = self
+                .mailbox
+                .execute("host", command, &directory, now(), &mut self.journal)
+                .map_err(|(_, error)| {
+                    (
+                        UNCONFIRMED,
+                        format!("the agent took the message, but it was not recorded: {error}"),
+                    )
+                });
+            return reply.map(|(connection, id)| Completed {
+                connection,
+                id,
+                result,
+                actor: "host".into(),
+                direct: None,
+            });
+        }
         let (mailbox, journal, known) = (&mut self.mailbox, &mut self.journal, &mut self.known);
         let (directory, raids, operations) = match &work {
             Work::Call {
@@ -305,6 +338,7 @@ impl<L: Log> State<L> {
                 raids,
                 operations,
             } => (directory, raids, operations),
+            Work::Record { .. } => unreachable!("handled above"),
         };
         // Keep only the current controller snapshot to detect lifecycle changes.
         // Historical ID filters use the retained events themselves.
@@ -354,6 +388,7 @@ impl<L: Log> State<L> {
         else {
             return None;
         };
+        let mut direct = None;
         let result = match method.as_str() {
             contract::host::ThreadsList::NAME
             | contract::host::ThreadsGet::NAME
@@ -381,13 +416,27 @@ impl<L: Log> State<L> {
                 .map(|p| json!(p)),
             _ => Mutation::parse(&method, params)
                 .map_err(|e| (-32602, e))
-                .and_then(|command| mailbox.execute(&actor, command, &directory, now(), journal)),
+                .and_then(|command| {
+                    let direct_send = matches!(&command, Mutation::Send(p)
+                        if p.delivery == Some(contract::MessageDelivery::Direct));
+                    if !direct_send || actor != "host" {
+                        return mailbox.execute(&actor, command, &directory, now(), journal);
+                    }
+                    match mailbox.check_direct(&command, &directory, now())? {
+                        None => mailbox.execute(&actor, command, &directory, now(), journal),
+                        Some(session) => {
+                            direct = Some((session, command));
+                            Ok(Value::Null)
+                        }
+                    }
+                }),
         };
         Some(Completed {
             connection,
             id,
             result,
             actor,
+            direct,
         })
     }
 

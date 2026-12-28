@@ -58,6 +58,7 @@ impl Mutation {
                     "thread_status",
                     "subject",
                     "in_reply_to",
+                    "delivery",
                 ]
                 .iter()
                 .any(|name| params.get(name).is_some_and(Value::is_null)))
@@ -113,6 +114,13 @@ impl Mutation {
                     return Err("invalid recipient or conversation".into());
                 }
                 validate_body(&p.body)?;
+                if p.delivery == Some(contract::MessageDelivery::Direct)
+                    && (p.kind != Some(contract::ThreadKind::Host) || p.question.is_some())
+                {
+                    return Err(
+                        "direct delivery takes a text message of a host conversation".into(),
+                    );
+                }
                 if p.kind != Some(contract::ThreadKind::Host) {
                     if p.type_.is_some()
                         || p.question.is_some()
@@ -254,18 +262,37 @@ pub fn exchange(
     params: Value,
 ) -> io::Result<Result<Value, Value>> {
     use std::io::Write;
+    // A direct send is answered once the agent took it or the daemon gave up.
+    let wait = match params["delivery"].as_str() {
+        Some("direct") => std::time::Duration::from_secs(12),
+        _ => std::time::Duration::ZERO,
+    };
     stream.set_write_timeout(Some(goblins_jsonrpc::TIMEOUT))?;
     stream.write_all(&goblins_jsonrpc::encode(&goblins_jsonrpc::request(
         id.clone(),
         method,
         params,
     ))?)?;
-    let reply = goblins_jsonrpc::read_started(stream, Some(std::time::Instant::now()))?;
+    let reply = goblins_jsonrpc::read_started(stream, Some(std::time::Instant::now() + wait))?;
     goblins_jsonrpc::validate_response(&reply, &id)?;
     Ok(match reply.get("error") {
         Some(e) => Err(e.clone()),
         None => Ok(reply["result"].clone()),
     })
+}
+
+/// `print_outcome` for a direct send, which must not invite a retry: the
+/// agent may act twice.
+pub fn print_direct_outcome(result: io::Result<Result<Value, Value>>, key: Option<&str>) -> i32 {
+    let error = match result {
+        Ok(Err(error)) if error["code"] == UNCONFIRMED => error.to_string(),
+        Err(error) => error.to_string(),
+        known => return print_outcome(known, key),
+    };
+    eprintln!(
+        "goblins: outcome unknown; the agent may have received the message, so check its chat before sending it again: {error}"
+    );
+    2
 }
 
 pub fn print_outcome(result: io::Result<Result<Value, Value>>, key: Option<&str>) -> i32 {
@@ -298,19 +325,31 @@ impl State {
 /// Sender of daemon-authored operation and raid notices.
 pub const NOTICE_SENDER: &str = "goblins";
 
+/// The daemon's answer to a direct send whose prompt the agent may have
+/// received without confirming it.
+pub const UNCONFIRMED: i32 = -32011;
+
 /// CLI send retains its original absent conversation field.
 pub fn send_request(key: String, to: String, body: String) -> serde_json::Result<Value> {
+    request(key, to, body, false)
+}
+/// A new host conversation whose message goes to the agent's own chat.
+pub fn direct_request(key: String, to: String, body: String) -> serde_json::Result<Value> {
+    request(key, to, body, true)
+}
+fn request(key: String, to: String, body: String, direct: bool) -> serde_json::Result<Value> {
     let mut params = serde_json::to_value(Send {
         key,
         to: Some(to),
         body,
         conversation: None,
-        kind: None,
+        kind: direct.then_some(contract::ThreadKind::Host),
         type_: None,
         question: None,
         thread_status: None,
         subject: None,
         in_reply_to: None,
+        delivery: direct.then_some(contract::MessageDelivery::Direct),
     })?;
     params.as_object_mut().unwrap().remove("conversation");
     Ok(params)

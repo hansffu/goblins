@@ -571,6 +571,7 @@ goblins port forward|reverse|open|remove|free|list ...  # port mappings (see Por
 goblins kill NAME                    # stop a goblin
 
 goblins send NAME --message TEXT     # message a goblin
+goblins send NAME --direct --message '/review'  # type into its agent's chat
 goblins raid invite|members|set-role|set-owner|destroy ...
 goblins communications-log [--session NAME] [--follow]
 

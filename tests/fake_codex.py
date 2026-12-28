@@ -157,6 +157,15 @@ def serve(path):
                         elif state['status']['type'] != 'idle':
                             error = {'code': -32600, 'message': 'thread already has an active or pending turn'}
                         result = {}
+                    elif method == 'turn/start' and params['input'][0]['text'].startswith('direct'):
+                        # A direct prompt: it starts a turn or steers the running one.
+                        text = params['input'][0]['text']
+                        if text == 'direct refused':
+                            result, error = None, {'code': -32600, 'message': 'the fixture refuses it'}
+                        else:
+                            with open('/tmp/fake-codex-direct', 'a') as taken: taken.write(json.dumps(text) + '\n')
+                            if text == 'direct lost': continue
+                            result = {'turn': {'id': str(uuid.uuid4()), 'status': 'inProgress'}}
                     elif method == 'turn/start': result = start(params['input'][0]['text'], params.get('clientUserMessageId'))
                     else: raise RuntimeError('unexpected method: ' + method)
                     send(c, {'id': request['id'], **({'error': error} if error else {'result': result})})

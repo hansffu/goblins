@@ -426,3 +426,61 @@ fn observes_bound_status_between_calls_and_explains_unknown_states() {
     drop(server);
     fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn a_direct_message_starts_a_turn_with_exactly_its_text_or_says_why_not() {
+    let body = "$hush one\n  two";
+    // The ID is the adapter's own, so the peer checks the rest.
+    let path = std::env::temp_dir().join(format!(
+        "gcd-{}.sock",
+        goblins_protocol::messages::operation_key(None).unwrap()
+    ));
+    let listener = UnixListener::bind(&path).unwrap();
+    let peer = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut ws = tungstenite::accept(stream).unwrap();
+        let mut turns = vec![];
+        while let Ok(message) = ws.read() {
+            let Ok(text) = message.to_text() else { break };
+            let Ok(request) = serde_json::from_str::<Value>(text) else {
+                break;
+            };
+            let mut response = json!({"id":request["id"],"result":{}});
+            if request["method"] == "turn/start" {
+                turns.push(request["params"].clone());
+                if turns.len() == 2 {
+                    response = json!({"id":request["id"],"error":{"code":-32600,"message":"turn cannot be steered"}});
+                }
+            }
+            if request.get("id").is_some() {
+                ws.send(Message::text(response.to_string())).unwrap();
+            }
+        }
+        turns
+    });
+    let (tx, _rx) = mpsc::channel();
+    let server = Server::connect(&path, tx).unwrap();
+    let submit = |state, body| submit_direct(&server, state, "t", body).unwrap();
+    assert_eq!(submit(AgentState::Idle, body), None);
+    assert_eq!(
+        submit(AgentState::Working, "x").unwrap(),
+        "turn cannot be steered"
+    );
+    // A path is text; the rest never reaches Codex.
+    assert_eq!(submit(AgentState::Idle, "/home/me/x fails"), None);
+    for (state, body) in [
+        (AgentState::WaitingApproval, "x"),
+        (AgentState::WaitingInput, "x"),
+        (AgentState::Unknown, "x"),
+        (AgentState::Idle, "/review now"),
+        (AgentState::Idle, "!ls"),
+    ] {
+        assert!(submit(state, body).is_some(), "{body}");
+    }
+    drop(server);
+    let turns = peer.join().unwrap();
+    let _ = fs::remove_file(path);
+    assert_eq!(turns.len(), 3);
+    assert_eq!(turns[0]["threadId"], "t");
+    assert_eq!(turns[0]["input"], json!([{"type":"text","text":body}]));
+}

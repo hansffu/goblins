@@ -7412,6 +7412,9 @@
         },
         "in_reply_to": {
           "type": "string"
+        },
+        "delivery": {
+          "$ref": "#/definitions/MessageDelivery"
         }
       },
       "required": [
@@ -7694,6 +7697,9 @@
         },
         "raid_name": {
           "type": "string"
+        },
+        "delivery": {
+          "$ref": "#/definitions/MessageDelivery"
         }
       },
       "required": [
@@ -7712,7 +7718,7 @@
         "failure"
       ],
       "additionalProperties": true,
-      "description": "Current producer emits every first thirteen field, including nullable in_reply_to/failure, and omits absent operation/raid notices. created_at is UTC Unix milliseconds; created_sequence is authoritative. Authenticated routing supplies sender/recipient. Legacy reader retains sender_path/recipient_path aliases and original positional order; no semantic validation moves into the DTO. Typed conversations also carry kind, type, optional question, thread_status at send time, optional subject and raid_name, and read_at after first read."
+      "description": "Current producer emits every first thirteen field, including nullable in_reply_to/failure, and omits absent operation/raid notices. created_at is UTC Unix milliseconds; created_sequence is authoritative. Authenticated routing supplies sender/recipient. Legacy reader retains sender_path/recipient_path aliases and original positional order; no semantic validation moves into the DTO. Typed conversations also carry kind, type, optional question, thread_status at send time, optional subject and raid_name, and read_at after first read. delivery is direct on a directly delivered message, which is completed and read from the start, and absent on every other."
     },
     "MailboxNextResult": {
       "type": "object",
@@ -8110,6 +8116,60 @@
         "items"
       ],
       "additionalProperties": true
+    },
+    "DirectPrompt": {
+      "type": "object",
+      "description": "A directly delivered message waiting for the agent's integration. The integration submits body exactly, as the human's own prompt.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Names this delivery to prompts.finish."
+        },
+        "body": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "body"
+      ],
+      "additionalProperties": true
+    },
+    "PromptsNextResult": {
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "description": "Null when none arrived within 25 seconds.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DirectPrompt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "prompt"
+      ],
+      "additionalProperties": true
+    },
+    "PromptsFinishParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "refused": {
+          "type": "string",
+          "description": "Why the agent did not take the prompt. Absent when it did."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
     },
     "MailboxStatusParams": {
       "allOf": [
@@ -9381,11 +9441,25 @@
               },
               "then": {
                 "if": {
-                  "properties": {
-                    "recipient": {
-                      "const": "host"
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "recipient": {
+                          "const": "host"
+                        }
+                      }
+                    },
+                    {
+                      "required": [
+                        "delivery"
+                      ],
+                      "properties": {
+                        "delivery": {
+                          "const": "direct"
+                        }
+                      }
                     }
-                  }
+                  ]
                 },
                 "then": {
                   "properties": {
@@ -16573,6 +16647,14 @@
         "question"
       ]
     },
+    "MessageDelivery": {
+      "type": "string",
+      "enum": [
+        "inbox",
+        "direct"
+      ],
+      "description": "How a message reaches the goblin: inbox, the default, queues it for the agent to claim; direct submits its body to the agent's own chat as the human's prompt. Only the host may choose direct."
+    },
     "MessageQuestion": {
       "type": "object",
       "properties": {
@@ -17093,7 +17175,8 @@
     "-32003": "Host command capacity",
     "-32004": "Record absent",
     "-32009": "Stale or conflicting operation",
-    "-32010": "Resource limit or init unavailable"
+    "-32010": "Resource limit or init unavailable",
+    "-32011": "Direct delivery unconfirmed"
   },
   "x-protocol": {
     "framing": "Content-Length; 256-byte headers; duplicate keys and depth >32 rejected. See docs/API.org transport rules.",
@@ -19126,6 +19209,31 @@
           "required": [
             "to"
           ]
+        },
+        {
+          "if": {
+            "required": [
+              "delivery"
+            ],
+            "properties": {
+              "delivery": {
+                "const": "direct"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "host"
+              },
+              "type": {
+                "const": "text"
+              }
+            }
+          }
         }
       ]
     },
@@ -19205,6 +19313,13 @@
             "required": [
               "to"
             ]
+          }
+        },
+        {
+          "properties": {
+            "delivery": {
+              "const": "inbox"
+            }
           }
         }
       ]
@@ -19300,7 +19415,8 @@
         "question",
         "thread_status",
         "subject",
-        "in_reply_to"
+        "in_reply_to",
+        "delivery"
       ],
       "required-nullable": [
         "conversation"
@@ -19362,7 +19478,8 @@
         "thread_status",
         "subject",
         "read_at",
-        "raid_name"
+        "raid_name",
+        "delivery"
       ],
       "required-nullable": [
         "in_reply_to",
@@ -20079,7 +20196,8 @@
         "thread_status",
         "subject",
         "read_at",
-        "raid_name"
+        "raid_name",
+        "delivery"
       ],
       "legacy-fields": {
         "sender_path": "Older ownership-tree logs used a path rather than sender_name.",
@@ -20503,6 +20621,10 @@
         "code": -32010,
         "message": "Mailbox/audit capacity reached"
       },
+      "DirectDeliveryUnconfirmed": {
+        "code": -32011,
+        "message": "Direct delivery unconfirmed: the agent may have received the prompt"
+      },
       "InvalidReadParameters": {
         "code": -32602,
         "message": "Invalid read parameters"
@@ -20883,6 +21005,13 @@
           "$ref": "common.json#/definitions/MailboxSendParams/properties/in_reply_to"
         },
         "required": false
+      },
+      "MailboxSendParamsPropertiesDeliveryParameter": {
+        "name": "delivery",
+        "required": false,
+        "schema": {
+          "$ref": "common.json#/definitions/MailboxSendParams/properties/delivery"
+        }
       },
       "ThreadListParamsPropertiesAfterParameter": {
         "name": "after",

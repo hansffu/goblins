@@ -133,6 +133,8 @@ pub fn check(
             | contract::sandbox::PortsList::NAME
             | contract::sandbox::PortsRemove::NAME
             | contract::sandbox::FeaturesCall::NAME
+            | contract::sandbox::PromptsNext::NAME
+            | contract::sandbox::PromptsFinish::NAME
     ) {
         return Err(Refusal::Policy {
             code: -32601,
@@ -326,6 +328,8 @@ pub fn check(
                 .map_err(|e| invalid(e.to_string()))?;
             None
         }
+        // The caller's own prompts; the daemon checks the parameters.
+        contract::sandbox::PromptsNext::NAME | contract::sandbox::PromptsFinish::NAME => None,
         // The supervisor decodes and answers it, never the daemon.
         contract::sandbox::FeaturesCall::NAME => None,
         contract::sandbox::RaidsCreate::NAME => {

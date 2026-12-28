@@ -91,6 +91,10 @@ pub enum Command {
         recipient: String,
         #[command(flatten)]
         source: MessageSource,
+        /// Submit the exact text to the agent's own chat, as if you typed it
+        /// there, instead of to its inbox
+        #[arg(long)]
+        direct: bool,
         #[arg(long)]
         key: Option<String>,
     },

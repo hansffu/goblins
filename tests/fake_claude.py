@@ -111,6 +111,28 @@ def mod(activity=None, turn=KEEP_TURN):
             with ANNOUNCED.open("a") as announced:
                 announced.writelines(item["line"] + "\n" for item in announce)
 
+# The prompts the person delivered directly, as JSON lines.
+DIRECT = Path("/tmp/fake-claude-direct")
+
+def direct():
+    """The mod takes each direct prompt and submits it, unless a dialog is
+    open or the person has a draft. "lost" never gets an answer."""
+    adapter = str(PLUGIN / "bin/goblins-claude")
+    while True:
+        run = subprocess.run([adapter, "prompt"], capture_output=True)
+        prompt = json.loads(run.stdout)["prompt"] if run.returncode == 0 else None
+        if prompt is None:
+            time.sleep(.2)
+            continue
+        refused = ("a dialog is open" if MOD["activity"].startswith("waiting")
+                   else "unfinished draft" if text else None)
+        if refused is None:
+            with DIRECT.open("a") as taken:
+                taken.write(json.dumps(prompt["body"]) + "\n")
+        if prompt["body"] != "lost":
+            done = {"id": prompt["id"], **({"refused": refused} if refused else {})}
+            subprocess.run([adapter, "prompt-done"], input=json.dumps(done).encode(), check=True, capture_output=True)
+
 def refresh():
     while True:
         time.sleep(2)
@@ -134,12 +156,14 @@ def ready():
 old = termios.tcgetattr(0)
 tty.setraw(0)
 monitor = None
+text = b""
 try:
     hook("SessionStart")
     if PLUGIN is not None:
         # The mod loads with the session and hands over its first activity.
         mod("idle")
         threading.Thread(target=refresh, daemon=True).start()
+        threading.Thread(target=direct, daemon=True).start()
         # The plugin's own monitor, as Claude Code runs it.
         [spec] = json.loads((PLUGIN / "monitors/monitors.json").read_text())
         monitor = subprocess.Popen(
@@ -149,7 +173,6 @@ try:
             stderr=subprocess.DEVNULL,
         )
     ready()
-    text = b""
     while True:
         sources = [0] + ([monitor.stdout] if monitor is not None else [])
         readable, _, _ = select.select(sources, [], [])
@@ -169,6 +192,7 @@ try:
             text += data
             # Native terminals receive focus reports even when no text was typed.
             text = text.replace(b"\x1b[I", b"").replace(b"\x1b[O", b"")
+            Path("/tmp/fake-claude-draft").write_bytes(text)
             if b"\r" not in text:
                 continue
             submitted, text = text.split(b"\r", 1)
@@ -216,6 +240,13 @@ try:
             mod("waiting-approval")
             mod("working")
             hook("PostToolUse", tool_name="Bash", tool_input=command, tool_response={})
+        elif submitted == "dialog":
+            # A permission prompt that stays open until the test answers it.
+            mod("waiting-approval")
+            while not RELEASE.exists():
+                time.sleep(0.05)
+            RELEASE.unlink()
+            mod("working")
         elif submitted == "ask":
             # AskUserQuestion waits for input like a permission prompt.
             question = {"questions": [{"question": "Which?"}]}
