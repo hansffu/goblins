@@ -1,6 +1,6 @@
 { pkgs, ghostty-vt }:
 let
-  version = pkgs.lib.removeSuffix "\n" (builtins.readFile ./VERSION);
+  version = pkgs.lib.removeSuffix "\n" (builtins.readFile ../../VERSION);
   helper = import ../mount-helper { inherit pkgs; };
   controller = import ./. { inherit pkgs ghostty-vt; };
   supervisor = import ../supervisor-bwrap { inherit pkgs ghostty-vt; };
@@ -10,6 +10,7 @@ let
     fallback:
     (pkgs.writeShellScriptBin "goblins" ''
       ${fallback}
+      export GOBLINS_RELEASE_VERSION=${pkgs.lib.escapeShellArg version}
       export GOBLINS_SUPERVISOR_RUNTIME=${supervisor}/bin/goblins-supervisor-bwrap
       export PATH=${pkgs.nix}/bin:$PATH
       exec ${controller}/bin/goblins "$@"

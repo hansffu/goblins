@@ -67,7 +67,7 @@ def publish():
         tag = f"v0.{series + 1}.0" if minor(sha) else f"v0.{series}.{patch + 1}"
     else:
         tag = "v0.1.0"
-    version = Path("packages/daemon/VERSION")
+    version = Path("VERSION")
     version.write_text(tag[1:] + "\n")
     subprocess.run(["git", "commit", "-m", f"Release {tag}", "--", version], check=True)
     # If master moves during publication, neither ref may advance.
