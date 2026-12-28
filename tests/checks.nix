@@ -737,6 +737,7 @@ in
           ../skills
           ../Cargo.toml
           ../Cargo.lock
+          ../VERSION
           ../packages
           ../features
           ../libs
