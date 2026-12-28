@@ -7843,7 +7843,7 @@ m2, and m3, which failed when beta stopped."
     (should (equal (goblins--messages-get "m")
                    '(:id "m" :conversation "m" :sender "a" :sender-name "/old/a"
                      :recipient "b" :recipient-name "/old/b" :body "héllo\0\n"
-                     :created 9 :reply-to nil :state "queued" :failure nil :raid "r")))
+                     :created 9 :reply-to nil :state "queued" :failure nil :delivery nil :raid "r")))
     (goblins--messages-ingest
      '(:kind "message.claimed" :actor "b" :timestamp 10
        :data (:change (:message "m" :claim_generation "ignored"))))
@@ -7863,7 +7863,7 @@ m2, and m3, which failed when beta stopped."
     (should (equal (goblins--messages-get "reply")
                    '(:id "reply" :conversation "reply" :sender nil :sender-name "current"
                      :recipient nil :recipient-name "" :body nil :created nil
-                     :reply-to "m" :state "queued" :failure nil :raid "r")))
+                     :reply-to "m" :state "queued" :failure nil :delivery nil :raid "r")))
     (should (equal (plist-get (goblins--messages-get "m") :state) "completed"))
     (goblins--messages-ingest '(:kind "message.completed" :data (:change (:message "reply"))))
     (should (equal (plist-get (goblins--messages-get "reply") :state) "completed"))
@@ -12001,6 +12001,135 @@ what `history.list' answers: a list of records, or an error plist."
       (should (equal (plist-get sent :body) "How is it going?"))
       (should (eq window (selected-window)))
       (should (eq original (current-buffer))))))
+
+(defmacro goblins-test--first-draft (answer &rest body)
+  "Run BODY in a first draft to goblin s, opened from the sidebar.
+ANSWER, a function of the parameters, answers `messages.send'; `sent' holds
+those parameters, newest first, and `source' the status buffer."
+  (declare (indent 1))
+  `(save-window-excursion
+     (let ((source (generate-new-buffer " *direct status*"))
+           (goblins--questions-list " *direct inbox*")
+           (goblins--question-reader " *direct reader*")
+           (goblins--rpc-lanes (make-hash-table :test #'eq))
+           sent)
+       (unwind-protect
+           (cl-letf (((symbol-function 'jsonrpc-request)
+                      (lambda (_ method params &rest _)
+                        (should (eq method 'messages.send))
+                        (push params sent)
+                        (funcall ,answer params))))
+             (with-current-buffer source
+               (setq goblins--connection 'connection
+                     goblins--snapshot '(:sessions [(:id "s" :agent_name "scout" :state "running")])))
+             (with-temp-buffer
+               (goblins-sidebar-mode)
+               (setq goblins--sidebar-source source)
+               (let ((inhibit-read-only t)) (insert (propertize "scout\n" 'goblins-id "s")))
+               (goto-char (point-min))
+               (cl-letf (((symbol-function 'goblins--sidebar-ensure-source) (lambda () source)))
+                 (call-interactively (lookup-key goblins-sidebar-mode-map "s"))))
+             (switch-to-buffer goblins--question-reader)
+             ,@body)
+         (dolist (buffer (list source goblins--questions-list goblins--question-reader))
+           (when (get-buffer buffer) (kill-buffer buffer)))))))
+
+(defun goblins-test--sent (params)
+  "The daemon's answer to PARAMS of `messages.send'."
+  (list :id "m1" :conversation (or (plist-get params :conversation) "c1") :sender "host"
+        :recipient "s" :body (plist-get params :body) :created_at 1000 :read_at nil
+        :delivery (plist-get params :delivery)))
+
+(ert-deftest goblins-first-message-is-a-local-draft-until-it-is-sent ()
+  (goblins-test--first-draft #'goblins-test--sent
+    (should (derived-mode-p 'goblins-question-draft-mode))
+    (insert "never mind")
+    (call-interactively (key-binding (kbd "C-c C-k")))
+    (should-not sent)
+    (should-not (get-buffer goblins--question-reader))
+    (should-not (buffer-local-value 'goblins--questions source)))
+  (goblins-test--first-draft #'goblins-test--sent
+    (should-error (call-interactively (key-binding (kbd "RET"))) :type 'user-error)
+    (insert "hello")
+    (call-interactively (key-binding (kbd "RET")))
+    ;; An ordinary send starts the conversation the reader now shows.
+    (should (equal (plist-get (car sent) :to) "s"))
+    (should-not (plist-member (car sent) :conversation))
+    (should-not (plist-member (car sent) :in_reply_to))
+    (should-not (plist-member (car sent) :delivery))
+    (should (derived-mode-p 'goblins-question-mode))
+    (should (equal (plist-get goblins--question :id) "c1"))
+    (should (memq goblins--question (buffer-local-value 'goblins--questions source)))
+    (should (string-match-p "hello" (buffer-string)))
+    (should-not (string-match-p "Direct" (buffer-string)))))
+
+(ert-deftest goblins-a-new-conversation-goes-on-once-the-daemon-lists-it ()
+  ;; A refresh under way at the first send does not know the conversation yet.
+  (dolist (stale '(nil t))
+    (goblins-test--first-draft #'goblins-test--sent
+      (insert "hello")
+      (call-interactively (key-binding (kbd "RET")))
+      (with-current-buffer source
+        (when stale (goblins--questions-apply nil "c1" nil))
+        (goblins--questions-apply
+         '((:id "c1" :session "s" :status "open" :subject "hello" :created_at 1000 :unread 1))
+         "c1" (list (list :id "m2" :sender "s" :recipient "host" :body "hi there" :created_at 1001)
+                    (list :id "m1" :sender "host" :recipient "s" :body "hello" :created_at 1000))))
+      (dolist (text '("hello" "hi there"))
+        (should (= 1 (how-many text (point-min) (point-max)))))
+      (goblins-question-compose)
+      (insert "and more")
+      (call-interactively (key-binding (kbd "RET")))
+      (should (equal (plist-get (car sent) :body) "and more"))
+      (should (equal (plist-get (car sent) :conversation) "c1"))
+      (should (equal (plist-get (car sent) :in_reply_to) "m2")))))
+
+(ert-deftest goblins-direct-send-is-chosen-per-message-and-shown ()
+  (goblins-test--first-draft #'goblins-test--sent
+    (should-not (where-is-internal #'goblins-question-send-direct goblins-question-draft-mode-map))
+    (dolist (key '("RET" "C-c C-c"))
+      (should (eq (key-binding (kbd key)) #'goblins-question-send)))
+    (insert "/review\n  now")
+    (call-interactively #'goblins-question-send-direct)
+    (should (equal (plist-get (car sent) :body) "/review\n  now"))
+    (should (equal (plist-get (car sent) :delivery) "direct"))
+    (should (string-match-p "  Direct\n" (buffer-string)))
+    ;; The next message in the conversation is an ordinary one again.
+    (goblins-question-compose)
+    (insert "thanks")
+    (call-interactively (key-binding (kbd "C-c C-c")))
+    (should (equal (plist-get (car sent) :conversation) "c1"))
+    (should (equal (plist-get (car sent) :in_reply_to) "m1"))
+    (should-not (plist-member (car sent) :delivery))))
+
+(ert-deftest goblins-direct-send-that-fails-keeps-the-draft-and-never-retries ()
+  (dolist (failure '(((jsonrpc-error-code . -32009) (jsonrpc-error-message . "a dialog is open"))
+                     ((jsonrpc-error-code . -32011) (jsonrpc-error-message . "unconfirmed"))
+                     ((jsonrpc-error-message . "timed out"))))
+    (let ((failing t))
+      (goblins-test--first-draft
+          (lambda (params)
+            (if failing (signal 'jsonrpc-error (cons "failed" failure))
+              (goblins-test--sent params)))
+        (insert "/review")
+        (cl-letf (((symbol-function 'goblins--rpc-close) #'ignore))
+          (let ((err (should-error (call-interactively #'goblins-question-send-direct)
+                                   :type 'user-error)))
+            (should (string-match-p (if (eql -32009 (alist-get 'jsonrpc-error-code failure))
+                                        "Not delivered: a dialog is open"
+                                      "Unconfirmed")
+                                    (cadr err)))))
+        (should (length= sent 1))
+        (should-not (buffer-local-value 'goblins--questions source))
+        ;; Still an editable draft, outside the ordinary retry of an
+        ;; uncertain send: an edited text goes out under a new key.
+        (should-not goblins--question-attempt)
+        (insert " now")
+        (setq failing nil)
+        (call-interactively (key-binding (kbd "RET")))
+        (should (equal (plist-get (car sent) :body) "/review now"))
+        (should-not (plist-member (car sent) :delivery))
+        (should-not (equal (plist-get (car sent) :key) (plist-get (cadr sent) :key)))))))
 
 ;; Secrets: a stand-in for goblins-secret, and prompts answered by real keys.
 (defconst goblins-test--token "sentinel-7c2e9b")

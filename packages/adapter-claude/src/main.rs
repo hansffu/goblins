@@ -41,6 +41,12 @@ enum Command {
     /// open main-loop turn, the draft and dropped announcements. Prints
     /// the items it is to announce now.
     Mod,
+    /// Wait for a message the person delivers directly, and print it for the
+    /// mod to submit; null when none came
+    Prompt,
+    /// What Claude did with that prompt, as JSON on stdin: its ID and, when
+    /// Claude did not take it, why
+    PromptDone,
     /// The plugin monitor: one line per inbox wakeup, and the activity reports
     Watch,
     Status,
@@ -377,6 +383,16 @@ fn main() {
                 let announce = locked(dir, HOOK_LOCK, |ledger| ledger.hand_over(input, now_ms()))?;
                 Ok(json!({"announce": announce}))
             }
+            Command::Prompt => Ok(json!(contract::exchange_waiting::<
+                contract::sandbox::PromptsNext,
+            >(
+                &mut daemon_connect()?,
+                json!(1),
+                contract::EmptyParams {},
+            )?)),
+            Command::PromptDone => Ok(json!(daemon_typed::<contract::sandbox::PromptsFinish>(
+                serde_json::from_reader(io::stdin())?
+            )?)),
             Command::Watch => watch(dir).map(|()| Value::Null),
             Command::Status => Ok(read::<Ledger>(&dir.join("ledger.json"))?.status(now_ms())),
             Command::Pause => {

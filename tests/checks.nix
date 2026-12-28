@@ -1647,7 +1647,10 @@ in
       notifier = mkCodexGoblin {
         pkg = codexFake;
         allowedDomains = [ ];
-        allowedPackages = [ pkgs.python3 ];
+        allowedPackages = [
+          pkgs.coreutils
+          pkgs.python3
+        ];
         # A member of its own kind (test_owner_and_member_servers_have_independent_bindings).
         allowedRunTargets = [ "notifier" ];
       };
@@ -1686,8 +1689,11 @@ in
       native = mkCodexGoblin {
         filterUnavailableMcp = true;
         allowedDomains = [ ];
-        # The scripted model for `codex exec` (test_codex_config.py).
-        allowedPackages = [ pkgs.python3 ];
+        # The scripted model (test_codex_config.py, test_direct_chat.py).
+        allowedPackages = [
+          pkgs.coreutils
+          pkgs.python3
+        ];
       };
     };
   };
@@ -1729,6 +1735,19 @@ in
         # The tests read the fake's monitor lines with cat.
         allowedPackages = [ pkgs.coreutils ];
         env.GOBLINS_TEST_COMPOSER = "  ❯ ";
+      };
+      # Real Claude Code with a scripted model (test_direct_chat.py).
+      native = mkClaudeGoblin {
+        allowedDomains = [ ];
+        allowedPackages = [
+          pkgs.coreutils
+          pkgs.python3
+        ];
+        env = {
+          ANTHROPIC_BASE_URL = "http://127.0.0.1:18766";
+          ANTHROPIC_AUTH_TOKEN = "goblins-test-not-a-real-token";
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
+        };
       };
       # An agent learning the outcome of its requests, host commands
       # included (tests/test_operation_notices.py).

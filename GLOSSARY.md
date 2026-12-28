@@ -215,7 +215,7 @@ A **Raid** whose **Raid owner** has left while **Members** remain; its **Members
 ### Messaging
 
 **Message**:
-Something a **Goblin** or the **Human** sends to a **Goblin**, or a **Goblin** sends to the **Human**, which the recipient can reply to.
+Something the **Human** and a **Goblin** exchange or one **Goblin** sends to another. Only the **Human** can choose direct delivery, which gives the agent just the message body as a prompt, bypassing its **Inbox** and leaving its response in the agent's own chat.
 _Avoid_: Mail, task
 
 **Host conversation**:

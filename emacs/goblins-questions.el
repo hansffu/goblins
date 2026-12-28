@@ -37,8 +37,13 @@
     (when-let* ((buffer (get-buffer goblins--question-reader)))
       (with-current-buffer buffer
         (when (eq source goblins--view-source)
-          (let ((id (plist-get goblins--question :id)))
-            (unless (with-current-buffer source (goblins--find-thread id))
+          (when-let* ((shown goblins--question) (id (plist-get shown :id)))
+            (if-let* ((q (with-current-buffer source (goblins--find-thread id))))
+                ;; A conversation started here can get a new record.
+                (unless (eq q shown)
+                  (unless (eq (plist-get q :messages) (plist-get shown :messages))
+                    (setf (plist-get q :rebuild) t))
+                  (setq goblins--question q))
               (setf (plist-get goblins--question :messages) nil)))
           (if (derived-mode-p 'goblins-question-draft-mode)
               (force-mode-line-update)
@@ -279,6 +284,22 @@ default it is the one \\[goblins-inbox] uses."
     (message "Queued for %s" (goblins--safe (plist-get sent :recipient_name)))
     sent))
 
+;;;###autoload
+(defun goblins-compose-message (source session)
+  "Draft the first message of a new conversation with SESSION on SOURCE.
+The conversation starts when it is sent; cancelling leaves nothing."
+  (interactive
+   (if (derived-mode-p 'goblins-sidebar-mode)
+       (list (goblins--sidebar-ensure-source) (goblins--sidebar-messages-goblin))
+     (let ((source (goblins--default-source)))
+       (list source (cdr (goblins--read-goblin "Message goblin: " source))))))
+  (let ((record (goblins--snapshot-session (buffer-local-value 'goblins--snapshot source) session)))
+    (goblins--question-open
+     source (list :id nil :sender session :rebuild nil :messages nil :status "open"
+                  :name (or (plist-get record :agent_name) session)
+                  :raid (plist-get (plist-get record :raid) :name)))
+    (goblins-question-compose)))
+
 (defun goblins--question-mark-read (messages &optional reopen)
   "Acknowledge displayed MESSAGES.  REOPEN allows retrying an uncertain receipt."
   (let ((source goblins--view-source))
@@ -321,7 +342,10 @@ default it is the one \\[goblins-inbox] uses."
                         'face 'shadow))
     (unless (plist-get m :read_at)
       (push (cons m (point)) goblins--question-receipts))
-    (insert (propertize (if (plist-get m :read_at) "  Read" "      ") 'face 'shadow) "\n")
+    (insert (propertize (if (plist-get m :read_at) "  Read" "      ") 'face 'shadow))
+    (when (equal (plist-get m :delivery) "direct")
+      (insert (propertize "  Direct" 'face 'shadow 'help-echo "Sent to the agent's own chat")))
+    (insert "\n")
     (let ((begin (point)))
       (insert (goblins--chat-text (plist-get m :body)))
       (when question (add-face-text-property begin (point) 'bold t)))
@@ -449,9 +473,8 @@ default it is the one \\[goblins-inbox] uses."
     (buffer-disable-undo)
     (buffer-enable-undo)))
 
-(defun goblins-question-cancel ()
-  "Return to the question or its discussion."
-  (interactive)
+(defun goblins--question-end-draft ()
+  "Drop the draft and show the conversation as it is now."
   (let ((inhibit-read-only t))
     (goto-char goblins--question-start)
     (delete-region (line-beginning-position) (point-max))
@@ -461,35 +484,85 @@ default it is the one \\[goblins-inbox] uses."
   (goblins--question-switch-mode #'goblins-question-mode)
   (goblins--question-render))
 
+(defun goblins-question-cancel ()
+  "Return to the question or its discussion.
+Without a conversation yet, leave nothing behind."
+  (interactive)
+  (goblins--question-end-draft)
+  (unless (or (plist-get goblins--question :id) (plist-get goblins--question :messages))
+    (quit-window t)))
+
+(defun goblins--question-draft ()
+  "The parameters that send this draft, without its operation key."
+  (let ((q goblins--question)
+        (body (buffer-substring-no-properties goblins--question-start (point-max))))
+    (when (string-blank-p body) (user-error "Write a message first"))
+    (when (plist-get q :id)
+      (unless (or (memq q (goblins--questions-for goblins--view-source))
+                  (memq q (goblins--questions-for goblins--view-source nil t)))
+        (user-error "Conversation is no longer available")))
+    `(:to ,(plist-get q :sender) :kind "host" :type "text"
+      ,@(when (plist-get q :id)
+          (list :in_reply_to goblins--question-parent :conversation (plist-get q :id)))
+      :body ,body)))
+
+(defun goblins--question-submit (params)
+  "Send PARAMS, then show the conversation the message is in."
+  (let* ((source goblins--view-source)
+         (sent (with-current-buffer source
+                 (goblins--rpc-sync goblins--connection 'messages.send params :timeout 15))))
+    ;; The first message makes the conversation.
+    (unless (plist-get goblins--question :id)
+      (setf (plist-get goblins--question :id) (plist-get sent :conversation)
+            (plist-get goblins--question :subject) (plist-get sent :subject)
+            (plist-get goblins--question :created) (plist-get sent :created_at)
+            (plist-get goblins--question :messages)
+            (list (append (list :read-key nil :read-pending nil)
+                          (plist-put (copy-sequence sent) :read_at (plist-get sent :read_at)))))
+      (let ((q goblins--question))
+        (with-current-buffer source (push q goblins--questions))))
+    (goblins--question-end-draft)
+    (with-current-buffer source
+      (goblins--questions-changed)
+      (goblins--questions-fetch))))
+
 (defun goblins-question-send ()
   "Submit this draft to the original session, keeping uncertain retries identical."
   (interactive)
-  (let* ((q goblins--question)
-         (source goblins--view-source)
-         (body (buffer-substring-no-properties goblins--question-start (point-max))))
-    (when (string-blank-p body) (user-error "Write a message first"))
-    (unless (or (memq q (goblins--questions-for source))
-                (memq q (goblins--questions-for source nil t)))
-      (user-error "Conversation is no longer available"))
-    (when (and goblins--question-attempt (not (equal body (plist-get goblins--question-attempt :body))))
+  (let ((draft (goblins--question-draft)))
+    (when (and goblins--question-attempt
+               (not (equal (plist-get draft :body) (plist-get goblins--question-attempt :body))))
       (user-error "Delivery uncertain. Retry unchanged or cancel and check the discussion"))
     (unless goblins--question-attempt
-      (setq goblins--question-attempt
-            (list :key (goblins--launch-key) :to (plist-get q :sender)
-                  :kind "host" :type "text" :in_reply_to goblins--question-parent
-                  :conversation (plist-get q :id) :body body)))
-    (let ((params goblins--question-attempt))
-      (condition-case err
-          (with-current-buffer source
-            (goblins--rpc-sync goblins--connection 'messages.send params :timeout 10))
-        (jsonrpc-error
-         (unless (goblins--uncertain-p err) (setq goblins--question-attempt nil))
-         (signal (car err) (cdr err)))))
-    (goblins-question-cancel)
-    (with-current-buffer source
-      (goblins--questions-changed)
-      (goblins--questions-fetch))
-    (message "Queued for %s" (goblins--safe (plist-get q :name)))))
+      (setq goblins--question-attempt (append (list :key (goblins--launch-key)) draft)))
+    (condition-case err
+        (goblins--question-submit goblins--question-attempt)
+      (jsonrpc-error
+       (unless (goblins--uncertain-p err) (setq goblins--question-attempt nil))
+       (signal (car err) (cdr err))))
+    (message "Queued for %s" (goblins--safe (plist-get goblins--question :name)))))
+
+(defun goblins-question-send-direct ()
+  "Submit this draft to the agent's own chat, as if you typed it there.
+The agent gets exactly this text, for example a slash command, and answers
+in its chat, not here.  A refused or unconfirmed draft stays; nothing sends
+it again but you."
+  (interactive)
+  (unless (derived-mode-p 'goblins-question-draft-mode) (user-error "Write a draft first"))
+  (when goblins--question-attempt
+    (user-error "Delivery uncertain. Retry unchanged or cancel and check the discussion"))
+  (condition-case err
+      (goblins--question-submit
+       (append (list :key (goblins--launch-key) :delivery "direct") (goblins--question-draft)))
+    (jsonrpc-error
+     (if (or (goblins--uncertain-p err)
+             (eql -32011 (alist-get 'jsonrpc-error-code (cdr err))))
+         (user-error "Unconfirmed: %s may have received it. Check its chat before sending again"
+                     (goblins--safe (plist-get goblins--question :name)))
+       (user-error "Not delivered: %s"
+                   (goblins--safe (or (alist-get 'jsonrpc-error-message (cdr err))
+                                      "request failed"))))))
+  (message "Delivered to the chat of %s" (goblins--safe (plist-get goblins--question :name))))
 
 (defun goblins--chat-without-padding (text)
   "Remove table display padding from copied TEXT before it reaches the kill ring."

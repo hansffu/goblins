@@ -3319,6 +3319,7 @@ Unlike `goblins-status' this never displays the buffer."
 (autoload 'goblins-messages-buffer "goblins-messages")
 (autoload 'goblins-raid-buffer "goblins-raids")
 (autoload 'goblins-send-message "goblins-questions" nil t)
+(autoload 'goblins-compose-message "goblins-questions" nil t)
 (autoload 'goblins-questions "goblins-questions" nil t)
 (autoload 'goblins-messages "goblins-messages" nil t)
 (autoload 'goblins-shell "goblins-tramp" nil t)

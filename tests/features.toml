@@ -137,9 +137,9 @@ paths = ["features/secrets/*", "emacs/goblins-secrets.el"]
 
 [features.messaging]
 description = "Host conversations, questions, mailboxes, the communications log and operation completion notices"
-python = ["test_raids", "test_operation_notices"]
+python = ["test_raids", "test_operation_notices", "test_direct_chat"]
 checks = ["rust"]
-paths = ["packages/daemon/src/mailbox*", "packages/daemon/src/messaging.rs", "packages/daemon/src/operation.rs", "skills/goblins-messaging/*"]
+paths = ["packages/daemon/src/mailbox*", "packages/daemon/src/messaging.rs", "packages/daemon/src/controller/prompts.rs", "packages/daemon/src/operation.rs", "skills/goblins-messaging/*"]
 
 [features.history]
 description = "Persistence, recreation and CLI/native/Emacs resume"
@@ -149,26 +149,26 @@ paths = ["libs/runtime/src/history.rs", "packages/daemon/src/history.rs", "packa
 
 [features.codex]
 description = "Codex configuration, native adapter and operation notices"
-python = ["test_codex_native", "test_codex_config", "test_fake_codex", "test_operation_notices.CodexNoticesWorkflow"]
+python = ["test_codex_native", "test_codex_config", "test_fake_codex", "test_operation_notices.CodexNoticesWorkflow", "test_direct_chat.CodexDirectChat"]
 checks = ["rust", "nix"]
 paths = ["packages/adapter-codex/*", "nix/goblins/codex/*", "nix/builders/mk-codex.nix", "nix/goblins/user-skills.nix", "tests/user-skills/*", "tests/fake_codex.py", "tests/test_codex_config.py", "tests/codex_wire.py", "tests/codex_shell.py", "tests/agent-shell-checks.nix"]
 
 [features.real-agents]
-description = "Opt-in real Codex App Server and native terminal checks with synthetic credentials"
-python = ["test_codex_native", "test_codex_config", "test_boxlite.BoxAgentTests"]
+description = "Opt-in real Codex App Server, Claude Code and native terminal checks with synthetic credentials"
+python = ["test_codex_native", "test_codex_config", "test_direct_chat", "test_boxlite.BoxAgentTests"]
 checks = ["rust"]
 paths = []
-env = { GOBLINS_TEST_CODEX = "1" }
+env = { GOBLINS_TEST_CODEX = "1", GOBLINS_TEST_CLAUDE = "1" }
 
 [features.claude]
 description = "Claude configuration, hooks, mod and operation notices"
-python = ["test_claude_config", "test_claude_rpc", "test_operation_notices.ClaudeNoticesWorkflow"]
+python = ["test_claude_config", "test_claude_rpc", "test_operation_notices.ClaudeNoticesWorkflow", "test_direct_chat.ClaudeDirectChat"]
 checks = ["rust", "nix"]
 paths = ["packages/adapter-claude/*", "nix/goblins/claude/*", "nix/builders/mk-claude.nix", "nix/goblins/user-skills.nix", "tests/user-skills/*", "tests/fake_claude.py", "tests/claude_shell.py", "tests/agent-shell-checks.nix"]
 
 [features.host-tools]
 description = "Host commands, editor requests and completion notices"
-python = ["test_host_commands", "test_crashes", "test_editor", "test_operation_notices.ClaudeNoticesWorkflow"]
+python = ["test_host_commands", "test_crashes", "test_editor", "test_operation_notices.ClaudeNoticesWorkflow", "test_direct_chat.ClaudeDirectChat"]
 checks = ["rust"]
 paths = ["packages/daemon/src/controller/host.rs", "packages/daemon/src/controller/editor.rs", "packages/sandbox-cli/src/host.rs", "skills/goblins-host/*"]
 

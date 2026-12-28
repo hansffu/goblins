@@ -2,7 +2,8 @@
 // goblins-claude the goblin's activity, its main-loop turn boundaries and
 // whether the person is typing (ADR 0024), announces inbox items into a
 // running turn, and draws the inbox: wake rows, a footer count and a message
-// pane. goblins-claude watch alone reports activity to the daemon and wakes
+// pane. It also submits the messages the person delivers directly (ADR 0029).
+// goblins-claude watch alone reports activity to the daemon and wakes
 // an idle goblin; the managed hooks keep Stop's continuation.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, SessionState } from 'claude-code'
@@ -285,6 +286,49 @@ async function announce($: EngineInterface, item: Announcement, during: string |
   }
 }
 
+// Direct delivery (ADR 0029): the mod waits for a message the person sends to
+// this chat and submits it as their prompt. Each is submitted at most once.
+let isTaking = false
+
+async function takePrompt($: EngineInterface): Promise<void> {
+  if (isTaking) return
+  isTaking = true
+  try {
+    // The daemon holds the call open for 25 s.
+    const answer = await json($, [`${$.plugin.root}/bin/goblins-claude`, 'prompt'], 40_000)
+    const { id, body } = record(answer?.prompt)
+    if (typeof id !== 'string' || typeof body !== 'string') return
+    const refused = await submitDirect($, body)
+    await integration($, ['prompt-done'], JSON.stringify(refused === undefined ? { id } : { id, refused }))
+  } finally {
+    isTaking = false
+  }
+}
+
+// Submits `text` as if typed: Claude Code queues it, puts it into the running
+// turn or starts one. Answers why not, or undefined once Claude Code has it.
+async function submitDirect($: EngineInterface, text: string): Promise<string | undefined> {
+  try {
+    if ((await $.session.info()).state.status === 'waiting') return 'a dialog in its chat is waiting for an answer'
+    if ((await $.prompt.read()).text !== '') return 'its chat has an unfinished draft'
+    if (text.startsWith('!')) return 'a shell command must be typed in its chat'
+    const command = /^\/(\S+)(?:\s([\s\S]*))?$/.exec(text)
+    const taken = command
+      ? $.command.run({ command: command[1]!, args: command[2] ?? '' }).then(() => undefined)
+      : $.prompt.submit({ text, asUser: true, wait: false }).then(result => result.drop)
+    // It settles when a running turn has read the prompt or the command has
+    // run, perhaps much later; a refusal comes at once.
+    return await Promise.race([taken.catch(reason), $.clock.sleep(1500).then(() => undefined)])
+  } catch (error) {
+    return reason(error)
+  }
+}
+
+// An engine refusal without the names of the hook and the call.
+function reason(error: unknown): string {
+  return String(error instanceof Error ? error.message : error).replace(/^.*\$\.[a-z]+\.[a-z]+: /, '')
+}
+
 function giveBack($: EngineInterface, id: string): void {
   dropped.push(id)
   void handOver($)
@@ -502,6 +546,7 @@ export const register: Register = on => {
     // goblins-claude counts the mod as gone when its entry goes stale.
     void handOver($)
     $.clock.every(3000, () => void handOver($))
+    $.clock.every(1000, () => void takePrompt($))
     try {
       await $.command.register({
         name: 'inbox',

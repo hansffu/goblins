@@ -1919,7 +1919,7 @@ running; with a prefix argument STOP, they are stopped too."
               ("i" . "invite the goblin to a raid; on a raid, invite into it")
               ("RET" . "on a raid: open its page")
               ("D" . "on a raid: dissolve it; C-u D also stops its members"))
-     ("Messages" ("m s" . "send a message")
+     ("Messages" ("s" . "send a message")
                  ("m q" . "this goblin's conversations")
                  ("m Q" . "user inbox across raids")
                  ("m m" . "the goblin's messages; on a raid, those sent within it")
@@ -2189,7 +2189,7 @@ On a raid, show those sent within it."
 
 (defvar goblins-sidebar-messages-map
   (let ((map (make-sparse-keymap)))
-    (define-key map "s" #'goblins-send-message)
+    (define-key map "s" #'goblins-compose-message)
     (define-key map "q" #'goblins-sidebar-questions)
     (define-key map "Q" (lambda () (interactive)
                           (goblins--questions-show (goblins--sidebar-ensure-source))))
@@ -2205,6 +2205,7 @@ On a raid, show those sent within it."
     (dolist (binding '(("j" . goblins-sidebar-next) ("k" . goblins-sidebar-previous)
                        ("<down>" . goblins-sidebar-next) ("<up>" . goblins-sidebar-previous)
                        ("RET" . goblins-sidebar-dwim) ("p" . goblins-sidebar-permissions)
+                       ("s" . goblins-compose-message)
                        ("i" . goblins-sidebar-invite) ("I" . goblins-sidebar-info)
                        ("r" . goblins-raid) ("?" . goblins-sidebar-help)
                        ("n" . goblins-sidebar-next-pending) ("N" . goblins-sidebar-previous-pending)
@@ -2242,6 +2243,7 @@ On a raid, show those sent within it."
     (kbd "<up>") #'goblins-sidebar-previous
     (kbd "RET") #'goblins-sidebar-dwim
     (kbd "p") #'goblins-sidebar-permissions
+    (kbd "s") #'goblins-compose-message
     (kbd "i") #'goblins-sidebar-invite
     (kbd "I") #'goblins-sidebar-info
     (kbd "r") #'goblins-raid

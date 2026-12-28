@@ -139,6 +139,10 @@
   "Read raid_name from the compatible message view RECORD."
   (plist-get (goblins-api-message-raw record) :raid_name))
 
+(defun goblins-api-message-delivery (record)
+  "Read delivery from the compatible message view RECORD."
+  (plist-get (goblins-api-message-raw record) :delivery))
+
 (cl-defstruct (goblins-api-history-list (:constructor goblins-api-history-list (raw))) raw)
 
 (defun goblins-api-history-list-records (record)

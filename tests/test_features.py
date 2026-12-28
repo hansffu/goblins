@@ -71,7 +71,7 @@ class FeatureTests(unittest.TestCase):
     def test_boxes_run_apart_from_the_other_tests_and_none_is_left_out(self):
         data = load_manifest()
         self.assertEqual([(label, names) for label, names, _ in python_stages(make_plan(("real-agents",), data), data)],
-                         [("Python", ["test_codex_native", "test_codex_config"]),
+                         [("Python", ["test_codex_native", "test_codex_config", "test_direct_chat"]),
                           ("Boxes", ["test_boxlite.BoxAgentTests"])])
         with patch("tasks.python_stages", return_value=[("Python", (), ["test_boxlite"])]):
             with self.assertRaisesRegex(ValueError, "Not in exactly one stage.*: test_boxlite"):
