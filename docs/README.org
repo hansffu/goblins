@@ -136,13 +136,15 @@ The development shell includes pyte for fullscreen terminal regression tests. Te
 
 * Releases
 
-Use the repository's [[file:../.agents/skills/prepare-pr/SKILL.md][prepare-pr skill]] for PRs and milestone decisions. The first successful push to =master= starts at =v0.1.0=. After that each successful push gets a patch bump by default, including documentation and breaking changes while Goblins is pre-1.0. Push each merge separately because a push with several commits releases only its tip.
+Use the repository's [[file:../.agents/skills/prepare-pr/SKILL.md][prepare-pr skill]] for PRs and milestone decisions. The first successful push to =master= starts at =v0.1.0=. After that each release gets a patch bump by default, including documentation and breaking changes while Goblins is pre-1.0. Wait for each release and pull the version commit before pushing the next merge. A newer push supersedes an older run that has yet to publish, and only the latest tip determines the bump.
 
 For a deliberate milestone, apply the =release:minor= label to the PR before merging and leave it in place until the release finishes. A maintainer can create the label once with =gh label create release:minor --description 'Start a new pre-1.0 minor series'=. For a local merge, put =Release: minor= after a blank line at the end of the merge message. Either marker advances, for example, =v0.1.12= to =v0.2.0=. Wait for the milestone release before pushing again. If the gate fails, repeat the marker on the fix. Decide on the stable release policy manually before 1.0.
 
-The [[file:../.github/workflows/test.yml][Tests workflow]] queues master runs. After the gate and Cachix upload succeed, or immediately for a documentation-only change, GitHub creates a tag at the push SHA and publishes generated notes. Only the release job requests write access to contents. The repository must allow GitHub Actions to create tags and releases. Manual workflow dispatch runs checks without releasing. The tag and release identify the whole project, leaving internal crate versions and Nix build inputs unchanged.
+The [[file:../.github/workflows/test.yml][Tests workflow]] queues master runs. After the gate and Cachix upload succeed, or immediately for a documentation-only change, the release job appends a commit changing only =packages/daemon/VERSION= to the tested tip. It pushes that commit to =master= and tags it in one atomic push, then publishes generated notes. The CLI and Nix launchers read the same file. Internal crate versions stay independent. The cache covers the tested parent, so installing the release may rebuild the controller.
 
-If publication fails, inspect the tag and release on GitHub. Rerun the original push workflow before a newer release lands. If GitHub denies tagging because a later push changed workflow files, let the next successful push release the changes. A published tip is left alone, a tag without a release requires manual repair, and an older run cannot tag behind a newer release.
+Only the release job requests write access to contents. The repository must allow GitHub Actions to push to =master= and create tags and releases. The workflow uses the repository's =GITHUB_TOKEN= so its push does not start another release. Manual workflow dispatch runs checks without releasing.
+
+If publication fails, inspect =master=, the tag and the release on GitHub. A rejected push updates neither ref. Rerun the original push workflow if its tip is still current. If the tag exists without a release, publish the missing notes for that tag manually. Rerunning a published push leaves its release alone.
 
 * Repository layout
 

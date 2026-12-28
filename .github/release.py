@@ -1,4 +1,4 @@
-"""Release the master push tip. GitHub Actions serializes master runs."""
+"""Append a version commit to the tested master tip. GitHub Actions serializes master runs."""
 import fnmatch
 import json
 from pathlib import Path
@@ -49,19 +49,31 @@ def publish():
     sha = output("git", "rev-parse", "HEAD")
     latest = latest_tag()
     if latest:
-        if output("git", "rev-parse", latest + "^{commit}") == sha:
+        # Reruns check out the original push, the parent of the release commit.
+        if (output("git", "rev-parse", latest + "^{commit}") == sha
+                or output("git", "log", "-1", "--format=%P %s", latest) == f"{sha} Release {latest}"):
             # A successful rerun is a no-op. A tag without a release needs repair.
             output("gh", "release", "view", latest)
             print(f"{latest} already released")
             return
         subprocess.run(["git", "merge-base", "--is-ancestor", latest, sha], check=True)
+    if output("git", "ls-remote", "--exit-code", "origin", "refs/heads/master").split()[0] != sha:
+        print("Superseded by a newer master push")
+        return
+    if latest:
         major, series, patch = map(int, latest[1:].split("."))
         if major:
             raise SystemExit("Review the version policy before releasing beyond 0.x")
         tag = f"v0.{series + 1}.0" if minor(sha) else f"v0.{series}.{patch + 1}"
     else:
         tag = "v0.1.0"
-    args = ["gh", "release", "create", tag, "--target", sha, "--generate-notes"]
+    version = Path("packages/daemon/VERSION")
+    version.write_text(tag[1:] + "\n")
+    subprocess.run(["git", "commit", "-m", f"Release {tag}", "--", version], check=True)
+    # If master moves during publication, neither ref may advance.
+    subprocess.run(["git", "push", "--atomic", f"--force-with-lease=refs/heads/master:{sha}",
+                    "origin", "HEAD:refs/heads/master", f"HEAD:refs/tags/{tag}"], check=True)
+    args = ["gh", "release", "create", tag, "--verify-tag", "--generate-notes"]
     if latest:
         args.extend(["--notes-start-tag", latest])
     subprocess.run(args, check=True)
