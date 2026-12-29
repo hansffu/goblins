@@ -67,6 +67,11 @@ for line in sys.stdin:
         text(prompt)
         if prompt in ("hold", "fail later"):
             continue
+        if prompt == "long stream":
+            text("a" * 70000)
+            text("é")
+            text("🌲")
+            continue
         if prompt == "stream":
             text("é")
             text("🌲")

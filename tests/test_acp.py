@@ -5,6 +5,7 @@ from pathlib import Path
 import select
 import subprocess
 import tempfile
+import time
 import unittest
 import uuid
 
@@ -98,10 +99,10 @@ class AcpWorkflow(unittest.TestCase):
               (with-timeout (15 (error "No snapshot: %S" goblins-acp--error))
                 (while (not goblins-acp--seq) (accept-process-output nil 0.05)))
               (goto-char (point-max))
-              (insert "stream")
+              (insert "long stream")
               (goblins-acp-submit)
               (with-timeout (15 (error "Missing stream: %S %S" goblins-acp--error (buffer-string)))
-                (while (not (string-search "é🌲" (buffer-string)))
+                (while (not (string-search (concat (make-string 70000 ?a) "é🌲") (buffer-string)))
                   (accept-process-output nil 0.05)))
               (kill-buffer buffer))))
         """
@@ -194,7 +195,16 @@ class AcpWorkflow(unittest.TestCase):
         d.rpc.call("messages.send", {"key": "busy", "to": "reader", "kind": "host",
                                      "body": "approve", "delivery": "direct"})
         d.wait(lambda: d.get(session)["agent_state"] == "waiting-approval")
-        viewer.cli.close()
+        # Let the CLI drain and exit on its own. Closing it here would hide
+        # a stuck relay or an attachment that survived the overflow.
+        deadline = time.monotonic() + 15
+        while True:
+            remaining = max(0, deadline - time.monotonic())
+            self.assertTrue(select.select([viewer.cli.fd], [], [], remaining)[0], "no EOF")
+            if not viewer.cli.read_output():
+                break
+        self.assertLess(viewer.cli.buffer.count(b"\n"), 80)
+        self.assertEqual(viewer.cli.wait(), 0)
         d.wait(lambda: d.get(session)["terminal_detached"])
         self.assertTrue(Viewer(self, session).snapshot()["state"]["pending"])
 
