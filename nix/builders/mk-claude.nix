@@ -11,6 +11,8 @@ let
   agentLaunchOptions = import ./agent-launch-options.nix { inherit (pkgs) lib; };
 in
 {
+  protocol ? "terminal",
+  acpPkg ? pkgs.claude-agent-acp,
   pkg ? pkgs.claude-code,
   binName ? "claude",
   description ? "Claude Code running in a Goblins sandbox",
@@ -23,10 +25,19 @@ in
   # `goblins resume` resumes the conversation the hooks recorded. This
   # default appends to args, so it suits args made of options only: a goblin
   # whose args contain a prompt, a subcommand or -- sets its own (or null).
-  resumeCommand ? literal args ++ [
-    "--resume"
-    "{session_id}"
-  ],
+  resumeCommand ?
+    if protocol == "acp" then
+      [
+        "--resume"
+        "{session_id}"
+      ]
+      ++ literal args
+    else
+      literal args
+      ++ [
+        "--resume"
+        "{session_id}"
+      ],
   rw ? [ ],
   env ? { },
   injectedFiles ? { },
@@ -38,7 +49,19 @@ in
   launchOptions ? { },
   ...
 }@options:
+assert pkgs.lib.assertMsg (builtins.elem protocol [
+  "terminal"
+  "acp"
+]) "protocol must be terminal or acp";
 let
+  build =
+    if protocol == "acp" then
+      (import ./mk-acp.nix { inherit pkgs commonTools; }) {
+        inherit pkg binName acpPkg;
+        directory = claude.runtimeDirectory claudeConfigDir;
+      }
+    else
+      mkGoblin;
   userSkills = claude.mkUserSkills skills;
   box = options.runtime or "bubblewrap" == "boxlite";
 in
@@ -51,7 +74,7 @@ assert claude.validate {
     ;
   userSkillFiles = userSkills;
 };
-mkGoblin (
+build (
   claude.goblinOptions options
   // {
     inherit
@@ -81,13 +104,14 @@ mkGoblin (
         ;
       inherit (claude) plugin;
     };
-    allowedPackages = allowedPackages ++ claude.packages;
+    allowedPackages = allowedPackages ++ pkgs.lib.optionals (protocol == "terminal") claude.packages;
     rw = pkgs.lib.unique (rw ++ [ claudeConfigDir ]);
     injectedFiles =
       injectedFiles
       // userSkills
       // claude.mkInjectedFiles {
         settings = claudeSettings;
+        native = protocol == "terminal";
         nix = options.allowNix or false;
         host = options.hostCommands.enable or false;
         worktrees = options.worktrees.enable or true;

@@ -32,6 +32,7 @@ let
 in
 {
   packages = [ pkgs.fish ];
+  inherit runtimeDirectory;
   mkLauncher = import ./launcher.nix { inherit pkgs runtimeDirectory adapter; };
   mkInjectedFiles =
     {
@@ -64,6 +65,8 @@ in
   goblinOptions =
     options:
     builtins.removeAttrs options [
+      "protocol"
+      "acpPkg"
       "skills"
       "codexConfigDir"
       "codexSettings"

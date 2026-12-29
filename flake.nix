@@ -36,10 +36,13 @@
         agents = llm-agents.packages.${system};
       };
       demoScopes = import ./nix/demo-goblins/scopes.nix { inherit (goblinsLib.builders) mkScope; };
-      demo = goblinsLib.builders.mkGoblins {
-        goblins = demoGoblins;
-        scopes = demoScopes;
-      };
+      demo =
+        assert demoGoblins.codex-acp.goblin.protocol == "acp";
+        assert demoGoblins.codex-acp.goblin.launch_options == demoGoblins.codex.goblin.launch_options;
+        goblinsLib.builders.mkGoblins {
+          goblins = demoGoblins;
+          scopes = demoScopes;
+        };
       # Links BoxLite. Nothing an ordinary installation holds refers to it.
       vmRunner = import ./packages/vm-runner { inherit pkgs; };
       dockerShell = import ./nix/demo-goblins/shell.nix {
@@ -131,6 +134,7 @@
       homeManagerModules.default = homeManagerModule;
       packages.${system} = {
         goblins = goblinsLib.builders.host;
+        goblins-acp = import ./packages/acp { inherit pkgs; };
         inherit (goblinsLib.builders.host) helper;
         # The demo goblins, for trying and testing a checkout (`just emacs-daemon`).
         # Not in the dev shell: inside a goblin, `nix develop` would put this

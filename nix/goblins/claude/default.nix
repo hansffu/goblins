@@ -38,10 +38,12 @@ in
     adapter
   ];
   inherit plugin;
+  inherit runtimeDirectory;
   mkLauncher = import ./launcher.nix { inherit pkgs runtimeDirectory adapter; };
   mkInjectedFiles =
     {
       settings,
+      native ? true,
       nix,
       host,
       worktrees,
@@ -63,12 +65,12 @@ in
           (
             settings
             // {
-              hooks = hooks.mkHooks (settings.hooks or { });
               # The dev shell skill is mounted only in dev shell sandboxes.
               skillOverrides =
                 (settings.skillOverrides or { })
                 // lib.mapAttrs (_: _: "on") (selected.always // selected.devShell);
             }
+            // lib.optionalAttrs native { hooks = hooks.mkHooks (settings.hooks or { }); }
           );
     }
     // skillFiles selected.always;
@@ -82,6 +84,8 @@ in
   goblinOptions =
     options:
     builtins.removeAttrs options [
+      "protocol"
+      "acpPkg"
       "skills"
       "claudeConfigDir"
       "claudeSettings"
