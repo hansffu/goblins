@@ -37,8 +37,17 @@ pub fn start(tx: Sender, session: String) -> Result<mpsc::Sender<AgentState>> {
     if !socket().exists() {
         return Ok(states);
     }
-    call::<sandbox::SessionsSetVariables>(api::SetVariablesParams {
-        variables: [("session_id".into(), session)].into(),
+    // Attach waits for session_id. A lost acknowledgement is safe to
+    // replay, and must not block chat, state reports or prompt delivery.
+    thread::Builder::new().spawn(move || {
+        let mut delay = Duration::from_millis(100);
+        while let Err(e) = call::<sandbox::SessionsSetVariables>(api::SetVariablesParams {
+            variables: [("session_id".into(), session.clone())].into(),
+        }) {
+            eprintln!("ACP session ID report failed: {e}");
+            thread::sleep(delay);
+            delay = (delay * 2).min(Duration::from_secs(10));
+        }
     })?;
     thread::spawn(move || {
         let mut state = AgentState::Idle;

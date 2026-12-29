@@ -336,7 +336,9 @@ fn inbox_delivery(fail: bool) {
     let daemon = UnixListener::bind(dir.path().join("isolated")).unwrap();
     let (sent, received) = mpsc::channel();
     let (deliver, when) = mpsc::channel();
+    let (reported, registration) = mpsc::channel();
     thread::spawn(move || {
+        let mut drop_ack = true;
         let mut next = Some(when);
         let init: Value =
             serde_json::from_str(include_str!("../../../libs/api/tests/fixtures.json")).unwrap();
@@ -352,6 +354,11 @@ fn inbox_delivery(fail: bool) {
             let result = match call["method"].as_str().unwrap() {
                 "sessions.set-variables" => {
                     assert_eq!(call["params"]["variables"]["session_id"], "scripted-acp");
+                    // Lose the first acknowledgement after reading the ID.
+                    if std::mem::take(&mut drop_ack) {
+                        continue;
+                    }
+                    reported.send(()).unwrap();
                     json!({"accepted":true,"recorded":true})
                 }
                 "inbox.status" => {
@@ -387,6 +394,7 @@ fn inbox_delivery(fail: bool) {
     let s = Session::in_dir(&[], dir);
     let mut v = s.connect();
     let snapshot = v.until(|s| s["turns"][0]["active"] == false);
+    registration.recv_timeout(Duration::from_secs(5)).unwrap();
     if fail {
         assert_eq!(snapshot["state"]["status"], "idle");
         assert_eq!(snapshot["state"]["error"], "overloaded");

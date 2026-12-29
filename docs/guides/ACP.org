@@ -39,6 +39,8 @@ Agent settings, MCP configuration, skills and writable configuration directories
 
 Install =agent-shell= and =shell-maker= alongside the [[file:../../emacs/README.org][Goblins Emacs client]]. For a checkout demo, run =just emacs-daemon= inside =nix develop=, start the separate server with =M-x goblins-start-server= and pick =codex-acp= in =M-x goblins-run=. It has the same launch choices as the native =codex= demo. Exiting that demo Emacs also stops its temporary daemon. Use a persistent server for switching computers.
 
+The first attachment waits for the daemon to learn the agent's session ID. If that report fails, the client keeps the chat running and retries in the background, spacing attempts up to ten seconds apart.
+
 On a persistent server, run =M-x goblins-run= to start a chat. Close its buffer to detach. From the other computer, connect to the same daemon using [[file:../../emacs/README.org][goblins-endpoints]] and select the running goblin with =M-x goblins-switch=. Only one viewer may attach. If the previous viewer is still there, explicitly detach it first. Pending approvals also appear in Needs you.
 
 | Key or button | Action |
