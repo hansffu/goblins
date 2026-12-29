@@ -276,6 +276,7 @@ fn replay_paging_large_tools_and_utf8() {
     let tool = &page["turns"][0]["blocks"][2];
     assert_eq!(tool["status"], "completed");
     assert_eq!(tool["truncated"], true);
+    assert_eq!(tool["text"].as_str().unwrap().len(), 256);
     let id = &tool["id"];
     assert_eq!(
         v.rpc("block", json!({"id":id,"revision":1}))["error"]["code"],
@@ -592,6 +593,8 @@ fn continue_and_interrupt_during_autonomous_work() {
     let mut v = s.connect();
     v.snapshot();
     v.submit("paused background");
+    v.submit("held");
+    v.ok("configure", json!({"id":"effort","value":"high"}));
     let paused = v.until(|s| s["state"]["pending"][0].is_object());
     assert_eq!(paused["state"]["status"], "paused");
     v.ok("continue", json!({}));
@@ -599,7 +602,10 @@ fn continue_and_interrupt_during_autonomous_work() {
     assert_eq!(live["state"]["status"], "working");
     assert_eq!(live["turns"][1]["active"], true);
     v.submit("draft");
-    assert_eq!(v.ok("interrupt", json!({}))["returned"], json!(["draft"]));
+    assert_eq!(
+        v.ok("interrupt", json!({}))["returned"],
+        json!(["held", "draft"])
+    );
     let done = v.idle();
     assert_eq!(done["state"]["pending"], json!([]));
     assert_eq!(done["state"]["usage"]["used"], 2);
@@ -630,8 +636,29 @@ fn late_output_from_a_previous_tool_does_not_start_a_turn() {
     assert_eq!(snapshot["state"]["status"], "idle");
     assert_eq!(snapshot["turns"].as_array().unwrap().len(), 1);
     assert_eq!(snapshot["turns"][0]["blocks"][2]["text"], "started");
+    let id = &snapshot["turns"][0]["blocks"][2]["id"];
+    let original = v.ok("block", json!({"id":id,"follow":true}));
+    v.submit("late");
+    let done = v.idle();
+    assert_eq!(done["turns"].as_array().unwrap().len(), 2);
+    let tool = &done["turns"][0]["blocks"][2];
+    assert_eq!(tool["id"], *id);
+    assert_eq!(tool["title"], "Watcher");
+    assert_eq!(tool["status"], "completed");
+    assert_eq!(tool["text"], "started done");
+    assert_eq!(
+        v.rpc("block", json!({"id":id,"revision":original["revision"]}))["error"]["code"],
+        -32002
+    );
+    let full = v.ok("block", json!({"id":id}));
+    let body: Value = serde_json::from_str(full["data"].as_str().unwrap()).unwrap();
+    assert_eq!(body["detail"]["status"], "completed");
+    assert_eq!(
+        done["turns"][1]["blocks"][2]["text"],
+        "- Read files (in progress)"
+    );
     v.submit("next");
-    assert_eq!(v.idle()["turns"][1]["blocks"][0]["text"], "next");
+    assert_eq!(v.idle()["turns"][2]["blocks"][0]["text"], "next");
 }
 
 #[test]
@@ -674,5 +701,74 @@ fn relay_marks_socket_loss_only_between_complete_frames() {
             );
             assert!(output.ends_with(b"\n"));
         }
+    }
+}
+
+#[test]
+fn empty_queue_never_requires_continuation() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    for prompt in ["failed", "cancelled"] {
+        v.submit(prompt);
+        let done = v.idle();
+        assert!(done["state"]["error"].is_string());
+    }
+    v.submit("fail later");
+    v.submit("recover this");
+    v.ok("configure", json!({"id":"effort","value":"high"}));
+    v.until(|s| s["state"]["status"] == "paused");
+    assert_eq!(
+        v.ok("interrupt", json!({}))["returned"],
+        json!(["recover this"])
+    );
+    v.idle();
+    v.submit("again");
+    assert_eq!(v.idle()["turns"][3]["blocks"][0]["text"], "again");
+}
+
+#[test]
+fn withdrawn_permission_is_cancelled_without_viewer_input() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("withdraw");
+    let done = v.idle();
+    assert_eq!(done["state"]["pending"], json!([]));
+    assert_eq!(done["turns"][0]["blocks"][3]["text"], " resumed");
+}
+
+#[test]
+fn subagent_sessions_keep_separate_text_controls_and_tool_ids() {
+    for s in [Session::start(&[]), Session::claude()] {
+        let mut v = s.connect();
+        v.snapshot();
+        assert_eq!(
+            s.calls()[0]["params"]["clientCapabilities"]["subagents"],
+            json!({})
+        );
+        v.submit("delegate");
+        let pending = v.until(|s| s["state"]["pending"][0].is_object());
+        let decision = &pending["state"]["pending"][0];
+        assert_eq!(decision["block"], pending["turns"][0]["blocks"][4]["id"]);
+        v.ok("answer", json!({"id":decision["id"],"option":"yes"}));
+        let done = v.idle();
+        assert_eq!(done["state"]["usage"], Value::Null);
+        assert_eq!(done["state"]["controls"][0]["id"], "model");
+        let child = &done["state"]["subagents"][0];
+        assert_eq!(child["sessionId"], "child");
+        assert_eq!(child["title"], "Checker");
+        assert_eq!(child["status"], "idle");
+        assert_eq!(child["description"], "done");
+        let blocks = done["turns"][0]["blocks"].as_array().unwrap();
+        assert_eq!(blocks.len(), 6);
+        assert_eq!(blocks[2]["title"], "Main");
+        assert_eq!(blocks[3]["kind"], "subagent");
+        assert_eq!(blocks[3]["text"], "child answer");
+        assert_eq!(blocks[3]["status"], "idle");
+        assert_eq!(blocks[4]["title"], "Checker: Read");
+        assert_eq!(blocks[4]["status"], "completed");
+        assert_eq!(blocks[5]["kind"], "assistant");
+        assert_eq!(blocks[5]["text"], "parent answer");
     }
 }

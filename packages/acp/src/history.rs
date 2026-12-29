@@ -7,8 +7,13 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 const PREVIEW: usize = 4096;
+pub fn tool_key(tool: &Value) -> String {
+    format!("tool:{}:{}", tool["sessionId"], tool["toolCallId"])
+}
 fn preview(b: &Block) -> Block {
-    let end = b.text.floor_char_boundary(PREVIEW);
+    let end = b
+        .text
+        .floor_char_boundary(if b.kind == "tool" { 256 } else { PREVIEW });
     Block {
         id: b.id.clone(),
         kind: b.kind.clone(),
@@ -18,6 +23,35 @@ fn preview(b: &Block) -> Block {
         title: b.title.clone(),
         status: b.status.clone(),
         detail: None,
+    }
+}
+fn patch(b: &mut Block, text: &str, detail: Option<Value>) {
+    b.revision += 1;
+    if let Some(d) = detail {
+        if let Some(title) = d["title"].as_str() {
+            b.title = Some(title.chars().take(256).collect())
+        }
+        if let Some(status) = d["status"].as_str() {
+            b.status = Some(status.into())
+        }
+        if b.kind == "subagent" && !d["entries"].is_array() {
+            b.text.push_str(text)
+        } else if !text.is_empty() {
+            b.text = text.into()
+        }
+        if let Some(delta) = d
+            .pointer("/_meta/terminal_output_delta/data")
+            .and_then(Value::as_str)
+        {
+            b.text.push_str(delta);
+        }
+        if let (Some(Value::Object(old)), Some(new)) = (&mut b.detail, d.as_object()) {
+            old.extend(new.clone());
+        } else {
+            b.detail = Some(d)
+        }
+    } else {
+        b.text.push_str(text)
     }
 }
 fn turn(id: String, kind: &str, parent: Option<String>) -> Turn {
@@ -49,7 +83,8 @@ impl History {
             "PRAGMA synchronous=OFF;
             CREATE TABLE turns (pos INTEGER PRIMARY KEY, id TEXT UNIQUE, parent TEXT, body TEXT);
             CREATE INDEX pages ON turns(parent,pos);
-            CREATE TABLE blocks (id TEXT PRIMARY KEY, body TEXT);",
+            CREATE TABLE blocks (id TEXT PRIMARY KEY, body TEXT);
+            CREATE TABLE block_keys (key TEXT PRIMARY KEY, turn TEXT, block TEXT);",
         )?;
         Ok(Self {
             db,
@@ -69,8 +104,57 @@ impl History {
     pub fn active(&self) -> bool {
         self.current.is_some()
     }
-    pub fn has_tool(&self, id: &Value) -> bool {
-        self.tools.contains_key(&format!("tool:{id}"))
+    // An update by itself never creates a turn. Patch the original cached
+    // block and its page preview, even if a new turn is already running.
+    pub fn patch_previous(&mut self, key: &str, text: &str, detail: &Value) -> Result<bool> {
+        if self.tools.contains_key(key) {
+            return Ok(false);
+        }
+        let rows = self
+            .db
+            .query_row(
+                "SELECT t.body,b.body FROM block_keys c JOIN turns t ON t.id=c.turn
+             JOIN blocks b ON b.id=c.block WHERE c.key=?",
+                [key],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let Some((turn, body)) = rows else {
+            return Ok(true);
+        };
+        let mut t: Turn = serde_json::from_str(&turn)?;
+        let mut b: Block = serde_json::from_str(&body)?;
+        patch(&mut b, text, Some(detail.clone()));
+        let block = preview(&b);
+        let slot = t
+            .blocks
+            .iter_mut()
+            .find(|x| x.id == b.id)
+            .ok_or_else(|| anyhow::anyhow!("missing tool preview"))?;
+        *slot = block.clone();
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "UPDATE blocks SET body=? WHERE id=?",
+            params![serde_json::to_string(&b)?, b.id],
+        )?;
+        tx.execute(
+            "UPDATE turns SET body=? WHERE id=?",
+            params![serde_json::to_string(&t)?, t.id],
+        )?;
+        tx.commit()?;
+        if t.parent.as_ref().is_none_or(|id| self.follows.contains(id)) {
+            self.changes.push(Change::Block {
+                turn_id: t.id,
+                block,
+            });
+        }
+        if self.follows.contains(&b.id) {
+            self.changes.push(Change::Invalidate {
+                id: b.id,
+                revision: b.revision,
+            });
+        }
+        Ok(true)
     }
     pub fn pending_tool(&self) -> bool {
         self.current.as_ref().is_some_and(|turn| {
@@ -183,6 +267,15 @@ impl History {
         if let Some(mut t) = self.current.take() {
             t.active = false;
             self.publish(&t)?;
+            for (key, i) in &self.tools {
+                let b = &t.blocks[*i];
+                if matches!(b.kind.as_str(), "tool" | "subagent") {
+                    self.db.execute(
+                        "INSERT OR REPLACE INTO block_keys VALUES(?,?,?)",
+                        params![key, t.id, b.id],
+                    )?;
+                }
+            }
             if let Some(mut group) = self.activity.take() {
                 group.active = false;
                 let s = group.summary.as_mut().unwrap();
@@ -198,7 +291,8 @@ impl History {
     }
     pub fn permission_block(&mut self, tool: &Value) -> Option<String> {
         self.current.as_ref()?;
-        let key = format!("tool:{}", tool.get("toolCallId")?);
+        tool.get("toolCallId")?;
+        let key = tool_key(tool);
         self.update("tool", "", Some(tool.clone()), Some(key.clone()));
         Some(self.current.as_ref()?.blocks[self.tools[&key]].id.clone())
     }
@@ -250,25 +344,7 @@ impl History {
             b.text.push_str(text);
             return;
         }
-        b.revision += 1;
-        if let Some(d) = detail {
-            if let Some(title) = d["title"].as_str() {
-                b.title = Some(title.chars().take(256).collect())
-            }
-            if let Some(status) = d["status"].as_str() {
-                b.status = Some(status.into())
-            }
-            if !text.is_empty() {
-                b.text = text.into()
-            }
-            if let (Some(Value::Object(old)), Some(new)) = (&mut b.detail, d.as_object()) {
-                old.extend(new.clone());
-            } else {
-                b.detail = Some(d)
-            }
-        } else {
-            b.text.push_str(text)
-        }
+        patch(b, text, detail);
         // Appends beyond the truncated preview change only the retrievable
         // detail. Publish the final revision with the completed turn.
         if !visible || (offset > PREVIEW && b.detail.is_none()) {
