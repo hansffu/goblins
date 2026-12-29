@@ -573,9 +573,25 @@ let
     "publishedPorts"
     "outName"
   ];
+  acpProbe =
+    name:
+    pkgs.writeShellScriptBin name ''
+      printf '%s\n' "$@"
+    '';
   acpAdapter =
     name:
     pkgs.writeShellScriptBin name ''
+      set -eu
+      if [[ -n ''${CODEX_PATH:-} ]]; then
+        argv=$("$CODEX_PATH" app-server)
+        [[ "$argv" == $'app-server\n-c\nmodel="default"\n'* ]]
+        [[ "$argv" == *$'\n-c\npermissions.goblins={filesystem={":root"="write"},network={enabled=true}}\n-c\ndefault_permissions="goblins"' ]]
+        [[ "$argv" != *approval_policy* ]]
+      else
+        export GOBLINS_GRANT_COUNT=1 GOBLINS_GRANT_0="/tmp/a b"
+        [[ $("$CLAUDE_CODE_EXECUTABLE" --print) == $'--add-dir\n/tmp/a b\n--dangerously-skip-permissions\n--print' ]]
+        [[ $("$CLAUDE_CODE_EXECUTABLE" plugin list --json) == $'plugin\nlist\n--json' ]]
+      fi
       exec ${pkgs.python3}/bin/python3 ${../packages/acp/tests/agent.py}
     '';
   acpOptions = {
@@ -587,7 +603,7 @@ let
     };
   };
   codexAcp = acpOptions // {
-    pkg = codexFake;
+    pkg = acpProbe "codex";
     acpPkg = acpAdapter "codex-acp";
     args = [
       "-c"
@@ -598,7 +614,7 @@ let
     codexSettings.model = "default";
   };
   claudeAcp = acpOptions // {
-    pkg = claudeFake;
+    pkg = acpProbe "claude";
     acpPkg = acpAdapter "claude-agent-acp";
     args = [
       "--model"
@@ -2684,6 +2700,23 @@ in
       [
         mkCodexGoblin
         mkClaudeGoblin
+      ];
+    assert builtins.all
+      (options: !(builtins.tryEval (mkClaudeGoblin (claudeAcp // options)).goblin.entry).success)
+      [
+        { args = [ "--model" ]; }
+        {
+          args = [
+            "--append-system-prompt"
+            "x"
+          ];
+        }
+        {
+          launchOptions.extra.choices.custom.args = [
+            "--mcp-config"
+            "file"
+          ];
+        }
       ];
     assert !(mkClaudeGoblin { }).goblin.bypass_permissions;
     assert (mkCodexGoblin { bypassPermissions = true; }).goblin.bypass_permissions;

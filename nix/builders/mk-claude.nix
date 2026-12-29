@@ -62,9 +62,43 @@ let
       }
     else
       mkGoblin;
+  expandedLaunchOptions = agentLaunchOptions "mkClaudeGoblin" {
+    model = name: [
+      "--model"
+      name
+    ];
+    effort = name: [
+      "--effort"
+      name
+    ];
+  } launchOptions;
+  acpArgs =
+    rest:
+    rest == [ ]
+    ||
+      builtins.elem (builtins.head rest) [
+        "-m"
+        "--model"
+        "--effort"
+      ]
+      && builtins.length rest >= 2
+      && builtins.elemAt rest 1 != ""
+      && acpArgs (pkgs.lib.drop 2 rest)
+    ||
+      builtins.match "(-m|--model|--effort)=.+" (builtins.head rest) != null
+      && acpArgs (builtins.tail rest);
   userSkills = claude.mkUserSkills skills;
   box = options.runtime or "bubblewrap" == "boxlite";
 in
+assert pkgs.lib.assertMsg (
+  protocol != "acp"
+  ||
+    acpArgs args
+    && builtins.all (
+      option:
+      builtins.all (choice: acpArgs (choice.args or [ ])) (builtins.attrValues (option.choices or { }))
+    ) (builtins.attrValues expandedLaunchOptions)
+) "mkClaudeGoblin: ACP args and launch choices accept only --model and --effort with values";
 assert claude.validate {
   inherit
     claudeConfigDir
@@ -85,16 +119,7 @@ build (
       env
       ;
     integration = "claude";
-    launchOptions = agentLaunchOptions "mkClaudeGoblin" {
-      model = name: [
-        "--model"
-        name
-      ];
-      effort = name: [
-        "--effort"
-        name
-      ];
-    } launchOptions;
+    launchOptions = expandedLaunchOptions;
     pkg = claude.mkLauncher {
       inherit
         pkg

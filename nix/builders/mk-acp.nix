@@ -32,6 +32,10 @@ let
     exec ${executable} "$@"
   '';
   claudePath = pkgs.writeShellScript "goblins-acp-claude" ''
+    # --add-dir consumes positional arguments, including CLI subcommands.
+    if [[ $1 != -* ]]; then
+      exec ${executable} "$@"
+    fi
     directories=()
     for ((i=0; i<''${GOBLINS_GRANT_COUNT:-0}; i++)); do
       key=GOBLINS_GRANT_$i
@@ -56,11 +60,20 @@ let
           runtime = "/tmp/goblins-acp-codex";
           adapter = import ../../packages/adapter-codex { inherit pkgs; };
         }}
-        overrides=("''${profile_overrides[@]}" "''${server_overrides[@]}" -c 'sandbox_mode="danger-full-access"' "''${mcp_overrides[@]}")
-        ${lib.optionalString bypassPermissions ''
-          export INITIAL_AGENT_MODE=agent-full-access
-          overrides+=(-c 'approval_policy="never"')
-        ''}
+        overrides=("''${profile_overrides[@]}" "''${server_overrides[@]}" "''${mcp_overrides[@]}")
+        # codex-acp chooses a policy per turn. Use the outer Goblins sandbox
+        # without changing the user's approval policy in ordinary sessions.
+        ${
+          if bypassPermissions then
+            ''
+              export INITIAL_AGENT_MODE=agent-full-access
+              overrides+=(-c 'sandbox_mode="danger-full-access"' -c 'approval_policy="never"')
+            ''
+          else
+            ''
+              overrides+=(-c 'permissions.goblins={filesystem={":root"="write"},network={enabled=true}}' -c 'default_permissions="goblins"')
+            ''
+        }
         ${lib.optionalString box ''
           overrides+=(-c "sqlite_home='$HOME/.goblins-codex'" -c "log_dir='$HOME/.goblins-codex'" --disable memories)
         ''}

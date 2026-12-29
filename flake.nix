@@ -36,13 +36,10 @@
         agents = llm-agents.packages.${system};
       };
       demoScopes = import ./nix/demo-goblins/scopes.nix { inherit (goblinsLib.builders) mkScope; };
-      demo =
-        assert demoGoblins.codex-acp.goblin.protocol == "acp";
-        assert demoGoblins.codex-acp.goblin.launch_options == demoGoblins.codex.goblin.launch_options;
-        goblinsLib.builders.mkGoblins {
-          goblins = demoGoblins;
-          scopes = demoScopes;
-        };
+      demo = goblinsLib.builders.mkGoblins {
+        goblins = demoGoblins;
+        scopes = demoScopes;
+      };
       # Links BoxLite. Nothing an ordinary installation holds refers to it.
       vmRunner = import ./packages/vm-runner { inherit pkgs; };
       dockerShell = import ./nix/demo-goblins/shell.nix {
