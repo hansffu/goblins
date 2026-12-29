@@ -558,3 +558,13 @@ fn interrupt_reaches_agent_before_steering_reply() {
     assert!(refused);
     assert_eq!(v.idle()["turns"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn terminal_exit_does_not_wait_for_descendant_stdout() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("inherited stdout");
+    v.idle();
+    assert!(s.dir.path().join("exited").exists());
+}

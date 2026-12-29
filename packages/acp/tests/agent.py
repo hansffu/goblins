@@ -102,6 +102,18 @@ for line in sys.stdin:
                              options=[dict(optionId="no", name="Deny", kind="reject_once"),
                                       dict(optionId="yes", name="Allow", kind="allow_once")]))
             continue
+        if prompt == "inherited stdout":
+            # The descendant retains stdout until the client reports parent exit.
+            child = """import os, time
+for _ in range(400):
+    if os.path.exists("exited") or not os.path.exists("agent"):
+        break
+    time.sleep(.02)
+"""
+            parent = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {child!r}])"
+            send(id="create", method="terminal/create", params=dict(
+                sessionId=session, command=sys.executable, args=["-c", parent]))
+            continue
         if prompt == "tools":
             send(id="write", method="fs/write_text_file", params=dict(
                 sessionId=session, path=os.path.abspath("written"), content="one\ntwo\n"))
@@ -153,7 +165,11 @@ for line in sys.stdin:
         send(id="wait", method="terminal/wait_for_exit", params=term)
     elif rid == "wait":
         assert request["result"]["exitCode"] == 0
-        send(id="output", method="terminal/output", params=term)
+        if prompt == "inherited stdout":
+            open("exited", "w").close()
+            send(id="release", method="terminal/release", params=term)
+        else:
+            send(id="output", method="terminal/output", params=term)
     elif rid == "output":
         assert request["result"]["truncated"]
         text(request["result"]["output"])

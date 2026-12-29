@@ -9,6 +9,7 @@ use std::{
     process::{Command, Stdio},
     sync::{Arc, Mutex},
     thread,
+    time::Duration,
 };
 
 #[derive(Default)]
@@ -18,7 +19,7 @@ pub struct Tools {
 }
 #[derive(Default)]
 struct Terminal {
-    pid: i32,
+    pid: Option<i32>,
     output: Vec<u8>,
     truncated: bool,
     status: Option<Value>,
@@ -26,10 +27,10 @@ struct Terminal {
 }
 impl Terminal {
     fn kill(&self) {
-        if self.status.is_none() {
+        if let Some(pid) = self.pid {
             // Each process has its own process group, including shell descendants.
             unsafe {
-                libc::kill(-self.pid, libc::SIGKILL);
+                libc::kill(-pid, libc::SIGKILL);
             }
         }
     }
@@ -115,17 +116,19 @@ impl Tools {
                 self.next += 1;
                 let id = self.next.to_string();
                 let terminal = Arc::new(Mutex::new(Terminal {
-                    pid: child.id() as i32,
+                    pid: Some(child.id() as i32),
                     ..Default::default()
                 }));
                 self.terminals.insert(id.clone(), terminal.clone());
+                let output = terminal.clone();
+                let (drained, reader) = std::sync::mpsc::channel();
                 thread::spawn(move || {
                     let mut buf = [0; 8192];
                     while let Ok(n) = read.read(&mut buf) {
                         if n == 0 {
                             break;
                         }
-                        let mut term = terminal.lock().unwrap();
+                        let mut term = output.lock().unwrap();
                         term.output.extend_from_slice(&buf[..n]);
                         if term.output.len() > limit {
                             let mut skip = term.output.len() - limit;
@@ -136,7 +139,16 @@ impl Tools {
                             term.truncated = true;
                         }
                     }
-                    let status=child.wait().map(|s|json!({"exitCode":s.code(),"signal":s.signal().map(|v|v.to_string())})).unwrap_or(json!({}));
+                    let _ = drained.send(());
+                });
+                thread::spawn(move || {
+                    let status=child.wait().map(|s| {
+                        json!({"exitCode":s.code(),"signal":s.signal().map(|v|v.to_string())})
+                    }).unwrap_or(json!({}));
+                    terminal.lock().unwrap().pid = None;
+                    // Collect final output without making command exit depend
+                    // on EOF from a descendant inheriting the same pipe.
+                    let _ = reader.recv_timeout(Duration::from_millis(50));
                     let waiters = {
                         let mut t = terminal.lock().unwrap();
                         t.status = Some(status.clone());
