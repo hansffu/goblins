@@ -791,7 +791,8 @@ With STEER, redirect the current turn using queued input and the draft."
                        (setq buffer-undo-list nil))
                      (goblins--forget-terminal)
                      (goblins-acp--schedule)
-                     (goblins--terminal-exited buffer event))))))))))
+                     (goblins--terminal-exited buffer event))))))))
+    (set-process-sentinel (get-buffer-process errors) #'ignore)))
 
 (defun goblins-acp-open (session name cwd &optional display hidden)
   "Attach to SESSION named NAME at CWD using DISPLAY unless HIDDEN."
