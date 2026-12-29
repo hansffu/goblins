@@ -304,7 +304,7 @@ shown if hidden, so the raid's hidden members are reachable from it."
   (when (goblins--in-workspace-p) (goblins--sidebar-show status))
   (goblins-show-in-workspace status session))
 
-(defun goblins--preset-open-terminal (run session agent-name mode)
+(defun goblins--preset-open-terminal (run session launch mode)
   "Attach a terminal to SESSION, started by RUN, as MODE says, and return it.
 For the focus member, remember the terminal and how it was displayed."
   (let* ((status (goblins--preset-run-status run))
@@ -314,7 +314,7 @@ For the focus member, remember the terminal and how it was displayed."
                     ('workspace (lambda (_buffer)
                                   (goblins--preset-show-in-workspace status session)))))
          (terminal (with-current-buffer status
-                     (goblins--open-terminal session agent-name
+                     (goblins--open-agent launch session (plist-get launch :agent_name)
                                              (file-name-as-directory
                                               (goblins--preset-run-directory run))
                                              (and (eq mode 'display) display)
@@ -328,7 +328,7 @@ For the focus member, remember the terminal and how it was displayed."
     (when (eql (goblins--preset-run-index run) (goblins--preset-run-focus run))
       (setf (goblins--preset-run-focus-terminal run) terminal
             (goblins--preset-run-focus-display run) display
-            (goblins--preset-run-focus-session run) (cons session agent-name)))
+            (goblins--preset-run-focus-session run) (cons session (plist-get launch :agent_name))))
     terminal))
 
 (defun goblins--preset-show-focus (run)
@@ -377,7 +377,7 @@ alone."
          (terminal
           (when mode
             (condition-case err
-                (goblins--preset-open-terminal run session (plist-get launch :agent_name) mode)
+                (goblins--preset-open-terminal run session launch mode)
               (error
                (ignore-errors (goblins--preset-request status 'sessions.stop
                                                        (list :session session)))
@@ -539,9 +539,6 @@ or `all' displays."
                      preset
                    (goblins--read-preset candidates preset))))
          (plan (goblins--preset-plan name (nth 2 (assq name candidates)))))
-    ;; Only attached members need Ghostel.
-    (unless (cl-every (lambda (member) (plist-get member :detached)) (cadr plan))
-      (goblins--require-ghostel))
     (goblins--check-launch-directory daemon directory)
     (let ((run (goblins--preset-run-create
                 :name name :status (goblins--connect daemon)
@@ -552,7 +549,13 @@ or `all' displays."
                 :show (nth 2 plan) :focus (nth 3 plan))))
       ;; Every member is checked before the first one starts, and before the
       ;; raid name is asked for.
-      (dolist (member (cadr plan)) (goblins--preset-settings run member))
+      (dolist (member (cadr plan))
+        (goblins--preset-settings run member)
+        (unless (or (plist-get member :detached)
+                    (equal (goblins--configuration-field
+                            (goblins--preset-run-configs run) :protocols
+                            (plist-get member :configuration)) "acp"))
+          (goblins--require-ghostel)))
       (setf (goblins--preset-run-dev-shells run)
             (goblins--preset-dev-shells directory (cadr plan)
                                         (goblins--preset-run-configs run) project-dev-shell))

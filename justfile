@@ -30,6 +30,9 @@ emacs-daemon *args:
     unset GOBLINS_MANIFEST
     goblins=$(nix build --out-link "$base/package" --print-out-paths .#dev-goblins)/bin/goblins
     export GOBLINS_EXECUTABLE=$goblins
+    if [[ -n "${GOBLINS_ACP_ELISP:-}" ]]; then
+      set -- --eval '(add-to-list (quote load-path) (getenv "GOBLINS_ACP_ELISP") t)' "$@"
+    fi
     # Keep the directory when the server did not stop: it is how to reach it.
     cleanup() {
       if "$goblins" --state-dir "$GOBLINS_STATE_DIR" server stop >/dev/null; then
