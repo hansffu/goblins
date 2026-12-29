@@ -29,7 +29,7 @@ mkCodexGoblin {
 }
 #+end_src
 
-Use models and effort levels the adapter offers. Launch choices override fixed defaults before the first prompt. Codex accepts =-c= overrides for =model= and =model_reasoning_effort=. Claude accepts =--model= and =--effort=. Terminal UI flags do not have a general ACP equivalent. Keep the default resume command so the adapter can load the recorded chat. Resume takes no new launch choices.
+Use models and effort levels the adapter offers. Launch choices override fixed defaults before the first prompt. Codex accepts =-c= overrides for =model= and =model_reasoning_effort=. For Claude, use only =--model= and =--effort= with values in =args= and launch choices. The builder rejects other flags. Keep the default resume command so the adapter can load the recorded chat. Resume takes no new launch choices.
 
 Agent settings, MCP configuration, skills and writable configuration directories still belong to the selected integration. With =bypassPermissions = true=, the client accepts an offered allow choice automatically. The sandbox's filesystem, network and host approval rules still apply.
 
@@ -48,11 +48,12 @@ On a persistent server, run =M-x goblins-run= to start a chat. Close its buffer 
 | =C-c C-r= | Continue after a failed turn paused the queue. |
 | =C-c C-s= | Change a supported setting. Busy agents may defer changes until the next prompt. |
 | =TAB= | Expand or collapse the item at point, including tool output or background activity. |
+| Load full text | Read a truncated history entry. Emacs follows long replies automatically while the agent writes. |
 | =M-p=, =M-n= | Move between blocks. |
 | =C-c C-l= | Fetch older history manually. |
 | =C-c C-f= | Open a sandbox file explicitly through Goblins TRAMP. |
 
-Only accepted entries travel with the chat. An unsent draft disappears on detach. If the connection closes before an acknowledgement, inspect the queue and transcript on reattachment before resubmitting. Approval buttons offer the agent's choices even when the relevant activity is collapsed.
+Only accepted entries travel with the chat. Explicit detach from either computer discards an unsent draft. If Emacs detects a broken connection, it keeps the draft in the disconnected buffer for copying, even with =goblins-kill-buffer-on-detach= enabled. If the connection closes before an acknowledgement, inspect the queue and transcript on reattachment before resubmitting. Approval buttons offer the agent's choices even when the relevant activity is collapsed.
 
 A direct human message counts as a human turn. Consecutive inbox and background turns share one summary showing the latest completed assessment. Message counts and participants depend on the evidence the agent provides and may be unavailable. Expand the summary for the agent's own work. Mailbox bodies stay in messaging. Steering promotes the active turn and shows subsequent work live.
 
