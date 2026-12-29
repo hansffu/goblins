@@ -631,6 +631,8 @@ goblin terminal create|list|read|send|run|wait|close ...  # named terminals you 
 The Nix package installs completions for Fish, Bash and Zsh, including your configuration names and live goblin names. For a manual setup, use =goblins completions fish | source= or =source <(goblins completions bash)=.
 
 * Emacs
+
+For a detachable Codex or Claude chat in Emacs, see [[file:docs/guides/ACP.org][Take an agent chat to another computer]].
 :PROPERTIES:
 :CUSTOM_ID: emacs
 :END:

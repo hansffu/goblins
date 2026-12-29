@@ -1,0 +1,75 @@
+#+title: Take an agent chat to another computer
+
+Use the Agent Client Protocol (ACP) integration to leave a Codex or Claude chat running when you close Emacs. The goblin runs one agent and one ACP client. Emacs reads the chat and sends your input. Requests to read files or run terminals execute inside the original sandbox, with its existing grants, even when you attach from another computer.
+
+* Choose a configuration
+
+Sign in to the underlying agent on the machine that runs the daemon. With Home Manager, enable ACP separately for each configuration. Omit =protocol= or set it to ="terminal"= to keep the native terminal. Generic configurations have no ACP option.
+
+#+begin_src nix
+programs.goblins = {
+  enable = true;
+  goblins = {
+    codex = { kind = "codex"; protocol = "acp"; };
+    claude = { kind = "claude"; protocol = "acp"; };
+    native = { kind = "codex"; };
+  };
+};
+#+end_src
+
+The same arguments work with =mkCodexGoblin= and =mkClaudeGoblin=. The agent package is =pkg=. To pin the adapter independently, set =acpPkg= to a package providing =bin/codex-acp= or =bin/claude-agent-acp=. The defaults come from the builder's Nixpkgs. The builder supplies the persistent client and the relay that starts for each attachment.
+
+#+begin_src nix
+mkCodexGoblin {
+  protocol = "acp";
+  pkg = pkgs.codex;
+  acpPkg = pkgs.codex-acp;
+  args = [ "-c" ''model_reasoning_effort="medium"'' ];
+  launchOptions.effort = [ "medium" "high" ];
+}
+#+end_src
+
+Use models and effort levels the adapter offers. Launch choices override fixed defaults before the first prompt. Codex accepts =-c= overrides for =model= and =model_reasoning_effort=. Claude accepts =--model= and =--effort=. Terminal UI flags do not have a general ACP equivalent. Keep the default resume command so the adapter can load the recorded chat. Resume takes no new launch choices.
+
+Agent settings, MCP configuration, skills and writable configuration directories still belong to the selected integration. With =bypassPermissions = true=, the client accepts an offered allow choice automatically. The sandbox's filesystem, network and host approval rules still apply.
+
+* Work in Emacs
+
+Install =agent-shell= and =shell-maker= alongside the [[file:../../emacs/README.org][Goblins Emacs client]]. For a checkout demo, run =just emacs-daemon= inside =nix develop=, start the separate server with =M-x goblins-start-server= and pick =codex-acp= in =M-x goblins-run=. It has the same launch choices as the native =codex= demo. Exiting that demo Emacs also stops its temporary daemon. Use a persistent server for switching computers.
+
+On a persistent server, run =M-x goblins-run= to start a chat. Close its buffer to detach. From the other computer, connect to the same daemon using [[file:../../emacs/README.org][goblins-endpoints]] and select the running goblin with =M-x goblins-switch=. Only one viewer may attach. If the previous viewer is still there, explicitly detach it first. Pending approvals also appear in Needs you.
+
+| Key or button | Action |
+|---------------+--------|
+| =RET= | Submit now, or queue while working. After success the client sends the queue as one prompt with blank lines between entries, ahead of inbox reminders. |
+| =S-RET= | While working, steer with the queue followed by your draft. A queue alone suffices. A rejection keeps both. |
+| Edit or remove | Take one entry out of the queue. Editing appends it to your local draft. |
+| =C-c C-c= | Interrupt and return queued entries to the draft in order. |
+| =C-c C-r= | Continue after a failed turn paused the queue. |
+| =C-c C-s= | Change a supported setting. Busy agents may defer changes until the next prompt. |
+| =TAB= | Expand or collapse the item at point, including tool output or background activity. |
+| =M-p=, =M-n= | Move between blocks. |
+| =C-c C-l= | Fetch older history manually. |
+| =C-c C-f= | Open a sandbox file explicitly through Goblins TRAMP. |
+
+Only accepted entries travel with the chat. An unsent draft disappears on detach. If the connection closes before an acknowledgement, inspect the queue and transcript on reattachment before resubmitting. Approval buttons offer the agent's choices even when the relevant activity is collapsed.
+
+A direct human message counts as a human turn. Consecutive inbox and background turns share one summary showing the latest completed assessment. Message counts and participants depend on the evidence the agent provides and may be unavailable. Expand the summary for the agent's own work. Mailbox bodies stay in messaging. Steering promotes the active turn and shows subsequent work live.
+
+Customize =goblins-acp-initial-turns= (10), =goblins-acp-page-size= (20) and =goblins-acp-auto-load-history= (t) for history loading. Page sizes count human turns. Set =goblins-acp-max-loaded-turns= (nil by default) to evict off-screen history from Emacs. This leaves the client cache intact. =goblins-acp-render-interval= controls batching in seconds (0.05 by default).
+
+* Command line and recovery
+
+#+begin_src sh
+goblins run codex --name assistant --detached
+goblins detach assistant
+GOBLINS_NEW_TERMINAL=1 goblins attach assistant
+#+end_src
+
+Use the detach command only when another viewer is connected. Plain attach exposes the [[file:../VIEWER.org][viewer protocol]] on a PTY for debugging. After the =ready= notification send one JSON object per line, starting with the following request.
+
+#+begin_src json
+{"jsonrpc":"2.0","id":1,"method":"attach","params":{"version":1,"limit":10}}
+#+end_src
+
+Detach from another terminal with =goblins detach assistant=. Attaching to a live goblin keeps its session, running work, accepted queue and approvals. If you stop it instead, use =goblins history= and =goblins resume ID --detached= or =M-x goblins-resume=. A new client rebuilds its disposable cache from what the agent can replay. Background grouping can change, and pending decisions, queued input and running work may be lost. If loading fails, check the server log named in the launch error and verify that the adapter supports session loading and the agent still has the recorded session.
