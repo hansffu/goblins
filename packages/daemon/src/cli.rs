@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 #[derive(Parser)]
 #[command(
     name = "goblins",
-    version,
+    version = std::env::var("GOBLINS_RELEASE_VERSION").unwrap_or_else(|_| "development".to_owned()),
     about = "Run named sandbox agents with approved package grants"
 )]
 pub struct Cli {
