@@ -49,6 +49,7 @@ The [[file:../README.org][top-level README]] is for users. This directory holds 
 - [[file:adr/0027-secrets.md][ADR 0027]] — Secrets
 - [[file:adr/0028-boxlite-runtime.md][ADR 0028]] — BoxLite as a second runtime, chosen per goblin
 - [[file:adr/0029-direct-messages.md][ADR 0029]] — Messages delivered directly to an agent's chat
+- [[file:adr/0030-sandbox-acp-client.md][ADR 0030]] — Keep the ACP client inside the sandbox
 
 * Build and run from a checkout
 
