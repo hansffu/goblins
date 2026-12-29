@@ -49,9 +49,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: false
+          persist-credentials: true
           fetch-depth: 0
-      - name: Tag the tested revision and publish generated notes
+      - name: Commit the release version, tag it and publish generated notes
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/release.py publish
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          python3 .github/release.py publish
