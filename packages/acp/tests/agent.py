@@ -80,6 +80,14 @@ for line in sys.stdin:
                 text("a" * 100)
         if prompt in ("hold", "fail later", "switch", "cancel steering"):
             continue
+        if prompt == "watch":
+            update("tool_call", toolCallId="watch", title="Watcher", status="in_progress")
+            update("tool_call_update", toolCallId="watch", rawOutput="started")
+            finish()
+            running = None
+            update("tool_call_update", toolCallId="watch", _meta=dict(terminal_output_delta="tick"))
+            update("usage_update", used=42, size=100)
+            continue
         if prompt == "paused background":
             send(id=running, error=dict(code=-32000, message="turn failed"))
             running = None

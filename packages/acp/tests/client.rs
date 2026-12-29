@@ -610,3 +610,18 @@ fn continue_and_interrupt_during_autonomous_work() {
             .any(|c| c["id"] == "bg-approval" && c["result"]["outcome"]["outcome"] == "cancelled")
     );
 }
+
+#[test]
+fn late_output_from_a_previous_tool_does_not_start_a_turn() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("watch");
+    // The usage notification follows the late output on the same ACP stream.
+    let snapshot = v.until(|s| s["state"]["usage"]["used"] == 42);
+    assert_eq!(snapshot["state"]["status"], "idle");
+    assert_eq!(snapshot["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(snapshot["turns"][0]["blocks"][2]["text"], "started");
+    v.submit("next");
+    assert_eq!(v.idle()["turns"][1]["blocks"][0]["text"], "next");
+}

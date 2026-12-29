@@ -69,6 +69,9 @@ impl History {
     pub fn active(&self) -> bool {
         self.current.is_some()
     }
+    pub fn has_tool(&self, id: &Value) -> bool {
+        self.tools.contains_key(&format!("tool:{id}"))
+    }
     pub fn pending_tool(&self) -> bool {
         self.current.as_ref().is_some_and(|turn| {
             turn.blocks.iter().any(|b| {

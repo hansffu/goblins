@@ -632,6 +632,10 @@ impl Client {
                     self.history.update("user", text, detail, None)
                 }
             }
+            // A watcher can keep emitting output after its turn. A patch
+            // alone must neither start work nor extend another cycle.
+            "tool_call_update"
+                if u["status"].is_null() && !self.history.has_tool(&u["toolCallId"]) => {}
             "agent_message_chunk"
             | "agent_thought_chunk"
             | "tool_call"
