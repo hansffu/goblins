@@ -2531,49 +2531,28 @@ impl Controller {
             ),
             None => None,
         };
-        // The complete arguments, fixed now from the manifest the launch
-        // uses, so a later edit of that file cannot change them. A host
-        // launch names its own manifest, which may not be the current one:
-        // it is read here, and the supervisor launches only the contents
-        // with this digest.
-        // Launch acceptance precedes Started. Preserve asynchronous failures
-        // for launches without options. Started confirms the actual protocol.
-        let mut protocol = self
-            .catalogue
-            .goblins
-            .get(&p.name)
-            .map(|entry| entry.protocol)
-            .unwrap_or_default();
-        let mut manifest_digest = None;
-        let arguments = match &owner {
-            Some(owner) => self
-                .catalogue
+        // Pin the protocol and any chosen arguments to the same manifest.
+        // A launch without options still reports manifest errors asynchronously.
+        let (protocol, arguments, manifest_digest) = if let Some(owner) = &owner {
+            let arguments = self.catalogue
                 .arguments(&p.name, owner.scope_name.as_deref(), &p.options)
-                .map_err(|e| (-32602, e))?,
-            None if p.options.is_empty() => {
-                protocol = goblins_runtime::config::validate(Path::new(&p.configuration))
-                    .ok()
-                    .and_then(|m| m.goblins.get(&p.name).map(|config| config.protocol))
-                    .unwrap_or_default();
-                None
-            }
-            None => {
-                let (requested, digest) =
-                    goblins_runtime::config::validate_with_digest(Path::new(&p.configuration))
-                        .map_err(|e| (-32602, e.to_string()))?;
-                manifest_digest = Some(digest);
-                protocol = requested
-                    .goblins
-                    .get(&p.name)
-                    .map(|config| config.protocol)
-                    .unwrap_or_default();
-                goblins_runtime::config::host_arguments(
-                    &requested,
-                    &p.name,
-                    p.scope.as_deref(),
-                    &p.options,
-                )
-                .map_err(|e| (-32602, e))?
+                .map_err(|e| (-32602, e))?;
+            let protocol = self.catalogue.goblins.get(&p.name)
+                .map(|entry| entry.protocol).unwrap_or_default();
+            (protocol, arguments, None)
+        } else {
+            use goblins_runtime::config;
+            match config::validate_with_digest(Path::new(&p.configuration)) {
+                Ok((requested, digest)) => {
+                    let arguments = config::host_arguments(
+                        &requested, &p.name, p.scope.as_deref(), &p.options,
+                    ).map_err(|e| (-32602, e))?;
+                    let protocol = requested.goblins.get(&p.name)
+                        .map(|config| config.protocol).unwrap_or_default();
+                    (protocol, arguments, Some(digest))
+                }
+                Err(_) if p.options.is_empty() => (Default::default(), None, None),
+                Err(e) => return Err((-32602, e.to_string())),
             }
         };
         let approved_dev_shell = match (scope, &p.dev_shell) {
@@ -6136,7 +6115,15 @@ mod tests {
             d.host(&mut host, "sessions.start", start("default", None, json!({"mode":"fast"})))
                 .is_ok()
         );
-        // Without options nothing is read or fixed.
+        // Even without options, pin the manifest we read for the viewer.
+        let accepted = d
+            .host(&mut host, "sessions.start", start("viewer", None, json!({})))
+            .unwrap();
+        assert_eq!(
+            d.host_fixed[accepted["session"].as_str().unwrap()],
+            (None, Some(digest))
+        );
+        // An unreadable manifest still fails asynchronously without options.
         let accepted = d
             .host(&mut host, "sessions.start", launch("plain", None))
             .unwrap();
