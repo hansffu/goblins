@@ -7,6 +7,9 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 const PREVIEW: usize = 4096;
+pub fn tool_key(tool: &Value) -> String {
+    format!("tool:{}:{}", tool["sessionId"], tool["toolCallId"])
+}
 fn preview(b: &Block) -> Block {
     let end = b
         .text
@@ -31,7 +34,9 @@ fn patch(b: &mut Block, text: &str, detail: Option<Value>) {
         if let Some(status) = d["status"].as_str() {
             b.status = Some(status.into())
         }
-        if !text.is_empty() {
+        if b.kind == "subagent" && !d["entries"].is_array() {
+            b.text.push_str(text)
+        } else if !text.is_empty() {
             b.text = text.into()
         }
         if let Some(delta) = d
@@ -79,7 +84,7 @@ impl History {
             CREATE TABLE turns (pos INTEGER PRIMARY KEY, id TEXT UNIQUE, parent TEXT, body TEXT);
             CREATE INDEX pages ON turns(parent,pos);
             CREATE TABLE blocks (id TEXT PRIMARY KEY, body TEXT);
-            CREATE TABLE tool_calls (key TEXT PRIMARY KEY, turn TEXT, block TEXT);",
+            CREATE TABLE block_keys (key TEXT PRIMARY KEY, turn TEXT, block TEXT);",
         )?;
         Ok(Self {
             db,
@@ -108,7 +113,7 @@ impl History {
         let rows = self
             .db
             .query_row(
-                "SELECT t.body,b.body FROM tool_calls c JOIN turns t ON t.id=c.turn
+                "SELECT t.body,b.body FROM block_keys c JOIN turns t ON t.id=c.turn
              JOIN blocks b ON b.id=c.block WHERE c.key=?",
                 [key],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
@@ -264,9 +269,9 @@ impl History {
             self.publish(&t)?;
             for (key, i) in &self.tools {
                 let b = &t.blocks[*i];
-                if b.kind == "tool" {
+                if matches!(b.kind.as_str(), "tool" | "subagent") {
                     self.db.execute(
-                        "INSERT OR REPLACE INTO tool_calls VALUES(?,?,?)",
+                        "INSERT OR REPLACE INTO block_keys VALUES(?,?,?)",
                         params![key, t.id, b.id],
                     )?;
                 }
@@ -286,7 +291,8 @@ impl History {
     }
     pub fn permission_block(&mut self, tool: &Value) -> Option<String> {
         self.current.as_ref()?;
-        let key = format!("tool:{}", tool.get("toolCallId")?);
+        tool.get("toolCallId")?;
+        let key = tool_key(tool);
         self.update("tool", "", Some(tool.clone()), Some(key.clone()));
         Some(self.current.as_ref()?.blocks[self.tools[&key]].id.clone())
     }

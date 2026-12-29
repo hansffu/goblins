@@ -729,3 +729,38 @@ fn withdrawn_permission_is_cancelled_without_viewer_input() {
     assert_eq!(done["state"]["pending"], json!([]));
     assert_eq!(done["turns"][0]["blocks"][3]["text"], " resumed");
 }
+
+#[test]
+fn subagent_sessions_keep_separate_text_controls_and_tool_ids() {
+    for s in [Session::start(&[]), Session::claude()] {
+        let mut v = s.connect();
+        v.snapshot();
+        assert_eq!(
+            s.calls()[0]["params"]["clientCapabilities"]["subagents"],
+            json!({})
+        );
+        v.submit("delegate");
+        let pending = v.until(|s| s["state"]["pending"][0].is_object());
+        let decision = &pending["state"]["pending"][0];
+        assert_eq!(decision["block"], pending["turns"][0]["blocks"][4]["id"]);
+        v.ok("answer", json!({"id":decision["id"],"option":"yes"}));
+        let done = v.idle();
+        assert_eq!(done["state"]["usage"], Value::Null);
+        assert_eq!(done["state"]["controls"][0]["id"], "model");
+        let child = &done["state"]["subagents"][0];
+        assert_eq!(child["sessionId"], "child");
+        assert_eq!(child["title"], "Checker");
+        assert_eq!(child["status"], "idle");
+        assert_eq!(child["description"], "done");
+        let blocks = done["turns"][0]["blocks"].as_array().unwrap();
+        assert_eq!(blocks.len(), 6);
+        assert_eq!(blocks[2]["title"], "Main");
+        assert_eq!(blocks[3]["kind"], "subagent");
+        assert_eq!(blocks[3]["text"], "child answer");
+        assert_eq!(blocks[3]["status"], "idle");
+        assert_eq!(blocks[4]["title"], "Checker: Read");
+        assert_eq!(blocks[4]["status"], "completed");
+        assert_eq!(blocks[5]["kind"], "assistant");
+        assert_eq!(blocks[5]["text"], "parent answer");
+    }
+}
