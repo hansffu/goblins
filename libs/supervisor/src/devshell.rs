@@ -326,6 +326,7 @@ pub fn visible_tree(
 pub fn prepare(
     reference: &str,
     cwd: &Path,
+    approved: Option<&str>,
     hint: impl FnOnce(&Path) -> Option<String>,
     evaluator: &Evaluator,
     directory: &Path,
@@ -333,28 +334,60 @@ pub fn prepare(
 ) -> Result<DevShell> {
     let (path, attr) = parse_reference(reference)?;
     let attr = attr.unwrap_or("default").to_string();
-    if !fs::metadata(&path)?.is_dir() {
-        return Err(format!("dev shell flake {} is not a directory", path.display()).into());
-    }
-    let visible = [visible_tree(&path, cwd, |tree| evaluator.covers(tree))?];
-    let (root, flake, _) = snapshot(
-        evaluator,
-        path.as_os_str(),
-        &visible,
-        true,
-        directory,
-        cancel,
-    )
-    .map_err(|e| {
-        let lock = "lock the flake on the host first (for a Git flake, flake.lock must be tracked)";
-        // First, and the remedy before the path of any length, as launch
-        // details keep only their beginning.
-        match hint(&visible[0]) {
-            Some(hint) => format!("{hint}\n{e}\n  {lock}"),
-            None => format!("{e}\n  {lock}"),
+    let (root, flake, lock) = if let Some(approved) = approved {
+        // Prefetch copies local source without evaluating flake.nix. Only
+        // evaluate the immutable copy whose full identity the owner approved.
+        let tree = visible_tree(&path, cwd, |tree| evaluator.covers(tree))?;
+        let args = [
+            "flake".into(),
+            "prefetch".into(),
+            "--json".into(),
+            path.clone().into_os_string(),
+        ];
+        let data: Value = serde_json::from_str(&evaluator.nix(
+            &args,
+            std::slice::from_ref(&tree),
+            directory,
+            cancel,
+        )?)?;
+        let root = store_path(Path::new(data["storePath"].as_str().ok_or("no source")?))?;
+        let flake = if path == tree {
+            root.clone()
+        } else {
+            root.join(path.strip_prefix(&tree)?)
+        };
+        let lock = read_lock(&flake)
+            .map_err(|_| goblins_runtime::devshell::REFRESH_BEFORE_RESUME)?;
+        if identity(&flake, &attr, &lock) != approved {
+            return Err(goblins_runtime::devshell::REFRESH_BEFORE_RESUME.into());
         }
-    })?;
-    let lock = read_lock(&flake)?;
+        (root, flake, lock)
+    } else {
+        if !fs::metadata(&path)?.is_dir() {
+            return Err(format!("dev shell flake {} is not a directory", path.display()).into());
+        }
+        let visible = [visible_tree(&path, cwd, |tree| evaluator.covers(tree))?];
+        let (root, flake, _) = snapshot(
+            evaluator,
+            path.as_os_str(),
+            &visible,
+            true,
+            directory,
+            cancel,
+        )
+        .map_err(|e| {
+            let lock =
+                "lock the flake on the host first (for a Git flake, flake.lock must be tracked)";
+            // First, and the remedy before the path of any length, as launch
+            // details keep only their beginning.
+            match hint(&visible[0]) {
+                Some(hint) => format!("{hint}\n{e}\n  {lock}"),
+                None => format!("{e}\n  {lock}"),
+            }
+        })?;
+        let lock = read_lock(&flake)?;
+        (root, flake, lock)
+    };
     let installable = installable(&root, &flake, &attr);
     let summary = summarize(evaluator, &installable, directory, cancel).map_err(|e| {
         format!(

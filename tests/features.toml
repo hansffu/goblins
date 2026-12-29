@@ -42,7 +42,7 @@ devshell = ["test_nix", "test_devshell.DevShellRefreshWorkflow"]
 raids = ["test_raids", "test_run_targets.CoordinatorWorkflow"]
 worktrees = ["test_worktrees.WorktreeWorkflow", "test_worktrees.WorktreeDelegationWorkflow"]
 messaging = ["test_raids"]
-history = ["test_history"]
+history = ["test_history", "test_raids.RaidResumeWorkflow"]
 codex = ["test_codex_config", "test_fake_codex"]
 claude = ["test_claude_config", "test_claude_rpc"]
 host-tools = ["test_host_commands", "test_editor"]
@@ -137,13 +137,13 @@ paths = ["features/secrets/*", "emacs/goblins-secrets.el"]
 
 [features.messaging]
 description = "Host conversations, questions, mailboxes, the communications log and operation completion notices"
-python = ["test_raids.CrewWorkflow", "test_raids.OwnerWorkflow", "test_raids.CrewCarriesOnWorkflow", "test_operation_notices", "test_direct_chat"]
+python = ["test_raids", "test_operation_notices", "test_direct_chat"]
 checks = ["rust"]
 paths = ["packages/daemon/src/mailbox*", "packages/daemon/src/messaging.rs", "packages/daemon/src/controller/prompts.rs", "packages/daemon/src/operation.rs", "skills/goblins-messaging/*"]
 
 [features.history]
 description = "Persistence, recreation and CLI/native/Emacs resume"
-python = ["test_docker.DockerSharedScopeWorkflow.test_raid_path_grants_across_revoke_and_engine_restart", "test_history", "test_path_grants", "test_worktrees.DevShellWorktreeWorkflow.test_resume_and_refresh_a_dev_shell_in_a_linked_worktree", "test_worktrees.DevShellWorktreeWorkflow.test_selecting_a_worktree_keeps_the_main_dev_shell_on_resume", "test_worktrees.WorktreeDelegationWorkflow", "test_worktrees.WorktreeWorkflow", "test_codex_native.NativeProtocol.test_a_recorded_conversation_gets_the_goblins_policy_and_a_missing_one_fails", "test_codex_native.NativeProtocol.test_a_terminal_resuming_the_conversation_draws_its_history", "test_codex_config.CodexConfigTests.test_a_codex_goblin_handles_its_inbox_and_resumes_its_conversation", "test_emacs.EmacsTests.test_a_status_workspace_shows_activity_messages_decisions_and_resume"]
+python = ["test_docker.DockerSharedScopeWorkflow.test_raid_path_grants_across_revoke_and_engine_restart", "test_history", "test_raids.RaidResumeWorkflow", "test_devshell.DevShellRefreshWorkflow.test_work_in_a_dev_shell_edit_the_flake_and_refresh", "test_path_grants", "test_worktrees.DevShellWorktreeWorkflow.test_resume_and_refresh_a_dev_shell_in_a_linked_worktree", "test_worktrees.DevShellWorktreeWorkflow.test_selecting_a_worktree_keeps_the_main_dev_shell_on_resume", "test_worktrees.WorktreeDelegationWorkflow", "test_worktrees.WorktreeWorkflow", "test_codex_native.NativeProtocol.test_a_recorded_conversation_gets_the_goblins_policy_and_a_missing_one_fails", "test_codex_native.NativeProtocol.test_a_terminal_resuming_the_conversation_draws_its_history", "test_codex_config.CodexConfigTests.test_a_codex_goblin_handles_its_inbox_and_resumes_its_conversation", "test_emacs.EmacsTests.test_a_status_workspace_shows_activity_messages_decisions_and_resume"]
 checks = ["rust"]
 paths = ["libs/runtime/src/history.rs", "packages/daemon/src/history.rs", "packages/daemon/src/records.rs"]
 

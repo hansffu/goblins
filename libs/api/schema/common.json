@@ -2732,6 +2732,65 @@
       "additionalProperties": false,
       "description": "name is required/nonempty for an ordinary launch and empty/omitted for recreate. Recreate forbids explicit agent_name,cwd,scope,dev_shell,raid and nonempty grants; it resolves the record and retries before ordinary validation. cwd must be absolute; dev_shell is an absolute PATH[#ATTR] reference; raid has the existing raid-name grammar. Domain validators retain diagnostics and refusal order."
     },
+    "MemberResumeParams": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "$ref": "#/definitions/OperationKey"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "target"
+      ],
+      "additionalProperties": false
+    },
+    "MemberHistoryEntry": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        },
+        "agent_name": {
+          "type": "string"
+        },
+        "configuration": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "session",
+        "agent_name",
+        "configuration"
+      ],
+      "additionalProperties": true
+    },
+    "MemberHistoryResult": {
+      "type": "object",
+      "properties": {
+        "records": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/MemberHistoryEntry"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "records",
+        "truncated"
+      ],
+      "additionalProperties": true
+    },
     "MemberLaunchParams": {
       "type": "object",
       "properties": {
@@ -11039,6 +11098,13 @@
     "SupervisorRecreate": {
       "type": "object",
       "properties": {
+        "approved_dev_shell": {
+          "type": "string",
+          "x-rust-type": "Option<String>",
+          "x-rust-field-name": "approved_dev_shell",
+          "x-rust-default": true,
+          "x-rust-skip-serializing-if": "Option::is_none"
+        },
         "packages": {
           "type": "array",
           "items": {
@@ -11120,6 +11186,7 @@
         "variables",
         "selected_directory",
         "grants",
+        "approved_dev_shell",
         "inherited_cwd"
       ],
       "x-rust-derives": [
@@ -17522,6 +17589,15 @@
       ],
       "minItems": 3,
       "maxItems": 3
+    },
+    "SandboxSessionsResumePositional": {
+      "type": "array",
+      "items": [
+        { "$ref": "#/definitions/OperationKey" },
+        { "type": "string" }
+      ],
+      "minItems": 2,
+      "maxItems": 2
     },
     "SandboxSessionsStartPositional": {
       "type": "array",

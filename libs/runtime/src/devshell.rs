@@ -50,6 +50,8 @@ pub fn identity(flake: &Path, attr: &str, lock: &Value) -> String {
     format!("{}#{attr}\n{lock}", flake.display())
 }
 
+pub const REFRESH_BEFORE_RESUME: &str = "cannot verify the workspace flake against your approved dev shell. If your goblin has Nix, ask the user to resume the helper from the host. Otherwise, run goblin devshell refresh, wait for approval, then try goblin resume again";
+
 /// Inputs to update (`Some(empty)` means all) or new inputs to lock.
 pub use goblins_protocol::contract::devshell_metadata::Changes;
 

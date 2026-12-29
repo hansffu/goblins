@@ -624,6 +624,14 @@ impl Store {
     /// conversation id, or a unique prefix of one of its ids. Names are
     /// reusable labels and select nothing.
     pub fn resolve(&self, target: &str) -> std::result::Result<&Record, String> {
+        self.resolve_visible(target, |_| true)
+    }
+
+    pub fn resolve_visible(
+        &self,
+        target: &str,
+        visible: impl Fn(&Record) -> bool,
+    ) -> std::result::Result<&Record, String> {
         if target.is_empty() {
             return Err("name a recorded goblin by id; see 'goblins history'".into());
         }
@@ -632,12 +640,17 @@ impl Store {
                 || r.sessions.iter().any(|s| s == target)
                 || r.conversation() == Some(target)
         };
-        if let Some(record) = newest_first(&self.records).into_iter().find(exact) {
+        if let Some(record) = newest_first(&self.records)
+            .into_iter()
+            .filter(|r| visible(r))
+            .find(exact)
+        {
             return Ok(record);
         }
         let prefixed: Vec<_> = self
             .records
             .values()
+            .filter(|r| visible(r))
             .filter(|r| {
                 r.id.starts_with(target) || r.sessions.iter().any(|s| s.starts_with(target))
             })

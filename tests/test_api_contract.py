@@ -405,6 +405,20 @@ class ContractTests(unittest.TestCase):
             bad=copy.deepcopy(fixtures[key]);bad["state"]="running"
             with self.assertRaises(ValidationError): reply(endpoint,"sessions.start",bad)
 
+    def test_sandbox_history_and_resume(self):
+        self.assertIsNone(contract.method("sandbox", "history.prune"))
+        self.assertTrue(contract.validate_params("sandbox", "sessions.resume", ["key", "id"]))
+        for params in ({"target": "id"}, {"key": "k", "target": "id", "configuration": "/tmp/other"}):
+            with self.assertRaises(ValidationError):
+                contract.validate_params("sandbox", "sessions.resume", params)
+        entry = dict(id="line", session="last", configuration="shell", agent_name="bob")
+        result = dict(records=[entry], truncated=False)
+        reply = dict(jsonrpc="2.0", id=1, result=result)
+        self.assertTrue(contract.validate_reply("sandbox", "history.list", reply))
+        del entry["session"]
+        with self.assertRaises(ValidationError):
+            contract.validate_reply("sandbox", "history.list", reply)
+
     def test_history_producer_results_are_precise(self):
         result_cases = contract.read("fixtures.json")["history_result_cases"]
         current = next(copy.deepcopy(case["result"]) for case in result_cases

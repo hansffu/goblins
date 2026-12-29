@@ -328,6 +328,10 @@ pub enum Command {
     Targets,
     /// Show this sandbox’s identity, policy and path grants
     Status,
+    /// List stopped conversations this raid owner may resume
+    History,
+    /// Resume a stopped member by ID, detached in this raid
+    Resume { id: String },
     /// List members created in this goblin’s raid and their path grants
     List,
     /// Stop a member created in the raid this goblin owns

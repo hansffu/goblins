@@ -317,6 +317,7 @@ impl Worker {
                             session.launch.dev_shell = Some(crate::devshell::prepare(
                                 &reference,
                                 &cwd,
+                                recreate.as_ref().and_then(|r| r.approved_dev_shell.as_deref()),
                                 |tree| {
                                     support
                                         .and_then(|s| (s.evaluation_hint)(tree, folder.as_deref()))
@@ -986,6 +987,7 @@ mod output_tests {
             session
         };
         let recreate = |worktree: Option<&str>, docker: bool, session_id: Option<&str>| Recreate {
+            approved_dev_shell: None,
             inherited_cwd: None,
             grants: vec![],
             packages: vec![],

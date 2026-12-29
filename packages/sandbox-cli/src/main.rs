@@ -218,6 +218,27 @@ fn run() -> Result<i32, String> {
                 );
                 return Ok(0);
             }
+            cli::Command::History => {
+                println!(
+                    "{}",
+                    call_typed_with_wire::<contract::sandbox::HistoryList>(
+                        contract::MailboxStatusParams {}
+                    )?
+                    .1
+                );
+                return Ok(0);
+            }
+            cli::Command::Resume { id } => {
+                let params = contract::MemberResumeParams {
+                    key: random_key()?,
+                    target: id,
+                };
+                println!(
+                    "{}",
+                    call_typed_with_wire::<contract::sandbox::SessionsResume>(params)?.1
+                );
+                return Ok(0);
+            }
             cli::Command::List => {
                 let (mut socket, _) = connect()?;
                 let (_, wire) = contract::exchange_with_wire::<contract::sandbox::SessionsList>(

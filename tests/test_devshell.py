@@ -169,13 +169,25 @@ class DevShellRefreshWorkflow(DevShellWorkflow):
 
         with step("edit the flake's source: running goblins and new members keep the trusted generation"):
             marker.write_text("edited")
-            _, early_member = self.run_member("dev")
+            early_id, early_member = self.run_member("dev")
             output, _ = self.run_in(early_member, "printf 'M=%s\\n' $DEV_MARKER")
             self.assertIn("M=original", output)
             output, code = self.run_in(shell, "goblin flake run '#default'")
             self.assertEqual(code, 1, output)
             self.assertIn("the workspace flake differs from dev shell generation 1", output)
             self.assertIn("goblin devshell refresh", output)
+
+        with step("a stopped helper cannot launch the edited workspace flake"):
+            _, code = self.run_in(shell, f"goblin stop {early_id}")
+            self.assertEqual(code, 0)
+            line = self.d.wait(lambda: self.d.record(early_id))["id"]
+            self.d.wait_record_released(line)
+            output, code = self.run_in(shell, f"goblin resume {line}")
+            self.assertNotEqual(code, 0, output)
+            self.assertIn("goblin devshell refresh", output)
+            self.assertIn("try goblin resume again", output)
+            self.assertIn("If your goblin has Nix, ask the user to resume the helper from the host", output)
+            self.assertEqual(self.d.permissions(), [])
 
         with step("diff the edit without requesting anything"):
             output, code = self.run_in(shell, "goblin devshell diff", timeout=300)
@@ -226,6 +238,12 @@ class DevShellRefreshWorkflow(DevShellWorkflow):
 
         with step("a member started now gets the new generation and refreshes to it without asking"):
             marker.write_text("edited")
+            output, code = self.run_in(shell, f"goblin resume {line}")
+            self.assertEqual(code, 0, output)
+            resumed = self.d.wait(lambda: next((r for r in self.d.rpc.call("sessions.list", {})
+                                               if r["recreated_from"] == line and r["state"] == "running"), None))
+            self.assertEqual(resumed["created_by"]["id"], record["id"])
+            self.assertEqual(self.d.cli("exec", resumed["id"], "--", "printenv", "DEV_MARKER").stdout.strip(), "edited")
             _, member = self.run_member("dev")
             output, _ = self.run_in(member, "printf 'C=%s\\n' $DEV_MARKER")
             self.assertIn("C=edited", output)

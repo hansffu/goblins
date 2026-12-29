@@ -37,6 +37,7 @@ pub(super) fn decode_stdio(value: Value, d: &mut Descriptors) -> io::Result<Stdi
 
 fn recreate_to_wire(value: &crate::Recreate) -> contract::Recreate {
     contract::Recreate {
+        approved_dev_shell: value.approved_dev_shell.clone(),
         inherited_cwd: value.inherited_cwd.clone(),
         grants: Some(value.grants.clone()),
         packages: value.packages.clone(),
@@ -48,6 +49,7 @@ fn recreate_to_wire(value: &crate::Recreate) -> contract::Recreate {
 }
 fn recreate_from_wire(value: contract::Recreate) -> crate::Recreate {
     crate::Recreate {
+        approved_dev_shell: value.approved_dev_shell,
         inherited_cwd: value.inherited_cwd,
         grants: value.grants.unwrap_or_default(),
         packages: value.packages,

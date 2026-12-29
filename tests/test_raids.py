@@ -386,6 +386,190 @@ class OwnerWorkflow(RaidWorkflow):
             self.assertEqual(d.get(later)["state"], "running")
 
 
+class RaidResumeWorkflow(RaidWorkflow):
+    def setUp(self):
+        super().setUp()
+        self.owner = self.d.start(agent_name="alice")["session"]
+        self.goblin(self.owner, "goblin raid create crew")
+
+    def history(self):
+        return self.json(self.owner, "goblin history")["records"]
+
+    def sandbox(self, session, method, params):
+        peer = RPC(self.d.state / session / "resources/request.sock")
+        try:
+            return peer.call(method, params)
+        finally:
+            peer.close()
+
+    def stop_helper(self, session):
+        self.goblin(self.owner, f"goblin stop {session}")
+        self.stopped(session)
+        line = self.d.wait(lambda: self.d.record(session))["id"]
+        self.d.wait_record_released(line)
+        return line
+
+    def hidden(self, *targets):
+        self.assertEqual(self.history(), [])
+        for target in targets:
+            with self.assertRaisesRegex(ValueError, "no recorded goblin"):
+                self.sandbox(self.owner, "sessions.resume", {"key": uuid.uuid4().hex, "target": target})
+
+    def test_owner_and_host_continue_the_same_conversation(self):
+        d = self.d
+        owner = self.owner
+        first = d.member(owner, agent_name="bob")["session"]
+        self.goblin(first, "goblin variable set session_id=review21")
+        line = self.stop_helper(first)
+        # Stopping a released session by retained ID is a no-op.
+        d.rpc.call("sessions.stop", {"session": first})
+        self.assertEqual(self.history(), [dict(id=line, session=first, agent_name="bob", configuration="shell")])
+        with self.assertRaisesRegex(ValueError, "no recorded goblin"):
+            self.sandbox(owner, "sessions.resume", dict(key="name", target="bob"))
+        with self.assertRaisesRegex(ValueError, "-32601"):
+            self.sandbox(owner, "history.prune", {"keep": 0})
+        with self.assertRaisesRegex(ValueError, "-32602"):
+            self.sandbox(owner, "sessions.resume", dict(key="override", target=line, raid="other"))
+        # Every live and stopped goblin on this server shares the instance prefix.
+        for target in (first.split("-s")[0], "review21", first, line):
+            launch = self.json(owner, f"goblin resume {target}")
+            session = launch["session"]
+            self.assertEqual(launch["state"], "starting")
+            self.assertNotEqual(session, first)
+            current = self.running(session)
+            self.assertTrue(current["terminal_detached"])
+            self.assertEqual(current["recreated_from"], line)
+            self.assertEqual(current["raid"]["id"], d.get(owner)["raid"]["id"])
+            self.assertEqual(current["created_by"]["id"], owner)
+            self.assertEqual(self.history(), [])
+            self.goblin(owner, "goblin send bob --message continue")
+            self.assertEqual(self.next_message(session)["body"], "continue")
+            self.assertEqual(self.stop_helper(session), line)
+        host = json.loads(d.cli("resume", "--detached", first).stdout)["session"]
+        self.assertIsNone(self.running(host)["raid"])
+        terminal = d.terminal(dict(session=host, terminal=d.get(host)["terminal"]))
+        self.addCleanup(terminal.close)
+        terminal.sendall(b"exit\n")
+        self.stopped(host)
+        d.wait_record_released(line)
+        self.hidden(first, line, host)
+
+    def test_host_and_owner_compete_for_one_record(self):
+        d = self.d
+        line = self.stop_helper(d.member(self.owner)["session"])
+        peer = RPC(d.state / self.owner / "resources/request.sock")
+        self.addCleanup(peer.close)
+        peer.send("sessions.resume", dict(key="owner", target=line))
+        d.rpc.send("sessions.start", dict(key="host", recreate=line, configuration=str(d.manifest),
+                                          rows=24, cols=80, detached=True))
+        owner, host = receive(peer.peer), receive(d.rpc.peer)
+        self.assertEqual(sum("result" in reply for reply in (owner, host)), 1, (owner, host))
+        winner = self.running((owner if "result" in owner else host)["result"]["session"])
+        self.assertEqual(winner["recreated_from"], line)
+        self.assertEqual(winner["raid"] is None, "result" in host)
+
+    def test_unavailable_history(self):
+        other = Daemon(state_home=self.d.state_home)
+        self.addCleanup(other.close)
+        owner = other.start()["session"]
+        other.member(owner)
+        for method, params in (("history.list", {}), ("sessions.resume", dict(key="resume", target="missing"))):
+            peer = RPC(other.state / owner / "resources/request.sock")
+            self.addCleanup(peer.close)
+            with self.assertRaisesRegex(ValueError, "no session history"):
+                peer.call(method, params)
+
+    def test_transfer_pause_and_dissolution_revoke_creation(self):
+        d = self.d
+        other = d.start(agent_name="carol")["session"]
+        self.cli("raid", "invite", "crew", "carol")
+        before = self.stop_helper(d.member(self.owner)["session"])
+        after = d.member(self.owner)["session"]
+        with self.assertRaisesRegex(ValueError, "only a raid owner"):
+            self.sandbox(other, "history.list", {})
+        with self.assertRaisesRegex(ValueError, "only a raid owner"):
+            self.sandbox(other, "sessions.resume", dict(key="denied", target=before))
+        self.cli("raid", "set-owner", "crew", "carol")
+        self.assertEqual(self.json(other, "goblin history")["records"], [])
+        with self.assertRaisesRegex(ValueError, "no recorded goblin"):
+            self.sandbox(other, "sessions.resume", dict(key="transfer", target=before))
+        self.cli("raid", "set-owner", "crew", "alice")
+        self.stop_helper(after)
+        self.hidden(before, after)
+        fresh = self.stop_helper(d.member(self.owner)["session"])
+        self.assertEqual(self.history()[0]["id"], fresh)
+        self.goblin(self.owner, "goblin raid leave")
+        self.cli("raid", "invite", "crew", "alice")
+        self.cli("raid", "set-owner", "crew", "alice")
+        self.hidden(fresh)
+        fresh = self.stop_helper(d.member(self.owner)["session"])
+        self.cli("raid", "destroy", "crew")
+        self.goblin(self.owner, "goblin raid create crew")
+        self.hidden(fresh)
+
+    def test_host_stop_kick_and_terminal_exits(self):
+        d = self.d
+        stopped = d.member(self.owner)["session"]
+        d.cli("stop", stopped)
+        self.stopped(stopped)
+        kicked = d.member(self.owner)["session"]
+        d.rpc.call("raids.kick", dict(raid="crew", session=kicked))
+        invited = d.start()["session"]
+        self.cli("raid", "invite", "crew", kicked, invited)
+        for session in (kicked, invited):
+            peer = d.terminal(dict(session=session, terminal=d.get(session)["terminal"]))
+            self.addCleanup(peer.close)
+            peer.sendall(b"exit\n")
+            self.stopped(session)
+        self.hidden(kicked, invited, stopped)
+        for command in (b"exit\n", b"exec sh -c 'kill -KILL $$'\n"):
+            launch = d.member(self.owner)
+            peer = d.terminal(launch)
+            self.addCleanup(peer.close)
+            peer.sendall(command)
+            self.stopped(launch["session"])
+            d.wait_record_released(d.wait(lambda: d.record(launch["session"]))["id"])
+            self.assertIn(launch["session"], [r["session"] for r in self.history()])
+        d.rpc.call("history.prune", {"keep": 0})
+        self.hidden(launch["session"])
+
+    def test_recorded_access_and_current_configuration_after_failed_start(self):
+        d = self.d
+        temp = tempfile.TemporaryDirectory(prefix="resume-grant-", dir="/tmp")
+        self.addCleanup(temp.cleanup)
+        path = Path(temp.name) / "private"
+        path.write_text("review")
+        gone = path.with_name("gone")
+        gone.write_text("obsolete")
+        for file in (path, gone):
+            d.cli("grant", self.owner, "--ro", file)
+        first = d.member(self.owner)["session"]
+        line = self.stop_helper(first)
+        for file in (path, gone):
+            d.cli("revoke", self.owner, file)
+        gone.unlink()
+        self.assertNotEqual(self.goblin(self.owner, f"cat {path}", check=False).returncode, 0)
+        config = json.loads(Path(d.manifest).read_text())
+        shell = config["goblins"].pop("shell")
+        config["goblins"]["other"] = dict(shell, allowed_run_targets=[])
+        manifest = Path(d.temp.name) / "without-shell.json"
+        manifest.write_text(json.dumps(config))
+        d.start("other", manifest=manifest)
+        failed = self.json(self.owner, f"goblin resume {line}")["session"]
+        d.wait(lambda: d.get(failed)["state"] == "failed")
+        d.wait_record_released(line)
+        self.assertEqual(self.history()[0]["id"], line)
+        config["goblins"]["shell"] = dict(shell, description="Current shell", allowed_run_targets=[])
+        manifest = manifest.with_name("changed.json")
+        manifest.write_text(json.dumps(config))
+        d.start("other", manifest=manifest)
+        resumed = self.json(self.owner, f"goblin resume {line}")["session"]
+        current = self.running(resumed)
+        self.assertEqual(current["description"], "Current shell")
+        self.assertIn(str(gone), str(current["skipped"]))
+        self.assertEqual(self.goblin(resumed, f"cat {path}").stdout, "review")
+
+
 class CrewCarriesOnWorkflow(RaidWorkflow):
     """The owner leaves; the host picks a new one and the crew keeps working
     in the first owner's snapshot (a --workspace server)."""

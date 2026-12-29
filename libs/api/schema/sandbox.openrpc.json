@@ -224,6 +224,87 @@
       }
     },
     {
+      "name": "history.list",
+      "description": "List stopped conversations eligible under uninterrupted ownership of this raid.",
+      "paramStructure": "either",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "common.json#/definitions/MemberHistoryResult"
+        }
+      },
+      "errors": [
+        {
+          "$ref": "common.json#/components/errors/InvalidParameters"
+        },
+        {
+          "$ref": "common.json#/components/errors/StaleOrConflictingOperation"
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/MailboxStatusParams"
+      },
+      "x-positional-schema": {
+        "type": "array",
+        "items": false,
+        "minItems": 0,
+        "maxItems": 0
+      },
+      "x-rust-name": "HistoryList"
+    },
+    {
+      "name": "sessions.resume",
+      "description": "Resume an eligible conversation detached as a created member of the same raid.",
+      "paramStructure": "either",
+      "params": [
+        {
+          "name": "key",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/MemberResumeParams/properties/key"
+          }
+        },
+        {
+          "name": "target",
+          "required": true,
+          "schema": {
+            "$ref": "common.json#/definitions/MemberResumeParams/properties/target"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "common.json#/definitions/MemberLaunchResult"
+        }
+      },
+      "errors": [
+        {
+          "$ref": "common.json#/components/errors/InvalidParameters"
+        },
+        {
+          "$ref": "common.json#/components/errors/RecordAbsentOrNoLongerRetained"
+        },
+        {
+          "$ref": "common.json#/components/errors/StaleOrConflictingOperation"
+        },
+        {
+          "$ref": "common.json#/components/errors/ResourceLimitOrUnavailableRuntime"
+        }
+      ],
+      "x-params-schema": {
+        "$ref": "common.json#/definitions/MemberResumeParams"
+      },
+      "x-positional-schema": {
+        "$ref": "common.json#/x-positional-schemas/SandboxSessionsResumePositional"
+      },
+      "x-rust-name": "SessionsResume",
+      "x-client-result-schema": {
+        "$ref": "common.json#/definitions/MemberLaunchReply"
+      }
+    },
+    {
       "name": "sessions.start",
       "description": "Accept a member launch in the caller-owned raid with its fixed policy, workspace and launch options.",
       "paramStructure": "either",

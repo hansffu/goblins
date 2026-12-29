@@ -1,0 +1,21 @@
+#+title: Continue a stopped raid helper
+
+A raid owner can bring a reviewer back for another round in the same conversation. Run these commands inside the owner's sandbox.
+
+#+begin_src sh
+goblin history
+goblin resume k3f9x2ab
+goblin list
+#+end_src
+
+Choose an =id= from the newest-first JSON =records= list. Each entry also gives the last =session= ID, =agent_name= and =configuration=. A true =truncated= means older entries did not fit. You can also use an earlier session ID, an agent conversation ID or a unique prefix of a record or session ID. Names can be reused and cannot select history.
+
+Resume returns a new =session= and its =agent_name= in state =starting=. Check for =running= before sending work. The member starts detached in the existing raid with a fresh inbox and terminal. You can stop and resume it again. A failed start leaves the record available after cleanup.
+
+The daemon uses its current configuration of the recorded name and follows [[file:../USAGE.org#resuming-conversations][host resume]] for the conversation, working directory, packages, scope, dev shell, Docker and grants. This can restore access you can no longer delegate or a configuration you can no longer run. The host can inspect skipped resources in the session record.
+
+If the helper used a dev shell, resume waits for startup. The workspace must match your current approved flake source, attribute and lock. If it changed and =goblin status= shows =Nix: available=, ask the user to run =goblins resume ID= on the host. This starts the helper outside the raid. Otherwise, for a changed flake run =goblin devshell refresh=, wait for approval and retry =goblin resume ID=. If the lock itself changed, follow the refresh command’s instructions to restore the trusted lock and request the update. Only the host can resume a different dev shell.
+
+You can resume only helpers you created during uninterrupted ownership that stopped as created members. Your stop, a voluntary exit, an exit typed in the terminal and a crash qualify. A human stop request, kick or successful host resume ends access. Invited members never qualify. Transferring ownership, pausing or dissolving the raid ends these rights even for running helpers. Taking ownership back or reusing the raid name does not restore them.
+
+In Emacs, =M-x goblins-resume= performs a host resume outside the raid. To keep the helper in the raid, use the owner's terminal for the commands above. Only the host can prune history.
