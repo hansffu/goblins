@@ -1,0 +1,351 @@
+//! A single owner serializes history writes, snapshot boundaries and subscriptions.
+//! Only the current turn and its activity summary need to stay resident.
+use crate::viewer::*;
+use anyhow::{Result, ensure};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+
+const PREVIEW: usize = 4096;
+fn preview(b: &Block) -> Block {
+    let end = b.text.floor_char_boundary(PREVIEW);
+    Block {
+        id: b.id.clone(),
+        kind: b.kind.clone(),
+        revision: b.revision,
+        text: b.text[..end].to_owned(),
+        truncated: end < b.text.len() || b.detail.is_some(),
+        title: b.title.clone(),
+        status: b.status.clone(),
+        detail: None,
+    }
+}
+fn turn(id: String, kind: &str, parent: Option<String>) -> Turn {
+    Turn {
+        id,
+        kind: kind.into(),
+        active: true,
+        parent,
+        blocks: vec![],
+        summary: None,
+    }
+}
+
+pub struct History {
+    db: Connection,
+    next: u64,
+    current: Option<Turn>,
+    activity: Option<Turn>,
+    tools: HashMap<String, usize>,
+    dirty: HashSet<usize>,
+    pub changes: Vec<Change>,
+    pub follows: HashSet<String>,
+}
+impl History {
+    pub fn new() -> Result<Self> {
+        // Empty filename requests a private temporary database, deleted on close.
+        let db = Connection::open("")?;
+        db.execute_batch(
+            "PRAGMA synchronous=OFF;
+            CREATE TABLE turns (pos INTEGER PRIMARY KEY, id TEXT UNIQUE, parent TEXT, body TEXT);
+            CREATE INDEX pages ON turns(parent,pos);
+            CREATE TABLE blocks (id TEXT PRIMARY KEY, body TEXT);",
+        )?;
+        Ok(Self {
+            db,
+            next: 0,
+            current: None,
+            activity: None,
+            tools: Default::default(),
+            dirty: Default::default(),
+            changes: vec![],
+            follows: Default::default(),
+        })
+    }
+    pub fn id(&mut self, prefix: &str) -> String {
+        self.next += 1;
+        format!("{prefix}{}", self.next)
+    }
+    pub fn active(&self) -> bool {
+        self.current.is_some()
+    }
+    fn visible(&self) -> bool {
+        self.current
+            .as_ref()
+            .and_then(|t| t.parent.as_ref())
+            .is_none_or(|p| self.follows.contains(p))
+    }
+    fn publish(&mut self, t: &Turn) -> Result<()> {
+        let mut p = turn(t.id.clone(), &t.kind, t.parent.clone());
+        p.active = t.active;
+        p.summary = t.summary.clone();
+        p.blocks = t.blocks.iter().map(preview).collect();
+        self.db.execute("INSERT INTO turns(id,parent,body) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body,parent=excluded.parent",
+            params![p.id,p.parent,serde_json::to_string(&p)?])?;
+        if p.parent.is_none() || self.visible() {
+            self.changes.push(Change::Turn { turn: p })
+        }
+        Ok(())
+    }
+    pub fn begin(&mut self, human: bool) -> Result<()> {
+        ensure!(!self.active(), "turn already running");
+        if human {
+            self.activity = None
+        } else {
+            let mut group = self.activity.take().unwrap_or_else(|| {
+                let mut t = turn(self.id("a"), "activity", None);
+                t.summary = Some(Summary {
+                    participants: vec![],
+                    count: None,
+                    assessment: String::new(),
+                });
+                t
+            });
+            group.active = true;
+            self.publish(&group)?;
+            self.activity = Some(group);
+        }
+        let t = turn(
+            self.id("t"),
+            if human { "human" } else { "background" },
+            self.activity.as_ref().map(|a| a.id.clone()),
+        );
+        self.publish(&t)?;
+        self.current = Some(t);
+        Ok(())
+    }
+    pub fn promote(&mut self) -> Result<()> {
+        if let Some(mut group) = self.activity.take() {
+            let mut t = self.current.take().unwrap();
+            t.parent = None;
+            t.kind = "human".into();
+            self.publish(&t)?;
+            self.current = Some(t);
+            let prior: bool = self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM turns WHERE parent=?)",
+                [&group.id],
+                |r| r.get(0),
+            )?;
+            if prior {
+                group.active = false;
+                self.publish(&group)?
+            } else {
+                self.db
+                    .execute("DELETE FROM turns WHERE id=?", [&group.id])?;
+                self.changes.push(Change::Remove { id: group.id });
+            }
+        }
+        Ok(())
+    }
+    pub fn flush(&mut self) -> Result<()> {
+        if self.dirty.is_empty() {
+            return Ok(());
+        }
+        let t = self.current.as_ref().unwrap();
+        let tx = self.db.transaction()?;
+        for i in self.dirty.drain() {
+            let b = &t.blocks[i];
+            tx.execute(
+                "INSERT OR REPLACE INTO blocks VALUES(?,?)",
+                params![b.id, serde_json::to_string(b)?],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn end(&mut self, success: bool) -> Result<()> {
+        self.flush()?;
+        if let Some(mut t) = self.current.take() {
+            t.active = false;
+            self.publish(&t)?;
+            if let Some(mut group) = self.activity.take() {
+                group.active = false;
+                let s = group.summary.as_mut().unwrap();
+                if success && let Some(b) = t.blocks.iter().rev().find(|b| b.kind == "assistant") {
+                    s.assessment = preview(b).text;
+                }
+                for b in &t.blocks {
+                    if let Some(messages) = b
+                        .detail
+                        .as_ref()
+                        .and_then(|d| d.pointer("/_meta/goblins/messages"))
+                        .and_then(Value::as_array)
+                    {
+                        for msg in messages {
+                            if let Some(name) = msg["sender"].as_str() {
+                                *s.count.get_or_insert(0) += 1;
+                                if !s.participants.iter().any(|n| n == name) {
+                                    s.participants.push(name.into())
+                                }
+                            }
+                        }
+                    }
+                }
+                self.publish(&group)?;
+                self.activity = Some(group);
+            }
+        }
+        self.tools.clear();
+        Ok(())
+    }
+    pub fn update(&mut self, kind: &str, text: &str, detail: Option<Value>, key: Option<String>) {
+        let visible = self.visible();
+        let id = self.id("b");
+        let t = self.current.as_mut().unwrap();
+        let index = key
+            .as_ref()
+            .and_then(|k| self.tools.get(k).copied())
+            .or_else(|| {
+                (key.is_none()
+                    && detail.is_none()
+                    && t.blocks
+                        .last()
+                        .is_some_and(|b| b.kind == kind && b.detail.is_none()))
+                .then(|| t.blocks.len() - 1)
+            });
+        let i = index.unwrap_or_else(|| {
+            let i = t.blocks.len();
+            if let Some(k) = key {
+                self.tools.insert(k, i);
+            }
+            t.blocks.push(Block {
+                id,
+                kind: kind.into(),
+                revision: 0,
+                text: String::new(),
+                title: None,
+                status: None,
+                truncated: false,
+                detail: None,
+            });
+            i
+        });
+        self.dirty.insert(i);
+        let b = &mut t.blocks[i];
+        let offset = b.text.len();
+        b.revision += 1;
+        if let Some(d) = detail {
+            if let Some(title) = d["title"].as_str() {
+                b.title = Some(title.chars().take(256).collect())
+            }
+            if let Some(status) = d["status"].as_str() {
+                b.status = Some(status.into())
+            }
+            if !text.is_empty() {
+                b.text = text.into()
+            }
+            if let (Some(Value::Object(old)), Some(new)) = (&mut b.detail, d.as_object()) {
+                old.extend(new.clone());
+            } else {
+                b.detail = Some(d)
+            }
+        } else {
+            b.text.push_str(text)
+        }
+        if !visible {
+            return;
+        }
+        if index.is_some() && b.detail.is_none() && b.text.len() <= PREVIEW {
+            self.changes.push(Change::Append {
+                turn_id: t.id.clone(),
+                id: b.id.clone(),
+                field: "text".into(),
+                revision: b.revision,
+                offset: offset as u64,
+                text: text.into(),
+            });
+        } else {
+            self.changes.push(Change::Block {
+                turn_id: t.id.clone(),
+                block: preview(b),
+            });
+        }
+        if self.follows.contains(&b.id) {
+            self.changes.push(Change::Invalidate {
+                id: b.id.clone(),
+                revision: b.revision,
+            })
+        }
+    }
+    pub fn page(&mut self, parent: Option<&str>, cursor: Option<&str>, limit: u64) -> Result<Page> {
+        ensure!(limit <= 100, "page limit exceeded");
+        if let Some(id) = parent {
+            ensure!(
+                id.starts_with('a')
+                    && self.db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM turns WHERE id=?)",
+                        [id],
+                        |r| r.get::<_, bool>(0)
+                    )?,
+                "unknown activity"
+            );
+        }
+        if let Some(t) = self.current.take() {
+            let n = self.changes.len();
+            self.publish(&t)?;
+            self.changes.truncate(n);
+            self.current = Some(t);
+        }
+        let before = if let Some(id) = cursor.filter(|id| *id != "latest") {
+            self.db
+                .query_row(
+                    "SELECT pos FROM turns WHERE id=? AND parent IS ?",
+                    params![id, parent],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+                .ok_or_else(|| anyhow::anyhow!("stale cursor"))?
+        } else {
+            i64::MAX
+        };
+        let mut query = self
+            .db
+            .prepare("SELECT body FROM turns WHERE parent IS ? AND pos<? ORDER BY pos DESC")?;
+        let mut rows = query.query(params![parent, before])?;
+        let mut turns: Vec<Turn> = vec![];
+        let mut bytes = 0;
+        let mut count = 0;
+        let mut next = None;
+        while let Some(row) = rows.next()? {
+            let body: String = row.get(0)?;
+            let t: Turn = serde_json::from_str(&body)?;
+            let slot = t.kind != "activity";
+            if (slot && count >= limit && !t.active)
+                || (!turns.is_empty() && bytes + body.len() > 1048576)
+            {
+                next = turns.last().map(|t| t.id.clone());
+                // A zero-window attachment to an idle human turn still needs a way back.
+                if turns.is_empty() {
+                    next = Some("latest".into())
+                }
+                break;
+            }
+            bytes += body.len();
+            count += u64::from(slot);
+            turns.push(t);
+        }
+        turns.reverse();
+        Ok(Page {
+            turns,
+            cursor: next,
+        })
+    }
+    pub fn chunk(&mut self, id: String, revision: Option<u64>, offset: u64) -> Result<Chunk> {
+        self.flush()?;
+        let body: String = self
+            .db
+            .query_row("SELECT body FROM blocks WHERE id=?", [&id], |r| r.get(0))?;
+        let b: Block = serde_json::from_str(&body)?;
+        ensure!(revision.is_none_or(|r| r == b.revision), "stale revision");
+        let start = offset as usize;
+        ensure!(body.is_char_boundary(start), "invalid UTF-8 offset");
+        let end = body.floor_char_boundary(start + 65536);
+        Ok(Chunk {
+            id,
+            revision: b.revision,
+            offset,
+            data: body[start..end].into(),
+            next: (end < body.len()).then_some(end as u64),
+        })
+    }
+}
