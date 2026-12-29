@@ -384,5 +384,24 @@ input()"))
       (should (equal "Disconnected" (plist-get goblins-acp--state :status)))
       (should (string-empty-p (goblins-acp--draft))))))
 
+(ert-deftest goblins-acp-coalesces-invalidations-while-fetching ()
+  (goblins-test--viewer
+    (goblins-acp--fetch "b3")
+    (dotimes (i 5)
+      (goblins-acp--change (list :type "invalidate" :id "b3" :revision (+ 3 i))))
+    ;; Attach and one block request, despite a slow round trip.
+    (should (= 2 (length sent)))
+    (goblins-acp--receive (list :id 2 :result (plist-get (goblins-acp--json (nth 7 frames)) :result)))
+    (goblins-acp--render)
+    (should (string-search "Héllo!" (buffer-string)))
+    (should (= 3 (length sent)))
+    (should (equal (plist-get (car sent) :params) '(:id "b3" :follow t)))
+    (goblins-acp--receive
+     '(:id 3 :result (:id "b3" :revision 7 :offset 0 :next nil
+                      :data "{\"id\":\"b3\",\"revision\":7,\"kind\":\"assistant\",\"text\":\"caught up\",\"truncated\":false}")))
+    (goblins-acp--render)
+    (should (string-search "caught up" (buffer-string)))
+    (should (= 3 (length sent)))))
+
 (provide 'goblins-acp-tests)
 ;;; goblins-acp-tests.el ends here

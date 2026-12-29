@@ -173,13 +173,17 @@
        (remhash id goblins-acp--activities)
        (goblins-acp--report err)))))
 
+(cl-defstruct goblins-acp--fetch dirty)
+
 (defun goblins-acp--fetch (id)
-  "Follow ID.  A fresh token invalidates outstanding chunks on change."
-  (let ((token (make-symbol "loading")))
+  "Follow ID with at most one outstanding request, even on a slow link."
+  (if-let* ((pending (gethash id goblins-acp--fetches)))
+      (setf (goblins-acp--fetch-dirty pending) t)
     (unless (gethash id goblins-acp--details)
       (puthash id 'loading goblins-acp--details))
-    (puthash id token goblins-acp--fetches)
-    (goblins-acp--chunk id token nil 0 nil)))
+    (let ((token (make-goblins-acp--fetch)))
+      (puthash id token goblins-acp--fetches)
+      (goblins-acp--chunk id token nil 0 nil))))
 
 (defun goblins-acp--chunk (id token revision offset parts)
   (goblins-acp--request
@@ -197,6 +201,7 @@
                (/= offset (plist-get chunk :offset))
                (and revision (/= revision rev))
                (and next (/= next (+ offset (string-bytes data)))))
+           (remhash id goblins-acp--fetches)
            (goblins-acp--fetch id))
           (next (goblins-acp--chunk id token rev next chunks))
           (t
@@ -212,15 +217,20 @@
                                    (cl-loop for group being the hash-values of goblins-acp--activities
                                             append (cdr group))))
                (when-let* ((old (goblins-acp--find id (plist-get turn :blocks)))
-                           ((not (goblins-acp--lazy-p old))))
+                           ((not (goblins-acp--lazy-p old)))
+                           ((<= (plist-get old :revision) rev)))
                  (setf (plist-get turn :blocks)
-                       (goblins-acp--upsert block (plist-get turn :blocks)))))))))))
+                       (goblins-acp--upsert block (plist-get turn :blocks)))))
+             ;; Show the completed revision while catching up on changes.
+             (when (goblins-acp--fetch-dirty token)
+               (goblins-acp--fetch id))))))))
    (lambda (err)
      (when (eq token (gethash id goblins-acp--fetches))
+       (remhash id goblins-acp--fetches)
        (if (and revision (eq -32002 (plist-get err :code)))
            (goblins-acp--fetch id)
-         (remhash id goblins-acp--fetches)
-         (remhash id goblins-acp--details)
+         (when (eq 'loading (gethash id goblins-acp--details))
+           (remhash id goblins-acp--details))
          (goblins-acp--report err))))))
 
 (defun goblins-acp--collapse (id)
