@@ -1514,16 +1514,10 @@ workspace or showing the sidebar as needed."
     (goblins-select-external (get-text-property (line-beginning-position) 'goblins-external)))
    ((or (get-text-property (line-beginning-position) 'goblins-id)
         (get-text-property (line-beginning-position) 'goblins-detail))
-    (let ((source (goblins--sidebar-ensure-source))
-          (id (or (get-text-property (line-beginning-position) 'goblins-id)
-                  (get-text-property (line-beginning-position) 'goblins-detail)))
-          (window (selected-window)))
-      (goblins-open-session source id)
-      ;; Attached elsewhere, it was at most detached: stay here to try again,
-      ;; unless `goblins-workspace-buffer-alist' has no sidebar and closed it.
-      (when (and (window-live-p window)
-                 (not (with-current-buffer source (goblins--terminal-buffer id))))
-        (select-window window))))
+    (goblins--open-session-from-line
+     (goblins--sidebar-ensure-source)
+     (or (get-text-property (line-beginning-position) 'goblins-id)
+         (get-text-property (line-beginning-position) 'goblins-detail))))
    ((get-text-property (line-beginning-position) 'goblins-daemon-heading)
     (goblins-sidebar-daemon))
    ((get-text-property (line-beginning-position) 'goblins-raid)

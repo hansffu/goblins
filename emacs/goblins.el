@@ -3208,7 +3208,7 @@ string, it is sent to the new goblin as a message.  DISPLAY is as for
     map))
 
 ;; Update existing keymaps too when this file is reloaded.
-(dolist (binding '(("RET" . goblins-details) ("TAB" . goblins-toggle-section)
+(dolist (binding '(("RET" . goblins-status-dwim) ("=" . goblins-details) ("TAB" . goblins-toggle-section)
                    ("<tab>" . goblins-toggle-section) ("b" . goblins-back)
                    ("t" . goblins-visit) ("o" . goblins-choose-owner)
                    ("L" . goblins-launch) ("H" . goblins-history) ("S" . goblins-start-server)
@@ -3229,7 +3229,8 @@ string, it is sent to the new goblin as a message.  DISPLAY is as for
     (kbd "l") #'magit-section-show
     (kbd "TAB") #'goblins-toggle-section
     (kbd "<tab>") #'goblins-toggle-section
-    (kbd "RET") #'goblins-details
+    (kbd "RET") #'goblins-status-dwim
+    (kbd "=") #'goblins-details
     (kbd "b") #'goblins-back
     (kbd "t") #'goblins-visit
     (kbd "za") #'goblins-toggle-section
