@@ -2018,7 +2018,8 @@ one; with a prefix argument, any port request asks."
       (when (derived-mode-p 'goblins-status-mode) (goblins--render)))))
 
 (defun goblins--forget-terminal ()
-  (remhash goblins--session-key goblins--terminal-buffers)
+  (when (eq (current-buffer) (gethash goblins--session-key goblins--terminal-buffers))
+    (remhash goblins--session-key goblins--terminal-buffers))
   (goblins--render-status-buffers))
 
 (defvar goblins--pins (make-hash-table :test #'equal)
@@ -2261,7 +2262,7 @@ On other status sections, toggle their visibility."
   (let* ((listing (goblins-api-configurations-list result))
          (path (goblins-api-configurations-list-configuration listing))
          (targets (goblins-api-configurations-list-targets listing))
-         names descriptions nix scopes allowed options)
+         names descriptions nix scopes allowed options protocols)
     (unless (and (stringp path) (string-prefix-p "/" path) (vectorp targets))
       (user-error "Invalid Goblins configuration list"))
     (mapc
@@ -2272,13 +2273,15 @@ On other status sections, toggle their visibility."
          (unless (stringp name) (user-error "Invalid Goblins configuration name"))
          (push name names)
          (when (eq t (goblins-api-configuration-target-nix target)) (push name nix))
-         (setq descriptions (plist-put descriptions key (goblins-api-configuration-target-description target))
+         (setq protocols (plist-put protocols key (plist-get raw :protocol))
+               descriptions (plist-put descriptions key (goblins-api-configuration-target-description target))
                scopes (plist-put scopes key (goblins-api-configuration-target-scope target))
                allowed (plist-put allowed key (append (goblins-api-configuration-target-allowed-scopes target) nil))
                options (plist-put options key (goblins-api-configuration-target-options target)))))
      targets)
     (list :configuration path :names (nreverse names) :descriptions descriptions
-          :nix (nreverse nix) :scopes scopes :allowed_scopes allowed :launch_options options)))
+          :nix (nreverse nix) :scopes scopes :allowed_scopes allowed :launch_options options
+          :protocols protocols)))
 
 (defun goblins--configurations (directory)
   "Read launch choices from DIRECTORY's server, supporting older servers."
@@ -2817,6 +2820,15 @@ reason, and after a clean exit one that is still running was detached."
                                           (not (goblins--finished-p record))))
                              (goblins--kill-detached buffer))))))
 
+(autoload 'goblins-acp-open "goblins-acp")
+
+(defun goblins--open-agent (record &rest arguments)
+  "Use the viewer advertised by a launch or session RECORD with ARGUMENTS."
+  (apply (if (equal (plist-get record :protocol) "acp")
+             #'goblins-acp-open
+           #'goblins--open-terminal)
+         arguments))
+
 (defun goblins--open-terminal (session agent-name cwd &optional display hidden)
   "Attach a new Ghostel buffer to SESSION and return it.
 Call in a connected status buffer.  AGENT-NAME names the buffer and CWD is its
@@ -3012,7 +3024,7 @@ server has to say about a goblin that runs, such as what a box left out."
            (session (plist-get launch :session))
            (buffer
             (condition-case err
-                (goblins--open-terminal session (plist-get launch :agent_name)
+                (goblins--open-agent launch session (plist-get launch :agent_name)
                                         (file-name-as-directory (goblins--host-file daemon cwd))
                                         display)
               (error
@@ -3071,7 +3083,6 @@ Only launches made here are linked by the terminal command."
                             (expand-file-name (or directory default-directory)))))
     (when (string-prefix-p "/goblins:" default-directory)
       (user-error "This buffer is inside a goblin; run goblins from a directory outside it"))
-    (goblins--require-ghostel t)
     (let ((daemon (goblins--resolve-directory)))
       (goblins--check-launch-directory daemon default-directory)
       (let* ((configs (goblins--configurations daemon))
@@ -3095,6 +3106,8 @@ Only launches made here are linked by the terminal command."
                                   (cdr asked)))
              (location (goblins--launch-location
                         (member name (plist-get configs :nix)) project-dev-shell)))
+        (unless (equal (goblins--configuration-field configs :protocols name) "acp")
+          (goblins--require-ghostel t))
         (apply #'goblins--launch daemon name (plist-get configs :configuration)
                (file-local-name (car location))
                (and (cdr location) (file-local-name (cdr location)))

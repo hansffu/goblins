@@ -366,7 +366,6 @@ once the goblin has started.  DISPLAY, default `goblins--display-new-agent',
 shows the new terminal.  With a prefix argument, prompt for the daemon state
 directory."
   (interactive (goblins--choose-record "Resume conversation: "))
-  (goblins--require-ghostel t)
   (let* ((daemon (buffer-local-value 'goblins--directory source))
          (configs (goblins--configurations daemon))
          (launch (goblins--host-call
@@ -380,7 +379,7 @@ directory."
       (push session goblins--resuming)
       (goblins--report-resumed)
       (condition-case err
-          (goblins--open-terminal session (plist-get launch :agent_name)
+          (goblins--open-agent launch session (plist-get launch :agent_name)
                                   (file-name-as-directory
                                    (if (stringp cwd)
                                        (goblins--host-file daemon cwd)

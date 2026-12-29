@@ -270,7 +270,7 @@ If attached elsewhere, offer to detach and return nil without attaching."
       (when (member (plist-get session :state) '("stopped" "failed"))
         (user-error "This goblin has finished"))
       (unless (goblins--detach-before-attach source id)
-        (goblins--open-terminal
+        (goblins--open-agent session
          id (plist-get session :agent_name)
          (if-let* ((directory (goblins--session-directory session)))
              (file-name-as-directory (goblins--host-file goblins--directory directory))

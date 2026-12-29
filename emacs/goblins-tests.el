@@ -6,6 +6,7 @@
 (require 'goblins-views)
 (require 'goblins-raids)
 (require 'goblins-terminal)
+(require 'goblins-acp-tests)
 
 (ert-deftest goblins-initialize-contract-fixture ()
   (let* ((file (expand-file-name "../libs/api/tests/fixtures.json"
