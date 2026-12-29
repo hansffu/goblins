@@ -378,6 +378,17 @@ impl Client {
         }
         Ok(())
     }
+    fn resume_queue(&mut self) -> Result<()> {
+        self.state.status = if self.history.active() {
+            "working"
+        } else {
+            "idle"
+        }
+        .into();
+        self.state.error = None;
+        self.changed = true;
+        self.advance()
+    }
     fn take_queue(&mut self) -> Vec<String> {
         self.changed = true;
         self.state.queue.drain(..).map(|q| q.text).collect()
@@ -403,6 +414,18 @@ impl Client {
         if let Some(method) = v["method"].as_str() {
             match method {
                 "session/update" => self.update(&p["update"])?,
+                "$/cancel_request" => {
+                    if let Some(key) = self
+                        .permissions
+                        .iter()
+                        .find_map(|(key, id)| (id == &p["requestId"]).then(|| key.clone()))
+                    {
+                        let id = self.permissions.remove(&key).unwrap();
+                        self.state.pending.retain(|item| item.id != key);
+                        self.changed = true;
+                        self.permission(id, None)?;
+                    }
+                }
                 "session/request_permission" => {
                     let options = p["options"]
                         .as_array()
@@ -563,14 +586,14 @@ impl Client {
                         result["stopReason"].as_str(),
                         Some("end_turn" | "stop_sequence")
                     );
-                let unattended = self.history.background() && self.state.queue.is_empty();
+                let queue_empty = self.state.queue.is_empty();
                 self.history.end(success)?;
                 if success || self.cancelling {
                     if self.state.status != "paused" {
                         self.state.status = "idle".into()
                     }
                 } else {
-                    self.state.status = if unattended { "idle" } else { "paused" }.into();
+                    self.state.status = if queue_empty { "idle" } else { "paused" }.into();
                     self.state.error =
                         error.or_else(|| Some(format!("turn stopped: {}", result["stopReason"])));
                 }
@@ -948,20 +971,15 @@ impl Client {
                     return Ok(());
                 }
                 returned = self.take_queue();
+                if self.state.status == "paused" {
+                    self.resume_queue()?;
+                }
             }
             Request::Continue {} => {
                 if self.state.status != "paused" {
                     reject!(-32003, "queue is not paused")
                 }
-                self.state.status = if self.history.active() {
-                    "working"
-                } else {
-                    "idle"
-                }
-                .into();
-                self.state.error = None;
-                self.changed = true;
-                self.advance()?;
+                self.resume_queue()?;
             }
             Request::Remove { id } => {
                 let Some(i) = self.state.queue.iter().position(|q| q.id == id) else {

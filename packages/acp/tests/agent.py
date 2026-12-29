@@ -51,6 +51,15 @@ for line in sys.stdin:
             text("replayed")
         send(id=rid, result=dict(sessionId=session, configOptions=controls))
     elif method == "session/set_config_option":
+        if running and prompt == "paused background":
+            send(id=rid, result=dict(configOptions=controls))
+            send(id=running, error=dict(code=-32000, message="turn failed"))
+            running = None
+            update("tool_call", toolCallId="bg", title="Build", status="pending")
+            send(id="bg-approval", method="session/request_permission",
+                 params=dict(sessionId=session, toolCall=dict(toolCallId="bg", title="Build"),
+                             options=[dict(optionId="yes", name="Allow", kind="allow_once")]))
+            continue
         if running and prompt == "switch":
             send(id=rid, error=dict(code=-32000, message="busy"))
             text("ready")
@@ -89,12 +98,20 @@ for line in sys.stdin:
             update("usage_update", used=42, size=100)
             continue
         if prompt == "paused background":
+            continue
+        if prompt == "failed":
             send(id=running, error=dict(code=-32000, message="turn failed"))
             running = None
-            update("tool_call", toolCallId="bg", title="Build", status="pending")
-            send(id="bg-approval", method="session/request_permission",
-                 params=dict(sessionId=session, toolCall=dict(toolCallId="bg", title="Build"),
+            continue
+        if prompt == "cancelled":
+            finish("cancelled")
+            running = None
+            continue
+        if prompt == "withdraw":
+            send(id=71, method="session/request_permission",
+                 params=dict(sessionId=session, toolCall=dict(toolCallId="x", title="Read"),
                              options=[dict(optionId="yes", name="Allow", kind="allow_once")]))
+            send(method="$/cancel_request", params=dict(requestId=71))
             continue
         if prompt == "background":
             finish()
@@ -181,6 +198,11 @@ for _ in range(400):
         finish("cancelled")
         if prompt == "cancel steering":
             send(id="steer", result=dict(outcome="failed"))
+        running = None
+    elif rid == 71:
+        assert request["result"]["outcome"] == dict(outcome="cancelled")
+        text(" resumed")
+        finish()
         running = None
     elif rid == "bg-approval":
         assert request["result"]["outcome"]["outcome"] == "cancelled"

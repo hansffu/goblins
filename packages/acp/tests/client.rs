@@ -584,6 +584,8 @@ fn continue_and_interrupt_during_autonomous_work() {
     let mut v = s.connect();
     v.snapshot();
     v.submit("paused background");
+    v.submit("held");
+    v.ok("configure", json!({"id":"effort","value":"high"}));
     let paused = v.until(|s| s["state"]["pending"][0].is_object());
     assert_eq!(paused["state"]["status"], "paused");
     v.ok("continue", json!({}));
@@ -591,7 +593,10 @@ fn continue_and_interrupt_during_autonomous_work() {
     assert_eq!(live["state"]["status"], "working");
     assert_eq!(live["turns"][1]["active"], true);
     v.submit("draft");
-    assert_eq!(v.ok("interrupt", json!({}))["returned"], json!(["draft"]));
+    assert_eq!(
+        v.ok("interrupt", json!({}))["returned"],
+        json!(["held", "draft"])
+    );
     let done = v.idle();
     assert_eq!(done["state"]["pending"], json!([]));
     assert_eq!(done["state"]["usage"]["used"], 2);
@@ -667,4 +672,38 @@ fn relay_marks_socket_loss_only_between_complete_frames() {
             assert!(output.ends_with(b"\n"));
         }
     }
+}
+
+#[test]
+fn empty_queue_never_requires_continuation() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    for prompt in ["failed", "cancelled"] {
+        v.submit(prompt);
+        let done = v.idle();
+        assert!(done["state"]["error"].is_string());
+    }
+    v.submit("fail later");
+    v.submit("recover this");
+    v.ok("configure", json!({"id":"effort","value":"high"}));
+    v.until(|s| s["state"]["status"] == "paused");
+    assert_eq!(
+        v.ok("interrupt", json!({}))["returned"],
+        json!(["recover this"])
+    );
+    v.idle();
+    v.submit("again");
+    assert_eq!(v.idle()["turns"][3]["blocks"][0]["text"], "again");
+}
+
+#[test]
+fn withdrawn_permission_is_cancelled_without_viewer_input() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("withdraw");
+    let done = v.idle();
+    assert_eq!(done["state"]["pending"], json!([]));
+    assert_eq!(done["turns"][0]["blocks"][3]["text"], " resumed");
 }
