@@ -667,7 +667,9 @@ mod tests {
                 actor: "host".into(),
                 change,
             };
-            let old = original_data(&event);
+            let mut old = original_data(&event);
+            // The legacy json! macro emitted lexicographically sorted keys.
+            old.sort_all_objects();
             let (actual, data) = event.payload().into_parts();
             assert_eq!(actual, kind);
             assert_eq!(event.kind(), kind);

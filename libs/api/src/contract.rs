@@ -208,10 +208,11 @@ pub struct CommunicationPayload {
 }
 impl CommunicationPayload {
     pub fn new<K: CommunicationKind>(data: K::Data) -> Self {
-        Self {
-            kind: K::KIND,
-            data: serde_json::to_value(data).expect("generated communication data serializes"),
-        }
+        let mut data = serde_json::to_value(data).expect("generated communication data serializes");
+        // Keep the historical wire order even when another workspace member
+        // enables serde_json's preserve_order feature.
+        data.sort_all_objects();
+        Self { kind: K::KIND, data }
     }
     pub fn into_parts(self) -> (&'static str, Value) {
         (self.kind, self.data)

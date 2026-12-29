@@ -239,6 +239,8 @@ mod tests {
                         expected["undelivered"] = json!("why");
                     }
                 }
+                // Model the original sorted JSON, including nested notice fields.
+                expected.sort_all_objects();
                 assert_eq!(actual, kind);
                 assert_eq!(data, expected);
                 assert_eq!(
