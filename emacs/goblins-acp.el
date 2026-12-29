@@ -777,11 +777,16 @@ the relay's final disconnected notification."
                     ". Submission outcome unknown. Reattach and check the chat and queue before resending.")))
     (goblins--forget-terminal)
     (goblins-acp--schedule)
-    (unless loss
-      (when (get-buffer-process (current-buffer))
-        (delete-region (goblins-acp--input-start) (point-max))
-        (setq buffer-undo-list nil))
-      (goblins--terminal-exited (current-buffer) event))))
+    (when (and (not loss) (get-buffer-process (current-buffer)))
+      (delete-region (goblins-acp--input-start) (point-max))
+      (setq buffer-undo-list nil))
+    ;; On loss, only a confirmed kill can close an empty viewer.  Never
+    ;; let a successful relay exit look like a deliberate detach here.
+    (when (or (not loss)
+              (and (not goblins-acp--submitting)
+                   (get-buffer-process (current-buffer))
+                   (string-empty-p (goblins-acp--draft))))
+      (goblins--terminal-exited (current-buffer) (if loss "lost\n" event)))))
 
 (defun goblins-acp--connect (command)
   (let ((process-environment (cons "GOBLINS_NEW_TERMINAL=1" process-environment))
