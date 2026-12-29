@@ -49,6 +49,7 @@
 (defvar-local goblins-acp--prompt nil)
 (defvar-local goblins-acp--error nil)
 (defvar-local goblins-acp--stderr nil)
+(defvar-local goblins-acp--loss nil "Reason the relay ended before a clean detach.")
 
 (defun goblins-acp--json (text)
   (json-parse-string text :object-type 'plist :null-object nil :false-object :false))
@@ -72,6 +73,9 @@
        (unless (= 1 (plist-get (goblins-acp-read-ready params) :version))
          (error "Unsupported viewer version"))
        (goblins-acp--snapshot))
+      ("disconnected"
+       (setq goblins-acp--seq nil
+             goblins-acp--loss (goblins--safe (plist-get params :reason))))
       ("events"
        (when goblins-acp--seq
          (goblins-acp-read-events params)
@@ -95,13 +99,14 @@
   (setq goblins-acp--error (goblins--safe (plist-get err :message)))
   (message "Goblins ACP: %s" goblins-acp--error))
 
-(defun goblins-acp--filter (text)
-  ;; Emacs decodes split UTF-8 characters before invoking the filter.
-  (setq goblins-acp--partial (concat goblins-acp--partial text))
+(defun goblins-acp--filter (bytes)
+  ;; Split before decoding so even an incomplete UTF-8 character at EOF
+  ;; remains visible to the sentinel.
+  (setq goblins-acp--partial (concat goblins-acp--partial bytes))
   (while-let ((end (string-search "\n" goblins-acp--partial)))
     (let ((line (substring goblins-acp--partial 0 end)))
       (setq goblins-acp--partial (substring goblins-acp--partial (1+ end)))
-      (goblins-acp--receive (goblins-acp--json line)))))
+      (goblins-acp--receive (goblins-acp--json (decode-coding-string line 'utf-8-unix))))))
 
 (defun goblins-acp--snapshot ()
   (setq goblins-acp--seq nil goblins-acp--paging nil)
@@ -753,22 +758,51 @@ With STEER, redirect the current turn using queued input and the draft."
   (add-hook 'change-major-mode-hook #'goblins-acp--close nil t)
   (run-mode-hooks 'goblins-acp-mode-hook))
 
+(defun goblins-acp--finish (event diagnostic)
+  "Handle relay exit EVENT and stderr DIAGNOSTIC.
+A dropped stream can exit successfully, either within a frame or after
+the relay's final disconnected notification."
+  (let ((loss (or goblins-acp--loss
+                  (unless (string-empty-p goblins-acp--partial) "Incomplete viewer frame")
+                  (unless (equal event "finished\n") (string-trim event)))))
+    (setq goblins-acp--seq nil
+          goblins-acp--partial ""
+          goblins-acp--state '(:status "Disconnected")
+          goblins-acp--error (if (and diagnostic (not (string-empty-p diagnostic)))
+                                 (goblins--safe diagnostic)
+                               loss))
+    (when (and loss goblins-acp--submitting)
+      (setq goblins-acp--error
+            (concat goblins-acp--error
+                    ". Submission outcome unknown. Reattach and check the chat and queue before resending.")))
+    (goblins--forget-terminal)
+    (goblins-acp--schedule)
+    (when (and (not loss) (get-buffer-process (current-buffer)))
+      (delete-region (goblins-acp--input-start) (point-max))
+      (setq buffer-undo-list nil))
+    ;; On loss, only a confirmed kill can close an empty viewer.  Never
+    ;; let a successful relay exit look like a deliberate detach here.
+    (when (or (not loss)
+              (and (not goblins-acp--submitting)
+                   (get-buffer-process (current-buffer))
+                   (string-empty-p (goblins-acp--draft))))
+      (goblins--terminal-exited (current-buffer) (if loss "lost\n" event)))))
+
 (defun goblins-acp--connect (command)
   (let ((process-environment (cons "GOBLINS_NEW_TERMINAL=1" process-environment))
         (buffer (current-buffer))
-        protocol-error
         (errors (setq goblins-acp--stderr (generate-new-buffer " *Goblins ACP errors*"))))
     (setq goblins--bridge
           (make-process
            :name "goblins-acp" :command command :connection-type 'pty
-           :coding 'utf-8-unix :noquery t :stderr errors
+           :coding '(binary . utf-8-unix) :noquery t :stderr errors
            :filter (lambda (process text)
                      (when (buffer-live-p buffer)
                        (with-current-buffer buffer
                          (condition-case err
                              (goblins-acp--filter text)
                            (error
-                            (setq protocol-error (error-message-string err))
+                            (setq goblins-acp--loss (error-message-string err))
                             (delete-process process))))))
            :sentinel
            (lambda (process event)
@@ -778,20 +812,7 @@ With STEER, redirect the current turn using queued input and the draft."
                  (when (buffer-live-p errors) (kill-buffer errors))
                  (when (buffer-live-p buffer)
                    (with-current-buffer buffer
-                     (setq goblins-acp--seq nil
-                           goblins-acp--state '(:status "Disconnected")
-                           goblins-acp--error (or (and reason (not (string-empty-p reason))
-                                                       (goblins--safe reason))
-                                                  protocol-error))
-                     ;; Keep unsent work after a transport failure.  A normal
-                     ;; detach discards the draft even when the buffer stays.
-                     (when (and (equal event "finished\n") (not protocol-error)
-                                (get-buffer-process buffer))
-                       (delete-region (goblins-acp--input-start) (point-max))
-                       (setq buffer-undo-list nil))
-                     (goblins--forget-terminal)
-                     (goblins-acp--schedule)
-                     (goblins--terminal-exited buffer event))))))))
+                     (goblins-acp--finish event reason))))))))
     (set-process-sentinel (get-buffer-process errors) #'ignore)))
 
 (defun goblins-acp-open (session name cwd &optional display hidden)
