@@ -11,7 +11,7 @@ ROOT = HERE.parents[2]
 records = {
     "Choice": "id:string label:string",
     "Queued": "id:string text:string",
-    "Pending": "id:string title:string options:Choice[]",
+    "Pending": "id:string title:string options:Choice[] block?:string",
     "Control": "id:string label:string value:string options:Choice[]",
     "Command": "name:string description:string",
     "State": ("status:string queue:Queued[] pending:Pending[] controls:Control[] "
