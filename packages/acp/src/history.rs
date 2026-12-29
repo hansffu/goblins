@@ -82,7 +82,7 @@ impl History {
         p.blocks = t.blocks.iter().map(preview).collect();
         self.db.execute("INSERT INTO turns(id,parent,body) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body,parent=excluded.parent",
             params![p.id,p.parent,serde_json::to_string(&p)?])?;
-        if p.parent.is_none() || self.visible() {
+        if p.parent.as_ref().is_none_or(|id| self.follows.contains(id)) {
             self.changes.push(Change::Turn { turn: p })
         }
         Ok(())
@@ -187,6 +187,12 @@ impl History {
         }
         self.tools.clear();
         Ok(())
+    }
+    pub fn permission_block(&mut self, tool: &Value) -> Option<String> {
+        self.current.as_ref()?;
+        let key = format!("tool:{}", tool.get("toolCallId")?);
+        self.update("tool", "", Some(tool.clone()), Some(key.clone()));
+        Some(self.current.as_ref()?.blocks[self.tools[&key]].id.clone())
     }
     pub fn update(&mut self, kind: &str, text: &str, detail: Option<Value>, key: Option<String>) {
         let visible = self.visible();

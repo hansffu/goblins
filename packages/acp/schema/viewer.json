@@ -45,6 +45,9 @@
           "items": {
             "$ref": "#/definitions/Choice"
           }
+        },
+        "block": {
+          "type": "string"
         }
       },
       "required": [

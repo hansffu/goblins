@@ -16,6 +16,8 @@ pub struct Pending {
     pub id: String,
     pub title: String,
     pub options: Vec<Choice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Control {

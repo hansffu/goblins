@@ -369,7 +369,7 @@ impl Client {
                     }
                     let key=self.history.id("p");
                     self.permissions.insert(key.clone(),id.clone());
-                    self.state.pending.push(viewer::Pending{id:key,title:p["toolCall"]["title"].as_str().unwrap_or("Permission requested").into(),
+                    self.state.pending.push(viewer::Pending{id:key,block:self.history.permission_block(&p["toolCall"]),title:p["toolCall"]["title"].as_str().unwrap_or("Permission requested").into(),
                         options:options.iter().filter_map(|o|Some(viewer::Choice{id:o["optionId"].as_str()?.into(),label:o["name"].as_str()?.into()})).collect()});
                     self.changed=true;
                 }
@@ -396,7 +396,7 @@ impl Client {
                 }
                 ensure!(result["protocolVersion"] == 1, "unsupported ACP version");
                 self.steer_supported =
-                    result.pointer("/_meta/goblins/steer") == Some(&Value::Bool(true));
+                    result.pointer("/_meta/steering/supported") == Some(&Value::Bool(true));
                 let cwd = std::env::current_dir()?;
                 if self.replay {
                     ensure!(
@@ -471,7 +471,9 @@ impl Client {
                 self.changed = true;
                 self.advance()?;
             }
-            "steer" => self.steered(error)?,
+            "steer" => self.steered(error.or_else(|| {
+                (result["outcome"] != "injected").then(|| "steering refused".into())
+            }))?,
             "prompt" => {
                 self.steered(Some("turn already ended".into()))?;
                 self.cancel_permissions()?;
@@ -500,7 +502,16 @@ impl Client {
     fn update(&mut self, u: &Value) -> Result<()> {
         let kind = u["sessionUpdate"].as_str().unwrap_or_default();
         let text = u["content"]["text"].as_str().unwrap_or_default();
-        self.changed = true;
+        if matches!(
+            kind,
+            "config_option_update"
+                | "current_mode_update"
+                | "available_commands_update"
+                | "usage_update"
+                | "subagent_update"
+        ) {
+            self.changed = true
+        }
         match kind {
             "available_commands_update" => {
                 self.state.commands = u["availableCommands"]
@@ -645,7 +656,7 @@ impl Client {
                 }
             };
         }
-        if v["jsonrpc"] != "2.0" || !rid.is_i64() || !v["method"].is_string() {
+        if v["jsonrpc"] != "2.0" || !rid.is_u64() || !v["method"].is_string() {
             reject!(-32600, "invalid request")
         }
         if !v["params"].is_object() {
@@ -767,8 +778,8 @@ impl Client {
                     }
                     self.call(
                         "steer",
-                        "_goblins/steer",
-                        acp::PromptRequest::new(self.session.clone(), vec![text.clone().into()]),
+                        "_session/steering",
+                        json!({"sessionId":self.session,"prompt":[{"type":"text","text":text}],"_meta":{"steering":{"idleBehavior":"promptRequired"}}}),
                     )?;
                     self.steering = Some(Steering {
                         viewer: n,
