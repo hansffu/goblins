@@ -282,6 +282,16 @@ If attached elsewhere, offer to detach and return nil without attaching."
 In the workspace the buffers left beside the goblin come back too."
   (goblins-select-goblin source id nil t))
 
+(defun goblins--open-session-from-line (source id)
+  "Open goblin ID of SOURCE's server from its line in the selected window.
+Attached elsewhere, it was at most detached: keep that window selected, so
+the same key attaches it, unless showing the goblin closed the window."
+  (let ((window (selected-window)))
+    (goblins-open-session source id)
+    (when (and (window-live-p window)
+               (not (with-current-buffer source (goblins--terminal-buffer id))))
+      (select-window window))))
+
 (defun goblins--describe-keys (title groups)
   "Show TITLE and GROUPS of (HEADING (KEY . DESCRIPTION)...) in a help window."
   (let ((display-buffer-overriding-action

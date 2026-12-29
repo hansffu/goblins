@@ -44,7 +44,7 @@ Each goblin row has aligned columns:
 | location | =selected_directory=, =cwd= | the same directory the grouping uses, abbreviated, then =⎇ BRANCH= while the selection has a label; a goblin that left its worktree shows its checkout, never the stale =cwd= |
 | badges | =inbox=, ports, requests | =✉ N= queued messages, =⇄ PORT= forwards, =◆ KIND= the goblin's pending request |
 
-The time a goblin has been in its activity, from =agent_state_since=, is shown in its details (=RET=), not on the row.
+The time a goblin has been in its activity, from =agent_state_since=, is shown in its details (~=~), not on the row.
 
 ** Activity
 
@@ -62,7 +62,7 @@ Lifecycle state and agent activity become one word with one glyph, each with its
 | failed | =failed= | ✖ | red =#e06c75= |
 | stopped | =stopped= | ■ | grey |
 
-An =activity_problem= says why activity cannot be known (for example =mod-not-loaded= or =reporter-silent=); the goblin's details (=RET=) show it as =⚠ activity unknown: MESSAGE (CODE)= under its activity, as the sidebar and the goblin's info page do. =goblins-activity-functions= run with the goblin's record, its new activity and its previous one whenever a snapshot changes a goblin's =agent_state=; =goblins-approval-hook= still runs for each new permission prompt.
+An =activity_problem= says why activity cannot be known (for example =mod-not-loaded= or =reporter-silent=); the goblin's details (~=~) show it as =⚠ activity unknown: MESSAGE (CODE)= under its activity, as the sidebar and the goblin's info page do. =goblins-activity-functions= run with the goblin's record, its new activity and its previous one whenever a snapshot changes a goblin's =agent_state=; =goblins-approval-hook= still runs for each new permission prompt.
 
 Every state has its own glyph, so colour is never the only signal. The faces (=goblins-status-*=) carry the mockups' One Dark colours on a dark background and One Light's on a light one, so the buffer looks as designed whatever the theme's syntax colours are; elsewhere, such as on a terminal with few colours, they inherit standard faces (=font-lock-*=, =success=, =warning=, =error=). A theme changes them by setting the faces. Section headings are blue and bold, keys and the =Goblins= title purple and bold, roles purple, scopes cyan, branches green and the =?= menu's group headings yellow. Dim text uses =#959dab=, which stays readable where One Dark's comment grey =#5c6370= is too faint. A window narrower than 120 columns sizes the row columns to their values instead of the mockups' widths, leaving more room for the location and badges; long values can still push them past the window's edge.
 
@@ -92,7 +92,7 @@ The sidebar shows the daemon with =✖ not running=.
 
 * The =?= menu
 
-A transient like =magit-dispatch= lists every action, grouped *Launch*, *Goblin* (acts on the goblin at point), *Raid* (acts on the raid at point), *Requests* and *Views*. Its first line names what is at point. It keeps every existing =goblins-status-mode= binding (=RET= details, =t= terminal, =a=/=d= decide, =TAB= fold, =g=/=r= refresh, =R= run, =P= ports, =q= quit) and adds =L= launch, =H= history, =S= start server and the raid and goblin actions the sidebar already offers. Keys shown in the mockups beyond the existing ones are provisional and are fixed when it is built, without taking a key Evil users rely on: in Evil normal and motion state =h=, =j=, =k= and =l= keep moving between and folding sections, which is why history is =H=.
+A transient like =magit-dispatch= lists every action, grouped *Launch*, *Goblin* (acts on the goblin at point), *Raid* (acts on the raid at point), *Requests* and *Views*. Its first line names what is at point. It keeps every existing =goblins-status-mode= binding (=t= terminal, =a=/=d= decide, =TAB= fold, =g=/=r= refresh, =R= run, =P= ports, =q= quit), except that =RET= on a running goblin opens its agent as the sidebar does and ~=~ shows details (=RET= still does on a request or a stopped goblin), and adds =L= launch, =H= history, =S= start server and the raid and goblin actions the sidebar already offers. Keys shown in the mockups beyond the existing ones are provisional and are fixed when it is built, without taking a key Evil users rely on: in Evil normal and motion state =h=, =j=, =k= and =l= keep moving between and folding sections, which is why history is =H=.
 
 * Data
 

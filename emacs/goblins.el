@@ -1119,12 +1119,8 @@ summary or diff section, which also fold in the details view."
       (magit-section-toggle section))))
 
 (defun goblins-details ()
-  "Show the selected sandbox or request in the details view, or run the
-action on the line at point, such as a configuration to run."
+  "Show the selected sandbox or request in the details view."
   (interactive)
-  (if-let* (((not goblins--details))
-            (action (get-text-property (line-beginning-position) 'goblins-action)))
-      (call-interactively action)
   (unless goblins--details
     (let* ((section (magit-current-section))
            (kind (cond ((object-of-class-p section 'goblins-agent-section) 'agent)
@@ -1141,7 +1137,7 @@ action on the line at point, such as a configuration to run."
           (remember magit-root-section))
         (setq goblins--details (list kind (oref section value) goblins--instance))
         (goto-char (point-min))
-        (goblins--render))))))
+        (goblins--render)))))
 
 (defun goblins-back ()
   "Return from details to the overview, preserving selection and folds."
@@ -3208,7 +3204,7 @@ string, it is sent to the new goblin as a message.  DISPLAY is as for
     map))
 
 ;; Update existing keymaps too when this file is reloaded.
-(dolist (binding '(("RET" . goblins-details) ("TAB" . goblins-toggle-section)
+(dolist (binding '(("RET" . goblins-status-dwim) ("=" . goblins-details) ("TAB" . goblins-toggle-section)
                    ("<tab>" . goblins-toggle-section) ("b" . goblins-back)
                    ("t" . goblins-visit) ("o" . goblins-choose-owner)
                    ("L" . goblins-launch) ("H" . goblins-history) ("S" . goblins-start-server)
@@ -3229,7 +3225,8 @@ string, it is sent to the new goblin as a message.  DISPLAY is as for
     (kbd "l") #'magit-section-show
     (kbd "TAB") #'goblins-toggle-section
     (kbd "<tab>") #'goblins-toggle-section
-    (kbd "RET") #'goblins-details
+    (kbd "RET") #'goblins-status-dwim
+    (kbd "=") #'goblins-details
     (kbd "b") #'goblins-back
     (kbd "t") #'goblins-visit
     (kbd "za") #'goblins-toggle-section

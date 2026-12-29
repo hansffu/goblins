@@ -107,7 +107,7 @@ in unit tests, which run no client; others fail.")
     (goblins-test--goto-agent "session-a")
     (call-interactively (key-binding (kbd "TAB")))
     (should-not (string-match-p "Session:" (buffer-string)))
-    (call-interactively (key-binding (kbd "RET")))
+    (call-interactively (key-binding (kbd "=")))
     (should goblins--details)
     (should (string-match-p "Session:.*session-a" (buffer-string)))
     (should (string-match-p "Startup:.*fish" (buffer-string)))
@@ -354,7 +354,8 @@ in unit tests, which run no client; others fail.")
                              ("l" . magit-section-show)
                              ("TAB" . goblins-toggle-section)
                              ("<tab>" . goblins-toggle-section)
-                             ("RET" . goblins-details)
+                             ("RET" . goblins-status-dwim)
+                             ("=" . goblins-details)
                              ("t" . goblins-visit)
                              ("b" . goblins-back)
                              ("za" . goblins-toggle-section)
@@ -5639,6 +5640,83 @@ programs started, each as (ARGS IDENTITY BUFFER)."
             (should (eq terminal (goblins-terminal-attach "t1" session #'ignore source)))
             (should (= (length execs) 2))))))))
 
+;; Regression tests for #30.
+(ert-deftest goblins-dashboard-ret-opens-a-running-goblin ()
+  (goblins-test--buffer
+    (let ((status (current-buffer))
+          (terminal (generate-new-buffer " *goblins test terminal*"))
+          (goblins--terminal-buffers (make-hash-table :test #'equal))
+          (key (list goblins--directory goblins--instance "session-a"))
+          (opened 0))
+      (unwind-protect
+          (save-window-excursion
+            (switch-to-buffer status)
+            (cl-letf (((symbol-function 'goblins--open-terminal)
+                       (lambda (id _name _cwd display)
+                         (should (equal id "session-a"))
+                         (setq opened (1+ opened))
+                         (puthash key terminal goblins--terminal-buffers)
+                         (funcall display terminal))))
+              ;; Detached: one key attaches it and selects its terminal.
+              (goblins-test--goto-agent "session-a")
+              (call-interactively (key-binding (kbd "RET")))
+              (should (= opened 1))
+              (should (eq (window-buffer) terminal))
+              (should-not (buffer-local-value 'goblins--details status))
+              ;; Attached here: the same terminal, though the daemon says so too.
+              (setq goblins--snapshot
+                    (list :sessions (vector (goblins-test--session "session-a" :terminal_attached t))
+                          :permissions []))
+              (goblins--render)
+              (select-window (or (get-buffer-window status) (selected-window)))
+              (switch-to-buffer status)
+              (goblins-test--goto-agent "session-a")
+              (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) (error "Nothing to ask"))))
+                (call-interactively (key-binding (kbd "RET"))))
+              (should (= opened 1))
+              (should (eq (window-buffer) terminal))))
+        (kill-buffer terminal)))))
+
+(ert-deftest goblins-dashboard-ret-shows-the-details-of-a-finished-goblin ()
+  (goblins-test--buffer
+    (setq goblins--snapshot
+          (list :sessions (vector (goblins-test--session "session-a" :state "stopped"))
+                :permissions []))
+    (goblins--render)
+    (goblins-test--goto-agent "session-a")
+    (call-interactively (key-binding (kbd "RET")))
+    (should (equal (seq-take goblins--details 2) '(agent "session-a")))))
+
+(ert-deftest goblins-dashboard-ret-matches-the-sidebar-in-the-workspace ()
+  (goblins-test--workspace
+      (list (goblins-test--session "session-a" :agent_name "gribble" :terminal_attached t))
+    (let ((goblins-request-popups nil) calls attached)
+      (with-current-buffer source (goblins--render))
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
+                ((symbol-function 'goblins--host-call)
+                 (lambda (_source method params)
+                   (push (cons method params) calls)
+                   (plist-put (aref (plist-get (buffer-local-value 'goblins--snapshot source)
+                                               :sessions) 0)
+                              :terminal_attached :json-false)))
+                ((symbol-function 'goblins--open-terminal)
+                 (lambda (id _name _cwd display)
+                   (push id attached)
+                   (funcall display (terminal id)))))
+        (select-window (goblins--agent-window))
+        (switch-to-buffer source)
+        (goblins-test--goto-agent "session-a")
+        ;; Attached elsewhere: only detached, with the dashboard still selected.
+        (goblins-status-dwim)
+        (should (equal calls '((sessions.detach :session "session-a"))))
+        (should-not attached)
+        (should (eq (window-buffer) source))
+        ;; The same key again attaches it in the agent window.
+        (goblins-status-dwim)
+        (should (equal attached '("session-a")))
+        (should (eq (window-buffer) (terminal "session-a")))
+        (should (eq (selected-window) (goblins--agent-window)))))))
+
 ;; Regression test for #23.
 (ert-deftest goblins-sidebar-stays-selected-after-detaching-to-attach ()
   (goblins-test--workspace
@@ -10843,8 +10921,8 @@ FOCUS, if given, is the index of the member with :focus t."
     (goblins--render)
     (should (string-match-p "state /tmp/100%" (goblins-test--header)))
     ;; Key hints moved to the end of the buffer.
-    (should-not (string-match-p "RET details" (goblins-test--header)))
-    (should (string-match-p "R run   RET details.*q quit\n\\'" (buffer-string)))))
+    (should-not (string-match-p "RET open" (goblins-test--header)))
+    (should (string-match-p "R run   RET open   = details.*q quit\n\\'" (buffer-string)))))
 
 (ert-deftest goblins-status-messaging-warnings-come-first ()
   (dolist (case '(((:audit_failed t :raid_audit_failed :false) . "\\`Messaging stopped")
@@ -11208,16 +11286,20 @@ what `history.list' answers: a list of records, or an error plist."
                  (lambda (&rest _) (interactive) (setq called (list 'run goblins--run-configuration))))
                 ((symbol-function 'goblins-resume)
                  (lambda (source record) (setq called (list 'resume source (plist-get record :id))))))
-        (goblins-details)
+        ;; = shows details only: it never runs a line's action.
+        (call-interactively (key-binding (kbd "=")))
+        (should-not called)
+        (should-not goblins--details)
+        (goblins-status-dwim)
         (should (eq called 'launch))
         ;; RET on a configuration runs it as R does, with it chosen.
         (re-search-forward "› claude")
-        (goblins-details)
+        (goblins-status-dwim)
         (should (equal called '(run "claude")))
         (should-not goblins--details)
         ;; RET on a conversation resumes it from this server.
         (re-search-forward "rukk")
-        (goblins-details)
+        (goblins-status-dwim)
         (should (equal called (list 'resume (current-buffer) "k1")))))
     ;; Point stays where it is while the view stays.
     (goto-char (point-min))
@@ -11275,7 +11357,7 @@ what `history.list' answers: a list of records, or an error plist."
         (let (resumed)
           (cl-letf (((symbol-function 'goblins-resume) (lambda (&rest _) (setq resumed t))))
             (re-search-forward "rukk")
-            (goblins-details)
+            (goblins-status-dwim)
             (should-not resumed)
             (should-not goblins--details)))
         ;; Once a start connects, the view becomes the connected one.

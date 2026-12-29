@@ -156,8 +156,8 @@ home directory when the server runs on this machine."
 (defun goblins--status-hints ()
   "The key hints at the end of the overview."
   (if (bound-and-true-p evil-local-mode)
-      "? all actions   L launch   R run   RET details   t terminal   a/d decide   TAB fold   gr refresh   q quit"
-    "? all actions   L launch   R run   RET details   t terminal   a/d decide   TAB fold   g refresh   q quit"))
+      "? all actions   L launch   R run   RET open   = details   t terminal   a/d decide   TAB fold   gr refresh   q quit"
+    "? all actions   L launch   R run   RET open   = details   t terminal   a/d decide   TAB fold   g refresh   q quit"))
 
 ;;;; Server
 
@@ -1018,6 +1018,25 @@ heading's, or that of the goblin at point."
   "The goblin at point, or an error saying to select one."
   (or (goblins--status-session-at-point) (user-error "Place point on a goblin")))
 
+(defun goblins-status-dwim ()
+  "Act on the line at point.
+On a running goblin open its agent as `goblins-sidebar-dwim' does, attaching
+if necessary; if it is attached elsewhere, only offer to detach it.  On a
+request or a finished goblin show its details, and on a line that offers an
+action, such as a configuration to run, run it."
+  (interactive)
+  (let* ((section (magit-current-section))
+         (session (and (not goblins--details) section
+                       (object-of-class-p section 'goblins-agent-section)
+                       (goblins--snapshot-session goblins--snapshot (oref section value)))))
+    (cond
+     ((and session (not (goblins--finished-p session)))
+      (goblins--open-session-from-line (current-buffer) (plist-get session :id)))
+     ((and (not goblins--details)
+           (get-text-property (line-beginning-position) 'goblins-action))
+      (call-interactively (get-text-property (line-beginning-position) 'goblins-action)))
+     (t (goblins-details)))))
+
 (defun goblins--status-raid ()
   "The raid at point, or an error saying to select one."
   (or (goblins--status-raid-at-point) (user-error "Place point on a raid or one of its goblins")))
@@ -1132,7 +1151,8 @@ point or the raid of the goblin at point."
     ("H" "resume a conversation" goblins-history :if goblins--menu-connected-p)
     ("S" "start server" goblins-start-server)]
    [:description (lambda () (goblins--menu-group "Goblin"))
-    ("RET" "details" goblins-details)
+    ("RET" "open, or details" goblins-status-dwim)
+    ("=" "details" goblins-details)
     ("t" "terminal" goblins-visit)
     ("n" "new shell" goblins-status-shell)
     ("p" "requests" goblins-status-permissions)
