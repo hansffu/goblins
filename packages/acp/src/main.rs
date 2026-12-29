@@ -56,6 +56,7 @@ struct Steering {
     viewer: u64,
     id: Value,
     text: String,
+    completion: Option<Value>,
 }
 struct Client {
     tx: Sender,
@@ -364,26 +365,55 @@ impl Client {
         let id = &v["id"];
         let p = &v["params"];
         if let Some(method) = v["method"].as_str() {
-            match method{
-                "session/update"=>self.update(&p["update"])?,
-                "session/request_permission"=>{
-                    let options=p["options"].as_array().context("missing permission options")?;
-                    if self.bypass||self.cancelling{
-                        let choice=["allow_once","allow_always"].iter().find_map(|kind|options.iter().find(|o|o["kind"]==*kind)?.get("optionId")?.as_str());
-                        return self.permission(id.clone(),if self.cancelling{None}else{choice})
+            match method {
+                "session/update" => self.update(&p["update"])?,
+                "session/request_permission" => {
+                    let options = p["options"]
+                        .as_array()
+                        .context("missing permission options")?;
+                    if self.bypass || self.cancelling {
+                        let choice = ["allow_once", "allow_always"].iter().find_map(|kind| {
+                            options
+                                .iter()
+                                .find(|o| o["kind"] == *kind)?
+                                .get("optionId")?
+                                .as_str()
+                        });
+                        return self
+                            .permission(id.clone(), if self.cancelling { None } else { choice });
                     }
-                    let key=self.history.id("p");
-                    self.permissions.insert(key.clone(),id.clone());
-                    self.state.pending.push(viewer::Pending{id:key,block:self.history.permission_block(&p["toolCall"]),title:p["toolCall"]["title"].as_str().unwrap_or("Permission requested").into(),
-                        options:options.iter().filter_map(|o|Some(viewer::Choice{id:o["optionId"].as_str()?.into(),label:o["name"].as_str()?.into()})).collect()});
-                    self.changed=true;
+                    let key = self.history.id("p");
+                    self.permissions.insert(key.clone(), id.clone());
+                    self.state.pending.push(viewer::Pending {
+                        id: key,
+                        block: self.history.permission_block(&p["toolCall"]),
+                        title: p["toolCall"]["title"]
+                            .as_str()
+                            .unwrap_or("Permission requested")
+                            .into(),
+                        options: options
+                            .iter()
+                            .filter_map(|o| {
+                                Some(viewer::Choice {
+                                    id: o["optionId"].as_str()?.into(),
+                                    label: o["name"].as_str()?.into(),
+                                })
+                            })
+                            .collect(),
+                    });
+                    self.changed = true;
                 }
-                m if m.starts_with("fs/")||m.starts_with("terminal/")=>{
-                    let result=self.tools.handle(self.tx.clone(),m,p,id);
-                    if let Some(r)=result.transpose(){self.send(tools::response(id.clone(),r))?}
+                m if m.starts_with("fs/") || m.starts_with("terminal/") => {
+                    let result = self.tools.handle(self.tx.clone(), m, p, id);
+                    if let Some(r) = result.transpose() {
+                        self.send(tools::response(id.clone(), r))?
+                    }
                 }
-                _ if !id.is_null()=>self.send(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"unsupported ACP method"}}))?,
-                _=>{}
+                _ if !id.is_null() => {
+                    let error = json!({"code":-32601,"message":"unsupported ACP method"});
+                    self.send(json!({"jsonrpc":"2.0","id":id,"error":error}))?;
+                }
+                _ => {}
             }
             return Ok(());
         }
@@ -484,7 +514,13 @@ impl Client {
                 (result["outcome"] != "injected").then(|| "steering refused".into())
             }))?,
             "prompt" => {
-                self.steered(Some("turn already ended".into()))?;
+                // Completion can overtake the steering response. The adapter
+                // alone knows whether queued input was injected, so hold the
+                // completion until that acknowledgement before draining anything.
+                if let Some(s) = &mut self.steering {
+                    s.completion = Some(v);
+                    return Ok(());
+                }
                 self.cancel_permissions()?;
                 let success = error.is_none()
                     && matches!(
@@ -624,6 +660,9 @@ impl Client {
                     self.accept(s.id, vec![])
                 }
             }
+            if let Some(completion) = s.completion {
+                self.agent_message(completion)?
+            }
         }
         Ok(())
     }
@@ -691,6 +730,12 @@ impl Client {
                 }
         ) {
             reject!(-32004, "limit exceeds 100")
+        }
+        if matches!(
+            req,
+            Request::History { limit: 0, .. } | Request::Activity { limit: Some(0), .. }
+        ) {
+            reject!(-32004, "positive page limit required")
         }
         if self.steering.is_some()
             && matches!(
@@ -792,6 +837,7 @@ impl Client {
                     )?;
                     self.steering = Some(Steering {
                         viewer: n,
+                        completion: None,
                         id: rid,
                         text,
                     });

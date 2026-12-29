@@ -388,3 +388,51 @@ fn detached_inbox_collapses_and_direct_delivery_is_human() {
     assert_eq!(done["turns"][1]["kind"], "human");
     assert_eq!(done["turns"][1]["blocks"][0]["text"], "direct");
 }
+
+#[test]
+fn completion_overtaking_steering_cannot_submit_twice() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("hold");
+    v.submit("race");
+    v.ok("steer", json!({"text":""}));
+    let done = v.idle();
+    assert_eq!(done["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        s.calls()
+            .iter()
+            .filter(|c| c["method"] == "session/prompt")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn follow_is_atomic_with_block_read() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("stream");
+    let snap = v.until(|s| s["turns"][0]["blocks"][2]["status"] == "in_progress");
+    let blocks = &snap["turns"][0]["blocks"];
+    assert_eq!(blocks[1]["text"], "streamé🌲");
+    let id = &blocks[2]["id"];
+    let first = v.ok("block", json!({"id":id,"follow":true}));
+    assert_eq!(first["revision"], 1);
+    v.ok("steer", json!({"text":"complete"}));
+    loop {
+        let event = v.next();
+        if event["params"]["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["type"] == "invalidate" && c["id"] == *id && c["revision"] == 2)
+        {
+            break;
+        }
+    }
+    let second = v.ok("block", json!({"id":id,"revision":2}));
+    let block: Value = serde_json::from_str(second["data"].as_str().unwrap()).unwrap();
+    assert_eq!(block["detail"]["rawOutput"], "done");
+}

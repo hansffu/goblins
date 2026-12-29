@@ -67,6 +67,11 @@ for line in sys.stdin:
         text(prompt)
         if prompt in ("hold", "fail later"):
             continue
+        if prompt == "stream":
+            text("é")
+            text("🌲")
+            update("tool_call", toolCallId="live", title="Live", status="in_progress")
+            continue
         if prompt == "approve":
             send(id="permission", method="session/request_permission",
                  params=dict(sessionId=session, toolCall=dict(toolCallId="t", title="Read"),
@@ -85,11 +90,18 @@ for line in sys.stdin:
         running = None
     elif method == "_session/steering":
         value = params["prompt"][0]["text"]
+        if value.endswith("race"):
+            finish()
+            running = None
+            send(id=rid, result=dict(outcome="injected"))
+            continue
         if value.endswith("reject"):
             send(id=rid, error=dict(code=-32000, message="refused"))
             continue
         assert params["_meta"]["steering"]["idleBehavior"] == "promptRequired"
         send(id=rid, result=dict(outcome="injected"))
+        if prompt == "stream":
+            update("tool_call_update", toolCallId="live", status="completed", rawOutput="done")
         text(value)
         if value.endswith("fail"):
             send(id=running, error=dict(code=-32000, message="turn failed"))
