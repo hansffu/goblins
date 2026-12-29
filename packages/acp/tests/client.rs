@@ -524,3 +524,37 @@ fn removed_deferred_control_reports_error_and_keeps_chat() {
     assert!(done["state"]["error"].as_str().unwrap().contains("effort"));
     assert_eq!(done["turns"][1]["blocks"][0]["text"], "queued");
 }
+
+#[test]
+fn interrupt_reaches_agent_before_steering_reply() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("cancel steering");
+    v.submit("queued");
+    for (id, method, params) in [
+        (7, "steer", json!({"text":"wait for cancel"})),
+        (8, "interrupt", json!({})),
+    ] {
+        writeln!(
+            v.relay.0.stdin.as_mut().unwrap(),
+            "{}",
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+        )
+        .unwrap();
+    }
+    let mut refused = false;
+    loop {
+        let msg = v.next();
+        if msg["id"] == 7 {
+            assert_eq!(msg["error"]["code"], -32003);
+            refused = true;
+        }
+        if msg["id"] == 8 {
+            assert_eq!(msg["result"]["returned"], json!(["queued"]));
+            break;
+        }
+    }
+    assert!(refused);
+    assert_eq!(v.idle()["turns"].as_array().unwrap().len(), 1);
+}

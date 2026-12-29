@@ -77,7 +77,7 @@ for line in sys.stdin:
         if prompt == "long":
             for _ in range(160):
                 text("a" * 100)
-        if prompt in ("hold", "fail later", "switch"):
+        if prompt in ("hold", "fail later", "switch", "cancel steering"):
             continue
         if prompt == "background":
             finish()
@@ -114,6 +114,8 @@ for line in sys.stdin:
         running = None
     elif method == "_session/steering":
         value = params["prompt"][0]["text"]
+        if value.endswith("wait for cancel"):
+            continue
         if value.endswith("race"):
             finish()
             running = None
@@ -134,6 +136,8 @@ for line in sys.stdin:
         running = None
     elif method == "session/cancel":
         finish("cancelled")
+        if prompt == "cancel steering":
+            send(id="steer", result=dict(outcome="failed"))
         running = None
     elif rid == "write":
         assert request["result"] == {}

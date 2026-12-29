@@ -57,6 +57,7 @@ struct Steering {
     id: Value,
     text: String,
     completion: Option<Value>,
+    interrupt: Option<(u64, Value)>,
 }
 struct Client {
     tx: Sender,
@@ -551,7 +552,9 @@ impl Client {
                 let unattended = self.history.background() && self.state.queue.is_empty();
                 self.history.end(success)?;
                 if success || self.cancelling {
-                    self.state.status = "idle".into()
+                    if self.state.status != "paused" {
+                        self.state.status = "idle".into()
+                    }
                 } else {
                     self.state.status = if unattended { "idle" } else { "paused" }.into();
                     self.state.error =
@@ -692,6 +695,17 @@ impl Client {
                     self.accept(s.id, vec![])
                 }
             }
+            if let Some((viewer, id)) = s.interrupt {
+                if self.connected(viewer) {
+                    let returned = self.take_queue();
+                    self.accept(id, returned);
+                } else if !self.state.queue.is_empty() {
+                    // No local draft remains. Preserve the rejected steering
+                    // queue across detach without automatically submitting it.
+                    self.state.status = "paused".into();
+                    self.changed = true;
+                }
+            }
             if let Some(completion) = s.completion {
                 self.agent_message(completion)?
             }
@@ -772,10 +786,7 @@ impl Client {
         if self.steering.is_some()
             && matches!(
                 req,
-                Request::Submit { .. }
-                    | Request::Remove { .. }
-                    | Request::Interrupt {}
-                    | Request::Steer { .. }
+                Request::Submit { .. } | Request::Remove { .. } | Request::Steer { .. }
             )
         {
             reject!(-32003, "steering acknowledgement pending")
@@ -873,6 +884,7 @@ impl Client {
                     self.steering = Some(Steering {
                         viewer: n,
                         completion: None,
+                        interrupt: None,
                         id: rid,
                         text,
                     });
@@ -889,6 +901,15 @@ impl Client {
                     self.cancelling = true;
                     self.send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.session}}))?;
                     self.cancel_permissions()?;
+                }
+                // Send cancellation immediately. Only the steering reply can
+                // tell us which queued messages still belong in the draft.
+                if let Some(s) = &mut self.steering {
+                    if s.interrupt.is_some() {
+                        reject!(-32003, "interrupt already pending")
+                    }
+                    s.interrupt = Some((n, rid));
+                    return Ok(());
                 }
                 returned = self.take_queue();
             }
