@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import select
+import subprocess
 import tempfile
 import unittest
 import uuid
@@ -76,6 +77,43 @@ class AcpWorkflow(unittest.TestCase):
         record = d.get(session)
         self.assertEqual((record["protocol"], record["integration"]), ("acp", name))
         return session
+
+    def test_emacs_opens_the_live_chat_and_submits(self):
+        from test_emacs import EMACS, EMACS_INIT
+
+        d = self.d
+        session = self.launch()
+        program = r"""
+        (progn
+          (require 'goblins)
+          (setq goblins-executable (getenv "TEST_APP")
+                goblins--directory (getenv "TEST_STATE")
+                goblins--instance (getenv "TEST_INSTANCE"))
+          (let* ((record (json-parse-string (getenv "TEST_SESSION") :object-type 'plist))
+                 (buffer (goblins--open-agent record (plist-get record :id)
+                                              (plist-get record :agent_name)
+                                              default-directory nil t)))
+            (with-current-buffer buffer
+              (unless (eq major-mode 'goblins-acp-mode) (error "Wrong viewer"))
+              (with-timeout (15 (error "No snapshot: %S" goblins-acp--error))
+                (while (not goblins-acp--seq) (accept-process-output nil 0.05)))
+              (goto-char (point-max))
+              (insert "stream")
+              (goblins-acp-submit)
+              (with-timeout (15 (error "Missing stream: %S %S" goblins-acp--error (buffer-string)))
+                (while (not (string-search "é🌲" (buffer-string)))
+                  (accept-process-output nil 0.05)))
+              (kill-buffer buffer))))
+        """
+        result = subprocess.run([EMACS, "--init-directory=" + d.temp.name, "--batch", "-Q",
+                                 "-l", EMACS_INIT, "--eval", program],
+                                env={**os.environ, "HOME": d.temp.name, "TEST_APP": str(d.app),
+                                     "TEST_STATE": str(d.state), "TEST_INSTANCE": d.rpc.init["instance"],
+                                     "TEST_SESSION": json.dumps(d.get(session))},
+                                text=True, capture_output=True, timeout=45)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        d.wait(lambda: d.get(session)["terminal_detached"])
+        self.assertEqual(d.get(session)["agent_state"], "working")
 
     def test_transfer_queue_and_replay(self):
         d = self.d
