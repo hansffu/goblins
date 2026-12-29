@@ -2822,6 +2822,17 @@ reason, and after a clean exit one that is still running was detached."
 
 (autoload 'goblins-acp-open "goblins-acp")
 
+(defun goblins--require-viewer (configs name &optional snapshot)
+  "Check the viewer for NAME in CONFIGS before starting a goblin.
+SNAPSHOT requests Ghostel snapshot support for a terminal."
+  (cond
+   ((equal (goblins--configuration-field configs :protocols name) "acp")
+    (condition-case nil
+        (require 'goblins-acp)
+      (file-missing (user-error "Install shell-maker and agent-shell to view ACP goblins"))))
+   (snapshot (goblins--require-ghostel t))
+   (t (goblins--require-ghostel))))
+
 (defun goblins--open-agent (record &rest arguments)
   "Use the viewer advertised by a launch or session RECORD with ARGUMENTS."
   (apply (if (equal (plist-get record :protocol) "acp")
@@ -3106,8 +3117,7 @@ Only launches made here are linked by the terminal command."
                                   (cdr asked)))
              (location (goblins--launch-location
                         (member name (plist-get configs :nix)) project-dev-shell)))
-        (unless (equal (goblins--configuration-field configs :protocols name) "acp")
-          (goblins--require-ghostel t))
+        (goblins--require-viewer configs name t)
         (apply #'goblins--launch daemon name (plist-get configs :configuration)
                (file-local-name (car location))
                (and (cdr location) (file-local-name (cdr location)))

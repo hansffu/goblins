@@ -235,5 +235,92 @@ input()"))
       (should (= (length sent) 2))
       (should (equal (plist-get (car sent) :params) '(:cursor "t2" :limit 6))))))
 
+(ert-deftest goblins-acp-long-replies-stay-visible-and-fold-independently ()
+  (goblins-test--viewer
+    (let ((block '(:id "b3" :kind "assistant" :text "visible preview" :revision 2 :truncated t)))
+      (goblins-acp--change (list :type "block" :turnId "t2" :block block))
+      (goblins-acp--render)
+      (goto-char (point-min))
+      (search-forward "visible preview")
+      (should-not (invisible-p (1- (point))))
+      (should (equal "block" (plist-get (car sent) :method)))
+      (goblins-acp-toggle)
+      (should (equal "collapse" (plist-get (car sent) :method)))
+      (goto-char (point-min))
+      (search-forward "visible preview")
+      (should (invisible-p (1- (point))))
+      ;; Completed history does not subscribe until explicitly requested.
+      (goblins-acp--change
+       (list :type "turn" :turn (list :id "past" :kind "human" :active :false
+                                      :blocks (vector (plist-put (copy-sequence block) :id "old")))))
+      (goblins-acp--render)
+      (should (equal "collapse" (plist-get (car sent) :method)))
+      (goto-char (point-min))
+      (search-forward "Load full text")
+      (push-button (1- (point)))
+      (should (equal "old" (plist-get (plist-get (car sent) :params) :id))))))
+
+(ert-deftest goblins-acp-detail-survives-refresh-and-displays-unicode ()
+  (goblins-test--viewer
+    (goblins-acp--change '(:type "block" :turnId "t2"
+                           :block (:id "b3" :kind "tool" :title "Read" :text "preview")))
+    (goblins-acp--fetch "b3")
+    (let ((data (json-serialize '(:id "b3" :kind "tool" :text "tail" :revision 2
+                                  :truncated :false :detail (:out "blåbær")))))
+      (goblins-acp--receive
+       (list :id 2 :result (list :id "b3" :revision 2 :offset 0
+                                 :data (decode-coding-string data 'utf-8) :next nil))))
+    (goblins-acp--render)
+    (should (string-search "blåbær" (buffer-string)))
+    (goblins-acp--change '(:type "invalidate" :id "b3" :revision 3))
+    (goblins-acp--render)
+    (should (string-search "tail" (buffer-string)))
+    (should (equal 3 (plist-get (car sent) :id)))))
+
+(ert-deftest goblins-acp-prompt-survives-comint-process-keys ()
+  (goblins-test--viewer
+    (should (eq (key-binding (kbd "C-d")) #'delete-char))
+    (dolist (key '("C-c C-d" "C-c C-\\"))
+      (call-interactively (key-binding (kbd key))))
+    (should (process-live-p (get-buffer-process (current-buffer))))
+    (should (eq (key-binding (kbd "C-c g i")) #'goblins-info))
+    (should-not (key-binding (kbd "C-c g v")))))
+
+(ert-deftest goblins-acp-streaming-keeps-window-inside-long-row ()
+  (goblins-test--viewer
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (let ((body (apply #'concat (make-list 200 "paragraph\n"))))
+        (goblins-acp--change
+         (list :type "block" :turnId "t2"
+               :block (list :id "b3" :kind "assistant" :text body :revision 2)))
+        (goblins-acp--render)
+        (goto-char 410)
+        (set-window-start nil 401)
+        (goblins-acp--change
+         (list :type "append" :turnId "t2" :id "b3" :revision 3 :field "text"
+               :offset (string-bytes body) :text "more"))
+        (goblins-acp--render)
+        (should (= 401 (window-start)))
+        (should (= 410 (point)))))))
+
+(ert-deftest goblins-acp-links-show-inert-targets-once ()
+  (should (equal (goblins-acp--markdown "[docs](https://example.org/a) https://example.org/b" t)
+                 "docs (https://example.org/a) https://example.org/b")))
+
+(ert-deftest goblins-acp-protocol-error-keeps-draft-and-replaces-stale-status ()
+  (with-temp-buffer
+    (goblins-acp-mode)
+    (insert "unsent")
+    (setq goblins-acp--error "steer refused" goblins-acp--state '(:status "working"))
+    (goblins-acp--connect '("python3" "-c" "print('invalid JSON', flush=True); input()"))
+    (with-timeout (5 (ert-fail "Relay did not exit"))
+      (while (process-live-p goblins--bridge) (accept-process-output nil 0.05)))
+    (goblins-acp--render)
+    (should (equal "unsent" (goblins-acp--draft)))
+    (should (string-search "Disconnected" (buffer-string)))
+    (should-not (string-search "working" (buffer-string)))
+    (should-not (string-search "steer refused" (buffer-string)))))
+
 (provide 'goblins-acp-tests)
 ;;; goblins-acp-tests.el ends here
