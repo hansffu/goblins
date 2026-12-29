@@ -203,7 +203,16 @@ class AcpWorkflow(unittest.TestCase):
             self.assertTrue(select.select([viewer.cli.fd], [], [], remaining)[0], "no EOF")
             if not viewer.cli.read_output():
                 break
-        self.assertLess(viewer.cli.buffer.count(b"\n"), 80)
+        # EOF must be distinguishable from a clean detach even when the
+        # CLI exits successfully. A partial frame may end inside UTF-8.
+        *lines, partial = viewer.cli.buffer.split(b"\n")
+        frames = [json.loads(line) for line in lines]
+        self.assertLess(sum("id" in frame for frame in frames), 80)
+        if partial:
+            self.assertTrue(partial.startswith(b"{"))
+        else:
+            self.assertEqual(frames[-1]["method"], "disconnected")
+            self.assertTrue(frames[-1]["params"]["reason"])
         self.assertEqual(viewer.cli.wait(), 0)
         d.wait(lambda: d.get(session)["terminal_detached"])
         self.assertTrue(Viewer(self, session).snapshot()["state"]["pending"])
