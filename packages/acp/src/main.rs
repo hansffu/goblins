@@ -59,6 +59,11 @@ struct Steering {
     completion: Option<Value>,
     interrupt: Option<(u64, Value)>,
 }
+struct Background {
+    updated: Instant,
+    cancelled: bool,
+}
+
 struct Client {
     tx: Sender,
     agent: ChildStdin,
@@ -72,7 +77,8 @@ struct Client {
     ready: bool,
     replay: bool,
     replay_user: Option<String>,
-    background_update: Option<Instant>,
+    background: Option<Background>,
+    claude: bool,
     viewer: Option<transport::Viewer>,
     seq: u64,
     state: State,
@@ -92,7 +98,7 @@ fn main() -> Result<()> {
         bypass_permissions,
         resume,
         args,
-        ..
+        kind,
     } = Cli::parse()
     else {
         // Never emit a diagnostic onto an attachment PTY.
@@ -131,7 +137,8 @@ fn main() -> Result<()> {
         session: resume.clone().unwrap_or_default(),
         replay: resume.is_some(),
         replay_user: None,
-        background_update: None,
+        background: None,
+        claude: kind == "claude",
         bypass: bypass_permissions,
         steer_supported: false,
         steering: None,
@@ -218,6 +225,7 @@ impl Client {
                             {
                                 Some("ACP session is busy".into())
                             } else {
+                                self.state.error = None;
                                 self.prompt(text, true)?;
                                 None
                             };
@@ -228,20 +236,14 @@ impl Client {
                     }
                 }
             }
-            // ACP v1 has no prompt response delimiting unsolicited output.
-            // Keep a burst together, including tool patches and permission waits.
-            if self
-                .background_update
-                .is_some_and(|at| at.elapsed() >= Duration::from_millis(500))
-                && self.state.pending.is_empty()
+            // Unsolicited ACP v1 output has no prompt response. Fall back
+            // to a quiet period only when no tool or permission is outstanding.
+            if self.background.as_ref().is_some_and(|bg| {
+                bg.updated.elapsed() >= Duration::from_secs(3)
+                    && (bg.cancelled || !self.history.pending_tool())
+            }) && self.state.pending.is_empty()
             {
-                self.background_update = None;
-                self.history.end(true)?;
-                if self.state.status == "working" {
-                    self.state.status = "idle".into()
-                }
-                self.changed = true;
-                self.advance()?;
+                self.end_background()?;
             }
             self.events();
             if flushed.elapsed() >= Duration::from_millis(50) {
@@ -249,6 +251,17 @@ impl Client {
                 flushed = Instant::now();
             }
         }
+    }
+    fn end_background(&mut self) -> Result<()> {
+        let Some(bg) = self.background.take() else {
+            return Ok(());
+        };
+        self.history.end(!bg.cancelled)?;
+        if self.state.status == "working" {
+            self.state.status = "idle".into()
+        }
+        self.changed = true;
+        self.advance()
     }
     fn connected(&self, n: u64) -> bool {
         self.viewer.as_ref().is_some_and(|v| v.generation == n)
@@ -303,6 +316,7 @@ impl Client {
                 .is_none_or(|at| at.elapsed() >= Duration::from_secs(30))
             && (v["queued"].as_u64().unwrap_or_default() > 0 || !v["claim"].is_null())
         {
+            self.state.error = None;
             self.prompt(INTEGRATION_PROMPT.into(), false)?;
             if self.reminders.is_empty()
                 && let Some(name) = v["participant"].as_str()
@@ -599,7 +613,13 @@ impl Client {
             "config_option_update" | "current_mode_update" => {
                 controls::update(&mut self.state.controls, u)
             }
-            "usage_update" => self.state.usage = Some(u.clone()),
+            "usage_update" => {
+                self.state.usage = Some(u.clone());
+                // Claude includes cost on the cycle result, not on token updates.
+                if self.claude && u["cost"].is_object() && self.state.pending.is_empty() {
+                    self.end_background()?;
+                }
+            }
             "user_message_chunk" if self.replay => {
                 let message = u["messageId"].as_str();
                 if message.is_none() || self.replay_user.as_deref() != message {
@@ -622,14 +642,17 @@ impl Client {
                 if !self.history.active() {
                     self.history.begin(false)?;
                     if !self.replay {
-                        self.background_update = Some(Instant::now());
+                        self.background = Some(Background {
+                            updated: Instant::now(),
+                            cancelled: false,
+                        });
                         if self.state.status == "idle" {
                             self.state.status = "working".into()
                         }
                         self.changed = true;
                     }
-                } else if self.background_update.is_some() {
-                    self.background_update = Some(Instant::now());
+                } else if let Some(bg) = &mut self.background {
+                    bg.updated = Instant::now();
                 }
                 match kind {
                     "tool_call" | "tool_call_update" => {
@@ -850,6 +873,9 @@ impl Client {
                 if text.trim().is_empty() {
                     reject!(-32602, "empty prompt")
                 }
+                if self.state.status == "idle" {
+                    self.state.error = None;
+                }
                 self.state.queue.push(viewer::Queued {
                     id: self.history.id("q"),
                     text,
@@ -858,7 +884,7 @@ impl Client {
                 self.advance()?;
             }
             Request::Steer { text } => {
-                if self.background_update.is_some() {
+                if self.background.is_some() {
                     reject!(-32003, "background output has no prompt to steer")
                 }
                 if self.cancelling || self.state.status == "paused" {
@@ -894,11 +920,17 @@ impl Client {
                     reject!(-32003, "configuration pending")
                 }
                 self.take_queue();
+                self.state.error = None;
                 self.prompt(text, true)?;
             }
             Request::Interrupt {} => {
-                if self.history.active() && self.background_update.is_none() && !self.cancelling {
-                    self.cancelling = true;
+                if self.history.active() && !self.cancelling {
+                    if let Some(bg) = &mut self.background {
+                        bg.cancelled = true;
+                        bg.updated = Instant::now();
+                    } else {
+                        self.cancelling = true;
+                    }
                     self.send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.session}}))?;
                     self.cancel_permissions()?;
                 }
@@ -917,7 +949,12 @@ impl Client {
                 if self.state.status != "paused" {
                     reject!(-32003, "queue is not paused")
                 }
-                self.state.status = "idle".into();
+                self.state.status = if self.history.active() {
+                    "working"
+                } else {
+                    "idle"
+                }
+                .into();
                 self.state.error = None;
                 self.changed = true;
                 self.advance()?;
@@ -939,6 +976,9 @@ impl Client {
                 self.state.pending.remove(i);
                 let request = self.permissions.remove(&id).unwrap();
                 self.permission(request, Some(&option))?;
+                if let Some(bg) = &mut self.background {
+                    bg.updated = Instant::now()
+                }
                 self.changed = true;
             }
             Request::Configure { id, value } => {

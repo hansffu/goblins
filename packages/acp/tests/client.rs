@@ -26,6 +26,12 @@ impl Session {
         Self::in_dir(flags, tempfile::tempdir().unwrap())
     }
     fn in_dir(flags: &[&str], dir: TempDir) -> Self {
+        Self::with_kind("codex", flags, dir)
+    }
+    fn claude() -> Self {
+        Self::with_kind("claude", &[], tempfile::tempdir().unwrap())
+    }
+    fn with_kind(kind: &str, flags: &[&str], dir: TempDir) -> Self {
         use std::os::unix::fs::PermissionsExt;
         let python = Command::new("python3")
             .args(["-c", "import sys;print(sys.executable)"])
@@ -44,7 +50,7 @@ impl Session {
         std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o700)).unwrap();
         let server = Command::new(BIN)
             .arg("serve")
-            .args(["--kind", "codex", "--adapter"])
+            .args(["--kind", kind, "--adapter"])
             .arg(adapter)
             .args(flags)
             .current_dir(dir.path())
@@ -403,6 +409,7 @@ fn inbox_delivery(fail: bool) {
     let done = v.idle();
     assert_eq!(done["turns"][1]["kind"], "human");
     assert_eq!(done["turns"][1]["blocks"][0]["text"], "direct");
+    assert!(done["state"]["error"].is_null());
 }
 
 #[test]
@@ -455,7 +462,7 @@ fn follow_is_atomic_with_block_read() {
 
 #[test]
 fn between_turn_updates_share_one_background_turn() {
-    let s = Session::start(&[]);
+    let s = Session::claude();
     let mut v = s.connect();
     v.snapshot();
     v.submit("background");
@@ -523,6 +530,8 @@ fn removed_deferred_control_reports_error_and_keeps_chat() {
     assert_eq!(done["state"]["controls"][0]["value"], "test-model");
     assert!(done["state"]["error"].as_str().unwrap().contains("effort"));
     assert_eq!(done["turns"][1]["blocks"][0]["text"], "queued");
+    v.submit("fresh");
+    assert!(v.idle()["state"]["error"].is_null());
 }
 
 #[test]
@@ -567,4 +576,37 @@ fn terminal_exit_does_not_wait_for_descendant_stdout() {
     v.submit("inherited stdout");
     v.idle();
     assert!(s.dir.path().join("exited").exists());
+}
+
+#[test]
+fn continue_and_interrupt_during_autonomous_work() {
+    let s = Session::claude();
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("paused background");
+    let paused = v.until(|s| s["state"]["pending"][0].is_object());
+    assert_eq!(paused["state"]["status"], "paused");
+    v.ok("continue", json!({}));
+    let live = v.snapshot();
+    assert_eq!(live["state"]["status"], "working");
+    assert_eq!(live["turns"][1]["active"], true);
+    v.submit("draft");
+    assert_eq!(v.ok("interrupt", json!({}))["returned"], json!(["draft"]));
+    let done = v.idle();
+    assert_eq!(done["state"]["pending"], json!([]));
+    assert_eq!(done["state"]["usage"]["used"], 2);
+    v.submit("approve");
+    let next = v.until(|s| s["state"]["pending"][0].is_object());
+    v.ok(
+        "answer",
+        json!({"id":next["state"]["pending"][0]["id"],"option":"yes"}),
+    );
+    v.idle();
+    let calls = s.calls();
+    assert!(calls.iter().any(|c| c["method"] == "session/cancel"));
+    assert!(
+        calls
+            .iter()
+            .any(|c| c["id"] == "bg-approval" && c["result"]["outcome"]["outcome"] == "cancelled")
+    );
 }

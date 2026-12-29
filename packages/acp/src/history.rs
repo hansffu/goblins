@@ -69,6 +69,13 @@ impl History {
     pub fn active(&self) -> bool {
         self.current.is_some()
     }
+    pub fn pending_tool(&self) -> bool {
+        self.current.as_ref().is_some_and(|turn| {
+            turn.blocks.iter().any(|b| {
+                b.kind == "tool" && !matches!(b.status.as_deref(), Some("completed" | "failed"))
+            })
+        })
+    }
     pub fn background(&self) -> bool {
         self.current.as_ref().is_some_and(|t| t.parent.is_some())
     }

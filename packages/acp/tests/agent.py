@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+import time
 
 
 def send(**fields):
@@ -79,13 +80,25 @@ for line in sys.stdin:
                 text("a" * 100)
         if prompt in ("hold", "fail later", "switch", "cancel steering"):
             continue
+        if prompt == "paused background":
+            send(id=running, error=dict(code=-32000, message="turn failed"))
+            running = None
+            update("tool_call", toolCallId="bg", title="Build", status="pending")
+            send(id="bg-approval", method="session/request_permission",
+                 params=dict(sessionId=session, toolCall=dict(toolCallId="bg", title="Build"),
+                             options=[dict(optionId="yes", name="Allow", kind="allow_once")]))
+            continue
         if prompt == "background":
             finish()
             running = None
             update("tool_call", toolCallId="bg", title="Build", status="in_progress")
+            update("usage_update", used=1, size=100)
+            time.sleep(3.2)  # Longer than the quiet fallback, while the tool is open.
             update("tool_call_update", toolCallId="bg", status="completed")
+            time.sleep(0.7)
             for part in ("The ", "tests ", "all ", "passed."):
                 update("agent_message_chunk", messageId="m", content=dict(type="text", text=part))
+            update("usage_update", used=7, size=100, cost=dict(amount=1, currency="USD"))
             continue
         if prompt == "Check your Goblins inbox and process the next item." and os.path.exists("fail-inbox"):
             send(id=running, error=dict(code=-32000, message="overloaded"))
@@ -147,10 +160,16 @@ for _ in range(400):
             finish()
         running = None
     elif method == "session/cancel":
+        if prompt == "paused background":
+            update("tool_call_update", toolCallId="bg", status="failed")
+            update("usage_update", used=2, size=100, cost=dict(amount=0, currency="USD"))
+            continue
         finish("cancelled")
         if prompt == "cancel steering":
             send(id="steer", result=dict(outcome="failed"))
         running = None
+    elif rid == "bg-approval":
+        assert request["result"]["outcome"]["outcome"] == "cancelled"
     elif rid == "write":
         assert request["result"] == {}
         send(id="read", method="fs/read_text_file", params=dict(
