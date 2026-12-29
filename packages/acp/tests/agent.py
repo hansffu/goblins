@@ -95,6 +95,7 @@ for line in sys.stdin:
             finish()
             running = None
             update("tool_call_update", toolCallId="watch", _meta=dict(terminal_output_delta="tick"))
+            update("tool_call_update", toolCallId="unknown", status="completed")
             update("usage_update", used=42, size=100)
             continue
         if prompt == "paused background":
@@ -162,6 +163,11 @@ for _ in range(400):
             send(id="write", method="fs/write_text_file", params=dict(
                 sessionId=session, path=written, content="one\ntwo\n"))
             continue
+        if prompt == "late":
+            update("tool_call_update", toolCallId="watch",
+                   _meta=dict(terminal_output_delta=dict(data=" done", terminal_id="watch")))
+            update("tool_call_update", toolCallId="watch", status="completed")
+            update("plan", entries=[dict(content="Read files", status="in_progress")])
         if prompt == "big":
             update("tool_call", toolCallId="a", title="Read", status="in_progress")
             update("tool_call", toolCallId="b", title="Other", status="pending")

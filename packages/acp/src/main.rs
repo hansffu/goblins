@@ -655,10 +655,6 @@ impl Client {
                     self.history.update("user", text, detail, None)
                 }
             }
-            // A watcher can keep emitting output after its turn. A patch
-            // alone must neither start work nor extend another cycle.
-            "tool_call_update"
-                if u["status"].is_null() && !self.history.has_tool(&u["toolCallId"]) => {}
             "agent_message_chunk"
             | "agent_thought_chunk"
             | "tool_call"
@@ -666,6 +662,19 @@ impl Client {
             | "plan"
             | "subagent_update"
             | "agent_message" => {
+                let tool_text = u["content"][0]["content"]["text"]
+                    .as_str()
+                    .or_else(|| u["rawOutput"].as_str())
+                    .unwrap_or_default();
+                if kind == "tool_call_update"
+                    && self.history.patch_previous(
+                        &format!("tool:{}", u["toolCallId"]),
+                        tool_text,
+                        u,
+                    )?
+                {
+                    return Ok(());
+                }
                 if !self.history.active() {
                     self.history.begin(false)?;
                     if !self.replay {
@@ -684,16 +693,25 @@ impl Client {
                 match kind {
                     "tool_call" | "tool_call_update" => {
                         let key = format!("tool:{}", u["toolCallId"]);
-                        let preview = u["content"][0]["content"]["text"]
-                            .as_str()
-                            .or_else(|| u["rawOutput"].as_str())
-                            .unwrap_or_default();
                         self.history
-                            .update("tool", preview, Some(u.clone()), Some(key))
+                            .update("tool", tool_text, Some(u.clone()), Some(key))
                     }
                     "plan" => self.history.update(
                         "plan",
-                        &u["entries"].to_string(),
+                        &u["entries"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|entry| {
+                                let status = entry["status"]
+                                    .as_str()
+                                    .unwrap_or("pending")
+                                    .replace('_', " ");
+                                let content = entry["content"].as_str().unwrap_or_default();
+                                format!("- {content} ({status})")
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n"),
                         Some(u.clone()),
                         Some("plan".into()),
                     ),

@@ -276,6 +276,7 @@ fn replay_paging_large_tools_and_utf8() {
     let tool = &page["turns"][0]["blocks"][2];
     assert_eq!(tool["status"], "completed");
     assert_eq!(tool["truncated"], true);
+    assert_eq!(tool["text"].as_str().unwrap().len(), 256);
     let id = &tool["id"];
     assert_eq!(
         v.rpc("block", json!({"id":id,"revision":1}))["error"]["code"],
@@ -627,8 +628,29 @@ fn late_output_from_a_previous_tool_does_not_start_a_turn() {
     assert_eq!(snapshot["state"]["status"], "idle");
     assert_eq!(snapshot["turns"].as_array().unwrap().len(), 1);
     assert_eq!(snapshot["turns"][0]["blocks"][2]["text"], "started");
+    let id = &snapshot["turns"][0]["blocks"][2]["id"];
+    let original = v.ok("block", json!({"id":id,"follow":true}));
+    v.submit("late");
+    let done = v.idle();
+    assert_eq!(done["turns"].as_array().unwrap().len(), 2);
+    let tool = &done["turns"][0]["blocks"][2];
+    assert_eq!(tool["id"], *id);
+    assert_eq!(tool["title"], "Watcher");
+    assert_eq!(tool["status"], "completed");
+    assert_eq!(tool["text"], "started done");
+    assert_eq!(
+        v.rpc("block", json!({"id":id,"revision":original["revision"]}))["error"]["code"],
+        -32002
+    );
+    let full = v.ok("block", json!({"id":id}));
+    let body: Value = serde_json::from_str(full["data"].as_str().unwrap()).unwrap();
+    assert_eq!(body["detail"]["status"], "completed");
+    assert_eq!(
+        done["turns"][1]["blocks"][2]["text"],
+        "- Read files (in progress)"
+    );
     v.submit("next");
-    assert_eq!(v.idle()["turns"][1]["blocks"][0]["text"], "next");
+    assert_eq!(v.idle()["turns"][2]["blocks"][0]["text"], "next");
 }
 
 #[test]
