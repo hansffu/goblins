@@ -57,7 +57,13 @@ struct Steering {
     id: Value,
     text: String,
     completion: Option<Value>,
+    interrupt: Option<(u64, Value)>,
 }
+struct Background {
+    updated: Instant,
+    cancelled: bool,
+}
+
 struct Client {
     tx: Sender,
     agent: ChildStdin,
@@ -70,6 +76,9 @@ struct Client {
     deferred: VecDeque<(String, String)>,
     ready: bool,
     replay: bool,
+    replay_user: Option<String>,
+    background: Option<Background>,
+    claude: bool,
     viewer: Option<transport::Viewer>,
     seq: u64,
     state: State,
@@ -89,7 +98,7 @@ fn main() -> Result<()> {
         bypass_permissions,
         resume,
         args,
-        ..
+        kind,
     } = Cli::parse()
     else {
         // Never emit a diagnostic onto an attachment PTY.
@@ -127,6 +136,9 @@ fn main() -> Result<()> {
         agent: child.stdin.take().unwrap(),
         session: resume.clone().unwrap_or_default(),
         replay: resume.is_some(),
+        replay_user: None,
+        background: None,
+        claude: kind == "claude",
         bypass: bypass_permissions,
         steer_supported: false,
         steering: None,
@@ -213,6 +225,7 @@ impl Client {
                             {
                                 Some("ACP session is busy".into())
                             } else {
+                                self.state.error = None;
                                 self.prompt(text, true)?;
                                 None
                             };
@@ -223,12 +236,32 @@ impl Client {
                     }
                 }
             }
+            // Unsolicited ACP v1 output has no prompt response. Fall back
+            // to a quiet period only when no tool or permission is outstanding.
+            if self.background.as_ref().is_some_and(|bg| {
+                bg.updated.elapsed() >= Duration::from_secs(3)
+                    && (bg.cancelled || !self.history.pending_tool())
+            }) && self.state.pending.is_empty()
+            {
+                self.end_background()?;
+            }
             self.events();
             if flushed.elapsed() >= Duration::from_millis(50) {
                 self.history.flush()?;
                 flushed = Instant::now();
             }
         }
+    }
+    fn end_background(&mut self) -> Result<()> {
+        let Some(bg) = self.background.take() else {
+            return Ok(());
+        };
+        self.history.end(!bg.cancelled)?;
+        if self.state.status == "working" {
+            self.state.status = "idle".into()
+        }
+        self.changed = true;
+        self.advance()
     }
     fn connected(&self, n: u64) -> bool {
         self.viewer.as_ref().is_some_and(|v| v.generation == n)
@@ -283,6 +316,7 @@ impl Client {
                 .is_none_or(|at| at.elapsed() >= Duration::from_secs(30))
             && (v["queued"].as_u64().unwrap_or_default() > 0 || !v["claim"].is_null())
         {
+            self.state.error = None;
             self.prompt(INTEGRATION_PROMPT.into(), false)?;
             if self.reminders.is_empty()
                 && let Some(name) = v["participant"].as_str()
@@ -299,7 +333,6 @@ impl Client {
             self.history.update("user", &text, None, None)
         }
         self.state.status = "working".into();
-        self.state.error = None;
         self.changed = true;
         self.call(
             "prompt",
@@ -312,16 +345,19 @@ impl Client {
             return Ok(());
         }
         while let Some((key, value)) = self.deferred.pop_front() {
-            let control = self
-                .state
-                .controls
-                .iter()
-                .find(|c| {
-                    c.id == key
-                        || c.id == format!("legacy/{key}")
-                        || (key == "effort" && c.id.to_lowercase().contains("effort"))
-                })
-                .with_context(|| format!("ACP adapter does not offer {key}"))?;
+            let Some(control) = self.state.controls.iter().find(|c| {
+                c.id == key
+                    || c.id == format!("legacy/{key}")
+                    || (key == "effort" && c.id.to_lowercase().contains("effort"))
+            }) else {
+                let message = format!("ACP adapter does not offer {key}");
+                if !self.ready {
+                    bail!("{message}")
+                }
+                self.state.error = Some(message);
+                self.changed = true;
+                continue;
+            };
             if control.value == value {
                 continue;
             }
@@ -527,11 +563,14 @@ impl Client {
                         result["stopReason"].as_str(),
                         Some("end_turn" | "stop_sequence")
                     );
+                let unattended = self.history.background() && self.state.queue.is_empty();
                 self.history.end(success)?;
                 if success || self.cancelling {
-                    self.state.status = "idle".into()
+                    if self.state.status != "paused" {
+                        self.state.status = "idle".into()
+                    }
                 } else {
-                    self.state.status = "paused".into();
+                    self.state.status = if unattended { "idle" } else { "paused" }.into();
                     self.state.error =
                         error.or_else(|| Some(format!("turn stopped: {}", result["stopReason"])));
                 }
@@ -574,14 +613,29 @@ impl Client {
             "config_option_update" | "current_mode_update" => {
                 controls::update(&mut self.state.controls, u)
             }
-            "usage_update" => self.state.usage = Some(u.clone()),
-            "user_message_chunk" if self.replay => {
-                self.history.end(true)?;
-                self.history.begin(text != INTEGRATION_PROMPT)?;
-                if text != INTEGRATION_PROMPT {
-                    self.history.update("user", text, None, None)
+            "usage_update" => {
+                self.state.usage = Some(u.clone());
+                // Claude includes cost on the cycle result, not on token updates.
+                if self.claude && u["cost"].is_object() && self.state.pending.is_empty() {
+                    self.end_background()?;
                 }
             }
+            "user_message_chunk" if self.replay => {
+                let message = u["messageId"].as_str();
+                if message.is_none() || self.replay_user.as_deref() != message {
+                    self.history.end(true)?;
+                    self.history.begin(text != INTEGRATION_PROMPT)?;
+                    self.replay_user = message.map(str::to_owned);
+                }
+                if !self.history.background() {
+                    let detail = (!u["content"]["text"].is_string()).then(|| u["content"].clone());
+                    self.history.update("user", text, detail, None)
+                }
+            }
+            // A watcher can keep emitting output after its turn. A patch
+            // alone must neither start work nor extend another cycle.
+            "tool_call_update"
+                if u["status"].is_null() && !self.history.has_tool(&u["toolCallId"]) => {}
             "agent_message_chunk"
             | "agent_thought_chunk"
             | "tool_call"
@@ -589,9 +643,20 @@ impl Client {
             | "plan"
             | "subagent_update"
             | "agent_message" => {
-                let implicit = !self.history.active();
-                if implicit {
-                    self.history.begin(false)?
+                if !self.history.active() {
+                    self.history.begin(false)?;
+                    if !self.replay {
+                        self.background = Some(Background {
+                            updated: Instant::now(),
+                            cancelled: false,
+                        });
+                        if self.state.status == "idle" {
+                            self.state.status = "working".into()
+                        }
+                        self.changed = true;
+                    }
+                } else if let Some(bg) = &mut self.background {
+                    bg.updated = Instant::now();
                 }
                 match kind {
                     "tool_call" | "tool_call_update" => {
@@ -637,9 +702,6 @@ impl Client {
                         );
                     }
                 }
-                if implicit && !self.replay {
-                    self.history.end(true)?
-                }
             }
             _ => {}
         }
@@ -658,6 +720,17 @@ impl Client {
                 self.history.update("user", &s.text, None, None);
                 if self.connected(s.viewer) {
                     self.accept(s.id, vec![])
+                }
+            }
+            if let Some((viewer, id)) = s.interrupt {
+                if self.connected(viewer) {
+                    let returned = self.take_queue();
+                    self.accept(id, returned);
+                } else if !self.state.queue.is_empty() {
+                    // No local draft remains. Preserve the rejected steering
+                    // queue across detach without automatically submitting it.
+                    self.state.status = "paused".into();
+                    self.changed = true;
                 }
             }
             if let Some(completion) = s.completion {
@@ -740,10 +813,7 @@ impl Client {
         if self.steering.is_some()
             && matches!(
                 req,
-                Request::Submit { .. }
-                    | Request::Remove { .. }
-                    | Request::Interrupt {}
-                    | Request::Steer { .. }
+                Request::Submit { .. } | Request::Remove { .. } | Request::Steer { .. }
             )
         {
             reject!(-32003, "steering acknowledgement pending")
@@ -807,6 +877,9 @@ impl Client {
                 if text.trim().is_empty() {
                     reject!(-32602, "empty prompt")
                 }
+                if self.state.status == "idle" {
+                    self.state.error = None;
+                }
                 self.state.queue.push(viewer::Queued {
                     id: self.history.id("q"),
                     text,
@@ -815,6 +888,9 @@ impl Client {
                 self.advance()?;
             }
             Request::Steer { text } => {
+                if self.background.is_some() {
+                    reject!(-32003, "background output has no prompt to steer")
+                }
                 if self.cancelling || self.state.status == "paused" {
                     reject!(-32003, "turn is stopping or paused")
                 }
@@ -838,6 +914,7 @@ impl Client {
                     self.steering = Some(Steering {
                         viewer: n,
                         completion: None,
+                        interrupt: None,
                         id: rid,
                         text,
                     });
@@ -847,13 +924,28 @@ impl Client {
                     reject!(-32003, "configuration pending")
                 }
                 self.take_queue();
+                self.state.error = None;
                 self.prompt(text, true)?;
             }
             Request::Interrupt {} => {
                 if self.history.active() && !self.cancelling {
-                    self.cancelling = true;
+                    if let Some(bg) = &mut self.background {
+                        bg.cancelled = true;
+                        bg.updated = Instant::now();
+                    } else {
+                        self.cancelling = true;
+                    }
                     self.send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.session}}))?;
                     self.cancel_permissions()?;
+                }
+                // Send cancellation immediately. Only the steering reply can
+                // tell us which queued messages still belong in the draft.
+                if let Some(s) = &mut self.steering {
+                    if s.interrupt.is_some() {
+                        reject!(-32003, "interrupt already pending")
+                    }
+                    s.interrupt = Some((n, rid));
+                    return Ok(());
                 }
                 returned = self.take_queue();
             }
@@ -861,7 +953,12 @@ impl Client {
                 if self.state.status != "paused" {
                     reject!(-32003, "queue is not paused")
                 }
-                self.state.status = "idle".into();
+                self.state.status = if self.history.active() {
+                    "working"
+                } else {
+                    "idle"
+                }
+                .into();
                 self.state.error = None;
                 self.changed = true;
                 self.advance()?;
@@ -883,6 +980,9 @@ impl Client {
                 self.state.pending.remove(i);
                 let request = self.permissions.remove(&id).unwrap();
                 self.permission(request, Some(&option))?;
+                if let Some(bg) = &mut self.background {
+                    bg.updated = Instant::now()
+                }
                 self.changed = true;
             }
             Request::Configure { id, value } => {
@@ -897,6 +997,7 @@ impl Client {
                 }
                 let (method, params) = controls::request(&self.session, control, &value);
                 self.deferred.retain(|(k, _)| *k != id);
+                self.state.error = None;
                 self.config = Some((id, value));
                 self.call("config", method, params)?;
             }

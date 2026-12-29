@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+import time
 
 
 def send(**fields):
@@ -45,10 +46,19 @@ for line in sys.stdin:
     elif method in ("session/new", "session/load"):
         if method == "session/load":
             assert params["sessionId"] == session
-            text("earlier", "user_message_chunk")
+            for part in ("ear", "lier"):
+                update("user_message_chunk", messageId="u1", content=dict(type="text", text=part))
             text("replayed")
         send(id=rid, result=dict(sessionId=session, configOptions=controls))
     elif method == "session/set_config_option":
+        if running and prompt == "switch":
+            send(id=rid, error=dict(code=-32000, message="busy"))
+            text("ready")
+            if params["configId"] == "effort":
+                finish()
+                running = None
+                controls = controls[:1]
+            continue
         if running and prompt == "fail later":
             send(id=rid, error=dict(code=-32000, message="busy"))
             send(id=running, error=dict(code=-32000, message="failed"))
@@ -65,7 +75,42 @@ for line in sys.stdin:
         running = rid
         prompt = params["prompt"][0]["text"]
         text(prompt)
-        if prompt in ("hold", "fail later"):
+        if prompt == "long":
+            for _ in range(160):
+                text("a" * 100)
+        if prompt in ("hold", "fail later", "switch", "cancel steering"):
+            continue
+        if prompt == "watch":
+            update("tool_call", toolCallId="watch", title="Watcher", status="in_progress")
+            update("tool_call_update", toolCallId="watch", rawOutput="started")
+            finish()
+            running = None
+            update("tool_call_update", toolCallId="watch", _meta=dict(terminal_output_delta="tick"))
+            update("usage_update", used=42, size=100)
+            continue
+        if prompt == "paused background":
+            send(id=running, error=dict(code=-32000, message="turn failed"))
+            running = None
+            update("tool_call", toolCallId="bg", title="Build", status="pending")
+            send(id="bg-approval", method="session/request_permission",
+                 params=dict(sessionId=session, toolCall=dict(toolCallId="bg", title="Build"),
+                             options=[dict(optionId="yes", name="Allow", kind="allow_once")]))
+            continue
+        if prompt == "background":
+            finish()
+            running = None
+            update("tool_call", toolCallId="bg", title="Build", status="in_progress")
+            update("usage_update", used=1, size=100)
+            time.sleep(3.2)  # Longer than the quiet fallback, while the tool is open.
+            update("tool_call_update", toolCallId="bg", status="completed")
+            time.sleep(0.7)
+            for part in ("The ", "tests ", "all ", "passed."):
+                update("agent_message_chunk", messageId="m", content=dict(type="text", text=part))
+            update("usage_update", used=7, size=100, cost=dict(amount=1, currency="USD"))
+            continue
+        if prompt == "Check your Goblins inbox and process the next item." and os.path.exists("fail-inbox"):
+            send(id=running, error=dict(code=-32000, message="overloaded"))
+            running = None
             continue
         if prompt == "long stream":
             text("a" * 70000)
@@ -83,6 +128,18 @@ for line in sys.stdin:
                              options=[dict(optionId="no", name="Deny", kind="reject_once"),
                                       dict(optionId="yes", name="Allow", kind="allow_once")]))
             continue
+        if prompt == "inherited stdout":
+            # The descendant retains stdout until the client reports parent exit.
+            child = """import os, time
+for _ in range(400):
+    if os.path.exists("exited") or not os.path.exists("agent"):
+        break
+    time.sleep(.02)
+"""
+            parent = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {child!r}])"
+            send(id="create", method="terminal/create", params=dict(
+                sessionId=session, command=sys.executable, args=["-c", parent]))
+            continue
         if prompt == "tools" or prompt.startswith("tools /tmp/"):
             written = prompt.removeprefix("tools ") if prompt != "tools" else os.path.abspath("written")
             send(id="write", method="fs/write_text_file", params=dict(
@@ -96,6 +153,8 @@ for line in sys.stdin:
         running = None
     elif method == "_session/steering":
         value = params["prompt"][0]["text"]
+        if value.endswith("wait for cancel"):
+            continue
         if value.endswith("race"):
             finish()
             running = None
@@ -115,8 +174,16 @@ for line in sys.stdin:
             finish()
         running = None
     elif method == "session/cancel":
+        if prompt == "paused background":
+            update("tool_call_update", toolCallId="bg", status="failed")
+            update("usage_update", used=2, size=100, cost=dict(amount=0, currency="USD"))
+            continue
         finish("cancelled")
+        if prompt == "cancel steering":
+            send(id="steer", result=dict(outcome="failed"))
         running = None
+    elif rid == "bg-approval":
+        assert request["result"]["outcome"]["outcome"] == "cancelled"
     elif rid == "write":
         assert request["result"] == {}
         send(id="read", method="fs/read_text_file", params=dict(
@@ -132,7 +199,11 @@ for line in sys.stdin:
         send(id="wait", method="terminal/wait_for_exit", params=term)
     elif rid == "wait":
         assert request["result"]["exitCode"] == 0
-        send(id="output", method="terminal/output", params=term)
+        if prompt == "inherited stdout":
+            open("exited", "w").close()
+            send(id="release", method="terminal/release", params=term)
+        else:
+            send(id="output", method="terminal/output", params=term)
     elif rid == "output":
         assert request["result"]["truncated"]
         text(request["result"]["output"])

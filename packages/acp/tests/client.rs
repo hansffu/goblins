@@ -26,6 +26,12 @@ impl Session {
         Self::in_dir(flags, tempfile::tempdir().unwrap())
     }
     fn in_dir(flags: &[&str], dir: TempDir) -> Self {
+        Self::with_kind("codex", flags, dir)
+    }
+    fn claude() -> Self {
+        Self::with_kind("claude", &[], tempfile::tempdir().unwrap())
+    }
+    fn with_kind(kind: &str, flags: &[&str], dir: TempDir) -> Self {
         use std::os::unix::fs::PermissionsExt;
         let python = Command::new("python3")
             .args(["-c", "import sys;print(sys.executable)"])
@@ -44,7 +50,7 @@ impl Session {
         std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o700)).unwrap();
         let server = Command::new(BIN)
             .arg("serve")
-            .args(["--kind", "codex", "--adapter"])
+            .args(["--kind", kind, "--adapter"])
             .arg(adapter)
             .args(flags)
             .current_dir(dir.path())
@@ -256,6 +262,8 @@ fn replay_paging_large_tools_and_utf8() {
     ]);
     let mut v = s.connect();
     let start = v.snapshot();
+    assert_eq!(start["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(start["turns"][0]["blocks"][0]["text"], "earlier");
     assert_eq!(start["turns"][0]["blocks"][1]["text"], "replayed");
     assert_eq!(start["state"]["controls"][0]["value"], "test-model");
     assert_eq!(start["state"]["controls"][1]["value"], "high");
@@ -312,9 +320,19 @@ fn sandbox_tools_and_bad_frames() {
 
 #[test]
 fn detached_inbox_collapses_and_direct_delivery_is_human() {
+    inbox_delivery(false);
+}
+#[test]
+fn failed_inbox_without_human_queue_allows_direct_delivery() {
+    inbox_delivery(true);
+}
+fn inbox_delivery(fail: bool) {
     use goblins_jsonrpc as rpc;
     use std::os::unix::net::UnixListener;
     let dir = tempfile::tempdir().unwrap();
+    if fail {
+        std::fs::write(dir.path().join("fail-inbox"), "").unwrap()
+    }
     let daemon = UnixListener::bind(dir.path().join("isolated")).unwrap();
     let (sent, received) = mpsc::channel();
     let (deliver, when) = mpsc::channel();
@@ -369,6 +387,10 @@ fn detached_inbox_collapses_and_direct_delivery_is_human() {
     let s = Session::in_dir(&[], dir);
     let mut v = s.connect();
     let snapshot = v.until(|s| s["turns"][0]["active"] == false);
+    if fail {
+        assert_eq!(snapshot["state"]["status"], "idle");
+        assert_eq!(snapshot["state"]["error"], "overloaded");
+    }
     assert!(!snapshot.to_string().contains("mailbox only"));
     let activity = &snapshot["turns"][0];
     assert_eq!(activity["kind"], "activity");
@@ -387,6 +409,7 @@ fn detached_inbox_collapses_and_direct_delivery_is_human() {
     let done = v.idle();
     assert_eq!(done["turns"][1]["kind"], "human");
     assert_eq!(done["turns"][1]["blocks"][0]["text"], "direct");
+    assert!(done["state"]["error"].is_null());
 }
 
 #[test]
@@ -435,4 +458,170 @@ fn follow_is_atomic_with_block_read() {
     let second = v.ok("block", json!({"id":id,"revision":2}));
     let block: Value = serde_json::from_str(second["data"].as_str().unwrap()).unwrap();
     assert_eq!(block["detail"]["rawOutput"], "done");
+}
+
+#[test]
+fn between_turn_updates_share_one_background_turn() {
+    let s = Session::claude();
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("background");
+    let live = v.until(|s| s["turns"][1]["active"] == true);
+    assert_eq!(live["state"]["status"], "working");
+    assert_eq!(live["turns"][1]["summary"]["assessment"], "");
+    assert_eq!(
+        v.rpc("steer", json!({"text":"draft"}))["error"]["code"],
+        -32003
+    );
+    v.submit("next");
+    let done = v.idle();
+    assert_eq!(
+        done["turns"][1]["summary"]["assessment"],
+        "The tests all passed."
+    );
+    assert_eq!(done["turns"][2]["blocks"][0]["text"], "next");
+    let page = v.ok("activity", json!({"id":live["turns"][1]["id"]}));
+    assert_eq!(page["turns"].as_array().unwrap().len(), 1);
+    let tool = &page["turns"][0]["blocks"][0];
+    assert_eq!(tool["title"], "Build");
+    assert_eq!(tool["status"], "completed");
+}
+
+#[test]
+fn long_answers_stop_repeating_the_truncated_preview() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("long");
+    let mut bytes = 0;
+    loop {
+        let event = v.next();
+        bytes += event.to_string().len();
+        if event["params"]["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["state"]["status"] == "idle")
+        {
+            break;
+        }
+    }
+    assert!(bytes < 50000, "{bytes} bytes for 16 KiB of text");
+    let done = v.snapshot();
+    let b = &done["turns"][0]["blocks"][1];
+    assert_eq!(b["truncated"], true);
+    let full = v.ok("block", json!({"id":b["id"],"revision":b["revision"]}));
+    let body: Value = serde_json::from_str(full["data"].as_str().unwrap()).unwrap();
+    assert_eq!(body["text"].as_str().unwrap().len(), 16004);
+}
+
+#[test]
+fn removed_deferred_control_reports_error_and_keeps_chat() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("switch");
+    v.submit("queued");
+    v.ok("configure", json!({"id":"model","value":"test-model"}));
+    // The adapter emits this marker after returning its busy response.
+    v.until(|s| s["turns"][0]["blocks"][1]["text"] == "switchready");
+    v.ok("configure", json!({"id":"effort","value":"high"}));
+    let done = v.idle();
+    assert_eq!(done["state"]["controls"][0]["value"], "test-model");
+    assert!(done["state"]["error"].as_str().unwrap().contains("effort"));
+    assert_eq!(done["turns"][1]["blocks"][0]["text"], "queued");
+    v.submit("fresh");
+    assert!(v.idle()["state"]["error"].is_null());
+}
+
+#[test]
+fn interrupt_reaches_agent_before_steering_reply() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("cancel steering");
+    v.submit("queued");
+    for (id, method, params) in [
+        (7, "steer", json!({"text":"wait for cancel"})),
+        (8, "interrupt", json!({})),
+    ] {
+        writeln!(
+            v.relay.0.stdin.as_mut().unwrap(),
+            "{}",
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+        )
+        .unwrap();
+    }
+    let mut refused = false;
+    loop {
+        let msg = v.next();
+        if msg["id"] == 7 {
+            assert_eq!(msg["error"]["code"], -32003);
+            refused = true;
+        }
+        if msg["id"] == 8 {
+            assert_eq!(msg["result"]["returned"], json!(["queued"]));
+            break;
+        }
+    }
+    assert!(refused);
+    assert_eq!(v.idle()["turns"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn terminal_exit_does_not_wait_for_descendant_stdout() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("inherited stdout");
+    v.idle();
+    assert!(s.dir.path().join("exited").exists());
+}
+
+#[test]
+fn continue_and_interrupt_during_autonomous_work() {
+    let s = Session::claude();
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("paused background");
+    let paused = v.until(|s| s["state"]["pending"][0].is_object());
+    assert_eq!(paused["state"]["status"], "paused");
+    v.ok("continue", json!({}));
+    let live = v.snapshot();
+    assert_eq!(live["state"]["status"], "working");
+    assert_eq!(live["turns"][1]["active"], true);
+    v.submit("draft");
+    assert_eq!(v.ok("interrupt", json!({}))["returned"], json!(["draft"]));
+    let done = v.idle();
+    assert_eq!(done["state"]["pending"], json!([]));
+    assert_eq!(done["state"]["usage"]["used"], 2);
+    v.submit("approve");
+    let next = v.until(|s| s["state"]["pending"][0].is_object());
+    v.ok(
+        "answer",
+        json!({"id":next["state"]["pending"][0]["id"],"option":"yes"}),
+    );
+    v.idle();
+    let calls = s.calls();
+    assert!(calls.iter().any(|c| c["method"] == "session/cancel"));
+    assert!(
+        calls
+            .iter()
+            .any(|c| c["id"] == "bg-approval" && c["result"]["outcome"]["outcome"] == "cancelled")
+    );
+}
+
+#[test]
+fn late_output_from_a_previous_tool_does_not_start_a_turn() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("watch");
+    // The usage notification follows the late output on the same ACP stream.
+    let snapshot = v.until(|s| s["state"]["usage"]["used"] == 42);
+    assert_eq!(snapshot["state"]["status"], "idle");
+    assert_eq!(snapshot["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(snapshot["turns"][0]["blocks"][2]["text"], "started");
+    v.submit("next");
+    assert_eq!(v.idle()["turns"][1]["blocks"][0]["text"], "next");
 }
