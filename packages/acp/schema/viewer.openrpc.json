@@ -1,0 +1,316 @@
+{
+  "openrpc": "1.3.2",
+  "info": {
+    "title": "Goblins ACP viewer",
+    "version": "1.0.0"
+  },
+  "methods": [
+    {
+      "name": "attach",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "version",
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 18446744073709551615
+          },
+          "required": true
+        },
+        {
+          "name": "limit",
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 18446744073709551615
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "viewer.json#/definitions/Snapshot"
+        },
+        "required": true
+      }
+    },
+    {
+      "name": "history",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "cursor",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "limit",
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 18446744073709551615
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "viewer.json#/definitions/Page"
+        },
+        "required": true
+      }
+    },
+    {
+      "name": "activity",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "cursor",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "limit",
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 18446744073709551615
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "viewer.json#/definitions/Page"
+        },
+        "required": true
+      }
+    },
+    {
+      "name": "block",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "revision",
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 18446744073709551615
+          },
+          "required": false
+        },
+        {
+          "name": "offset",
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 18446744073709551615
+          },
+          "required": false
+        },
+        {
+          "name": "follow",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "viewer.json#/definitions/Chunk"
+        },
+        "required": true
+      }
+    },
+    {
+      "name": "collapse",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "viewer.json#/definitions/Accepted"
+        },
+        "required": true
+      }
+    },
+    {
+      "name": "submit",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "text",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "viewer.json#/definitions/Accepted"
+        },
+        "required": true
+      }
+    },
+    {
+      "name": "steer",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "text",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "viewer.json#/definitions/Accepted"
+        },
+        "required": true
+      }
+    },
+    {
+      "name": "interrupt",
+      "paramStructure": "by-name",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "viewer.json#/definitions/Accepted"
+        },
+        "required": true
+      }
+    },
+    {
+      "name": "continue",
+      "paramStructure": "by-name",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "viewer.json#/definitions/Accepted"
+        },
+        "required": true
+      }
+    },
+    {
+      "name": "remove",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "viewer.json#/definitions/Accepted"
+        },
+        "required": true
+      }
+    },
+    {
+      "name": "answer",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "option",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "viewer.json#/definitions/Accepted"
+        },
+        "required": true
+      }
+    },
+    {
+      "name": "configure",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "value",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "viewer.json#/definitions/Accepted"
+        },
+        "required": true
+      }
+    }
+  ],
+  "x-notifications": {
+    "ready": {
+      "$ref": "viewer.json#/definitions/Ready"
+    },
+    "events": {
+      "$ref": "viewer.json#/definitions/Events"
+    }
+  }
+}
