@@ -224,6 +224,19 @@ impl History {
         self.dirty.insert(i);
         let b = &mut t.blocks[i];
         let offset = b.text.len();
+        // Coalesce adjacent text in this unpublished batch. A request always
+        // flushes events first, so no reader has observed this revision yet.
+        if detail.is_none()
+            && offset + text.len() <= PREVIEW
+            && let Some(Change::Append {
+                id, text: delta, ..
+            }) = self.changes.last_mut()
+            && *id == b.id
+        {
+            delta.push_str(text);
+            b.text.push_str(text);
+            return;
+        }
         b.revision += 1;
         if let Some(d) = detail {
             if let Some(title) = d["title"].as_str() {
@@ -244,6 +257,12 @@ impl History {
             b.text.push_str(text)
         }
         if !visible {
+            if self.follows.contains(&b.id) {
+                self.changes.push(Change::Invalidate {
+                    id: b.id.clone(),
+                    revision: b.revision,
+                });
+            }
             return;
         }
         if index.is_some() && b.detail.is_none() && b.text.len() <= PREVIEW {
