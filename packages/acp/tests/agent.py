@@ -73,6 +73,10 @@ for line in sys.stdin:
                              options=[dict(optionId="no", name="Deny", kind="reject_once"),
                                       dict(optionId="yes", name="Allow", kind="allow_once")]))
             continue
+        if prompt == "tools":
+            send(id="write", method="fs/write_text_file", params=dict(
+                sessionId=session, path=os.path.abspath("written"), content="one\ntwo\n"))
+            continue
         if prompt == "big":
             update("tool_call", toolCallId="a", title="Read", status="in_progress")
             update("tool_call", toolCallId="b", title="Other", status="pending")
@@ -94,6 +98,29 @@ for line in sys.stdin:
         running = None
     elif method == "session/cancel":
         finish("cancelled")
+        running = None
+    elif rid == "write":
+        assert request["result"] == {}
+        send(id="read", method="fs/read_text_file", params=dict(
+            sessionId=session, path=os.path.abspath("written"), line=2, limit=1))
+    elif rid == "read":
+        assert request["result"]["content"] == "two\n"
+        send(id="create", method="terminal/create", params=dict(
+            sessionId=session, command=sys.executable, outputByteLimit=5,
+            args=["-c", "print('x🌲')"]))
+    elif rid == "create":
+        term = dict(sessionId=session, terminalId=request["result"]["terminalId"])
+        send(id="wait", method="terminal/wait_for_exit", params=term)
+    elif rid == "wait":
+        assert request["result"]["exitCode"] == 0
+        send(id="output", method="terminal/output", params=term)
+    elif rid == "output":
+        assert request["result"]["truncated"]
+        text(request["result"]["output"])
+        send(id="release", method="terminal/release", params=term)
+    elif rid == "release":
+        assert request["result"] == {}
+        finish()
         running = None
     elif rid == "permission":
         text(request["result"]["outcome"].get("optionId", "cancelled"))

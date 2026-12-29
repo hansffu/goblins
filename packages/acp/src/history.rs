@@ -153,6 +153,18 @@ impl History {
         tx.commit()?;
         Ok(())
     }
+    pub fn participant(&mut self, name: &str) -> Result<()> {
+        if let Some(mut group) = self.activity.take() {
+            let s = group.summary.as_mut().unwrap();
+            *s.count.get_or_insert(0) += 1;
+            if !s.participants.iter().any(|n| n == name) {
+                s.participants.push(name.into())
+            }
+            self.publish(&group)?;
+            self.activity = Some(group);
+        }
+        Ok(())
+    }
     pub fn end(&mut self, success: bool) -> Result<()> {
         self.flush()?;
         if let Some(mut t) = self.current.take() {
@@ -163,23 +175,6 @@ impl History {
                 let s = group.summary.as_mut().unwrap();
                 if success && let Some(b) = t.blocks.iter().rev().find(|b| b.kind == "assistant") {
                     s.assessment = preview(b).text;
-                }
-                for b in &t.blocks {
-                    if let Some(messages) = b
-                        .detail
-                        .as_ref()
-                        .and_then(|d| d.pointer("/_meta/goblins/messages"))
-                        .and_then(Value::as_array)
-                    {
-                        for msg in messages {
-                            if let Some(name) = msg["sender"].as_str() {
-                                *s.count.get_or_insert(0) += 1;
-                                if !s.participants.iter().any(|n| n == name) {
-                                    s.participants.push(name.into())
-                                }
-                            }
-                        }
-                    }
                 }
                 self.publish(&group)?;
                 self.activity = Some(group);

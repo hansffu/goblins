@@ -283,6 +283,11 @@ impl Client {
             && (v["queued"].as_u64().unwrap_or_default() > 0 || !v["claim"].is_null())
         {
             self.prompt(INTEGRATION_PROMPT.into(), false)?;
+            if self.reminders.is_empty()
+                && let Some(name) = v["participant"].as_str()
+            {
+                self.history.participant(name)?;
+            }
             self.reminders.push(Instant::now());
         }
         Ok(())
@@ -437,6 +442,7 @@ impl Client {
                                 matches!(
                                     o.id.as_str(),
                                     "bypassPermissions"
+                                        | "agent-full-access"
                                         | "full-access"
                                         | "danger-full-access"
                                         | "yolo"
@@ -457,7 +463,10 @@ impl Client {
                     if !self.ready {
                         bail!("ACP launch setting {key} rejected: {e}")
                     }
-                    if self.history.active() && e.to_lowercase().contains("busy") {
+                    if self.history.active()
+                        && (e.to_lowercase().contains("busy")
+                            || e.to_lowercase().contains("turn in progress"))
+                    {
                         self.deferred.push_back((key, value))
                     } else {
                         self.state.error = Some(e)

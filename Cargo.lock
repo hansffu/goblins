@@ -674,6 +674,7 @@ dependencies = [
  "agent-client-protocol",
  "anyhow",
  "clap",
+ "goblins-jsonrpc",
  "goblins-protocol",
  "libc",
  "rusqlite",
