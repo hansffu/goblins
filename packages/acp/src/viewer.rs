@@ -107,6 +107,10 @@ pub struct Ready {
     pub version: u64,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Disconnected {
+    pub reason: String,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",

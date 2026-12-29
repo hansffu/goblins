@@ -625,3 +625,46 @@ fn late_output_from_a_previous_tool_does_not_start_a_turn() {
     v.submit("next");
     assert_eq!(v.idle()["turns"][1]["blocks"][0]["text"], "next");
 }
+
+#[test]
+fn relay_marks_socket_loss_only_between_complete_frames() {
+    use std::os::unix::net::UnixListener;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("relay");
+    let listener = UnixListener::bind(&path).unwrap();
+    let ready = include_str!("../schema/example.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    for partial in [false, true] {
+        let mut relay = Process(
+            Command::new(BIN)
+                .arg("relay")
+                .env("GOBLINS_ACP_SOCKET", &path)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut bytes = format!("{ready}\n").into_bytes();
+        if partial {
+            bytes.extend_from_slice(b"{\"text\":\"\xf0\x9f\x8c");
+        }
+        socket.write_all(&bytes).unwrap();
+        drop(socket);
+        let mut output = Vec::new();
+        std::io::Read::read_to_end(&mut relay.0.stdout.take().unwrap(), &mut output).unwrap();
+        assert!(output.starts_with(&bytes));
+        if partial {
+            assert_eq!(output, bytes);
+        } else {
+            let end: Value = serde_json::from_slice(&output[bytes.len()..]).unwrap();
+            assert_eq!(
+                end,
+                json!({"jsonrpc":"2.0","method":"disconnected","params":{"reason":"connection_lost"}})
+            );
+            assert!(output.ends_with(b"\n"));
+        }
+    }
+}

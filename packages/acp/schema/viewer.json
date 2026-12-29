@@ -413,6 +413,17 @@
         "version"
       ]
     },
+    "Disconnected": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ]
+    },
     "Change": {
       "oneOf": [
         {

@@ -106,5 +106,12 @@
       (error "Missing %s in Ready" key)))
   value)
 
+(defun goblins-acp-read-disconnected (value)
+  "Check required Disconnected fields in plist VALUE and return it."
+  (dolist (key '(:reason))
+    (unless (plist-member value key)
+      (error "Missing %s in Disconnected" key)))
+  value)
+
 (provide 'goblins-acp-generated)
 ;;; goblins-acp-generated.el ends here

@@ -311,6 +311,9 @@
     },
     "events": {
       "$ref": "viewer.json#/definitions/Events"
+    },
+    "disconnected": {
+      "$ref": "viewer.json#/definitions/Disconnected"
     }
   }
 }
