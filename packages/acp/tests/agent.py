@@ -41,7 +41,7 @@ for line in sys.stdin:
             out.write(line)
     if method == "initialize":
         send(id=rid, result=dict(protocolVersion=1, agentCapabilities=dict(loadSession=True),
-                                 _meta=dict(goblins=dict(steer=True))))
+                                 _meta=dict(steering=dict(supported=True))))
     elif method in ("session/new", "session/load"):
         if method == "session/load":
             assert params["sessionId"] == session
@@ -49,6 +49,11 @@ for line in sys.stdin:
             text("replayed")
         send(id=rid, result=dict(sessionId=session, configOptions=controls))
     elif method == "session/set_config_option":
+        if running and prompt == "fail later":
+            send(id=rid, error=dict(code=-32000, message="busy"))
+            send(id=running, error=dict(code=-32000, message="failed"))
+            running = None
+            continue
         if running and params["configId"] == "effort":
             send(id=rid, error=dict(code=-32000, message="busy"))
         else:
@@ -74,12 +79,13 @@ for line in sys.stdin:
             update("tool_call_update", toolCallId="a", status="completed", rawOutput="🌲" * 80000)
         finish()
         running = None
-    elif method == "_goblins/steer":
+    elif method == "_session/steering":
         value = params["prompt"][0]["text"]
         if value.endswith("reject"):
             send(id=rid, error=dict(code=-32000, message="refused"))
             continue
-        send(id=rid, result={})
+        assert params["_meta"]["steering"]["idleBehavior"] == "promptRequired"
+        send(id=rid, result=dict(outcome="injected"))
         text(value)
         if value.endswith("fail"):
             send(id=running, error=dict(code=-32000, message="turn failed"))

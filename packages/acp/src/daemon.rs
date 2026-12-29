@@ -13,8 +13,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn socket() -> std::path::PathBuf {
+    std::env::var_os("GOBLINS_ACP_REQUEST_SOCKET")
+        .map(Into::into)
+        .unwrap_or_else(|| REQUEST_SOCKET.into())
+}
+
 fn connect() -> Result<UnixStream> {
-    let mut s = UnixStream::connect(REQUEST_SOCKET)?;
+    let mut s = UnixStream::connect(socket())?;
     s.set_read_timeout(Some(Duration::from_secs(3)))?;
     s.set_write_timeout(Some(Duration::from_secs(3)))?;
     api::initialize(&mut s, json!(0), api::EndpointRole::Sandbox)?;
@@ -28,7 +34,7 @@ fn call<M: api::Method>(params: M::Params) -> Result<M::Result> {
 pub fn start(tx: Sender, session: String) -> Result<mpsc::Sender<AgentState>> {
     let (states, rx) = mpsc::channel();
     // Standalone use (including adapter interoperability tests) has no daemon.
-    if !std::path::Path::new(REQUEST_SOCKET).exists() {
+    if !socket().exists() {
         return Ok(states);
     }
     call::<sandbox::SessionsSetVariables>(api::SetVariablesParams {
