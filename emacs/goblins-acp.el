@@ -74,6 +74,7 @@
          (error "Unsupported viewer version"))
        (goblins-acp--snapshot))
       ("disconnected"
+       (goblins-acp-read-disconnected params)
        (setq goblins-acp--seq nil
              goblins-acp--loss (goblins--safe (plist-get params :reason))))
       ("events"
