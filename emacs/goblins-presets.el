@@ -551,11 +551,9 @@ or `all' displays."
       ;; raid name is asked for.
       (dolist (member (cadr plan))
         (goblins--preset-settings run member)
-        (unless (or (plist-get member :detached)
-                    (equal (goblins--configuration-field
-                            (goblins--preset-run-configs run) :protocols
-                            (plist-get member :configuration)) "acp"))
-          (goblins--require-ghostel)))
+        (unless (plist-get member :detached)
+          (goblins--require-viewer (goblins--preset-run-configs run)
+                                   (plist-get member :configuration))))
       (setf (goblins--preset-run-dev-shells run)
             (goblins--preset-dev-shells directory (cadr plan)
                                         (goblins--preset-run-configs run) project-dev-shell))

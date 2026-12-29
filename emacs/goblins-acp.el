@@ -10,6 +10,7 @@
 ;;; Code:
 (require 'goblins)
 (require 'goblins-acp-generated)
+(require 'goblins-terminal)
 (require 'shell-maker)
 (require 'agent-shell-ui)
 (require 'agent-shell-markdown)
@@ -40,7 +41,8 @@
 (defvar-local goblins-acp--paging nil)
 (defvar-local goblins-acp--turns nil "Ordered top-level turns.")
 (defvar-local goblins-acp--activities nil "Expanded activity ID to background turns.")
-(defvar-local goblins-acp--details nil "Followed block ID to full block or a fetch token.")
+(defvar-local goblins-acp--details nil "Followed block ID to full block or the symbol loading.")
+(defvar-local goblins-acp--fetches nil "Block ID to current fetch token.")
 (defvar-local goblins-acp--folds nil)
 (defvar-local goblins-acp--timer nil)
 (defvar-local goblins-acp--submitting nil)
@@ -106,6 +108,7 @@
   (clrhash goblins-acp--folds)
   (clrhash goblins-acp--activities)
   (clrhash goblins-acp--details)
+  (clrhash goblins-acp--fetches)
   (goblins-acp--request
    "attach" (list :version 1 :limit (min 100 goblins-acp-initial-turns))
    (lambda (snapshot)
@@ -113,7 +116,8 @@
      (setq goblins-acp--seq (plist-get snapshot :seq)
            goblins-acp--turns (append (plist-get snapshot :turns) nil)
            goblins-acp--cursor (plist-get snapshot :cursor)
-           goblins-acp--state (plist-get snapshot :state)))))
+           goblins-acp--state (plist-get snapshot :state))
+     (mapc #'goblins-acp--follow-reply goblins-acp--turns))))
 
 (defun goblins-acp--id (item) (plist-get item :id))
 
@@ -166,7 +170,9 @@
 (defun goblins-acp--fetch (id)
   "Follow ID.  A fresh token invalidates outstanding chunks on change."
   (let ((token (make-symbol "loading")))
-    (puthash id token goblins-acp--details)
+    (unless (gethash id goblins-acp--details)
+      (puthash id 'loading goblins-acp--details))
+    (puthash id token goblins-acp--fetches)
     (goblins-acp--chunk id token nil 0 nil)))
 
 (defun goblins-acp--chunk (id token revision offset parts)
@@ -174,7 +180,7 @@
    "block" (append (list :id id :follow t)
                    (when revision (list :revision revision :offset offset)))
    (lambda (chunk)
-     (when (eq token (gethash id goblins-acp--details))
+     (when (eq token (gethash id goblins-acp--fetches))
        (goblins-acp-read-chunk chunk)
        (let* ((rev (plist-get chunk :revision))
               (next (plist-get chunk :next))
@@ -193,6 +199,7 @@
              (unless (and (equal id (goblins-acp--id block))
                           (= rev (plist-get block :revision)))
                (error "Inconsistent block response"))
+             (remhash id goblins-acp--fetches)
              (puthash id block goblins-acp--details)
              ;; Repair the stream base too, without replacing a lazy preview.
              (dolist (turn (append goblins-acp--turns
@@ -203,15 +210,17 @@
                  (setf (plist-get turn :blocks)
                        (goblins-acp--upsert block (plist-get turn :blocks)))))))))))
    (lambda (err)
-     (when (eq token (gethash id goblins-acp--details))
+     (when (eq token (gethash id goblins-acp--fetches))
        (if (and revision (eq -32002 (plist-get err :code)))
            (goblins-acp--fetch id)
+         (remhash id goblins-acp--fetches)
          (remhash id goblins-acp--details)
          (goblins-acp--report err))))))
 
 (defun goblins-acp--collapse (id)
   (when (or (gethash id goblins-acp--details) (gethash id goblins-acp--activities))
     (remhash id goblins-acp--details)
+    (remhash id goblins-acp--fetches)
     (remhash id goblins-acp--activities)
     (goblins-acp--request "collapse" (list :id id) #'ignore)))
 
@@ -228,6 +237,18 @@
   (or (goblins-acp--find id goblins-acp--turns)
       (cl-loop for group being the hash-values of goblins-acp--activities
                thereis (goblins-acp--find id (cdr group)))))
+
+(defun goblins-acp--follow-reply (turn)
+  "Keep streaming an open assistant reply when its preview stops growing."
+  (when (eq t (plist-get turn :active))
+    (mapc (lambda (block)
+            (let ((id (goblins-acp--id block)))
+              (when (and (equal "assistant" (plist-get block :kind))
+                         (eq t (plist-get block :truncated))
+                         (gethash id goblins-acp--folds t)
+                         (not (gethash id goblins-acp--details)))
+                (goblins-acp--fetch id))))
+          (plist-get turn :blocks))))
 
 (defun goblins-acp--change (change)
   (let ((id (goblins-acp--id change)))
@@ -252,7 +273,8 @@
                       (setcdr group (cl-remove (goblins-acp--id turn) (cdr group)
                                                :key #'goblins-acp--id :test #'equal)))
                     goblins-acp--activities)
-           (setq goblins-acp--turns (goblins-acp--upsert turn goblins-acp--turns)))))
+           (setq goblins-acp--turns (goblins-acp--upsert turn goblins-acp--turns))
+           (goblins-acp--follow-reply turn))))
       ("remove"
        (when-let* ((turn (goblins-acp--turn id)))
          (goblins-acp--forget turn)
@@ -278,8 +300,9 @@
            (if block
                (progn
                  (setf (plist-get turn :blocks) (goblins-acp--upsert block blocks))
-                 (when (gethash (goblins-acp--id block) goblins-acp--details)
-                   (goblins-acp--fetch (goblins-acp--id block))))
+                 (if (gethash (goblins-acp--id block) goblins-acp--details)
+                     (goblins-acp--fetch (goblins-acp--id block))
+                   (goblins-acp--follow-reply turn)))
              (if old
                  (goblins-acp--fetch id)
                (goblins-acp--snapshot)
@@ -405,6 +428,14 @@ With STEER, redirect the current turn using queued input and the draft."
       (let ((agent-shell-markdown-render-functions nil))
         (agent-shell-markdown-replace-markup :render-images nil :highlight-blocks nil
                                              :complete complete))
+      ;; Preserve destinations as ordinary text even when the label is styled.
+      (goto-char (point-min))
+      (while-let ((match (text-property-search-forward 'agent-shell-markdown-url)))
+        (let ((url (prop-match-value match)))
+          (when (and (string-match-p "\\`https?://" url)
+                     (not (equal url (buffer-substring-no-properties
+                                      (prop-match-beginning match) (prop-match-end match)))))
+            (insert " (" (goblins--safe url) ")"))))
       ;; Copy only presentation, never renderer commands or widgets.
       (let ((pos (point-min)) (clean (buffer-substring-no-properties (point-min) (point-max))))
         (while (< pos (point-max))
@@ -484,7 +515,7 @@ With STEER, redirect the current turn using queued input and the draft."
                  :label-right (when-let* ((status (plist-get block :status))) (goblins--safe status))
                  :body (concat (if (member kind '("assistant" "thought" "plan" "subagent"))
                                    (goblins-acp--markdown body complete) body)
-                               (when detail (concat "\n" (json-serialize detail)))))))
+                               (when detail (concat "\n" (decode-coding-string (json-serialize detail) 'utf-8)))))))
     (insert (with-temp-buffer
               (agent-shell-ui-update-fragment model :expanded expanded :navigation 'always)
               (remove-list-of-text-properties (point-min) (point-max)
@@ -507,11 +538,13 @@ With STEER, redirect the current turn using queued input and the draft."
        (lambda (block)
          (let* ((key (goblins-acp--id block))
                 (detail (gethash key goblins-acp--details))
-                (expanded (if (goblins-acp--lazy-p block) (and detail t)
-                            (gethash key goblins-acp--folds
-                                     (or (not (equal (plist-get block :kind) "thought"))
-                                         (bound-and-true-p agent-shell-thought-process-expand-by-default))))))
-           (list key id 'block block expanded (and (consp detail) detail)
+                (expanded
+                 (pcase (plist-get block :kind)
+                   ("tool" (and detail t))
+                   ("thought" (gethash key goblins-acp--folds
+                                       (bound-and-true-p agent-shell-thought-process-expand-by-default)))
+                   (_ (gethash key goblins-acp--folds t)))))
+           (list key id 'block block expanded detail
                  (not (eq (plist-get turn :active) t)))))
        (plist-get turn :blocks)))))
 
@@ -519,7 +552,15 @@ With STEER, redirect the current turn using queued input and the draft."
   (cl-destructuring-bind (id _turn type model expanded &optional extra complete) row
     (pcase type
       ('footer (goblins-acp--footer))
-      ('block (goblins-acp--fragment (or extra model) expanded complete))
+      ('block
+       (goblins-acp--fragment (if (consp extra) extra model) expanded complete)
+       (when (and expanded (not (consp extra)) (eq t (plist-get model :truncated)))
+         (if extra
+             (insert "Loading…")
+           (goblins-acp--button "Load full text" (lambda ()
+                                                   (goblins-acp--fetch id)
+                                                   (goblins-acp--render))))
+         (insert "\n")))
       ('activity
        (goblins-acp--button
         (format "%s Activity%s  %s" (if expanded "▼" "▶")
@@ -544,9 +585,9 @@ With STEER, redirect the current turn using queued input and the draft."
   (pcase (get-text-property (point) 'goblins-acp-row)
     (`(,id ,_ activity . ,_) (goblins-acp--toggle-activity id))
     (`(,id ,_ block ,block ,expanded . ,_)
-     (if (goblins-acp--lazy-p block)
-         (if expanded (goblins-acp--collapse id) (goblins-acp--fetch id))
-       (puthash id (not expanded) goblins-acp--folds))
+     (puthash id (not expanded) goblins-acp--folds)
+     (when (goblins-acp--lazy-p block)
+       (if expanded (goblins-acp--collapse id) (goblins-acp--fetch id)))
      (goblins-acp--render))
     (_ (completion-at-point))))
 
@@ -608,17 +649,17 @@ With STEER, redirect the current turn using queued input and the draft."
         (if (equal old row)
             (goto-char end)
           (let* ((replace (equal (car old) (car row)))
-                 (offset (when (and replace (<= start saved) (< saved end)) (- saved start))))
-            (when replace
-              (dolist (entry windows)
-                (when (and (<= start (cdr entry)) (< (cdr entry) end))
-                  (set-marker-insertion-type (cdr entry) nil)))
-              (delete-region start end))
+                 (offsets (when replace
+                            (cl-loop for marker in (cons saved (mapcar #'cdr windows))
+                                     when (and (<= start marker) (< marker end))
+                                     collect (cons marker (- marker start))))))
+            (when replace (delete-region start end))
             (goblins-acp--insert-row row)
             (add-text-properties start (point)
                                  (list 'goblins-acp-row row 'goblins-acp-turn (nth 1 row)
                                        'read-only t 'rear-nonsticky t 'field 'output))
-            (when offset (set-marker saved (min (+ start offset) (1- (point)))))))))
+            (dolist (anchor offsets)
+              (set-marker (car anchor) (min (+ start (cdr anchor)) (1- (point)))))))))
     (delete-region (point) goblins-acp--prompt)
     (goto-char saved)
     (dolist (entry windows)
@@ -647,6 +688,15 @@ With STEER, redirect the current turn using queued input and the draft."
 
 (defvar-keymap goblins-acp-mode-map
   :parent comint-mode-map
+  ;; The shell-maker process anchors the prompt for the viewer's lifetime.
+  "<remap> <comint-delchar-or-maybe-eof>" #'delete-char
+  "<remap> <comint-send-eof>" #'ignore
+  "<remap> <comint-quit-subjob>" #'ignore
+  "<remap> <comint-kill-subjob>" #'ignore
+  "<remap> <comint-stop-subjob>" #'ignore
+  "C-c g" (let ((commands (copy-keymap goblins-goblin-mode-command-map)))
+            (keymap-unset commands "v")
+            commands)
   "RET" #'goblins-acp-submit
   "<return>" #'goblins-acp-submit
   "S-<return>" #'goblins-acp-steer
@@ -694,6 +744,7 @@ With STEER, redirect the current turn using queued input and the draft."
   (setq goblins-acp--prompt (copy-marker (point-min) t)
         goblins-acp--requests (make-hash-table :test #'eql)
         goblins-acp--details (make-hash-table :test #'equal)
+        goblins-acp--fetches (make-hash-table :test #'equal)
         goblins-acp--activities (make-hash-table :test #'equal)
         goblins-acp--folds (make-hash-table :test #'equal))
   (setq-local completion-at-point-functions '(goblins-acp--commands))
@@ -705,6 +756,7 @@ With STEER, redirect the current turn using queued input and the draft."
 (defun goblins-acp--connect (command)
   (let ((process-environment (cons "GOBLINS_NEW_TERMINAL=1" process-environment))
         (buffer (current-buffer))
+        protocol-error
         (errors (setq goblins-acp--stderr (generate-new-buffer " *Goblins ACP errors*"))))
     (setq goblins--bridge
           (make-process
@@ -716,7 +768,7 @@ With STEER, redirect the current turn using queued input and the draft."
                          (condition-case err
                              (goblins-acp--filter text)
                            (error
-                            (setq goblins-acp--error (error-message-string err))
+                            (setq protocol-error (error-message-string err))
                             (delete-process process))))))
            :sentinel
            (lambda (process event)
@@ -727,10 +779,14 @@ With STEER, redirect the current turn using queued input and the draft."
                  (when (buffer-live-p buffer)
                    (with-current-buffer buffer
                      (setq goblins-acp--seq nil
-                           goblins-acp--error (or goblins-acp--error
-                                                 (and (not (string-empty-p reason)) reason)
-                                                 "Disconnected"))
-                     (when (get-buffer-process buffer)
+                           goblins-acp--state '(:status "Disconnected")
+                           goblins-acp--error (or (and reason (not (string-empty-p reason))
+                                                       (goblins--safe reason))
+                                                  protocol-error))
+                     ;; Keep unsent work after a transport failure.  A normal
+                     ;; detach discards the draft even when the buffer stays.
+                     (when (and (equal event "finished\n") (not protocol-error)
+                                (get-buffer-process buffer))
                        (delete-region (goblins-acp--input-start) (point-max))
                        (setq buffer-undo-list nil))
                      (goblins--forget-terminal)
