@@ -1029,9 +1029,13 @@ action, such as a configuration to run, run it."
          (session (and (not goblins--details) section
                        (object-of-class-p section 'goblins-agent-section)
                        (goblins--snapshot-session goblins--snapshot (oref section value)))))
-    (if (and session (not (goblins--finished-p session)))
-        (goblins--open-session-from-line (current-buffer) (plist-get session :id))
-      (goblins-details))))
+    (cond
+     ((and session (not (goblins--finished-p session)))
+      (goblins--open-session-from-line (current-buffer) (plist-get session :id)))
+     ((and (not goblins--details)
+           (get-text-property (line-beginning-position) 'goblins-action))
+      (call-interactively (get-text-property (line-beginning-position) 'goblins-action)))
+     (t (goblins-details)))))
 
 (defun goblins--status-raid ()
   "The raid at point, or an error saying to select one."

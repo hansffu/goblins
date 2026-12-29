@@ -11286,16 +11286,20 @@ what `history.list' answers: a list of records, or an error plist."
                  (lambda (&rest _) (interactive) (setq called (list 'run goblins--run-configuration))))
                 ((symbol-function 'goblins-resume)
                  (lambda (source record) (setq called (list 'resume source (plist-get record :id))))))
-        (goblins-details)
+        ;; = shows details only: it never runs a line's action.
+        (call-interactively (key-binding (kbd "=")))
+        (should-not called)
+        (should-not goblins--details)
+        (goblins-status-dwim)
         (should (eq called 'launch))
         ;; RET on a configuration runs it as R does, with it chosen.
         (re-search-forward "› claude")
-        (goblins-details)
+        (goblins-status-dwim)
         (should (equal called '(run "claude")))
         (should-not goblins--details)
         ;; RET on a conversation resumes it from this server.
         (re-search-forward "rukk")
-        (goblins-details)
+        (goblins-status-dwim)
         (should (equal called (list 'resume (current-buffer) "k1")))))
     ;; Point stays where it is while the view stays.
     (goto-char (point-min))
@@ -11353,7 +11357,7 @@ what `history.list' answers: a list of records, or an error plist."
         (let (resumed)
           (cl-letf (((symbol-function 'goblins-resume) (lambda (&rest _) (setq resumed t))))
             (re-search-forward "rukk")
-            (goblins-details)
+            (goblins-status-dwim)
             (should-not resumed)
             (should-not goblins--details)))
         ;; Once a start connects, the view becomes the connected one.
