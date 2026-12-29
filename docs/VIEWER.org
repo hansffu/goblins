@@ -1,0 +1,53 @@
+#+title: Goblins ACP viewer protocol v1
+
+The [[file:guides/ACP.org][ACP guide]] explains setup. A viewer controls the single live chat described in [[file:adr/0030-sandbox-acp-client.md][ADR 0030]]. The sandbox client owns all agent operations. Treat every string as untrusted display data, including Markdown, links, paths and tool results. Never evaluate a block or automatically open a file or URL.
+
+* Contract and transport
+
+The [[file:../packages/acp/schema/viewer.openrpc.json][OpenRPC document]] gives the named parameters and results. The adjacent [[file:../packages/acp/schema/viewer.json][JSON Schema]] defines records. [[file:../packages/acp/schema/example.jsonl][An example exchange]] interleaves both directions, including a live Unicode append while an older page is in flight. Run =nix develop -c python3 packages/acp/schema/generate.py= after changing the field catalogue to refresh both documents and the Rust and Emacs bindings.
+
+Use JSON-RPC 2.0 over an ordered, reliable connection. Each request has a distinct nonnegative integer =id= and object =params=, even when empty. Match responses by =id=. Only the server sends notifications. Ignore extra fields and unknown display features. For an unfamiliar state change, request a snapshot before acting. Treat unknown controls as read-only. Never infer permission from an unknown option.
+
+With =goblins attach=, read stdout and write stdin. Each frame is one UTF-8 JSON object followed by LF. Escape embedded newlines. Buffer bytes through the LF before decoding, and write the entire frame even when a single write accepts only part. Keep stderr separate. Wait for =ready= with =version= 1 before writing anything so the relay has disabled terminal echo and line processing. Send requests of at most 1 MiB. A closed stream ends this attachment. Reconnect through the ordinary attachment mechanism, detaching an existing viewer explicitly before takeover.
+
+* Snapshot, events and pages
+
+1. Send =attach= with =version= 1 and =limit=, the desired number of recent human turns (normally 10). Refuse an unsupported version. The resulting =Snapshot= has =state=, =turns= in chronological order, =cursor= and =seq=, the last sequence included. Replace local data at this boundary. An active turn or current activity remains visible even with zero human turns.
+2. Apply =events= notifications in order. Each has one =seq= and an ordered array =changes=. The first sequence after the snapshot is its =seq= plus one. Ignore repeats already applied. On a gap, discard the incomplete view and attach again. A slow reader can be disconnected. No event replay is needed.
+3. Send =history= with the opaque =cursor= and a positive =limit= (normally 20). A =Page= contains older =turns= and the next =cursor= or null at the beginning. Stop at null. Use limits through 100. Payload size can shorten a page. Merge by turn ID, retaining newer live data on overlap. Preserve the visible anchor while prepending. After dropping an off-screen prefix, use the first retained top-level turn ID as the exclusive cursor.
+4. IDs are opaque strings scoped to this running chat. Discard cursors, in-flight results and subscriptions when taking a new snapshot. Resume creates another client and replays whatever the agent retained. Grouping can change. Queued input, decisions and subscriptions have no recovery guarantee across recreation.
+
+A =Turn= has =id=, =kind=, =active= and ordered =blocks=. Only =human= consumes a history slot, including direct delivery and accepted steering. An =activity= groups consecutive background turns. Its =summary= holds =participants= (known names), =count= (null when unknown) and =assessment= (the latest completed assessment, empty before one is available). Mailbox bodies stay in messaging. To expand, send =activity= with the summary =id= and optionally =limit= and =cursor= to obtain a Page of =background= turns whose =parent= identifies the summary. Expansion subscribes to updates. Send =collapse= with the summary ID to stop.
+
+| Change type | Apply in array order |
+|-------------+----------------------|
+| state | Replace the complete =state= independently of visible history. |
+| turn | Insert or replace =turn= by ID, retaining its position when present. |
+| remove | Remove the turn identified by =id=. |
+| block | Insert or replace =block= within =turnId= by block ID. |
+| append | Append =text= to =field= (v1 supports =text=) of block =id= in =turnId= only when the current UTF-8 byte length equals =offset= and =revision= is exactly one higher than the local revision. |
+| invalidate | Refresh expanded block =id= at =revision=. |
+
+* Block retrieval
+
+A =Block= has stable =id=, integer =revision=, =kind= (=user=, =assistant=, =thought=, =plan=, =tool= or =subagent=), source =text=, boolean =truncated= and optional =title=, =status= and =detail=. Treat =text= as Markdown source or a preview. Keep tool input, output and diffs together under the tool ID. The optional detail object is for inspection and may contain agent-specific fields. Show unknown kinds as inert text.
+
+On expansion or an inconsistent delta, request =block= with =id= and =follow= true, omitting =revision= and =offset= for the latest content. This subscribes to subsequent changes. The =Chunk= echoes =id=, =revision= and starting byte =offset=. Concatenate the decoded =data= strings, each up to 64 KiB, requesting each subsequent chunk with the same ID and revision and the previous =next= as offset. When =next= is null, parse the concatenation as a complete Block JSON object. Discard the partial result and start again if the revision changes, offsets disagree or a newer update arrives before installation. Send =collapse= with the block ID to stop following. Retrieval remains available after collapse, eviction and completion.
+
+* State and decisions
+
+=State.status= is =starting=, =idle=, =working= or =paused=. =error= is a diagnostic string or null. =queue= contains accepted entries in submission order, each with =id= and =text=. =pending= holds outstanding requests, each with =id=, =title= and =options=. Surface them even when the associated work is hidden. A choice has machine =id= and display =label=. =controls= lists supported settings with =id=, =label=, confirmed =value= and available =options=. =commands= lists slash commands with =name= and =description=. =usage= is an optional metrics object or null. =subagents= lists activity objects. Display only understood metrics and activity fields.
+
+Mutations and =collapse= return =Accepted= with =returned=, an array of strings in submission order, empty unless removing or interrupting. Wait for success before clearing submitted text. Use ordered changes for authoritative state. Actions are serialized with completion. A queue entry already consumed by completion cannot be edited. On disconnect before a response the outcome is uncertain. Inspect the new snapshot before deciding whether to repeat the action.
+
+| Request | Effect |
+|---------+--------|
+| submit | Send =text= when idle or enqueue while busy. After success, join the queue with blank lines into one human prompt before inbox reminders. |
+| steer | Send queued input followed by draft =text=, which may be empty with a queue. While busy, acceptance promotes the existing turn. Rejection leaves the queue and draft intact. |
+| remove | Remove queue entry =id=. For editing append the returned text to the local draft. |
+| interrupt | Cancel the turn and return the cleared queue to the draft. Preserve existing draft text. |
+| continue | Resume after failure. Failure pauses automatic submission and keeps the queue across detach. |
+| answer | Resolve pending =id= with an offered choice ID in =option=. |
+| configure | Set control =id= to =value=. A busy adapter can defer application until before the next prompt. Display only confirmed values. |
+
+A local draft belongs to one viewer and is discarded on detach. The running client retains accepted entries and unresolved approvals. An error has integer =code= and diagnostic =message=. JSON-RPC errors cover malformed JSON (=-32700=), invalid requests (=-32600=), unknown methods (=-32601=), invalid parameters (=-32602=) and internal errors (=-32603=). For =-32001= stop and use a compatible version. For =-32002= refresh missing or stale data. For =-32003= keep the draft and report the refusal. For =-32004= reduce the request size or limit. Treat unfamiliar errors as failures.
