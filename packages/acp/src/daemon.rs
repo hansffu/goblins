@@ -91,10 +91,27 @@ pub fn start(tx: Sender, session: String) -> Result<mpsc::Sender<AgentState>> {
     });
     thread::spawn(move || {
         loop {
-            if let Ok(status) = call::<sandbox::InboxStatus>(api::MailboxStatusParams {})
-                && tx.send(Input::Inbox(json!(status))).is_err()
-            {
-                break;
+            if let Ok(status) = call::<sandbox::InboxStatus>(api::MailboxStatusParams {}) {
+                // Match the revision and head before attributing a reminder. Neither
+                // a first line nor a mailbox body crosses into transcript storage.
+                let mut evidence = json!(status);
+                if status.queued > 0
+                    && !status.audit_failed
+                    && status.claim.is_none()
+                    && let Ok(list) = call::<sandbox::InboxList>(api::MailboxStatusParams {})
+                    && list.revision == status.revision
+                    && let Some(item) = list.items.first()
+                    && evidence["head"][0] == item.id
+                    && matches!(
+                        item.kind,
+                        api::InboxItemKind::Message | api::InboxItemKind::Reply
+                    )
+                {
+                    evidence["participant"] = json!(item.sender_name);
+                }
+                if tx.send(Input::Inbox(evidence)).is_err() {
+                    break;
+                }
             }
             thread::sleep(Duration::from_secs(1));
         }

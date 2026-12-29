@@ -23,7 +23,9 @@ struct Session {
 }
 impl Session {
     fn start(flags: &[&str]) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        Self::in_dir(flags, tempfile::tempdir().unwrap())
+    }
+    fn in_dir(flags: &[&str], dir: TempDir) -> Self {
         use std::os::unix::fs::PermissionsExt;
         let python = Command::new("python3")
             .args(["-c", "import sys;print(sys.executable)"])
@@ -287,4 +289,102 @@ fn replay_paging_large_tools_and_utf8() {
     v.ok("collapse", json!({"id":id}));
     let older = v.ok("history", json!({"cursor":page["cursor"],"limit":1}));
     assert_eq!(older["turns"][0]["blocks"][0]["text"], "Hé\n🌲");
+}
+
+#[test]
+fn sandbox_tools_and_bad_frames() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    writeln!(v.relay.0.stdin.as_mut().unwrap(), "[").unwrap();
+    assert_eq!(v.next()["error"]["code"], -32700);
+    assert_eq!(
+        v.rpc("attach", json!({"version":2,"limit":10}))["error"]["code"],
+        -32001
+    );
+    v.snapshot();
+    v.submit("tools");
+    assert_eq!(v.idle()["turns"][0]["blocks"][1]["text"], "tools🌲\n");
+    assert_eq!(
+        std::fs::read_to_string(s.dir.path().join("written")).unwrap(),
+        "one\ntwo\n"
+    );
+}
+
+#[test]
+fn detached_inbox_collapses_and_direct_delivery_is_human() {
+    use goblins_jsonrpc as rpc;
+    use std::os::unix::net::UnixListener;
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = UnixListener::bind(dir.path().join("isolated")).unwrap();
+    let (sent, received) = mpsc::channel();
+    let (deliver, when) = mpsc::channel();
+    thread::spawn(move || {
+        let mut next = Some(when);
+        let init: Value =
+            serde_json::from_str(include_str!("../../../libs/api/tests/fixtures.json")).unwrap();
+        for peer in daemon.incoming() {
+            let mut peer = peer.unwrap();
+            let id = rpc::read(&mut peer).unwrap()["id"].clone();
+            peer.write_all(
+                &rpc::encode(&rpc::result(id, init["sandbox_initialize"].clone())).unwrap(),
+            )
+            .unwrap();
+            let call = rpc::read(&mut peer).unwrap();
+            let id = call["id"].clone();
+            let result = match call["method"].as_str().unwrap() {
+                "sessions.set-variables" => {
+                    assert_eq!(call["params"]["variables"]["session_id"], "scripted-acp");
+                    json!({"accepted":true,"recorded":true})
+                }
+                "inbox.status" => {
+                    json!({"queued":1,"claim":null,"head":["m",1],"revision":1,"audit_failed":false,"raid_audit_failed":false,"operations":[]})
+                }
+                "inbox.list" => {
+                    json!({"revision":1,"items":[{"id":"m","sender":"s","sender_name":"Alice","kind":"message","first_line":"mailbox only"}]})
+                }
+                "prompts.next" => {
+                    if let Some(rx) = next.take() {
+                        thread::spawn(move || {
+                            if rx.recv().is_ok() {
+                                let answer = json!({"prompt":{"id":"p","body":"direct"}});
+                                peer.write_all(&rpc::encode(&rpc::result(id, answer)).unwrap())
+                                    .unwrap();
+                            }
+                        });
+                        continue;
+                    }
+                    json!({"prompt":null})
+                }
+                "prompts.finish" => {
+                    sent.send(call["params"].clone()).unwrap();
+                    json!({"accepted":true})
+                }
+                "sessions.set-state" => json!({"accepted":true}),
+                m => panic!("{m}"),
+            };
+            peer.write_all(&rpc::encode(&rpc::result(id, result)).unwrap())
+                .unwrap();
+        }
+    });
+    let s = Session::in_dir(&[], dir);
+    let mut v = s.connect();
+    let snapshot = v.until(|s| s["turns"][0]["active"] == false);
+    assert!(!snapshot.to_string().contains("mailbox only"));
+    let activity = &snapshot["turns"][0];
+    assert_eq!(activity["kind"], "activity");
+    assert_eq!(activity["blocks"], json!([]));
+    assert_eq!(activity["summary"]["participants"], json!(["Alice"]));
+    assert_eq!(activity["summary"]["count"], 1);
+    let expanded = v.ok("activity", json!({"id":activity["id"]}));
+    assert_eq!(expanded["turns"][0]["parent"], activity["id"]);
+    assert_eq!(expanded["turns"][0]["kind"], "background");
+    v.detach();
+    deliver.send(()).unwrap();
+    let ack = received.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(ack["id"], "p");
+    assert!(ack["refused"].is_null());
+    let mut v = s.connect();
+    let done = v.idle();
+    assert_eq!(done["turns"][1]["kind"], "human");
+    assert_eq!(done["turns"][1]["blocks"][0]["text"], "direct");
 }
