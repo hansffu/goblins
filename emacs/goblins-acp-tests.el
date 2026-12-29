@@ -18,7 +18,11 @@
        (setq goblins--bridge (get-buffer-process (current-buffer)))
        (cl-letf (((symbol-function 'process-send-string)
                   (lambda (_ text) (push (goblins-acp--json text) sent))))
-         (goblins-acp--filter (concat (nth 0 frames) "\n" (nth 2 frames) "\n"))
+         (let* ((bytes (encode-coding-string (concat (nth 0 frames) "\n" (nth 2 frames) "\n")
+                                             'utf-8-unix))
+                (split (1+ (string-search (unibyte-string #xc3) bytes))))
+           (goblins-acp--filter (substring bytes 0 split))
+           (goblins-acp--filter (substring bytes split)))
          (goblins-acp--render)
          ,@body))))
 
@@ -37,7 +41,7 @@
     (search-forward "Say ")
     (goblins-acp-load-history)
     (should (equal (car sent) (goblins-acp--json (nth 3 frames))))
-    (let ((event (nth 4 frames)))
+    (let ((event (encode-coding-string (nth 4 frames) 'utf-8-unix)))
       (goblins-acp--filter (substring event 0 10))
       (goblins-acp--filter (concat (substring event 10) "\n" event "\n" (nth 5 frames) "\n")))
     (goblins-acp--render)
@@ -321,6 +325,41 @@ input()"))
     (should (string-search "Disconnected" (buffer-string)))
     (should-not (string-search "working" (buffer-string)))
     (should-not (string-search "steer refused" (buffer-string)))))
+
+(ert-deftest goblins-acp-transport-loss-keeps-the-buffer-and-draft ()
+  (dolist (script '("print('{\"jsonrpc\":\"2.0\",\"method\":\"disconnected\",\"params\":{\"reason\":\"connection_lost\"}}')"
+                    "import os; os.write(1, b'{\"text\":\"partial\\xc3')"
+                    "raise SystemExit(1)"
+                    "print('invalid JSON', flush=True); input()"))
+    (with-temp-buffer
+      (goblins-acp-mode)
+      (insert "check before repeating")
+      (setq goblins-acp--submitting t)
+      (let ((goblins-kill-buffer-on-detach t) close-requested)
+        (cl-letf (((symbol-function 'goblins--terminal-exited)
+                   (lambda (&rest _) (setq close-requested t))))
+          (goblins-acp--connect (list "python3" "-c" script))
+          (with-timeout (5 (ert-fail "Relay did not exit"))
+            (while (process-live-p goblins--bridge) (accept-process-output nil 0.05)))
+          (goblins-acp--render)
+          (should-not close-requested)
+          (when (string-match-p "connection_lost" script)
+            (should (string-search "connection_lost" (buffer-string))))
+          (when (string-match-p "partial" script)
+            (should (string-search "Incomplete viewer frame" (buffer-string))))
+          (should (equal "check before repeating" (goblins-acp--draft)))
+          (should (string-search "Submission outcome unknown" (buffer-string))))))))
+
+(ert-deftest goblins-acp-clean-detach-discards-the-draft ()
+  (with-temp-buffer
+    (goblins-acp-mode)
+    (insert "discard this")
+    (let ((goblins-kill-buffer-on-detach nil))
+      (goblins-acp--connect '("sh" "-c" "exit 0"))
+      (with-timeout (5 (ert-fail "Relay did not exit"))
+        (while (process-live-p goblins--bridge) (accept-process-output nil 0.05)))
+      (should (equal "Disconnected" (plist-get goblins-acp--state :status)))
+      (should (string-empty-p (goblins-acp--draft))))))
 
 (provide 'goblins-acp-tests)
 ;;; goblins-acp-tests.el ends here
