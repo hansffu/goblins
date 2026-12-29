@@ -318,7 +318,6 @@ impl Client {
             self.history.update("user", &text, None, None)
         }
         self.state.status = "working".into();
-        self.state.error = None;
         self.changed = true;
         self.call(
             "prompt",
@@ -331,16 +330,19 @@ impl Client {
             return Ok(());
         }
         while let Some((key, value)) = self.deferred.pop_front() {
-            let control = self
-                .state
-                .controls
-                .iter()
-                .find(|c| {
-                    c.id == key
-                        || c.id == format!("legacy/{key}")
-                        || (key == "effort" && c.id.to_lowercase().contains("effort"))
-                })
-                .with_context(|| format!("ACP adapter does not offer {key}"))?;
+            let Some(control) = self.state.controls.iter().find(|c| {
+                c.id == key
+                    || c.id == format!("legacy/{key}")
+                    || (key == "effort" && c.id.to_lowercase().contains("effort"))
+            }) else {
+                let message = format!("ACP adapter does not offer {key}");
+                if !self.ready {
+                    bail!("{message}")
+                }
+                self.state.error = Some(message);
+                self.changed = true;
+                continue;
+            };
             if control.value == value {
                 continue;
             }
@@ -930,6 +932,7 @@ impl Client {
                 }
                 let (method, params) = controls::request(&self.session, control, &value);
                 self.deferred.retain(|(k, _)| *k != id);
+                self.state.error = None;
                 self.config = Some((id, value));
                 self.call("config", method, params)?;
             }

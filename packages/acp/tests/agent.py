@@ -50,6 +50,14 @@ for line in sys.stdin:
             text("replayed")
         send(id=rid, result=dict(sessionId=session, configOptions=controls))
     elif method == "session/set_config_option":
+        if running and prompt == "switch":
+            send(id=rid, error=dict(code=-32000, message="busy"))
+            text("ready")
+            if params["configId"] == "effort":
+                finish()
+                running = None
+                controls = controls[:1]
+            continue
         if running and prompt == "fail later":
             send(id=rid, error=dict(code=-32000, message="busy"))
             send(id=running, error=dict(code=-32000, message="failed"))
@@ -66,7 +74,10 @@ for line in sys.stdin:
         running = rid
         prompt = params["prompt"][0]["text"]
         text(prompt)
-        if prompt in ("hold", "fail later"):
+        if prompt == "long":
+            for _ in range(160):
+                text("a" * 100)
+        if prompt in ("hold", "fail later", "switch"):
             continue
         if prompt == "background":
             finish()

@@ -259,7 +259,9 @@ impl History {
         } else {
             b.text.push_str(text)
         }
-        if !visible {
+        // Appends beyond the truncated preview change only the retrievable
+        // detail. Publish the final revision with the completed turn.
+        if !visible || (offset > PREVIEW && b.detail.is_none()) {
             if self.follows.contains(&b.id) {
                 self.changes.push(Change::Invalidate {
                     id: b.id.clone(),

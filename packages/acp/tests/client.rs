@@ -479,3 +479,48 @@ fn between_turn_updates_share_one_background_turn() {
     assert_eq!(tool["title"], "Build");
     assert_eq!(tool["status"], "completed");
 }
+
+#[test]
+fn long_answers_stop_repeating_the_truncated_preview() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("long");
+    let mut bytes = 0;
+    loop {
+        let event = v.next();
+        bytes += event.to_string().len();
+        if event["params"]["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["state"]["status"] == "idle")
+        {
+            break;
+        }
+    }
+    assert!(bytes < 50000, "{bytes} bytes for 16 KiB of text");
+    let done = v.snapshot();
+    let b = &done["turns"][0]["blocks"][1];
+    assert_eq!(b["truncated"], true);
+    let full = v.ok("block", json!({"id":b["id"],"revision":b["revision"]}));
+    let body: Value = serde_json::from_str(full["data"].as_str().unwrap()).unwrap();
+    assert_eq!(body["text"].as_str().unwrap().len(), 16004);
+}
+
+#[test]
+fn removed_deferred_control_reports_error_and_keeps_chat() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("switch");
+    v.submit("queued");
+    v.ok("configure", json!({"id":"model","value":"test-model"}));
+    // The adapter emits this marker after returning its busy response.
+    v.until(|s| s["turns"][0]["blocks"][1]["text"] == "switchready");
+    v.ok("configure", json!({"id":"effort","value":"high"}));
+    let done = v.idle();
+    assert_eq!(done["state"]["controls"][0]["value"], "test-model");
+    assert!(done["state"]["error"].as_str().unwrap().contains("effort"));
+    assert_eq!(done["turns"][1]["blocks"][0]["text"], "queued");
+}
