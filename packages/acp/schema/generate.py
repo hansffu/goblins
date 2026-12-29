@@ -26,6 +26,7 @@ records = {
     "Accepted": "returned:string[]",
     "Events": "seq:integer changes:Change[]",
     "Ready": "version:integer",
+    "Disconnected": "reason:string",
 }
 methods = {
     "attach": ("version:integer limit:integer", "Snapshot"),
@@ -97,7 +98,7 @@ def openrpc():
                       "params": [descriptor(k, t, not opt) for k, t, opt in fields(spec)],
                       "result": descriptor("result", result)})
     doc = {"openrpc": "1.3.2", "info": {"title": "Goblins ACP viewer", "version": "1.0.0"},
-           "methods": calls, "x-notifications": {k: schema(k.title()) for k in ("ready", "events")}}
+           "methods": calls, "x-notifications": {k: schema(k.title()) for k in ("ready", "events", "disconnected")}}
     return json.dumps(doc, indent=2).replace('"#/definitions/', '"viewer.json#/definitions/') + "\n"
 
 

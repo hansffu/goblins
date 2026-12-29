@@ -43,17 +43,38 @@ pub fn relay() -> Result<()> {
         }
     };
     let mut writer = stream.try_clone()?;
+    let (closed, local_eof) = sync_channel(1);
     thread::spawn(move || {
-        let _ = io::copy(&mut io::stdin().lock(), &mut writer);
+        if io::copy(&mut io::stdin().lock(), &mut writer).is_ok() {
+            let _ = closed.send(());
+        }
         let _ = writer.shutdown(Shutdown::Both);
     });
     let mut out = io::stdout().lock();
     let mut buf = [0; 16384];
+    // The CLI can report a successful detach even on socket loss. Only
+    // append a notification after a complete line, never inside a UTF-8 frame.
+    let mut between_frames = false;
     loop {
-        let n = stream.read(&mut buf)?;
-        if n == 0 {
-            return Ok(());
-        }
+        let n = match stream.read(&mut buf) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Ok(0) | Err(_) => {
+                if between_frames && local_eof.try_recv().is_err() {
+                    let params = crate::viewer::Disconnected {
+                        reason: "connection_lost".into(),
+                    };
+                    writeln!(
+                        out,
+                        "{}",
+                        json!({"jsonrpc":"2.0","method":"disconnected","params":params})
+                    )?;
+                    out.flush()?;
+                }
+                return Ok(());
+            }
+            Ok(n) => n,
+        };
+        between_frames = buf[n - 1] == b'\n';
         out.write_all(&buf[..n])?;
         out.flush()?;
     }
