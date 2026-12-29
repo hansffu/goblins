@@ -31,6 +31,8 @@ mkCodexGoblin {
 
 Use models and effort levels the adapter offers. Launch choices override fixed defaults before the first prompt. Codex accepts =-c= overrides for =model= and =model_reasoning_effort=. For Claude, use only =--model= and =--effort= with values in =args= and launch choices. The builder rejects other flags. Keep the default resume command so the adapter can load the recorded chat. Resume takes no new launch choices.
 
+Codex uses the =goblins= permission profile so commands run inside the existing Goblins sandbox with your configured approval policy. The Mode control only offers this profile for ordinary sessions. With =bypassPermissions = true=, it only offers =agent-full-access=. Other Codex modes may require a nested sandbox or change approval behavior. Claude keeps the modes its adapter provides.
+
 Agent settings, MCP configuration, skills and writable configuration directories still belong to the selected integration. With =bypassPermissions = true=, the client accepts an offered allow choice automatically. The sandbox's filesystem, network and host approval rules still apply.
 
 * Work in Emacs

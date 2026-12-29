@@ -496,7 +496,7 @@ impl Client {
                         .context("missing ACP session id")?
                         .into()
                 }
-                controls::update(&mut self.state.controls, result);
+                self.update_controls(result);
                 if self.bypass
                     && let Some((c, o)) = self.state.controls.iter().find_map(|c| {
                         if !c.id.ends_with("mode") && !c.id.contains("permission") {
@@ -541,7 +541,7 @@ impl Client {
                     if let Some(control) = self.state.controls.iter_mut().find(|c| c.id == key) {
                         control.value = value
                     }
-                    controls::update(&mut self.state.controls, result);
+                    self.update_controls(result);
                 }
                 self.changed = true;
                 self.advance()?;
@@ -610,9 +610,7 @@ impl Client {
                     })
                     .collect()
             }
-            "config_option_update" | "current_mode_update" => {
-                controls::update(&mut self.state.controls, u)
-            }
+            "config_option_update" | "current_mode_update" => self.update_controls(u),
             "usage_update" => {
                 self.state.usage = Some(u.clone());
                 // Claude includes cost on the cycle result, not on token updates.
