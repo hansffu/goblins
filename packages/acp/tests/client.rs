@@ -256,6 +256,8 @@ fn replay_paging_large_tools_and_utf8() {
     ]);
     let mut v = s.connect();
     let start = v.snapshot();
+    assert_eq!(start["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(start["turns"][0]["blocks"][0]["text"], "earlier");
     assert_eq!(start["turns"][0]["blocks"][1]["text"], "replayed");
     assert_eq!(start["state"]["controls"][0]["value"], "test-model");
     assert_eq!(start["state"]["controls"][1]["value"], "high");
@@ -312,9 +314,19 @@ fn sandbox_tools_and_bad_frames() {
 
 #[test]
 fn detached_inbox_collapses_and_direct_delivery_is_human() {
+    inbox_delivery(false);
+}
+#[test]
+fn failed_inbox_without_human_queue_allows_direct_delivery() {
+    inbox_delivery(true);
+}
+fn inbox_delivery(fail: bool) {
     use goblins_jsonrpc as rpc;
     use std::os::unix::net::UnixListener;
     let dir = tempfile::tempdir().unwrap();
+    if fail {
+        std::fs::write(dir.path().join("fail-inbox"), "").unwrap()
+    }
     let daemon = UnixListener::bind(dir.path().join("isolated")).unwrap();
     let (sent, received) = mpsc::channel();
     let (deliver, when) = mpsc::channel();
@@ -369,6 +381,10 @@ fn detached_inbox_collapses_and_direct_delivery_is_human() {
     let s = Session::in_dir(&[], dir);
     let mut v = s.connect();
     let snapshot = v.until(|s| s["turns"][0]["active"] == false);
+    if fail {
+        assert_eq!(snapshot["state"]["status"], "idle");
+        assert_eq!(snapshot["state"]["error"], "overloaded");
+    }
     assert!(!snapshot.to_string().contains("mailbox only"));
     let activity = &snapshot["turns"][0];
     assert_eq!(activity["kind"], "activity");
@@ -435,4 +451,31 @@ fn follow_is_atomic_with_block_read() {
     let second = v.ok("block", json!({"id":id,"revision":2}));
     let block: Value = serde_json::from_str(second["data"].as_str().unwrap()).unwrap();
     assert_eq!(block["detail"]["rawOutput"], "done");
+}
+
+#[test]
+fn between_turn_updates_share_one_background_turn() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("background");
+    let live = v.until(|s| s["turns"][1]["active"] == true);
+    assert_eq!(live["state"]["status"], "working");
+    assert_eq!(live["turns"][1]["summary"]["assessment"], "");
+    assert_eq!(
+        v.rpc("steer", json!({"text":"draft"}))["error"]["code"],
+        -32003
+    );
+    v.submit("next");
+    let done = v.idle();
+    assert_eq!(
+        done["turns"][1]["summary"]["assessment"],
+        "The tests all passed."
+    );
+    assert_eq!(done["turns"][2]["blocks"][0]["text"], "next");
+    let page = v.ok("activity", json!({"id":live["turns"][1]["id"]}));
+    assert_eq!(page["turns"].as_array().unwrap().len(), 1);
+    let tool = &page["turns"][0]["blocks"][0];
+    assert_eq!(tool["title"], "Build");
+    assert_eq!(tool["status"], "completed");
 }

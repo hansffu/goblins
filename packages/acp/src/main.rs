@@ -70,6 +70,8 @@ struct Client {
     deferred: VecDeque<(String, String)>,
     ready: bool,
     replay: bool,
+    replay_user: Option<String>,
+    background_update: Option<Instant>,
     viewer: Option<transport::Viewer>,
     seq: u64,
     state: State,
@@ -127,6 +129,8 @@ fn main() -> Result<()> {
         agent: child.stdin.take().unwrap(),
         session: resume.clone().unwrap_or_default(),
         replay: resume.is_some(),
+        replay_user: None,
+        background_update: None,
         bypass: bypass_permissions,
         steer_supported: false,
         steering: None,
@@ -222,6 +226,21 @@ impl Client {
                         _ => {}
                     }
                 }
+            }
+            // ACP v1 has no prompt response delimiting unsolicited output.
+            // Keep a burst together, including tool patches and permission waits.
+            if self
+                .background_update
+                .is_some_and(|at| at.elapsed() >= Duration::from_millis(500))
+                && self.state.pending.is_empty()
+            {
+                self.background_update = None;
+                self.history.end(true)?;
+                if self.state.status == "working" {
+                    self.state.status = "idle".into()
+                }
+                self.changed = true;
+                self.advance()?;
             }
             self.events();
             if flushed.elapsed() >= Duration::from_millis(50) {
@@ -527,11 +546,12 @@ impl Client {
                         result["stopReason"].as_str(),
                         Some("end_turn" | "stop_sequence")
                     );
+                let unattended = self.history.background() && self.state.queue.is_empty();
                 self.history.end(success)?;
                 if success || self.cancelling {
                     self.state.status = "idle".into()
                 } else {
-                    self.state.status = "paused".into();
+                    self.state.status = if unattended { "idle" } else { "paused" }.into();
                     self.state.error =
                         error.or_else(|| Some(format!("turn stopped: {}", result["stopReason"])));
                 }
@@ -576,10 +596,15 @@ impl Client {
             }
             "usage_update" => self.state.usage = Some(u.clone()),
             "user_message_chunk" if self.replay => {
-                self.history.end(true)?;
-                self.history.begin(text != INTEGRATION_PROMPT)?;
-                if text != INTEGRATION_PROMPT {
-                    self.history.update("user", text, None, None)
+                let message = u["messageId"].as_str();
+                if message.is_none() || self.replay_user.as_deref() != message {
+                    self.history.end(true)?;
+                    self.history.begin(text != INTEGRATION_PROMPT)?;
+                    self.replay_user = message.map(str::to_owned);
+                }
+                if !self.history.background() {
+                    let detail = (!u["content"]["text"].is_string()).then(|| u["content"].clone());
+                    self.history.update("user", text, detail, None)
                 }
             }
             "agent_message_chunk"
@@ -589,9 +614,17 @@ impl Client {
             | "plan"
             | "subagent_update"
             | "agent_message" => {
-                let implicit = !self.history.active();
-                if implicit {
-                    self.history.begin(false)?
+                if !self.history.active() {
+                    self.history.begin(false)?;
+                    if !self.replay {
+                        self.background_update = Some(Instant::now());
+                        if self.state.status == "idle" {
+                            self.state.status = "working".into()
+                        }
+                        self.changed = true;
+                    }
+                } else if self.background_update.is_some() {
+                    self.background_update = Some(Instant::now());
                 }
                 match kind {
                     "tool_call" | "tool_call_update" => {
@@ -636,9 +669,6 @@ impl Client {
                             key,
                         );
                     }
-                }
-                if implicit && !self.replay {
-                    self.history.end(true)?
                 }
             }
             _ => {}
@@ -815,6 +845,9 @@ impl Client {
                 self.advance()?;
             }
             Request::Steer { text } => {
+                if self.background_update.is_some() {
+                    reject!(-32003, "background output has no prompt to steer")
+                }
                 if self.cancelling || self.state.status == "paused" {
                     reject!(-32003, "turn is stopping or paused")
                 }
@@ -850,7 +883,7 @@ impl Client {
                 self.prompt(text, true)?;
             }
             Request::Interrupt {} => {
-                if self.history.active() && !self.cancelling {
+                if self.history.active() && self.background_update.is_none() && !self.cancelling {
                     self.cancelling = true;
                     self.send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.session}}))?;
                     self.cancel_permissions()?;

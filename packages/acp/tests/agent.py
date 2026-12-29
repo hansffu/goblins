@@ -45,7 +45,8 @@ for line in sys.stdin:
     elif method in ("session/new", "session/load"):
         if method == "session/load":
             assert params["sessionId"] == session
-            text("earlier", "user_message_chunk")
+            for part in ("ear", "lier"):
+                update("user_message_chunk", messageId="u1", content=dict(type="text", text=part))
             text("replayed")
         send(id=rid, result=dict(sessionId=session, configOptions=controls))
     elif method == "session/set_config_option":
@@ -66,6 +67,18 @@ for line in sys.stdin:
         prompt = params["prompt"][0]["text"]
         text(prompt)
         if prompt in ("hold", "fail later"):
+            continue
+        if prompt == "background":
+            finish()
+            running = None
+            update("tool_call", toolCallId="bg", title="Build", status="in_progress")
+            update("tool_call_update", toolCallId="bg", status="completed")
+            for part in ("The ", "tests ", "all ", "passed."):
+                update("agent_message_chunk", messageId="m", content=dict(type="text", text=part))
+            continue
+        if prompt == "Check your Goblins inbox and process the next item." and os.path.exists("fail-inbox"):
+            send(id=running, error=dict(code=-32000, message="overloaded"))
+            running = None
             continue
         if prompt == "stream":
             text("é")

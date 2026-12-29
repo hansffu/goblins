@@ -69,6 +69,9 @@ impl History {
     pub fn active(&self) -> bool {
         self.current.is_some()
     }
+    pub fn background(&self) -> bool {
+        self.current.as_ref().is_some_and(|t| t.parent.is_some())
+    }
     fn visible(&self) -> bool {
         self.current
             .as_ref()
