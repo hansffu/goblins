@@ -2273,7 +2273,7 @@ On other status sections, toggle their visibility."
          (unless (stringp name) (user-error "Invalid Goblins configuration name"))
          (push name names)
          (when (eq t (goblins-api-configuration-target-nix target)) (push name nix))
-         (setq protocols (plist-put protocols key (plist-get raw :protocol))
+         (setq protocols (plist-put protocols key (goblins-api-configuration-target-protocol target))
                descriptions (plist-put descriptions key (goblins-api-configuration-target-description target))
                scopes (plist-put scopes key (goblins-api-configuration-target-scope target))
                allowed (plist-put allowed key (append (goblins-api-configuration-target-allowed-scopes target) nil))
