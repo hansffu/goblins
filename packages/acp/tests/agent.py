@@ -78,9 +78,10 @@ for line in sys.stdin:
                              options=[dict(optionId="no", name="Deny", kind="reject_once"),
                                       dict(optionId="yes", name="Allow", kind="allow_once")]))
             continue
-        if prompt == "tools":
+        if prompt == "tools" or prompt.startswith("tools /tmp/"):
+            written = prompt.removeprefix("tools ") if prompt != "tools" else os.path.abspath("written")
             send(id="write", method="fs/write_text_file", params=dict(
-                sessionId=session, path=os.path.abspath("written"), content="one\ntwo\n"))
+                sessionId=session, path=written, content="one\ntwo\n"))
             continue
         if prompt == "big":
             update("tool_call", toolCallId="a", title="Read", status="in_progress")
@@ -114,12 +115,13 @@ for line in sys.stdin:
     elif rid == "write":
         assert request["result"] == {}
         send(id="read", method="fs/read_text_file", params=dict(
-            sessionId=session, path=os.path.abspath("written"), line=2, limit=1))
+            sessionId=session, path=written, line=2, limit=1))
     elif rid == "read":
         assert request["result"]["content"] == "two\n"
         send(id="create", method="terminal/create", params=dict(
             sessionId=session, command=sys.executable, outputByteLimit=5,
-            args=["-c", "print('x🌲')"]))
+            args=["-c", "import sys; open(sys.argv[1], 'w').write('terminal'); print('x🌲')",
+                  written + ".terminal"]))
     elif rid == "create":
         term = dict(sessionId=session, terminalId=request["result"]["terminalId"])
         send(id="wait", method="terminal/wait_for_exit", params=term)
