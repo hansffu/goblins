@@ -130,7 +130,7 @@ raise SystemExit(not result.wasSuccessful())
         shell = data["goblins"]["shell"]
         shell["allowed_run_targets"] = []
         data["goblins"] = {"shell": shell, "custom": dict(
-            shell, allow_nix=True, description="Custom", scope="work", allowed_scopes=["other"],
+            shell, protocol="acp", allow_nix=True, description="Custom", scope="work", allowed_scopes=["other"],
             launch_options={"model": {"description": "Model", "choices": {
                 "fast": {"args": ["--private"], "description": "Fast"}}}})}
         changed = link.with_name("changed")
@@ -142,10 +142,11 @@ raise SystemExit(not result.wasSuccessful())
         result = client.call("configurations.list", {})
         self.assertEqual(result["configuration"], str(changed))
         self.assertEqual([t["name"] for t in result["targets"]], ["custom", "shell"])
+        self.assertEqual(listed["protocols"], {"custom": "acp", "shell": "terminal"})
         for target in result["targets"]:
             name = target["name"]
             self.assertEqual(target, dict(name=name, description=listed["descriptions"][name],
-                nix=name in listed["nix"], scope=listed["scopes"][name],
+                protocol=listed["protocols"][name], nix=name in listed["nix"], scope=listed["scopes"][name],
                 allowed_scopes=listed["allowed_scopes"][name], options=listed["launch_options"][name]))
         self.assertNotIn("--private", json.dumps(result))
         data["goblins"] = {}

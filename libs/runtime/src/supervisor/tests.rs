@@ -750,6 +750,7 @@ fn manifest(root: &Path) -> Message {
 /// must cross as a name.
 fn fd_named_catalogue() -> crate::config::Catalogue {
     let entry = crate::config::CatalogueEntry {
+        protocol: Default::default(),
         description: String::new(),
         args: vec![],
         scope_args: std::collections::BTreeMap::from([("$fd".into(), vec![])]),
@@ -2468,7 +2469,7 @@ fn c17a_unrooted() -> Message {
 #[test]
 fn c17a_manifest_and_export_failure_pin_exact_envelopes_and_opaque_transport() {
     let _no_forks = unix::no_forks();
-    let catalogue = "{\"goblins\":{\"$fd\":{\"description\":\"\",\"args\":[],\"scope_args\":{\"$fd\":[]},\"launch_options\":{}}}}";
+    let catalogue = "{\"goblins\":{\"$fd\":{\"protocol\":\"terminal\",\"description\":\"\",\"args\":[],\"scope_args\":{\"$fd\":[]},\"launch_options\":{}}}}";
     for rooted in [false, true] {
         let root = unix::temp_directory().unwrap();
         let mut encoder = Encoder { next: u64::MAX - 1 };
@@ -4987,9 +4988,9 @@ fn c17d3a_membership_rejection_closes_duplicates_at_original_boundaries() {
 }
 fn c17d3b_policy_value(rich: bool) -> Value {
     if rich {
-        json!({"configuration":"../config\0雪","description":"odd","run_targets":["../bad",""],"integration":"future","bypass_permissions":true,"editor":{"kind":"future","command":""},"nix":true,"host_commands":true,"port_requests":true,"scope":{"name":"../scope\0","docker":true,"pid":true},"dev_shell":{"reference":"not a path#?","path":"relative\0"},"initial_packages":["relative/../pkg"],"handlers":{"on_attach":{"command":[],"timeout":u64::MAX,"wait_for":["INVALID SPACE","$fd"]},"on_detach":[]}})
+        json!({"configuration":"../config\0雪","description":"odd","run_targets":["../bad",""],"protocol":"acp","integration":"future","bypass_permissions":true,"editor":{"kind":"future","command":""},"nix":true,"host_commands":true,"port_requests":true,"scope":{"name":"../scope\0","docker":true,"pid":true},"dev_shell":{"reference":"not a path#?","path":"relative\0"},"initial_packages":["relative/../pkg"],"handlers":{"on_attach":{"command":[],"timeout":u64::MAX,"wait_for":["INVALID SPACE","$fd"]},"on_detach":[]}})
     } else {
-        json!({"configuration":"","description":"","run_targets":[],"integration":null,"bypass_permissions":false,"editor":null,"nix":false,"host_commands":false,"port_requests":true,"scope":null,"dev_shell":null,"initial_packages":[],"handlers":null})
+        json!({"configuration":"","description":"","run_targets":[],"protocol":"terminal","integration":null,"bypass_permissions":false,"editor":null,"nix":false,"host_commands":false,"port_requests":true,"scope":null,"dev_shell":null,"initial_packages":[],"handlers":null})
     }
 }
 fn c17d3b_started(rich: bool) -> Message {
@@ -5000,6 +5001,7 @@ fn c17d3b_started(rich: bool) -> Message {
         policy.description = "odd".into();
         policy.run_targets = vec!["../bad".into(), "".into()];
         policy.integration = Some("future".into());
+        policy.protocol = goblins_protocol::contract::AgentProtocol::Acp;
         policy.bypass_permissions = true;
         policy.editor = Some(crate::config::Editor {
             kind: "future".into(),

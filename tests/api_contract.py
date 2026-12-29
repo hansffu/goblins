@@ -1222,6 +1222,7 @@ def check_supervisor_started_policy_metadata():
             "description":(string,"String",{}),
             "run_targets":(strings,"Vec<String>",{}),
             "integration":(opt(string),"Option<String>",{}),
+            "protocol":({"$ref":"#/definitions/AgentProtocol"},"crate::contract::AgentProtocol",{"x-rust-default":True}),
             "bypass_permissions":({"type":"boolean"},"bool",{}),
             "editor":(opt(ref("Editor")),"Option<Editor>",{}),
             "nix":({"type":"boolean"},"bool",{}),

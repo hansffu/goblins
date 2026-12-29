@@ -844,6 +844,9 @@
           "items": {
             "$ref": "#/definitions/PathGrant"
           }
+        },
+        "protocol": {
+          "$ref": "#/definitions/AgentProtocol"
         }
       },
       "required": [
@@ -869,7 +872,8 @@
         "options",
         "ports",
         "port_requests",
-        "grants"
+        "grants",
+        "protocol"
       ],
       "additionalProperties": true
     },
@@ -1103,6 +1107,9 @@
           "items": {
             "$ref": "#/definitions/PathGrant"
           }
+        },
+        "protocol": {
+          "$ref": "#/definitions/AgentProtocol"
         }
       },
       "required": [
@@ -1833,6 +1840,9 @@
             "$ref": "#/definitions/PathOutcome"
           },
           "default": []
+        },
+        "protocol": {
+          "$ref": "#/definitions/AgentProtocol"
         }
       },
       "required": [
@@ -1876,7 +1886,8 @@
         "selected_directory",
         "options",
         "ports",
-        "grants"
+        "grants",
+        "protocol"
       ],
       "additionalProperties": true
     },
@@ -2159,6 +2170,9 @@
           "items": {
             "$ref": "#/definitions/PathGrant"
           }
+        },
+        "protocol": {
+          "$ref": "#/definitions/AgentProtocol"
         }
       },
       "required": [
@@ -2339,6 +2353,9 @@
           "items": {
             "$ref": "#/definitions/PathGrant"
           }
+        },
+        "protocol": {
+          "$ref": "#/definitions/AgentProtocol"
         }
       },
       "required": [
@@ -2364,7 +2381,8 @@
         "selected_directory",
         "options",
         "ports",
-        "grants"
+        "grants",
+        "protocol"
       ],
       "additionalProperties": true
     },
@@ -2507,6 +2525,9 @@
           "items": {
             "$ref": "#/definitions/PathGrant"
           }
+        },
+        "protocol": {
+          "$ref": "#/definitions/AgentProtocol"
         }
       },
       "required": [
@@ -2885,6 +2906,9 @@
         },
         "attach": {
           "$ref": "#/definitions/HostPath"
+        },
+        "protocol": {
+          "$ref": "#/definitions/AgentProtocol"
         }
       },
       "required": [
@@ -2892,7 +2916,8 @@
         "agent_name",
         "state",
         "terminal",
-        "attach"
+        "attach",
+        "protocol"
       ],
       "additionalProperties": true
     },
@@ -2941,6 +2966,9 @@
               "type": "null"
             }
           ]
+        },
+        "protocol": {
+          "$ref": "#/definitions/AgentProtocol"
         }
       },
       "required": [
@@ -2963,12 +2991,16 @@
         },
         "state": {
           "$ref": "#/definitions/LaunchState"
+        },
+        "protocol": {
+          "$ref": "#/definitions/AgentProtocol"
         }
       },
       "required": [
         "session",
         "agent_name",
-        "state"
+        "state",
+        "protocol"
       ],
       "additionalProperties": true
     },
@@ -2997,6 +3029,9 @@
               "type": "null"
             }
           ]
+        },
+        "protocol": {
+          "$ref": "#/definitions/AgentProtocol"
         }
       },
       "required": [
@@ -3065,12 +3100,16 @@
           "additionalProperties": {
             "$ref": "#/definitions/TargetOption"
           }
+        },
+        "protocol": {
+          "$ref": "#/definitions/AgentProtocol"
         }
       },
       "required": [
         "name",
         "description",
-        "options"
+        "options",
+        "protocol"
       ],
       "additionalProperties": true
     },
@@ -3152,6 +3191,9 @@
               "type": "null"
             }
           ]
+        },
+        "protocol": {
+          "$ref": "#/definitions/AgentProtocol"
         }
       },
       "required": [
@@ -13955,6 +13997,12 @@
           ],
           "x-rust-field-name": "handlers",
           "x-rust-type": "Option<Handlers>"
+        },
+        "protocol": {
+          "$ref": "#/definitions/AgentProtocol",
+          "x-rust-field-name": "protocol",
+          "x-rust-type": "crate::contract::AgentProtocol",
+          "x-rust-default": true
         }
       },
       "required": [
@@ -13975,6 +14023,7 @@
         "description",
         "run_targets",
         "integration",
+        "protocol",
         "bypass_permissions",
         "editor",
         "nix",
@@ -17012,6 +17061,9 @@
           "additionalProperties": {
             "$ref": "#/definitions/TargetOption"
           }
+        },
+        "protocol": {
+          "$ref": "#/definitions/AgentProtocol"
         }
       },
       "required": [
@@ -17229,6 +17281,14 @@
         "error"
       ],
       "additionalProperties": true
+    },
+    "AgentProtocol": {
+      "type": "string",
+      "enum": [
+        "terminal",
+        "acp"
+      ],
+      "default": "terminal"
     }
   },
   "x-api-version": 1,
@@ -20404,7 +20464,8 @@
         "nix",
         "scope",
         "allowed_scopes",
-        "options"
+        "options",
+        "protocol"
       ]
     },
     {
@@ -20416,7 +20477,8 @@
       ],
       "fields": [
         "grants",
-        "selected_directory"
+        "selected_directory",
+        "protocol"
       ]
     },
     {

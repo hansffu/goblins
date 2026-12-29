@@ -134,6 +134,7 @@ fn policy(launch: &Launch, configuration: &str, run_targets: &[String]) -> Polic
         description: launch.description.clone(),
         run_targets: run_targets.to_vec(),
         integration: launch.integration.clone(),
+        protocol: launch.protocol,
         bypass_permissions: launch.bypass_permissions,
         editor: launch.editor.clone(),
         nix: launch.allow_nix,

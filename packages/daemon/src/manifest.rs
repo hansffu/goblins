@@ -33,6 +33,7 @@ pub fn list(runtime: &Path) -> Result<contract::ConfigurationsListResult> {
         .map(|(name, config)| contract::ConfigurationTarget {
             name,
             description: config.description,
+            protocol: Some(config.protocol),
             // A box has a Nix of its own.
             nix: config.allow_nix || config.boxlite.is_some(),
             scope: config.scope,

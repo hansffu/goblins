@@ -76,6 +76,8 @@ pub struct SessionRecord {
     #[serde(default)]
     pub integration: Option<String>,
     #[serde(default)]
+    pub protocol: goblins_protocol::contract::AgentProtocol,
+    #[serde(default)]
     pub agent_state: goblins_protocol::AgentState,
     /// When `agent_state` last changed, in Unix milliseconds.
     #[serde(default)]
@@ -156,6 +158,7 @@ impl From<&SessionRecord> for contract::HostSession {
             description: r.description.clone(),
             configuration: r.configuration.clone(),
             integration: r.integration.clone(),
+            protocol: r.protocol,
             terminal: r.terminal.clone(),
             attach: r.attach.clone(),
             docker_enabled: r.docker_enabled.clone(),
@@ -236,6 +239,7 @@ impl TryFrom<contract::HostSessionReply> for SessionRecord {
             description: r.description,
             configuration: r.configuration,
             integration: r.integration,
+            protocol: r.protocol.unwrap_or_default(),
             terminal: r.terminal,
             attach: r.attach,
             docker_enabled: r.docker_enabled,
@@ -2209,6 +2213,7 @@ impl Controller {
                     Some(contract::RunTarget {
                         name: name.clone(),
                         description: entry.description.clone(),
+                        protocol: entry.protocol,
                         options,
                     })
                 })
@@ -2218,6 +2223,7 @@ impl Controller {
     fn sandbox_record(&self, record: &SessionRecord) -> contract::SandboxSession {
         let r = contract::HostSession::from(record);
         contract::SandboxSession {
+            protocol: r.protocol,
             id: r.id,
             agent_name: r.agent_name,
             name: r.name,
@@ -2530,18 +2536,37 @@ impl Controller {
         // launch names its own manifest, which may not be the current one:
         // it is read here, and the supervisor launches only the contents
         // with this digest.
+        // Launch acceptance precedes Started. Preserve asynchronous failures
+        // for launches without options. Started confirms the actual protocol.
+        let mut protocol = self
+            .catalogue
+            .goblins
+            .get(&p.name)
+            .map(|entry| entry.protocol)
+            .unwrap_or_default();
         let mut manifest_digest = None;
         let arguments = match &owner {
             Some(owner) => self
                 .catalogue
                 .arguments(&p.name, owner.scope_name.as_deref(), &p.options)
                 .map_err(|e| (-32602, e))?,
-            None if p.options.is_empty() => None,
+            None if p.options.is_empty() => {
+                protocol = goblins_runtime::config::validate(Path::new(&p.configuration))
+                    .ok()
+                    .and_then(|m| m.goblins.get(&p.name).map(|config| config.protocol))
+                    .unwrap_or_default();
+                None
+            }
             None => {
                 let (requested, digest) =
                     goblins_runtime::config::validate_with_digest(Path::new(&p.configuration))
                         .map_err(|e| (-32602, e.to_string()))?;
                 manifest_digest = Some(digest);
+                protocol = requested
+                    .goblins
+                    .get(&p.name)
+                    .map(|config| config.protocol)
+                    .unwrap_or_default();
                 goblins_runtime::config::host_arguments(
                     &requested,
                     &p.name,
@@ -2733,6 +2758,7 @@ impl Controller {
             description: String::new(),
             configuration,
             integration: None,
+            protocol,
             state: "starting".into(),
             identity: None,
             initial_packages: vec![],
@@ -2765,6 +2791,7 @@ impl Controller {
             agent_name: record.agent_name.clone(),
             state: contract::LaunchState::Starting,
             terminal: record.terminal.clone().into(),
+            protocol,
             attach: record.attach.clone().into()
         });
         self.sessions.insert(
@@ -3060,6 +3087,7 @@ impl Controller {
                     agent_name: record.agent_name.clone(),
                     name: record.name.clone(),
                     description: record.description.clone(),
+                    protocol: record.protocol,
                     state: record.state.parse().expect("controller lifecycle state"),
                     agent_state: record.agent_state,
                     activity_problem: record.activity_problem.clone(),
@@ -3187,6 +3215,7 @@ impl Controller {
                 Ok(json!(contract::MemberLaunchResult {
                     session: result.session,
                     agent_name: result.agent_name,
+                    protocol: result.protocol,
                     state: result.state
                 }))
             }
@@ -4465,6 +4494,7 @@ impl Controller {
                         a.dev_shell = dev_shell;
                         a.record.description = policy.description.clone();
                         a.record.integration = policy.integration.clone();
+                        a.record.protocol = policy.protocol;
                         if let Some(handlers) = policy.handlers.clone() {
                             a.serve(handlers);
                         }
@@ -4846,6 +4876,7 @@ impl Controller {
                     json!(contract::MemberLaunchResult {
                         session: target.into(),
                         agent_name: a.record.agent_name.clone(),
+                        protocol: a.record.protocol,
                         state: contract::LaunchState::Starting,
                     }),
                 ),
@@ -5196,6 +5227,7 @@ mod tests {
                     description: "Test shell running in a Goblins sandbox".into(),
                     configuration: "test".into(),
                     integration: None,
+                    protocol: Default::default(),
                     state: "running".into(),
                     identity: None,
                     initial_packages: vec![],
@@ -5852,7 +5884,8 @@ mod tests {
         let accepted = d
             .sandbox_control_for_test(&root, "sessions.start", start("shell"))
             .unwrap();
-        assert_eq!(accepted.as_object().unwrap().len(), 3);
+        assert_eq!(accepted.as_object().unwrap().len(), 4);
+        assert_eq!(accepted["protocol"], "terminal");
         let id = accepted["session"].as_str().unwrap();
         let a = &d.sessions[id];
         assert_eq!(a.record.name, "shell");
@@ -5919,7 +5952,7 @@ mod tests {
         assert_eq!(
             d.sandbox_control_for_test(&owner, "targets.list", json!({}))
                 .unwrap(),
-            json!([{"name":"shell","description":"A shell","options":{"mode":{
+            json!([{"name":"shell","description":"A shell","protocol":"terminal","options":{"mode":{
                 "description":"Session mode","choices":{"fast":{"description":null},
                 "slow":{"description":null}}}}}])
         );
@@ -6123,6 +6156,7 @@ mod tests {
     }
     fn catalogue_entry() -> goblins_runtime::config::CatalogueEntry {
         goblins_runtime::config::CatalogueEntry {
+            protocol: Default::default(),
             description: String::new(),
             args: vec![],
             scope_args: BTreeMap::new(),
@@ -7062,6 +7096,7 @@ mod tests {
         fs::create_dir(folder.join("plain")).unwrap();
         let mut policy = policy_fixture("shell", &[]);
         policy.integration = Some("claude".into());
+        policy.protocol = contract::AgentProtocol::Acp;
         events
             .send(Event::Started {
                 docker_enabled: false,
@@ -7098,6 +7133,14 @@ mod tests {
         assert_eq!(d.sessions["a"].record.cwd, Some("/p/api".into()));
         let session = contract::HostSession::from(&d.sessions["a"].record);
         assert_eq!(session.integration.as_deref(), Some("claude"));
+        assert_eq!(session.protocol, contract::AgentProtocol::Acp);
+        let mut older = json!(session);
+        older.as_object_mut().unwrap().remove("protocol");
+        let reply: contract::HostSessionReply = serde_json::from_value(older).unwrap();
+        assert_eq!(
+            SessionRecord::try_from(reply).unwrap().protocol,
+            contract::AgentProtocol::Terminal
+        );
         let set = |d: &mut Controller, params| {
             d.sandbox_control_for_test("a", "sessions.set-directory", params)
         };
