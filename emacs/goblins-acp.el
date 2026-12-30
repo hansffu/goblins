@@ -494,7 +494,7 @@ With STEER, redirect the current turn using queued input and the draft."
     (insert "\n")
     (mapc (lambda (sub)
             (unless (member (plist-get sub :status)
-                            '("idle" "completed" "failed" "cancelled" "stopped"))
+                            '("idle" "completed" "failed" "cancelled" "stopped" "unknown"))
               (insert "Subagent  " (goblins--safe (or (plist-get sub :title) (plist-get sub :name)
                                                       (plist-get sub :sessionId)))
                       "  " (goblins--safe (plist-get sub :status)) "\n")
