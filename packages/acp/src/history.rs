@@ -328,7 +328,7 @@ impl History {
         mut text: String,
         record: Value,
         message: Option<&str>,
-    ) {
+    ) -> Result<()> {
         if let Some(id) = message {
             match self.child_messages.get_mut(&key) {
                 Some(old) if old != id => {
@@ -341,8 +341,13 @@ impl History {
                 _ => {}
             }
         }
-        let detail = (!self.tools.contains_key(&key)).then_some(record);
-        self.update("subagent", &text, detail, Some(key));
+        let first = !self.tools.contains_key(&key);
+        // Transfer the live session status only when opening a new answer.
+        if first && record.get("status").is_some() {
+            self.patch_previous(&key, "", &serde_json::json!({"status": "continued"}))?;
+        }
+        self.update("subagent", &text, first.then_some(record), Some(key));
+        Ok(())
     }
 
     pub fn update(&mut self, kind: &str, text: &str, detail: Option<Value>, key: Option<String>) {

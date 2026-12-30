@@ -730,6 +730,8 @@ impl Client {
             let key = if role == "answer" {
                 format!("child:{session}")
             } else {
+                // Only the answer block receives subsequent session status updates.
+                record.as_object_mut().unwrap().remove("status");
                 record["title"] = json!(format!(
                     "{} ({role})",
                     record["title"].as_str().unwrap_or_default()
@@ -744,7 +746,7 @@ impl Client {
             } else {
                 let text = u["content"]["text"].as_str().unwrap_or_default().to_owned();
                 self.history
-                    .child_text(key, text, record, u["messageId"].as_str());
+                    .child_text(key, text, record, u["messageId"].as_str())?;
             }
         }
         Ok(())

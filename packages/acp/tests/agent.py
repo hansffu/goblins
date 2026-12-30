@@ -102,6 +102,16 @@ for line in sys.stdin:
                 for _ in range(2000):
                     update("agent_message_chunk", source="worker", messageId="m2",
                            content=dict(type="text", text="🌲hello"))
+        if prompt == "child continue":
+            for part in ("second", " answer"):
+                update("agent_message_chunk", source="worker", messageId="m2",
+                       content=dict(type="text", text=part))
+        if prompt == "child context":
+            update("subagent_update", sessionId="worker", title="Worker", state=dict(state="running"))
+            update("user_message_chunk", source="worker", content=dict(type="text", text="task"))
+            update("agent_thought_chunk", source="worker", content=dict(type="text", text="thinking"))
+            update("plan", source="worker", entries=[dict(content="check", status="pending")])
+            update("state_update", source="worker", state="idle")
         if prompt == "child finish":
             update("state_update", source="worker", state="idle")
         if prompt == "delegate":
