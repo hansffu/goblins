@@ -368,13 +368,18 @@ directory."
   (interactive (goblins--choose-record "Resume conversation: "))
   (let* ((daemon (buffer-local-value 'goblins--directory source))
          (configs (goblins--configurations daemon))
-         (launch (goblins--host-call
-                  source 'sessions.start
-                  (list :key (goblins--launch-key)
-                        :configuration (plist-get configs :configuration)
-                        :recreate (goblins-api-history-record-id (goblins-api-history-record record)) :rows 24 :cols 80)))
+         (history (goblins-api-history-record record))
+         (name (goblins-api-history-record-configuration history))
+         (launch (progn
+                   (when (member name (plist-get configs :names))
+                     (goblins--require-viewer configs name t))
+                   (goblins--host-call
+                    source 'sessions.start
+                    (list :key (goblins--launch-key)
+                          :configuration (plist-get configs :configuration)
+                          :recreate (goblins-api-history-record-id history) :rows 24 :cols 80))))
          (session (plist-get launch :session))
-         (cwd (goblins-api-history-record-cwd (goblins-api-history-record record))))
+         (cwd (goblins-api-history-record-cwd history)))
     (with-current-buffer source
       (push session goblins--resuming)
       (goblins--report-resumed)

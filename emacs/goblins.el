@@ -2178,6 +2178,13 @@ works in its own /workspace, which only exists inside it."
       (when-let* ((host (goblins--pinned-terminal-host)))
         (format "/goblins:%s:/workspace/" host)))))
 
+(defun goblins--pinned-session-id (directory instance)
+  "Return the current agent's session ID only for its pinned daemon."
+  (when (and goblins--session-key
+             (equal directory (car goblins--session-key))
+             (equal instance (nth 1 goblins--session-key)))
+    (nth 2 goblins--session-key)))
+
 (defun goblins--follow-worktrees ()
   "Move each running agent terminal's `default-directory' to its goblin's
 selected directory or launch directory as the snapshot changes.
@@ -2190,12 +2197,14 @@ the goblin works."
       (dolist (buffer (buffer-list))
         (with-current-buffer buffer
           (let* ((identity (bound-and-true-p ghostel-identity))
-                 (session (and (eq (alist-get 'kind identity) 'goblins)
-                               (equal goblins--directory directory)
-                               (equal (alist-get 'instance identity) instance)
-                               (cl-find (alist-get 'session identity) sessions
-                                        :key (lambda (s) (plist-get s :id))
-                                        :test #'equal)))
+                 (id (if goblins--session-key
+                         (goblins--pinned-session-id directory instance)
+                       (and (eq (alist-get 'kind identity) 'goblins)
+                            (equal goblins--directory directory)
+                            (equal (alist-get 'instance identity) instance)
+                            (alist-get 'session identity))))
+                 (session (and id (cl-find id sessions :key (lambda (s) (plist-get s :id))
+                                           :test #'equal)))
                  (target (and session
                               (equal (plist-get session :state) "running")
                               (when-let* ((path (goblins--session-directory session)))

@@ -384,5 +384,115 @@ input()"))
       (should (equal "Disconnected" (plist-get goblins-acp--state :status)))
       (should (string-empty-p (goblins-acp--draft))))))
 
+(ert-deftest goblins-acp-coalesces-invalidations-while-fetching ()
+  (goblins-test--viewer
+    (goblins-acp--fetch "b3")
+    (dotimes (i 5)
+      (goblins-acp--change (list :type "invalidate" :id "b3" :revision (+ 3 i))))
+    ;; Attach and one block request, despite a slow round trip.
+    (should (= 2 (length sent)))
+    (goblins-acp--receive (list :id 2 :result (plist-get (goblins-acp--json (nth 7 frames)) :result)))
+    (goblins-acp--render)
+    (should (string-search "Héllo!" (buffer-string)))
+    (should (= 3 (length sent)))
+    (should (equal (plist-get (car sent) :params) '(:id "b3" :follow t)))
+    (goblins-acp--receive
+     '(:id 3 :result (:id "b3" :revision 7 :offset 0 :next nil
+                      :data "{\"id\":\"b3\",\"revision\":7,\"kind\":\"assistant\",\"text\":\"caught up\",\"truncated\":false}")))
+    (goblins-acp--render)
+    (should (string-search "caught up" (buffer-string)))
+    (should (= 3 (length sent)))))
+
+(ert-deftest goblins-acp-follows-only-the-pinned-daemon-session ()
+  (require 'goblins-tramp)
+  (with-temp-buffer
+    (let ((source (current-buffer))
+          (session '(:id "s" :state "running" :cwd "/launch"
+                     :selected_directory (:path "/selected"))))
+      (setq-local goblins--directory "/state"
+                  goblins--instance "current"
+                  goblins--snapshot (list :sessions (vector session)))
+      (with-temp-buffer
+        (goblins-acp-mode)
+        (setq-local goblins--directory "/state" default-directory "/launch/")
+        (dolist (pin '(("/other" "current" "s") ("/state" "old" "s") ("/state" "current" "other")))
+          (setq goblins--session-key pin)
+          (with-current-buffer source (goblins--follow-worktrees))
+          (should (equal "/launch/" default-directory))
+          (should-not (goblins-tramp--current-session source)))
+        (setq goblins--session-key '("/state" "current" "s"))
+        (with-current-buffer source (goblins--follow-worktrees))
+        (should (equal "/selected/" default-directory))
+        (should (eq session (goblins-tramp--current-session source)))
+        (setf (plist-get session :state) "stopped")
+        (should-not (goblins-tramp--current-session source))))))
+
+(ert-deftest goblins-acp-resume-preflights-the-recorded-configuration ()
+  (require 'goblins-completion)
+  (with-temp-buffer
+    (let (checked)
+      (cl-letf (((symbol-function 'goblins--configurations)
+                 (lambda (_) '(:configuration "/manifest" :names ("cli" "chat")
+                               :protocols (:cli "terminal" :chat "acp"))))
+                ((symbol-function 'goblins--require-viewer)
+                 (lambda (configs name &optional _)
+                   (setq checked (goblins--configuration-field configs :protocols name))
+                   (user-error "Missing viewer")))
+                ((symbol-function 'goblins--host-call)
+                 (lambda (&rest _) (ert-fail "Started before checking viewer"))))
+        (should-error (goblins-resume (current-buffer) '(:id "r" :configuration "chat"))
+                      :type 'user-error)
+        (should (equal "acp" checked))))))
+
+(ert-deftest goblins-acp-tool-details-show-command-output-and-diff-once ()
+  (goblins-test--viewer
+    (let ((detail '(:rawInput (:command "printf hello" :cwd "/src")
+                    :rawOutput "line one\nline two"
+                    :content [(:type "content" :content (:type "text" :text "line one\nline two"))
+                              (:type "diff" :path "/src/test" :oldText "before\nold" :newText "after\nnew")
+                              (:type "future" :payload "https://example.org/")])))
+      (goblins-acp--change '(:type "block" :turnId "t2"
+                             :block (:id "b3" :kind "tool" :title "Run" :text "preview")))
+      (puthash "b3" (list :id "b3" :kind "tool" :title "Run" :status "completed"
+                          :text "line one\nline two" :detail detail)
+               goblins-acp--details)
+      (goblins-acp--render)
+      (goto-char (point-min))
+      (search-forward "Command\nprintf hello")
+      (search-forward "/src")
+      (search-forward "Output\nline one\nline two")
+      (should-not (search-forward "line one" nil t))
+      (search-forward "Diff  /src/test")
+      (search-forward "- before\n- old")
+      (search-forward "+ after\n+ new")
+      (search-forward "https://example.org/")
+      (should-not (get-text-property (1- (point)) 'keymap))
+      (should-not (string-search "rawOutput" (buffer-string)))
+      (should (equal "printf hello" (plist-get (plist-get detail :rawInput) :command))))))
+
+(ert-deftest goblins-acp-plans-and-child-activity-are-readable ()
+  (goblins-test--viewer
+    (goblins-acp--change '(:type "block" :turnId "t2"
+                           :block (:id "b3" :kind "plan" :text "serialized preview")))
+    (puthash "b3" '(:id "b3" :kind "plan" :text "serialized preview"
+                    :detail (:entries [(:content "Compile" :status "completed")
+                                       (:content "Check" :status "in_progress")]))
+             goblins-acp--details)
+    (goblins-acp--change '(:type "state" :state (:status "working"
+                            :subagents [(:sessionId "child-1" :title "Verifier" :status "running"
+                                         :description "Run checks")])))
+    (goblins-acp--change '(:type "block" :turnId "t2"
+                           :block (:id "b4" :kind "subagent" :title "Verifier"
+                                   :text "Building" :detail (:sessionId "child-1"))))
+    (goblins-acp--render)
+    (goto-char (point-min))
+    (search-forward "[completed] Compile")
+    (search-forward "[in_progress] Check")
+    (search-forward "Building")
+    (search-forward "Subagent  Verifier  running")
+    (search-forward "Run checks")
+    (should-not (string-search "serialized preview" (buffer-string)))
+    (should-not (string-search "child-1" (buffer-string)))))
+
 (provide 'goblins-acp-tests)
 ;;; goblins-acp-tests.el ends here
