@@ -23,6 +23,25 @@
 (defun goblins-acp-demo--draft ()
   (buffer-substring-no-properties (goblins-acp-demo--input) (point-max)))
 
+(defun goblins-acp-demo--move-undo (delta)
+  "Move draft undo positions by DELTA when output moves the prompt.
+The transcript never records edits.  Keep the undo list cells themselves
+because Emacs uses their identity to recognize redo history."
+  (let ((tail buffer-undo-list))
+    (while (consp tail)
+      (pcase (car tail)
+        ((pred integerp) (cl-incf (car tail) delta))
+        (`(,(pred integerp) . ,(pred integerp))
+         (cl-incf (caar tail) delta)
+         (cl-incf (cdar tail) delta))
+        (`(,(pred stringp) . ,(pred integerp))
+         ;; A negative position restores point after the deleted text.
+         (cl-incf (cdar tail) (if (< (cdar tail) 0) (- delta) delta)))
+        (`(nil ,_ ,_ ,_ . ,_)
+         (cl-incf (nth 3 (car tail)) delta)
+         (cl-incf (cddddr (car tail)) delta)))
+      (setq tail (cdr tail)))))
+
 (defun goblins-acp-demo--output (draw &optional replace-from)
   "Run DRAW before the queue, replacing a streaming block from REPLACE-FROM."
   (let* ((input (goblins-acp-demo--input))
@@ -30,13 +49,13 @@
          (offset (and (>= (point) old) (- (point) old)))
          ;; Markers track edits above the reader.  Inside a replaced
          ;; block, keep absolute positions instead of collapsing to its start.
-         (anchor (lambda (pos)
+         (anchor (lambda (pos &optional cursor)
                    (if (and replace-from (<= replace-from pos) (< pos goblins-acp-demo--panel))
-                       pos (copy-marker pos))))
-         (here (funcall anchor (point)))
+                       pos (copy-marker pos (and cursor (>= pos goblins-acp-demo--panel))))))
+         (here (funcall anchor (point) t))
          (windows (mapcar (lambda (w)
                             (list w (funcall anchor (window-start w))
-                                  (funcall anchor (window-point w))))
+                                  (funcall anchor (window-point w) t)))
                           (get-buffer-window-list nil nil t))))
     (let ((inhibit-read-only t) (buffer-undo-list t))
       (goto-char (or replace-from goblins-acp-demo--panel))
@@ -45,12 +64,8 @@
         (funcall draw)
         (add-text-properties start (point) '(read-only t field output front-sticky (read-only)))
         (set-marker goblins-acp-demo--panel (point))))
-    ;; Undo positions are absolute.  After the prompt moves, record only
-    ;; the current draft, never a stale position in the transcript.
     (unless (or (= old input) (eq buffer-undo-list t))
-      (setq buffer-undo-list
-            (when (< input (point-max)) (list (cons (marker-position input) (point-max)))))
-      (setq-local pending-undo-list nil))
+      (goblins-acp-demo--move-undo (- input old)))
     (pcase-dolist (`(,window ,start ,pos) windows)
       (set-window-point window (min pos (point-max)))
       (set-window-start window (min start (point-max)) t))
@@ -94,6 +109,11 @@
      (insert "\n\n"))
    goblins-acp-demo--reply))
 
+(defvar-keymap goblins-acp-demo--button-map
+  :parent button-map
+  "TAB" #'goblins-acp-demo-next
+  "<backtab>" #'goblins-acp-demo-previous)
+
 (defun goblins-acp-demo--panel ()
   (goblins-acp-demo--output
    (lambda ()
@@ -107,7 +127,7 @@
              (let ((edit (equal label "Edit")))
                (insert " ")
                (insert-text-button
-                (concat " " label " ") 'face '(:box t)
+                (concat " " label " ") 'face '(:box t) 'keymap goblins-acp-demo--button-map
                 'action (lambda (_)
                           (goblins-acp-demo--mutate "remove" (list :id id) edit)))))
            (insert "\n\n")))
@@ -130,6 +150,7 @@
   (let* ((result (funcall goblins-acp-demo--request method params))
          (returned (plist-get (goblins-acp-read-accepted result) :returned)))
     (when (and restore (length> returned 0))
+      (setq comint-input-ring-index nil comint-stored-incomplete-input nil)
       (goto-char (point-max))
       (unless (string-empty-p (goblins-acp-demo--draft)) (insert "\n\n"))
       (insert (string-join (append returned nil) "\n\n")))))
@@ -167,12 +188,13 @@
         (skip-chars-backward "^ \t\n" (goblins-acp-demo--input))
         (pcase (char-after)
           (?/ (list (point) end goblins-acp-demo--commands))
-          (?@ (list (1+ (point)) end #'completion-file-name-table)))))))
+          (?@ (when (< (point) end) (list (1+ (point)) end #'completion-file-name-table))))))))
 
 (defun goblins-acp-demo-next ()
   "Complete input or visit the next activity or queue action."
   (interactive)
-  (if (and (>= (point) (goblins-acp-demo--input)) (goblins-acp-demo--complete))
+  (if (and (not (eq (bound-and-true-p evil-state) 'normal))
+           (>= (point) (goblins-acp-demo--input)) (goblins-acp-demo--complete))
       (completion-at-point)
     (when (>= (point) (goblins-acp-demo--input)) (goto-char (point-min)))
     (let ((button (next-button (point))))
@@ -201,6 +223,7 @@
   "TAB" #'goblins-acp-demo-next
   "<backtab>" #'goblins-acp-demo-previous
   "C-d" #'delete-char
+  "<remap> <comint-accumulate>" #'newline
   "<remap> <comint-send-input>" #'goblins-acp-demo-submit
   "<remap> <comint-delete-output>" #'ignore
   "<remap> <comint-clear-buffer>" #'ignore
@@ -208,6 +231,11 @@
   "<remap> <comint-quit-subjob>" #'ignore
   "<remap> <comint-kill-subjob>" #'ignore
   "<remap> <comint-stop-subjob>" #'ignore)
+
+(with-eval-after-load 'evil
+  (evil-define-key* 'normal goblins-acp-demo-mode-map
+    (kbd "TAB") #'goblins-acp-demo-next
+    (kbd "<backtab>") #'goblins-acp-demo-previous))
 
 ;; The group can be folded with the mouse, RET or a recursive fold.
 ;; Track visibility of our own body text, independent of UI cache internals.
