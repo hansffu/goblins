@@ -23,9 +23,6 @@ from support import HERE, cargo_artifacts, cases, without
 # tools, GC and the box in a box from the pool.
 EXCLUSIVE_MODULES = {"test_cleanup"}
 EXCLUSIVE_CLASSES = {
-    # Under concurrent Nix builds the refresh workflow's goblin resume
-    # repeatedly failed with EAGAIN on CI. Keep other dev-shell tests parallel.
-    "test_devshell.DevShellRefreshWorkflow",
     "test_boxlite.BoxInABoxTests", "test_docker.DockerSlowTier",
     "test_host_commands.HostDockerAcceptance", "test_scopes.ScopeSlowTier",
 }

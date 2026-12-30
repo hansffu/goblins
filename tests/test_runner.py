@@ -164,12 +164,6 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("[PASS] test_docker.DockerSlowTier", result.stdout)
         self.assertIn("[PASS] test_host_commands.HostDockerAcceptance", result.stdout)
 
-    def test_only_dev_shell_refresh_waits_for_the_pool(self):
-        refresh = "test_devshell.DevShellRefreshWorkflow"
-        confinement = "test_devshell.DevShellConfinementWorkflow"
-        groups = {refresh: ["resume"], confinement: ["evaluate"]}
-        self.assertEqual(ordered_groups(groups, self.cache), [(confinement, ["evaluate"])])
-
     def test_long_groups_are_submitted_first(self):
         self.cache.mkdir()
         (self.cache / "timings.json").write_text(json.dumps(
