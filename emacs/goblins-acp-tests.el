@@ -1224,5 +1224,24 @@ input()"))
     (forward-char)
     (should (= (car (goblins-acp-demo--complete)) (point)))))
 
+(ert-deftest goblins-acp-demo-region-undo-follows-stream ()
+  (goblins-acp-test--demo
+    (insert "go")
+    (execute-kbd-macro (kbd "RET"))
+    (dolist (text '("aaa" "bbb" "ccc"))
+      (insert text)
+      (undo-boundary))
+    (let ((transient-mark-mode t))
+      (push-mark (goblins-acp-demo--input) t t)
+      (execute-kbd-macro (kbd "C-/"))
+      (should (equal (goblins-acp-demo--draft) "aaabbb"))
+      (dotimes (_ 2) (goblins-acp-demo--tick (current-buffer)))
+      ;; Continue the same undo sequence across the simulated timer ticks.
+      (let ((last-command 'undo)) (undo))
+      (should (equal (goblins-acp-demo--draft) "aaa"))
+      (should (equal (buffer-substring-no-properties
+                      (- (goblins-acp-demo--input) 2) (goblins-acp-demo--input))
+                     "❯ ")))))
+
 (provide 'goblins-acp-tests)
 ;;; goblins-acp-tests.el ends here

@@ -23,11 +23,11 @@
 (defun goblins-acp-demo--draft ()
   (buffer-substring-no-properties (goblins-acp-demo--input) (point-max)))
 
-(defun goblins-acp-demo--move-undo (delta)
-  "Move draft undo positions by DELTA when output moves the prompt.
+(defun goblins-acp-demo--move-undo (records delta)
+  "Move draft undo RECORDS by DELTA when output moves the prompt.
 The transcript never records edits.  Keep the undo list cells themselves
 because Emacs uses their identity to recognize redo history."
-  (let ((tail buffer-undo-list))
+  (let ((tail records))
     (while (consp tail)
       (pcase (car tail)
         ((pred integerp) (cl-incf (car tail) delta))
@@ -65,7 +65,11 @@ because Emacs uses their identity to recognize redo history."
         (add-text-properties start (point) '(read-only t field output front-sticky (read-only)))
         (set-marker goblins-acp-demo--panel (point))))
     (unless (or (= old input) (eq buffer-undo-list t))
-      (goblins-acp-demo--move-undo (- input old)))
+      (goblins-acp-demo--move-undo buffer-undo-list (- input old))
+      ;; Ordinary undo shares the original list.  Region undo keeps
+      ;; separate, position-adjusted records for the selected edits.
+      (when undo-in-region
+        (goblins-acp-demo--move-undo pending-undo-list (- input old))))
     (pcase-dolist (`(,window ,start ,pos) windows)
       (set-window-point window (min pos (point-max)))
       (set-window-start window (min start (point-max)) t))
@@ -415,7 +419,10 @@ because Emacs uses their identity to recognize redo history."
   (agent-shell-ui-mode 1)
   (visual-line-mode 1)
   (electric-indent-local-mode -1)
-  (setq-local scroll-conservatively 101
+  ;; A timer may update this chat while another buffer is undoing edits.
+  (setq-local pending-undo-list nil
+              undo-in-region nil
+              scroll-conservatively 101
               header-line-format
               '("  Goblins   /   Local demo      "
                 (:eval (if goblins-acp-demo--working "Working" "Idle")))
