@@ -17,17 +17,10 @@ let
   allowedRunTargets = [
     "claude"
     "codex"
+    "codex-acp"
   ]
   ++ agentRunTargets;
-in
-{
-  shell = import ./shell.nix {
-    inherit pkgs;
-    inherit (builders) mkGoblin;
-  };
-  # Unscoped when started directly; as goblins-dev's children they join its
-  # scope.
-  codex = builders.mkCodexGoblin {
+  codexOptions = {
     pkg = agents.codex;
     allowedDevices = codexDevices;
     allowedPackages = tools;
@@ -46,6 +39,22 @@ in
       ];
     };
   };
+in
+{
+  shell = import ./shell.nix {
+    inherit pkgs;
+    inherit (builders) mkGoblin;
+  };
+  # Unscoped when started directly; as goblins-dev's children they join its
+  # scope.
+  codex = builders.mkCodexGoblin codexOptions;
+  codex-acp = builders.mkCodexGoblin (
+    codexOptions
+    // {
+      protocol = "acp";
+      description = "Codex with a detachable ACP chat";
+    }
+  );
   claude = builders.mkClaudeGoblin {
     pkg = agents.claude-code;
     allowedPackages = tools;

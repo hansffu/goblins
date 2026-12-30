@@ -708,6 +708,7 @@ fn configurations(runtime: &std::path::Path) -> Result<serde_json::Value> {
     Ok(serde_json::json!({
         "configuration": listed.configuration,
         "names": listed.targets.iter().map(|t| &t.name).collect::<Vec<_>>(),
+        "protocols": each(|t| serde_json::json!(t.protocol)),
         "descriptions": each(|t| t.description.clone().into()),
         "nix": listed.targets.iter().filter(|t| t.nix).map(|t| &t.name).collect::<Vec<_>>(),
         "scopes": each(|t| serde_json::json!(t.scope)),

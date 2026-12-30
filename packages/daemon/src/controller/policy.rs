@@ -13,6 +13,7 @@ mod tests {
             description: String::new(),
             run_targets: vec!["shell".into()],
             integration: None,
+            protocol: Default::default(),
             bypass_permissions: false,
             editor: None,
             nix: false,

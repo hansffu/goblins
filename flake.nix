@@ -131,6 +131,7 @@
       homeManagerModules.default = homeManagerModule;
       packages.${system} = {
         goblins = goblinsLib.builders.host;
+        goblins-acp = import ./packages/acp { inherit pkgs; };
         inherit (goblinsLib.builders.host) helper;
         # The demo goblins, for trying and testing a checkout (`just emacs-daemon`).
         # Not in the dev shell: inside a goblin, `nix develop` would put this

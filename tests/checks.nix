@@ -573,6 +573,58 @@ let
     "publishedPorts"
     "outName"
   ];
+  acpProbe =
+    name:
+    pkgs.writeShellScriptBin name ''
+      printf '%s\n' "$@"
+    '';
+  acpAdapter =
+    name:
+    pkgs.writeShellScriptBin name ''
+      set -eu
+      if [[ -n ''${CODEX_PATH:-} ]]; then
+        argv=$("$CODEX_PATH" app-server)
+        [[ "$argv" == $'app-server\n-c\nmodel="default"\n'* ]]
+        [[ "$argv" == *$'\n-c\npermissions.goblins={filesystem={":root"="write"},network={enabled=true}}\n-c\ndefault_permissions="goblins"' ]]
+        [[ "$argv" != *approval_policy* ]]
+      else
+        export GOBLINS_GRANT_COUNT=1 GOBLINS_GRANT_0="/tmp/a b"
+        [[ $("$CLAUDE_CODE_EXECUTABLE" --print) == $'--add-dir\n/tmp/a b\n--dangerously-skip-permissions\n--print' ]]
+        [[ $("$CLAUDE_CODE_EXECUTABLE" plugin list --json) == $'plugin\nlist\n--json' ]]
+      fi
+      exec ${pkgs.python3}/bin/python3 ${../packages/acp/tests/agent.py}
+    '';
+  acpOptions = {
+    protocol = "acp";
+    allowedPackages = [ pkgs.coreutils ];
+    launchOptions = {
+      model = [ "test-model" ];
+      effort = [ "high" ];
+    };
+  };
+  codexAcp = acpOptions // {
+    pkg = acpProbe "codex";
+    acpPkg = acpAdapter "codex-acp";
+    args = [
+      "-c"
+      ''model="default"''
+      "-c"
+      ''model_reasoning_effort="low"''
+    ];
+    codexSettings.model = "default";
+  };
+  claudeAcp = acpOptions // {
+    pkg = acpProbe "claude";
+    acpPkg = acpAdapter "claude-agent-acp";
+    args = [
+      "--model"
+      "test-model"
+      "--effort"
+      "high"
+    ];
+    bypassPermissions = true;
+    claudeSettings.env.TEST = "retained";
+  };
   codexFake = pkgs.writeScriptBin "codex" (
     "#!${pkgs.python3}/bin/python3\n"
     + builtins.readFile ./codex_wire.py
@@ -598,6 +650,11 @@ let
   '';
 in
 {
+  rust-acp = import ../packages/acp { inherit pkgs; };
+  acp-goblins = mkGoblins {
+    goblins.codex = mkCodexGoblin codexAcp;
+    goblins.claude = mkClaudeGoblin claudeAcp;
+  };
   # Exercise the module boundary without adding a Home Manager flake input.
   home-manager =
     let
@@ -646,6 +703,12 @@ in
           scopes.work = scope;
           goblins = {
             inherit shell;
+            codex-acp = codexAcp // {
+              kind = "codex";
+            };
+            claude-acp = claudeAcp // {
+              kind = "claude";
+            };
             assistant = codex // {
               kind = "codex";
             };
@@ -661,6 +724,8 @@ in
           scopes.work = mkScope scope;
           goblins = {
             shell = mkGoblin shell;
+            codex-acp = mkCodexGoblin codexAcp;
+            claude-acp = mkClaudeGoblin claudeAcp;
             assistant = mkCodexGoblin codex;
             helper = mkClaudeGoblin claude;
           };
@@ -706,6 +771,17 @@ in
     assert !(builtins.tryEval (boxes 100).drvPath).success;
     pkgs.runCommand "home-manager" { nativeBuildInputs = [ pkgs.jq ]; } ''
       jq -e '[.goblins[].boxlite.memory_mib] == [6144, 6144]' ${boxes 6144}
+      jq -e '
+        (.goblins.shell | has("protocol") | not) and
+        (.goblins.assistant.protocol // "terminal") == "terminal" and
+        (.goblins.helper.protocol // "terminal") == "terminal" and
+        (.goblins["codex-acp"] | .protocol == "acp" and .integration == "codex" and
+          .on_attach.wait_for == ["session_id"] and .on_attach.command[1] == "relay") and
+        (.goblins["claude-acp"] | .protocol == "acp" and .integration == "claude" and
+          .bypass_permissions and .resume_command[:2] == ["--resume", "{session_id}"])
+      ' ${expected}
+      jq -e '.env.TEST == "retained" and (has("hooks") | not)' \
+        "$(jq -r '.goblins["claude-acp"].sandbox_etc["claude-code/managed-settings.json"]' ${expected})"
       ln -s ${expected} $out
     '';
 
@@ -2614,6 +2690,34 @@ in
     assert (mkClaudeGoblin { scope = "work"; }).goblin.scope == "work";
     assert (mkGoblin base).goblin.allowed_run_targets == [ ];
     assert !(mkGoblin base).goblin.bypass_permissions;
+    assert builtins.all
+      (
+        build:
+        !(builtins.tryEval (build { protocol = "unknown"; }).goblin.entry).success
+        && (build { protocol = "acp"; }).goblin.protocol == "acp"
+        && (build { protocol = "acp"; }).goblin.on_attach.wait_for == [ "session_id" ]
+      )
+      [
+        mkCodexGoblin
+        mkClaudeGoblin
+      ];
+    assert builtins.all
+      (options: !(builtins.tryEval (mkClaudeGoblin (claudeAcp // options)).goblin.entry).success)
+      [
+        { args = [ "--model" ]; }
+        {
+          args = [
+            "--append-system-prompt"
+            "x"
+          ];
+        }
+        {
+          launchOptions.extra.choices.custom.args = [
+            "--mcp-config"
+            "file"
+          ];
+        }
+      ];
     assert !(mkClaudeGoblin { }).goblin.bypass_permissions;
     assert (mkCodexGoblin { bypassPermissions = true; }).goblin.bypass_permissions;
     assert (mkGoblin base).goblin.resume_command == null;

@@ -8,6 +8,7 @@ pub(super) fn encode_started_policy(value: &policy::Policy) -> wire::Policy {
         description: value.description.clone(),
         run_targets: value.run_targets.clone(),
         integration: value.integration.clone(),
+        protocol: value.protocol,
         bypass_permissions: value.bypass_permissions,
         editor: value.editor.as_ref().map(|v| wire::Editor {
             kind: v.kind.clone(),
@@ -43,6 +44,7 @@ pub(super) fn decode_started_policy(value: wire::Policy) -> Box<policy::Policy> 
         description: value.description,
         run_targets: value.run_targets,
         integration: value.integration,
+        protocol: value.protocol,
         bypass_permissions: value.bypass_permissions,
         editor: value.editor.map(|v| config::Editor {
             kind: v.kind,

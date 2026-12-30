@@ -1,0 +1,8 @@
+{"jsonrpc":"2.0","method":"ready","params":{"version":1}}
+{"jsonrpc":"2.0","id":1,"method":"attach","params":{"version":1,"limit":10}}
+{"jsonrpc":"2.0","id":1,"result":{"seq":7,"state":{"status":"working","pending":[],"queue":[],"commands":[],"controls":[],"usage":null,"subagents":[],"error":null},"turns":[{"id":"t2","kind":"human","active":true,"blocks":[{"id":"b2","kind":"user","revision":1,"text":"Say hello","truncated":false},{"id":"b3","kind":"assistant","revision":1,"text":"Hé","truncated":false}]}],"cursor":"t2"}}
+{"jsonrpc":"2.0","id":2,"method":"history","params":{"cursor":"t2","limit":20}}
+{"jsonrpc":"2.0","method":"events","params":{"seq":8,"changes":[{"type":"append","turnId":"t2","id":"b3","revision":2,"field":"text","offset":3,"text":"llo!"}]}}
+{"jsonrpc":"2.0","id":2,"result":{"turns":[{"id":"a1","kind":"activity","active":false,"summary":{"count":null,"participants":[],"assessment":"Tests passed."},"blocks":[]}],"cursor":null}}
+{"jsonrpc":"2.0","id":3,"method":"block","params":{"id":"b3","follow":true}}
+{"jsonrpc":"2.0","id":3,"result":{"id":"b3","revision":2,"offset":0,"data":"{\"id\":\"b3\",\"kind\":\"assistant\",\"text\":\"Héllo!\",\"revision\":2,\"truncated\":false}","next":null}}

@@ -1,0 +1,1198 @@
+//! One event loop owns the ACP session. Every accepted prompt, decision, and
+//! snapshot is ordered here even when there is no attached viewer.
+mod controls;
+mod daemon;
+mod history;
+mod tools;
+mod transport;
+mod viewer;
+
+use agent_client_protocol::{schema::ProtocolVersion, v1::schema as acp};
+use anyhow::{Context, Result, bail, ensure};
+use clap::Parser;
+use goblins_protocol::{AgentState, INTEGRATION_PROMPT};
+use history::History;
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, VecDeque},
+    io::{BufRead, BufReader, Write},
+    path::PathBuf,
+    process::{ChildStdin, Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+use viewer::{Change, Request, State};
+
+#[derive(Parser)]
+enum Cli {
+    Relay,
+    Serve {
+        #[arg(long,value_parser=["codex","claude"])]
+        kind: String,
+        #[arg(long)]
+        adapter: PathBuf,
+        #[arg(long)]
+        bypass_permissions: bool,
+        #[arg(long)]
+        resume: Option<String>,
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
+}
+type Sender = mpsc::SyncSender<Input>;
+enum Input {
+    Connect(transport::Viewer),
+    Disconnect(u64),
+    Request(u64, Result<Value, i32>),
+    Agent(Value),
+    Closed,
+    Tool(Value),
+    Inbox(Value),
+    Direct(String, Instant, mpsc::Sender<Option<String>>),
+}
+
+struct Steering {
+    viewer: u64,
+    id: Value,
+    text: String,
+    completion: Option<Value>,
+    interrupt: Option<(u64, Value)>,
+}
+fn plan_text(u: &Value) -> String {
+    u["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            let status = entry["status"]
+                .as_str()
+                .unwrap_or("pending")
+                .replace('_', " ");
+            let content = entry["content"].as_str().unwrap_or_default();
+            format!("- {content} ({status})")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+struct Background {
+    updated: Instant,
+    cancelled: bool,
+}
+
+impl Background {
+    fn quiet(&self, now: Instant, history: &History) -> bool {
+        now.duration_since(self.updated) >= Duration::from_secs(3)
+            && (self.cancelled || !history.pending_tool())
+    }
+}
+
+struct Client {
+    tx: Sender,
+    agent: ChildStdin,
+    session: String,
+    bypass: bool,
+    steer_supported: bool,
+    steering: Option<Steering>,
+    cancelling: bool,
+    config: Option<(String, String)>,
+    deferred: VecDeque<(String, String)>,
+    ready: bool,
+    replay: bool,
+    replay_user: Option<String>,
+    background: Option<Background>,
+    claude: bool,
+    viewer: Option<transport::Viewer>,
+    seq: u64,
+    state: State,
+    changed: bool,
+    history: History,
+    permissions: HashMap<String, Value>,
+    tools: tools::Tools,
+    reporter: Option<mpsc::Sender<AgentState>>,
+    reported: Option<AgentState>,
+    head: Value,
+    reminders: Vec<Instant>,
+}
+
+fn main() -> Result<()> {
+    let Cli::Serve {
+        adapter,
+        bypass_permissions,
+        resume,
+        args,
+        kind,
+    } = Cli::parse()
+    else {
+        // Never emit a diagnostic onto an attachment PTY.
+        if transport::relay().is_err() {
+            std::process::exit(1)
+        }
+        return Ok(());
+    };
+    let mut child = Command::new(&adapter)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("launch ACP adapter {}", adapter.display()))?;
+    let (tx, rx) = mpsc::sync_channel(256);
+    let stdout = child.stdout.take().unwrap();
+    let reader = tx.clone();
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            match serde_json::from_str(&line) {
+                Ok(v) => {
+                    if reader.send(Input::Agent(v)).is_err() {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("invalid ACP frame: {e}");
+                    break;
+                }
+            }
+        }
+        let _ = reader.send(Input::Closed);
+    });
+    let mut client = Client {
+        tx,
+        agent: child.stdin.take().unwrap(),
+        session: resume.clone().unwrap_or_default(),
+        replay: resume.is_some(),
+        replay_user: None,
+        background: None,
+        claude: kind == "claude",
+        bypass: bypass_permissions,
+        steer_supported: false,
+        steering: None,
+        cancelling: false,
+        config: None,
+        deferred: controls::launch(&args).into(),
+        ready: false,
+        viewer: None,
+        seq: 0,
+        changed: true,
+        history: History::new()?,
+        permissions: HashMap::new(),
+        tools: Default::default(),
+        reporter: None,
+        reported: None,
+        head: Value::Null,
+        reminders: vec![],
+        state: State {
+            status: "starting".into(),
+            queue: vec![],
+            pending: vec![],
+            controls: vec![],
+            commands: vec![],
+            usage: None,
+            subagents: vec![],
+            error: None,
+        },
+    };
+    let result = client.run(rx);
+    let _ = child.kill();
+    let _ = child.wait();
+    result
+}
+
+impl Client {
+    fn send(&mut self, v: Value) -> Result<()> {
+        serde_json::to_writer(&mut self.agent, &v)?;
+        self.agent.write_all(b"\n")?;
+        self.agent.flush()?;
+        Ok(())
+    }
+    fn call(&mut self, id: &str, method: &str, params: impl serde::Serialize) -> Result<()> {
+        self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+    }
+    fn run(&mut self, rx: mpsc::Receiver<Input>) -> Result<()> {
+        let caps = acp::ClientCapabilities::new()
+            .fs(acp::FileSystemCapabilities::new()
+                .read_text_file(true)
+                .write_text_file(true))
+            .terminal(true)
+            .subagents(acp::SubagentCapabilities::new());
+        self.call(
+            "init",
+            "initialize",
+            acp::InitializeRequest::new(ProtocolVersion::V1).client_capabilities(caps),
+        )?;
+        let mut flushed = Instant::now();
+        loop {
+            let first = rx.recv_timeout(Duration::from_millis(50));
+            if let Ok(input) = first {
+                for input in std::iter::once(input).chain(rx.try_iter().take(63)) {
+                    match input {
+                        Input::Agent(v) => self.agent_message(v)?,
+                        Input::Closed => bail!("ACP adapter disconnected"),
+                        Input::Tool(v) => self.send(v)?,
+                        Input::Connect(v) => {
+                            if self.viewer.is_none() {
+                                v.send(transport::ready());
+                                self.viewer = Some(v)
+                            }
+                        }
+                        Input::Disconnect(n) if self.connected(n) => {
+                            self.viewer = None;
+                            self.history.follows.clear()
+                        }
+                        Input::Request(n, r) if self.connected(n) => {
+                            self.events();
+                            self.request(n, r)?;
+                        }
+                        Input::Direct(text, at, reply) => {
+                            let reason = if at.elapsed() > Duration::from_secs(3)
+                                || self.state.status != "idle"
+                                || self.config.is_some()
+                                || !self.state.pending.is_empty()
+                            {
+                                Some("ACP session is busy".into())
+                            } else {
+                                self.state.error = None;
+                                self.prompt(text, true)?;
+                                None
+                            };
+                            let _ = reply.send(reason);
+                        }
+                        Input::Inbox(v) => self.inbox(v)?,
+                        _ => {}
+                    }
+                }
+            }
+            // Unsolicited ACP v1 output has no prompt response. Fall back
+            // to a quiet period only when no tool or permission is outstanding.
+            if self
+                .background
+                .as_ref()
+                .is_some_and(|bg| bg.quiet(Instant::now(), &self.history))
+                && self.state.pending.is_empty()
+            {
+                self.end_background()?;
+            }
+            self.events();
+            if flushed.elapsed() >= Duration::from_millis(50) {
+                self.history.flush()?;
+                flushed = Instant::now();
+            }
+        }
+    }
+    fn end_background(&mut self) -> Result<()> {
+        let Some(bg) = self.background.take() else {
+            return Ok(());
+        };
+        self.history.end(!bg.cancelled)?;
+        if self.state.status == "working" {
+            self.state.status = "idle".into()
+        }
+        self.changed = true;
+        self.advance()
+    }
+    fn connected(&self, n: u64) -> bool {
+        self.viewer.as_ref().is_some_and(|v| v.generation == n)
+    }
+    fn events(&mut self) {
+        let mut changes = std::mem::take(&mut self.history.changes);
+        if self.changed {
+            self.changed = false;
+            let state = if !self.state.pending.is_empty() {
+                AgentState::WaitingApproval
+            } else {
+                match self.state.status.as_str() {
+                    "working" => AgentState::Working,
+                    "paused" => AgentState::WaitingInput,
+                    _ => AgentState::Idle,
+                }
+            };
+            if let Some(tx) = &self.reporter
+                && self.reported != Some(state)
+            {
+                let _ = tx.send(state);
+                self.reported = Some(state);
+            }
+            changes.push(Change::State {
+                state: self.state.clone(),
+            });
+        }
+        if !changes.is_empty()
+            && let Some(v) = &self.viewer
+            && v.attached
+        {
+            self.seq += 1;
+            v.send(json!({"jsonrpc":"2.0","method":"events","params":viewer::Events{seq:self.seq,changes}}));
+        }
+    }
+    fn inbox(&mut self, v: Value) -> Result<()> {
+        if v["audit_failed"] != false {
+            return Ok(());
+        }
+        if self.head != v["head"] {
+            self.head = v["head"].clone();
+            self.reminders.clear()
+        }
+        if self.state.status == "idle"
+            && self.config.is_none()
+            && self.state.pending.is_empty()
+            && self.state.queue.is_empty()
+            && self.reminders.len() < 3
+            && self
+                .reminders
+                .last()
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(30))
+            && (v["queued"].as_u64().unwrap_or_default() > 0 || !v["claim"].is_null())
+        {
+            self.state.error = None;
+            self.prompt(INTEGRATION_PROMPT.into(), false)?;
+            if self.reminders.is_empty()
+                && let Some(name) = v["participant"].as_str()
+            {
+                self.history.participant(name)?;
+            }
+            self.reminders.push(Instant::now());
+        }
+        Ok(())
+    }
+    fn prompt(&mut self, text: String, human: bool) -> Result<()> {
+        self.history.begin(human)?;
+        if human {
+            self.history.update("user", &text, None, None)
+        }
+        self.state.status = "working".into();
+        self.changed = true;
+        self.call(
+            "prompt",
+            "session/prompt",
+            acp::PromptRequest::new(self.session.clone(), vec![text.into()]),
+        )
+    }
+    fn advance(&mut self) -> Result<()> {
+        if self.config.is_some() || self.state.status == "paused" || self.history.active() {
+            return Ok(());
+        }
+        while let Some((key, value)) = self.deferred.pop_front() {
+            let Some(control) = self.state.controls.iter().find(|c| {
+                c.id == key
+                    || c.id == format!("legacy/{key}")
+                    || (key == "effort" && c.id.to_lowercase().contains("effort"))
+            }) else {
+                let message = format!("ACP adapter does not offer {key}");
+                if !self.ready {
+                    bail!("{message}")
+                }
+                self.state.error = Some(message);
+                self.changed = true;
+                continue;
+            };
+            if control.value == value {
+                continue;
+            }
+            let (method, params) = controls::request(&self.session, control, &value);
+            self.config = Some((control.id.clone(), value));
+            return self.call("config", method, params);
+        }
+        if !self.ready {
+            self.reporter = Some(daemon::start(self.tx.clone(), self.session.clone())?);
+            transport::listen(self.tx.clone())?;
+            self.ready = true;
+            self.state.status = "idle".into();
+            self.changed = true;
+        }
+        if !self.state.queue.is_empty() {
+            let text = self.take_queue().join("\n\n");
+            self.prompt(text, true)?;
+        }
+        Ok(())
+    }
+    fn resume_queue(&mut self) -> Result<()> {
+        self.state.status = if self.history.active() {
+            "working"
+        } else {
+            "idle"
+        }
+        .into();
+        self.state.error = None;
+        self.changed = true;
+        self.advance()
+    }
+    fn take_queue(&mut self) -> Vec<String> {
+        self.changed = true;
+        self.state.queue.drain(..).map(|q| q.text).collect()
+    }
+    fn cancel_permissions(&mut self) -> Result<()> {
+        self.state.pending.clear();
+        self.changed = true;
+        for (_, id) in std::mem::take(&mut self.permissions) {
+            self.permission(id, None)?;
+        }
+        Ok(())
+    }
+    fn permission(&mut self, id: Value, option: Option<&str>) -> Result<()> {
+        let outcome = match option {
+            Some(id) => json!({"outcome":"selected","optionId":id}),
+            None => json!({"outcome":"cancelled"}),
+        };
+        self.send(tools::response(id, Ok(json!({"outcome":outcome}))))
+    }
+    fn agent_message(&mut self, v: Value) -> Result<()> {
+        let id = &v["id"];
+        let p = &v["params"];
+        if let Some(method) = v["method"].as_str() {
+            match method {
+                "session/update" => self.session_update(&p["sessionId"], &p["update"])?,
+                "$/cancel_request" => {
+                    if let Some(key) = self
+                        .permissions
+                        .iter()
+                        .find_map(|(key, id)| (id == &p["requestId"]).then(|| key.clone()))
+                    {
+                        let id = self.permissions.remove(&key).unwrap();
+                        self.state.pending.retain(|item| item.id != key);
+                        self.changed = true;
+                        self.permission(id, None)?;
+                    }
+                }
+                "session/request_permission" => {
+                    let options = p["options"]
+                        .as_array()
+                        .context("missing permission options")?;
+                    if self.bypass || self.cancelling {
+                        let choice = ["allow_once", "allow_always"].iter().find_map(|kind| {
+                            options
+                                .iter()
+                                .find(|o| o["kind"] == *kind)?
+                                .get("optionId")?
+                                .as_str()
+                        });
+                        return self
+                            .permission(id.clone(), if self.cancelling { None } else { choice });
+                    }
+                    let key = self.history.id("p");
+                    self.permissions.insert(key.clone(), id.clone());
+                    let tool = self.scoped_tool(&p["sessionId"], &p["toolCall"]);
+                    self.state.pending.push(viewer::Pending {
+                        id: key,
+                        block: self.history.permission_block(&tool),
+                        title: tool["title"]
+                            .as_str()
+                            .unwrap_or("Permission requested")
+                            .into(),
+                        options: options
+                            .iter()
+                            .filter_map(|o| {
+                                Some(viewer::Choice {
+                                    id: o["optionId"].as_str()?.into(),
+                                    label: o["name"].as_str()?.into(),
+                                    kind: o["kind"].as_str().map(str::to_owned),
+                                })
+                            })
+                            .collect(),
+                    });
+                    self.changed = true;
+                }
+                m if m.starts_with("fs/") || m.starts_with("terminal/") => {
+                    let result = self.tools.handle(self.tx.clone(), m, p, id);
+                    if let Some(r) = result.transpose() {
+                        self.send(tools::response(id.clone(), r))?
+                    }
+                }
+                _ if !id.is_null() => {
+                    let error = json!({"code":-32601,"message":"unsupported ACP method"});
+                    self.send(json!({"jsonrpc":"2.0","id":id,"error":error}))?;
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
+        let result = &v["result"];
+        let error = v.get("error").map(|e| {
+            e["message"]
+                .as_str()
+                .unwrap_or("ACP request failed")
+                .to_owned()
+        });
+        match id.as_str().unwrap_or_default() {
+            "init" => {
+                if let Some(e) = error {
+                    bail!("ACP initialization failed: {e}")
+                }
+                ensure!(result["protocolVersion"] == 1, "unsupported ACP version");
+                self.steer_supported =
+                    result.pointer("/_meta/steering/supported") == Some(&Value::Bool(true));
+                let cwd = std::env::current_dir()?;
+                if self.replay {
+                    ensure!(
+                        result["agentCapabilities"]["loadSession"] == true,
+                        "ACP adapter does not support session history replay"
+                    );
+                    self.call(
+                        "open",
+                        "session/load",
+                        acp::LoadSessionRequest::new(self.session.clone(), cwd),
+                    )?;
+                } else {
+                    self.call("open", "session/new", acp::NewSessionRequest::new(cwd))?
+                }
+            }
+            "open" => {
+                if let Some(e) = error {
+                    bail!("ACP session open failed: {e}")
+                }
+                if self.replay {
+                    self.history.end(true)?;
+                    self.replay = false
+                } else {
+                    self.session = result["sessionId"]
+                        .as_str()
+                        .context("missing ACP session id")?
+                        .into()
+                }
+                self.update_controls(result);
+                if self.bypass
+                    && let Some((c, o)) = self.state.controls.iter().find_map(|c| {
+                        if !c.id.ends_with("mode") && !c.id.contains("permission") {
+                            return None;
+                        }
+                        c.options
+                            .iter()
+                            .find(|o| {
+                                matches!(
+                                    o.id.as_str(),
+                                    "bypassPermissions"
+                                        | "agent-full-access"
+                                        | "full-access"
+                                        | "danger-full-access"
+                                        | "yolo"
+                                )
+                            })
+                            .map(|o| (c, o))
+                    })
+                {
+                    self.deferred.push_back((c.id.clone(), o.id.clone()))
+                }
+                self.advance()?;
+            }
+            "config" => {
+                let Some((key, value)) = self.config.take() else {
+                    return Ok(());
+                };
+                if let Some(e) = error {
+                    if !self.ready {
+                        bail!("ACP launch setting {key} rejected: {e}")
+                    }
+                    if self.history.active()
+                        && (e.to_lowercase().contains("busy")
+                            || e.to_lowercase().contains("turn in progress"))
+                    {
+                        self.deferred.push_back((key, value))
+                    } else {
+                        self.state.error = Some(e)
+                    }
+                } else {
+                    if let Some(control) = self.state.controls.iter_mut().find(|c| c.id == key) {
+                        control.value = value
+                    }
+                    self.update_controls(result);
+                }
+                self.changed = true;
+                self.advance()?;
+            }
+            "steer" => self.steered(error.or_else(|| {
+                (result["outcome"] != "injected").then(|| "steering refused".into())
+            }))?,
+            "prompt" => {
+                // Completion can overtake the steering response. The adapter
+                // alone knows whether queued input was injected, so hold the
+                // completion until that acknowledgement before draining anything.
+                if let Some(s) = &mut self.steering {
+                    s.completion = Some(v);
+                    return Ok(());
+                }
+                self.cancel_permissions()?;
+                let success = error.is_none()
+                    && matches!(
+                        result["stopReason"].as_str(),
+                        Some("end_turn" | "stop_sequence")
+                    );
+                let queue_empty = self.state.queue.is_empty();
+                self.history.end(success)?;
+                if success || self.cancelling {
+                    if self.state.status != "paused" {
+                        self.state.status = "idle".into()
+                    }
+                } else {
+                    self.state.status = if queue_empty { "idle" } else { "paused" }.into();
+                    self.state.error =
+                        error.or_else(|| Some(format!("turn stopped: {}", result["stopReason"])));
+                }
+                self.cancelling = false;
+                self.changed = true;
+                self.advance()?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn scoped_tool(&self, session: &Value, tool: &Value) -> Value {
+        let mut scoped = tool.clone();
+        scoped["sessionId"] = session.clone();
+        if let Some(child) = self
+            .state
+            .subagents
+            .iter()
+            .find(|c| c["sessionId"] == *session)
+            && let Some(title) = tool["title"].as_str()
+        {
+            scoped["title"] = json!(format!(
+                "{}: {title}",
+                child["title"].as_str().unwrap_or("Subagent")
+            ));
+        }
+        scoped
+    }
+
+    // Both adapters announce a child on its parent, then send the child's
+    // own messages on a separate session. Only root updates own chat controls.
+    fn session_update(&mut self, session: &Value, u: &Value) -> Result<()> {
+        let kind = u["sessionUpdate"].as_str().unwrap_or_default();
+        let root = self.session.is_empty() || session == &self.session;
+        if !root
+            && !self
+                .state
+                .subagents
+                .iter()
+                .any(|child| child["sessionId"] == *session)
+        {
+            return Ok(());
+        }
+        if matches!(kind, "tool_call" | "tool_call_update") {
+            return self.update(&self.scoped_tool(session, u));
+        }
+        if kind == "subagent_update" || (!root && kind == "state_update") {
+            let id = if kind == "subagent_update" {
+                &u["sessionId"]
+            } else {
+                session
+            };
+            let Some(name) = id.as_str() else {
+                return Ok(());
+            };
+            if name == self.session {
+                return Ok(());
+            }
+            let children = &mut self.state.subagents;
+            let child = if let Some(index) = children.iter().position(|c| c["sessionId"] == *id) {
+                &mut children[index]
+            } else {
+                children.push(json!({"sessionId":id,"parentSessionId":session,"title":name,"status":"unknown"}));
+                children.last_mut().unwrap()
+            };
+            for field in ["title", "description"] {
+                if u[field].is_string() {
+                    child[field] = u[field].clone()
+                }
+            }
+            if let Some(status) = u["state"]["state"]
+                .as_str()
+                .or_else(|| u["state"].as_str())
+                .or_else(|| u["status"].as_str())
+            {
+                child["status"] = json!(status);
+            }
+            let record = child.clone();
+            self.changed = true;
+            let key = format!("child:{id}");
+            if self.history.patch_previous(&key, "", &record)? != history::Patch::Patched
+                && (self.history.active() || self.replay)
+            {
+                self.ensure_turn()?;
+                self.history.update("subagent", "", Some(record), Some(key));
+            }
+            return Ok(());
+        }
+        if root {
+            return self.update(u);
+        }
+        if matches!(
+            kind,
+            "agent_message_chunk"
+                | "agent_message"
+                | "agent_thought_chunk"
+                | "user_message_chunk"
+                | "plan"
+        ) {
+            let child = self
+                .state
+                .subagents
+                .iter()
+                .find(|c| c["sessionId"] == *session)
+                .unwrap()
+                .clone();
+            let mut record = child;
+            let role = match kind {
+                "agent_thought_chunk" => "thought",
+                "user_message_chunk" => "prompt",
+                "plan" => "plan",
+                _ => "answer",
+            };
+            let key = if role == "answer" {
+                format!("child:{session}")
+            } else {
+                // Only the answer block receives subsequent session status updates.
+                record.as_object_mut().unwrap().remove("status");
+                record["title"] = json!(format!(
+                    "{} ({role})",
+                    record["title"].as_str().unwrap_or_default()
+                ));
+                format!("child-{role}:{session}")
+            };
+            self.ensure_turn()?;
+            if kind == "plan" {
+                record["entries"] = u["entries"].clone();
+                self.history
+                    .update("subagent", &plan_text(u), Some(record), Some(key));
+            } else {
+                let text = u["content"]["text"].as_str().unwrap_or_default().to_owned();
+                self.history
+                    .child_text(key, text, record, u["messageId"].as_str())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_turn(&mut self) -> Result<()> {
+        if !self.history.active() {
+            self.history.begin(false)?;
+            if !self.replay {
+                self.background = Some(Background {
+                    updated: Instant::now(),
+                    cancelled: false,
+                });
+                if self.state.status == "idle" {
+                    self.state.status = "working".into()
+                }
+                self.changed = true;
+            }
+        } else if let Some(bg) = &mut self.background {
+            bg.updated = Instant::now();
+        }
+        Ok(())
+    }
+    fn update(&mut self, u: &Value) -> Result<()> {
+        let kind = u["sessionUpdate"].as_str().unwrap_or_default();
+        let text = u["content"]["text"].as_str().unwrap_or_default();
+        if matches!(
+            kind,
+            "config_option_update"
+                | "current_mode_update"
+                | "available_commands_update"
+                | "usage_update"
+        ) {
+            self.changed = true
+        }
+        match kind {
+            "available_commands_update" => {
+                self.state.commands = u["availableCommands"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| {
+                        Some(viewer::Command {
+                            name: c["name"].as_str()?.into(),
+                            description: c["description"].as_str().unwrap_or_default().into(),
+                        })
+                    })
+                    .collect()
+            }
+            "config_option_update" | "current_mode_update" => self.update_controls(u),
+            "usage_update" => {
+                self.state.usage = Some(u.clone());
+                // Claude includes cost on the cycle result, not on token updates.
+                if self.claude && u["cost"].is_object() && self.state.pending.is_empty() {
+                    self.end_background()?;
+                }
+            }
+            "user_message_chunk" if self.replay => {
+                let message = u["messageId"].as_str();
+                if message.is_none() || self.replay_user.as_deref() != message {
+                    self.history.end(true)?;
+                    self.history.begin(text != INTEGRATION_PROMPT)?;
+                    self.replay_user = message.map(str::to_owned);
+                }
+                if !self.history.background() {
+                    let detail = (!u["content"]["text"].is_string()).then(|| u["content"].clone());
+                    self.history.update("user", text, detail, None)
+                }
+            }
+            "agent_message_chunk"
+            | "agent_thought_chunk"
+            | "tool_call"
+            | "tool_call_update"
+            | "plan"
+            | "agent_message" => {
+                let tool_text = u["content"][0]["content"]["text"]
+                    .as_str()
+                    .or_else(|| u["rawOutput"].as_str())
+                    .unwrap_or_default();
+                if kind == "tool_call_update"
+                    && self
+                        .history
+                        .patch_previous(&history::tool_key(u), tool_text, u)?
+                        != history::Patch::Current
+                {
+                    return Ok(());
+                }
+                self.ensure_turn()?;
+                match kind {
+                    "tool_call" | "tool_call_update" => {
+                        let key = history::tool_key(u);
+                        self.history
+                            .update("tool", tool_text, Some(u.clone()), Some(key))
+                    }
+                    "plan" => self.history.update(
+                        "plan",
+                        &plan_text(u),
+                        Some(u.clone()),
+                        Some("plan".into()),
+                    ),
+                    _ => {
+                        let role = if kind == "agent_thought_chunk" {
+                            "thought"
+                        } else {
+                            "assistant"
+                        };
+                        let key = u.get("messageId").map(|i| format!("{role}:{i}"));
+                        self.history.update(
+                            role,
+                            text,
+                            (kind == "agent_message" || !u["content"]["text"].is_string())
+                                .then(|| u.clone()),
+                            key,
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn steered(&mut self, error: Option<String>) -> Result<()> {
+        if let Some(s) = self.steering.take() {
+            if let Some(e) = error {
+                if self.connected(s.viewer) {
+                    self.refuse(s.id, -32003, &e)
+                }
+            } else {
+                self.take_queue();
+                self.history.promote()?;
+                self.history.update("user", &s.text, None, None);
+                if self.connected(s.viewer) {
+                    self.accept(s.id, vec![])
+                }
+            }
+            if let Some((viewer, id)) = s.interrupt {
+                if self.connected(viewer) {
+                    let returned = self.take_queue();
+                    self.accept(id, returned);
+                } else if !self.state.queue.is_empty() {
+                    // No local draft remains. Preserve the rejected steering
+                    // queue across detach without automatically submitting it.
+                    self.state.status = "paused".into();
+                    self.changed = true;
+                }
+            }
+            if let Some(completion) = s.completion {
+                self.agent_message(completion)?
+            }
+        }
+        Ok(())
+    }
+    fn reply(&self, id: Value, result: impl serde::Serialize) {
+        self.viewer
+            .as_ref()
+            .unwrap()
+            .send(json!({"jsonrpc":"2.0","id":id,"result":result}));
+    }
+    fn accept(&self, id: Value, returned: Vec<String>) {
+        self.reply(id, viewer::Accepted { returned })
+    }
+    fn refuse(&self, id: Value, code: i32, message: &str) {
+        self.viewer
+            .as_ref()
+            .unwrap()
+            .send(json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}}))
+    }
+    fn request(&mut self, n: u64, frame: Result<Value, i32>) -> Result<()> {
+        let v = match frame {
+            Ok(v) => v,
+            Err(code) => {
+                self.refuse(Value::Null, code, "invalid frame");
+                return Ok(());
+            }
+        };
+        let rid = v["id"].clone();
+        macro_rules! reject {
+            ($code:expr,$message:expr) => {{
+                self.refuse(rid, $code, $message);
+                return Ok(());
+            }};
+        }
+        macro_rules! lookup {
+            ($expr:expr) => {
+                match $expr {
+                    Ok(r) => r,
+                    Err(e) => reject!(-32002, &e.to_string()),
+                }
+            };
+        }
+        if v["jsonrpc"] != "2.0" || !rid.is_u64() || !v["method"].is_string() {
+            reject!(-32600, "invalid request")
+        }
+        if !v["params"].is_object() {
+            reject!(-32602, "expected named parameters")
+        }
+        let req = match serde_json::from_value::<Request>(v) {
+            Ok(r) => r,
+            Err(e) if e.to_string().starts_with("unknown variant") => {
+                reject!(-32601, "unknown method")
+            }
+            Err(e) => reject!(-32602, &e.to_string()),
+        };
+        if !matches!(req, Request::Attach { .. }) && !self.viewer.as_ref().unwrap().attached {
+            reject!(-32003, "attach first")
+        }
+        if matches!(
+            req,
+            Request::Attach { limit: 101.., .. }
+                | Request::History { limit: 101.., .. }
+                | Request::Activity {
+                    limit: Some(101..),
+                    ..
+                }
+        ) {
+            reject!(-32004, "limit exceeds 100")
+        }
+        if matches!(
+            req,
+            Request::History { limit: 0, .. } | Request::Activity { limit: Some(0), .. }
+        ) {
+            reject!(-32004, "positive page limit required")
+        }
+        if self.steering.is_some()
+            && matches!(
+                req,
+                Request::Submit { .. } | Request::Remove { .. } | Request::Steer { .. }
+            )
+        {
+            reject!(-32003, "steering acknowledgement pending")
+        }
+        let mut returned = vec![];
+        match req {
+            Request::Attach { version, limit } => {
+                if version != 1 {
+                    reject!(-32001, "unsupported viewer version")
+                }
+                let page = lookup!(self.history.page(None, None, limit));
+                self.history.follows.clear();
+                self.viewer.as_mut().unwrap().attached = true;
+                self.reply(
+                    rid,
+                    viewer::Snapshot {
+                        seq: self.seq,
+                        state: self.state.clone(),
+                        turns: page.turns,
+                        cursor: page.cursor,
+                    },
+                );
+                return Ok(());
+            }
+            Request::History { cursor, limit } => {
+                let page = lookup!(self.history.page(None, Some(&cursor), limit));
+                self.reply(rid, page);
+                return Ok(());
+            }
+            Request::Activity { id, cursor, limit } => {
+                let page = lookup!(self.history.page(
+                    Some(&id),
+                    cursor.as_deref(),
+                    limit.unwrap_or(20)
+                ));
+                self.history.follows.insert(id);
+                self.reply(rid, page);
+                return Ok(());
+            }
+            Request::Blocks { id, before } => {
+                let turn = lookup!(self.history.blocks(&id, &before));
+                self.reply(rid, turn);
+                return Ok(());
+            }
+            Request::Block {
+                id,
+                revision,
+                offset,
+                follow,
+            } => {
+                let chunk = lookup!(self.history.chunk(
+                    id.clone(),
+                    revision,
+                    offset.unwrap_or_default()
+                ));
+                if follow == Some(true) {
+                    self.history.follows.insert(id);
+                }
+                self.reply(rid, chunk);
+                return Ok(());
+            }
+            Request::Collapse { id } => {
+                self.history.follows.remove(&id);
+            }
+            Request::Submit { text } => {
+                if text.trim().is_empty() {
+                    reject!(-32602, "empty prompt")
+                }
+                if self.state.status == "idle" {
+                    self.state.error = None;
+                }
+                self.state.queue.push(viewer::Queued {
+                    id: self.history.id("q"),
+                    text,
+                });
+                self.changed = true;
+                self.advance()?;
+            }
+            Request::Steer { text } => {
+                if self.background.is_some() {
+                    reject!(-32003, "background output has no prompt to steer")
+                }
+                if self.cancelling || self.state.status == "paused" {
+                    reject!(-32003, "turn is stopping or paused")
+                }
+                let mut parts: Vec<_> = self.state.queue.iter().map(|q| q.text.as_str()).collect();
+                if !text.trim().is_empty() {
+                    parts.push(&text)
+                }
+                if parts.is_empty() {
+                    reject!(-32602, "empty prompt")
+                }
+                let text = parts.join("\n\n");
+                if self.history.active() {
+                    if !self.steer_supported {
+                        reject!(-32003, "adapter does not support steering")
+                    }
+                    self.call(
+                        "steer",
+                        "_session/steering",
+                        json!({"sessionId":self.session,"prompt":[{"type":"text","text":text}],"_meta":{"steering":{"idleBehavior":"promptRequired"}}}),
+                    )?;
+                    self.steering = Some(Steering {
+                        viewer: n,
+                        completion: None,
+                        interrupt: None,
+                        id: rid,
+                        text,
+                    });
+                    return Ok(());
+                }
+                if self.config.is_some() {
+                    reject!(-32003, "configuration pending")
+                }
+                self.take_queue();
+                self.state.error = None;
+                self.prompt(text, true)?;
+            }
+            Request::Interrupt {} => {
+                if self.history.active() && !self.cancelling {
+                    if let Some(bg) = &mut self.background {
+                        bg.cancelled = true;
+                        bg.updated = Instant::now();
+                    } else {
+                        self.cancelling = true;
+                    }
+                    self.send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.session}}))?;
+                    self.cancel_permissions()?;
+                }
+                // Send cancellation immediately. Only the steering reply can
+                // tell us which queued messages still belong in the draft.
+                if let Some(s) = &mut self.steering {
+                    if s.interrupt.is_some() {
+                        reject!(-32003, "interrupt already pending")
+                    }
+                    s.interrupt = Some((n, rid));
+                    return Ok(());
+                }
+                returned = self.take_queue();
+                if self.state.status == "paused" {
+                    self.resume_queue()?;
+                }
+            }
+            Request::Continue {} => {
+                if self.state.status != "paused" {
+                    reject!(-32003, "queue is not paused")
+                }
+                self.resume_queue()?;
+            }
+            Request::Remove { id } => {
+                let Some(i) = self.state.queue.iter().position(|q| q.id == id) else {
+                    reject!(-32002, "unknown queue item")
+                };
+                returned.push(self.state.queue.remove(i).text);
+                self.changed = true;
+            }
+            Request::Answer { id, option } => {
+                let Some(i) = self.state.pending.iter().position(|p| p.id == id) else {
+                    reject!(-32002, "unknown decision")
+                };
+                if !self.state.pending[i].options.iter().any(|o| o.id == option) {
+                    reject!(-32602, "invalid option")
+                }
+                self.state.pending.remove(i);
+                let request = self.permissions.remove(&id).unwrap();
+                self.permission(request, Some(&option))?;
+                if let Some(bg) = &mut self.background {
+                    bg.updated = Instant::now()
+                }
+                self.changed = true;
+            }
+            Request::Configure { id, value } => {
+                if self.config.is_some() {
+                    reject!(-32003, "configuration pending")
+                }
+                let Some(control) = self.state.controls.iter().find(|c| c.id == id) else {
+                    reject!(-32002, "unknown control")
+                };
+                if !control.options.iter().any(|o| o.id == value) {
+                    reject!(-32602, "unknown value")
+                }
+                let (method, params) = controls::request(&self.session, control, &value);
+                self.deferred.retain(|(k, _)| *k != id);
+                self.state.error = None;
+                self.config = Some((id, value));
+                self.call("config", method, params)?;
+            }
+        }
+        self.accept(rid, returned);
+        Ok(())
+    }
+}
+
+#[test]
+fn background_quiet_period_keeps_open_tools_and_resets_on_completion() -> Result<()> {
+    let mut history = History::new()?;
+    history.begin(false)?;
+    let start = Instant::now();
+    let mut bg = Background {
+        updated: start,
+        cancelled: false,
+    };
+    let tool = |status| Some(json!({"toolCallId":"bg","status":status}));
+    history.update("tool", "", tool("in_progress"), Some("bg".into()));
+    let completed = start + Duration::from_secs(4);
+    assert!(!bg.quiet(completed, &history));
+    history.update("tool", "", tool("completed"), Some("bg".into()));
+    bg.updated = completed;
+    assert!(!bg.quiet(completed + Duration::from_millis(2999), &history));
+    assert!(bg.quiet(completed + Duration::from_secs(3), &history));
+    Ok(())
+}

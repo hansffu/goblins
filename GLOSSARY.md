@@ -109,7 +109,18 @@ A terminal of a **Goblin** that both the **Goblin** and the **Human** can use: t
 _Avoid_: PTY, console, tab
 
 **Attach**:
-To connect a **Client** to one of a **Goblin**'s **Terminals**; detaching leaves the **Goblin** running. Only the **Human** attaches; **Goblins** never attach to each other.
+To connect a **Client** to one of a **Goblin**'s **Terminals** or to its **Agent chat**. Detaching leaves the **Goblin** running. Only the **Human** attaches. **Goblins** never attach to each other.
+
+**Human turn**:
+A **Turn** the **Human** starts with a prompt or steers while it is in progress. A **Message** the **Human** delivers directly to the agent counts as a prompt.
+
+**Agent chat**:
+The transcript of an agent **Goblin**'s **Turns**, including its work between **Human turns**. A **Message** in the **Inbox** stays in Goblins messaging even when it prompts the agent to write in the chat.
+_Avoid_: Conversation (alone), **Host conversation**
+
+**ACP viewer**:
+The part of a **Client** through which the **Human** reads and interacts with a running **Goblin**'s **Agent chat** while **Attached**.
+_Avoid_: ACP client (the part of the **Agent integration** that talks to the agent)
 
 **Worktree**:
 A Git worktree of a repository that a **Goblin** works in, so several **Goblins** can change one repository without overwriting each other.

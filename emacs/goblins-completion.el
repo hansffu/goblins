@@ -366,21 +366,27 @@ once the goblin has started.  DISPLAY, default `goblins--display-new-agent',
 shows the new terminal.  With a prefix argument, prompt for the daemon state
 directory."
   (interactive (goblins--choose-record "Resume conversation: "))
-  (goblins--require-ghostel t)
   (let* ((daemon (buffer-local-value 'goblins--directory source))
          (configs (goblins--configurations daemon))
-         (launch (goblins--host-call
-                  source 'sessions.start
-                  (list :key (goblins--launch-key)
-                        :configuration (plist-get configs :configuration)
-                        :recreate (goblins-api-history-record-id (goblins-api-history-record record)) :rows 24 :cols 80)))
+         (history (goblins-api-history-record record))
+         (name (goblins-api-history-record-configuration history))
+         (launch (progn
+                   (when (member name (plist-get configs :names))
+                     (goblins--require-viewer configs name t))
+                   (goblins--host-call
+                    source 'sessions.start
+                    (list :key (goblins--launch-key)
+                          :configuration (plist-get configs :configuration)
+                          :recreate (goblins-api-history-record-id history) :rows 24 :cols 80))))
          (session (plist-get launch :session))
-         (cwd (goblins-api-history-record-cwd (goblins-api-history-record record))))
+         (cwd (goblins-api-history-record-cwd history)))
     (with-current-buffer source
       (push session goblins--resuming)
       (goblins--report-resumed)
       (condition-case err
-          (goblins--open-terminal session (plist-get launch :agent_name)
+          (goblins--open-agent (append launch (list :name name :configuration
+                                                    (plist-get configs :configuration)))
+                                  session (plist-get launch :agent_name)
                                   (file-name-as-directory
                                    (if (stringp cwd)
                                        (goblins--host-file daemon cwd)

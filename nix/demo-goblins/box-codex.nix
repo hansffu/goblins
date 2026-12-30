@@ -18,6 +18,7 @@ mkCodexGoblin (
     allowedRunTargets = [
       "claude"
       "codex"
+      "codex-acp"
     ];
   }
 )

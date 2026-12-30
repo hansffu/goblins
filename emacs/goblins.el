@@ -2018,7 +2018,8 @@ one; with a prefix argument, any port request asks."
       (when (derived-mode-p 'goblins-status-mode) (goblins--render)))))
 
 (defun goblins--forget-terminal ()
-  (remhash goblins--session-key goblins--terminal-buffers)
+  (when (eq (current-buffer) (gethash goblins--session-key goblins--terminal-buffers))
+    (remhash goblins--session-key goblins--terminal-buffers))
   (goblins--render-status-buffers))
 
 (defvar goblins--pins (make-hash-table :test #'equal)
@@ -2177,6 +2178,13 @@ works in its own /workspace, which only exists inside it."
       (when-let* ((host (goblins--pinned-terminal-host)))
         (format "/goblins:%s:/workspace/" host)))))
 
+(defun goblins--pinned-session-id (directory instance)
+  "Return the current agent's session ID only for its pinned daemon."
+  (when (and goblins--session-key
+             (equal directory (car goblins--session-key))
+             (equal instance (nth 1 goblins--session-key)))
+    (nth 2 goblins--session-key)))
+
 (defun goblins--follow-worktrees ()
   "Move each running agent terminal's `default-directory' to its goblin's
 selected directory or launch directory as the snapshot changes.
@@ -2189,12 +2197,14 @@ the goblin works."
       (dolist (buffer (buffer-list))
         (with-current-buffer buffer
           (let* ((identity (bound-and-true-p ghostel-identity))
-                 (session (and (eq (alist-get 'kind identity) 'goblins)
-                               (equal goblins--directory directory)
-                               (equal (alist-get 'instance identity) instance)
-                               (cl-find (alist-get 'session identity) sessions
-                                        :key (lambda (s) (plist-get s :id))
-                                        :test #'equal)))
+                 (id (if goblins--session-key
+                         (goblins--pinned-session-id directory instance)
+                       (and (eq (alist-get 'kind identity) 'goblins)
+                            (equal goblins--directory directory)
+                            (equal (alist-get 'instance identity) instance)
+                            (alist-get 'session identity))))
+                 (session (and id (cl-find id sessions :key (lambda (s) (plist-get s :id))
+                                           :test #'equal)))
                  (target (and session
                               (equal (plist-get session :state) "running")
                               (when-let* ((path (goblins--session-directory session)))
@@ -2261,7 +2271,7 @@ On other status sections, toggle their visibility."
   (let* ((listing (goblins-api-configurations-list result))
          (path (goblins-api-configurations-list-configuration listing))
          (targets (goblins-api-configurations-list-targets listing))
-         names descriptions nix scopes allowed options)
+         names descriptions nix scopes allowed options protocols)
     (unless (and (stringp path) (string-prefix-p "/" path) (vectorp targets))
       (user-error "Invalid Goblins configuration list"))
     (mapc
@@ -2272,13 +2282,15 @@ On other status sections, toggle their visibility."
          (unless (stringp name) (user-error "Invalid Goblins configuration name"))
          (push name names)
          (when (eq t (goblins-api-configuration-target-nix target)) (push name nix))
-         (setq descriptions (plist-put descriptions key (goblins-api-configuration-target-description target))
+         (setq protocols (plist-put protocols key (goblins-api-configuration-target-protocol target))
+               descriptions (plist-put descriptions key (goblins-api-configuration-target-description target))
                scopes (plist-put scopes key (goblins-api-configuration-target-scope target))
                allowed (plist-put allowed key (append (goblins-api-configuration-target-allowed-scopes target) nil))
                options (plist-put options key (goblins-api-configuration-target-options target)))))
      targets)
     (list :configuration path :names (nreverse names) :descriptions descriptions
-          :nix (nreverse nix) :scopes scopes :allowed_scopes allowed :launch_options options)))
+          :nix (nreverse nix) :scopes scopes :allowed_scopes allowed :launch_options options
+          :protocols protocols)))
 
 (defun goblins--configurations (directory)
   "Read launch choices from DIRECTORY's server, supporting older servers."
@@ -2817,6 +2829,25 @@ reason, and after a clean exit one that is still running was detached."
                                           (not (goblins--finished-p record))))
                              (goblins--kill-detached buffer))))))
 
+(autoload 'goblins-acp-open "goblins-acp")
+
+(defun goblins--require-viewer (configs name &optional snapshot)
+  "Check the viewer for NAME in CONFIGS before starting a goblin.
+SNAPSHOT requests Ghostel snapshot support for a terminal."
+  (cond
+   ((equal (goblins--configuration-field configs :protocols name) "acp")
+    (condition-case nil
+        (require 'goblins-acp)
+      (file-missing (user-error "Install shell-maker and agent-shell to view ACP goblins"))))
+   (snapshot (goblins--require-ghostel t))
+   (t (goblins--require-ghostel))))
+
+(defun goblins--open-agent (record &rest arguments)
+  "Use the viewer advertised by a launch or session RECORD with ARGUMENTS."
+  (if (equal (plist-get record :protocol) "acp")
+      (apply #'goblins-acp-open (goblins--session-integration record) arguments)
+    (apply #'goblins--open-terminal arguments)))
+
 (defun goblins--open-terminal (session agent-name cwd &optional display hidden)
   "Attach a new Ghostel buffer to SESSION and return it.
 Call in a connected status buffer.  AGENT-NAME names the buffer and CWD is its
@@ -2929,11 +2960,12 @@ timeout or a lost connection rather than the daemon's answer."
     (and goblins--connection goblins--instance goblins--subscription t)))
 
 (defun goblins--start-attempt (status params)
-  "Send `sessions.start' with PARAMS on STATUS's connection and return the
-acceptance.  An uncertain outcome is repeated with the same key and
-parameters, but only against the daemon instance of the first attempt, which
-replays a start it accepted; otherwise this signals a `user-error' saying the
-outcome is unknown.  A refusal signals the `jsonrpc-error'."
+  "Send `sessions.start' with PARAMS on STATUS's connection.
+Return the acceptance followed by PARAMS.  An uncertain outcome is repeated
+with the same key and parameters, but only against the daemon instance of the
+first attempt, which replays a start it accepted; otherwise this signals a
+`user-error' saying the outcome is unknown.  A refusal signals the
+`jsonrpc-error'."
   (let ((instance (buffer-local-value 'goblins--instance status))
         (attempts 0))
     (catch 'accepted
@@ -2942,8 +2974,9 @@ outcome is unknown.  A refusal signals the `jsonrpc-error'."
             (with-current-buffer status
               (unless goblins--connection
                 (signal 'jsonrpc-error '("Disconnected" (jsonrpc-error-message . "Disconnected"))))
-              (throw 'accepted (goblins--rpc-sync goblins--connection 'sessions.start params
-                                                :timeout 5)))
+              (throw 'accepted (append (goblins--rpc-sync goblins--connection 'sessions.start
+                                                          params :timeout 5)
+                                       params)))
           (jsonrpc-error
            (unless (goblins--uncertain-p err) (signal (car err) (cdr err)))
            (cl-incf attempts)
@@ -3012,7 +3045,7 @@ server has to say about a goblin that runs, such as what a box left out."
            (session (plist-get launch :session))
            (buffer
             (condition-case err
-                (goblins--open-terminal session (plist-get launch :agent_name)
+                (goblins--open-agent launch session (plist-get launch :agent_name)
                                         (file-name-as-directory (goblins--host-file daemon cwd))
                                         display)
               (error
@@ -3071,7 +3104,6 @@ Only launches made here are linked by the terminal command."
                             (expand-file-name (or directory default-directory)))))
     (when (string-prefix-p "/goblins:" default-directory)
       (user-error "This buffer is inside a goblin; run goblins from a directory outside it"))
-    (goblins--require-ghostel t)
     (let ((daemon (goblins--resolve-directory)))
       (goblins--check-launch-directory daemon default-directory)
       (let* ((configs (goblins--configurations daemon))
@@ -3095,6 +3127,7 @@ Only launches made here are linked by the terminal command."
                                   (cdr asked)))
              (location (goblins--launch-location
                         (member name (plist-get configs :nix)) project-dev-shell)))
+        (goblins--require-viewer configs name t)
         (apply #'goblins--launch daemon name (plist-get configs :configuration)
                (file-local-name (car location))
                (and (cdr location) (file-local-name (cdr location)))

@@ -1,4 +1,8 @@
-{ pkgs, commonTools }:
+{
+  pkgs,
+  commonTools,
+  protocol ? "terminal",
+}:
 let
   inherit (pkgs) lib;
   validate = import ../internal/validate.nix { inherit lib; };
@@ -300,6 +304,7 @@ let
       }
       # Omitted when empty, so a manifest without options stays readable by
       # a daemon that predates them.
+      // lib.optionalAttrs (protocol != "terminal") { inherit protocol; }
       // lib.optionalAttrs (launchOptions != { }) { launch_options = launchManifest; }
       // lib.optionalAttrs (allowedDevices != [ ]) { allowed_devices = lib.unique allowedDevices; }
       # Omitted at the defaults, as launch_options is.

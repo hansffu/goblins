@@ -305,6 +305,10 @@
   "Read options from the compatible configuration-target view RECORD."
   (plist-get (goblins-api-configuration-target-raw record) :options))
 
+(defun goblins-api-configuration-target-protocol (record)
+  "Read protocol from the compatible configuration-target view RECORD."
+  (plist-get (goblins-api-configuration-target-raw record) :protocol))
+
 (cl-defstruct (goblins-api-session (:constructor goblins-api-session (raw))) raw)
 
 (defun goblins-api-session-grants (record)
@@ -314,6 +318,10 @@
 (defun goblins-api-session-selected-directory (record)
   "Read selected_directory from the compatible session view RECORD."
   (plist-get (goblins-api-session-raw record) :selected_directory))
+
+(defun goblins-api-session-protocol (record)
+  "Read protocol from the compatible session view RECORD."
+  (plist-get (goblins-api-session-raw record) :protocol))
 
 (cl-defstruct (goblins-api-path-grant (:constructor goblins-api-path-grant (raw))) raw)
 

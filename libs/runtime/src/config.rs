@@ -58,6 +58,8 @@ pub struct Configuration {
     #[serde(default)]
     pub integration: Option<String>,
     #[serde(default)]
+    pub protocol: goblins_protocol::contract::AgentProtocol,
+    #[serde(default)]
     pub docker: Option<Docker>,
     /// mkGoblin's hostCommands.enable: `goblin host run` may ask the host.
     #[serde(default)]
@@ -150,6 +152,8 @@ pub struct Catalogue {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CatalogueEntry {
+    #[serde(default)]
+    pub protocol: goblins_protocol::contract::AgentProtocol,
     pub description: String,
     pub args: Vec<String>,
     /// The `args` of each scope variant, which a member in that scope runs.
@@ -163,6 +167,7 @@ impl Catalogue {
             .iter()
             .map(|(name, config)| {
                 let entry = CatalogueEntry {
+                    protocol: config.protocol,
                     description: config.description.clone(),
                     args: config.args.clone(),
                     scope_args: config
@@ -616,6 +621,8 @@ pub struct Launch {
     pub dev_shell_sandbox_etc: BTreeMap<String, PathBuf>,
     #[serde(default)]
     pub integration: Option<String>,
+    #[serde(default)]
+    pub protocol: goblins_protocol::contract::AgentProtocol,
     #[serde(default)]
     pub docker: Option<Docker>,
     /// mkGoblin's `ports`.

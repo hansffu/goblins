@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""Line-oriented ACP peer for client and real attachment tests."""
+import json
+import os
+import sys
+
+
+def send(**fields):
+    print(json.dumps(dict(jsonrpc="2.0", **fields), ensure_ascii=False), flush=True)
+
+
+def update(kind, *, source=None, **fields):
+    send(method="session/update", params=dict(
+        sessionId=source or session, update=dict(sessionUpdate=kind, **fields)))
+
+
+def text(value, kind="agent_message_chunk"):
+    update(kind, content=dict(type="text", text=value))
+
+
+def finish(reason="end_turn"):
+    send(id=running, result=dict(stopReason=reason))
+
+
+def control(name, values):
+    return dict(id=name, name=name, type="select", currentValue=values[0],
+                category="thought_level" if name == "effort" else name,
+                options=[dict(value=v, name=v) for v in values])
+
+
+controls = [control("model", ["default", "test-model"]),
+            control("effort", ["low", "high"])]
+session = "scripted-acp"
+running = None
+prompt = None
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    params = request.get("params", {})
+    rid = request.get("id")
+    if log := os.getenv("ACP_TEST_LOG"):
+        with open(log, "a", encoding="utf-8") as out:
+            out.write(line)
+    if method == "initialize":
+        send(id=rid, result=dict(protocolVersion=1, agentCapabilities=dict(loadSession=True),
+                                 _meta=dict(steering=dict(supported=True))))
+    elif method in ("session/new", "session/load"):
+        if method == "session/load":
+            assert params["sessionId"] == session
+            for part in ("ear", "lier"):
+                update("user_message_chunk", messageId="u1", content=dict(type="text", text=part))
+            text("replayed")
+        send(id=rid, result=dict(sessionId=session, configOptions=controls))
+    elif method == "session/set_config_option":
+        if running and prompt == "paused background":
+            send(id=rid, result=dict(configOptions=controls))
+            send(id=running, error=dict(code=-32000, message="turn failed"))
+            running = None
+            update("tool_call", toolCallId="bg", title="Build", status="pending")
+            send(id="bg-approval", method="session/request_permission",
+                 params=dict(sessionId=session, toolCall=dict(toolCallId="bg", title="Build"),
+                             options=[dict(optionId="yes", name="Allow", kind="allow_once")]))
+            continue
+        if running and prompt == "switch":
+            send(id=rid, error=dict(code=-32000, message="busy"))
+            text("ready")
+            if params["configId"] == "effort":
+                finish()
+                running = None
+                controls = controls[:1]
+            continue
+        if running and prompt == "fail later":
+            send(id=rid, error=dict(code=-32000, message="busy"))
+            send(id=running, error=dict(code=-32000, message="failed"))
+            running = None
+            continue
+        if running and params["configId"] == "effort":
+            send(id=rid, error=dict(code=-32000, message="busy"))
+        else:
+            for option in controls:
+                if option["id"] == params["configId"]:
+                    option["currentValue"] = params["value"]
+            send(id=rid, result=dict(configOptions=controls))
+        # The viewer signals that it has inspected the running tool and queued a prompt.
+        if prompt == "background":
+            update("tool_call_update", toolCallId="bg", status="completed")
+            for part in ("The ", "tests ", "all ", "passed."):
+                update("agent_message_chunk", messageId="m", content=dict(type="text", text=part))
+            update("usage_update", used=7, size=100, cost=dict(amount=1, currency="USD"))
+    elif method == "session/prompt":
+        running = rid
+        prompt = params["prompt"][0]["text"]
+        text(prompt)
+        if prompt == "many blocks":
+            for i in range(150):
+                update("agent_message_chunk", messageId=str(i),
+                       content=dict(type="text", text=f"{i}:" + "a" * 4000))
+        if prompt == "long":
+            for _ in range(160):
+                text("a" * 100)
+        if prompt in ("hold", "fail later", "switch", "cancel steering"):
+            continue
+        if prompt in ("child stream", "child start"):
+            update("subagent_update", sessionId="worker", title="Worker", state=dict(state="running"))
+            for part in ("first", " answer"):
+                update("agent_message_chunk", source="worker", messageId="m1",
+                       content=dict(type="text", text=part))
+            if prompt == "child stream":
+                for _ in range(2000):
+                    update("agent_message_chunk", source="worker", messageId="m2",
+                           content=dict(type="text", text="🌲hello"))
+        if prompt == "child continue":
+            for part in ("second", " answer"):
+                update("agent_message_chunk", source="worker", messageId="m2",
+                       content=dict(type="text", text=part))
+        if prompt == "child context":
+            update("subagent_update", sessionId="worker", title="Worker", state=dict(state="running"))
+            update("user_message_chunk", source="worker", content=dict(type="text", text="task"))
+            update("agent_thought_chunk", source="worker", content=dict(type="text", text="thinking"))
+            update("plan", source="worker", entries=[dict(content="check", status="pending")])
+            update("state_update", source="worker", state="idle")
+        if prompt == "child finish":
+            update("state_update", source="worker", state="idle")
+        if prompt == "delegate":
+            update("tool_call", toolCallId="shared", title="Main", status="completed")
+            update("subagent_update", sessionId="child", title="Checker", state=dict(state="running"))
+            update("agent_message_chunk", source="child", content=dict(type="text", text="child "))
+            update("tool_call", source="child", toolCallId="shared", title="Read", status="in_progress")
+            update("agent_message_chunk", source="child", content=dict(type="text", text="answer"))
+            update("usage_update", source="child", used=77, size=100)
+            update("config_option_update", source="child", configOptions=[])
+            update("agent_message_chunk", source="unrelated", content=dict(type="text", text="stray"))
+            send(id="child-approval", method="session/request_permission",
+                 params=dict(sessionId="child", toolCall=dict(toolCallId="shared", title="Read"),
+                             options=[dict(optionId="yes", name="Allow", kind="allow_once")]))
+            continue
+        if prompt == "watch":
+            update("tool_call", toolCallId="watch", title="Watcher", status="in_progress")
+            update("tool_call_update", toolCallId="watch", rawOutput="started")
+            finish()
+            running = None
+            update("tool_call_update", toolCallId="watch", _meta=dict(terminal_output_delta="tick"))
+            update("tool_call_update", toolCallId="unknown", status="completed")
+            update("usage_update", used=42, size=100)
+            continue
+        if prompt == "paused background":
+            continue
+        if prompt == "failed":
+            send(id=running, error=dict(code=-32000, message="turn failed"))
+            running = None
+            continue
+        if prompt == "cancelled":
+            finish("cancelled")
+            running = None
+            continue
+        if prompt == "withdraw":
+            send(id=71, method="session/request_permission",
+                 params=dict(sessionId=session, toolCall=dict(toolCallId="x", title="Read"),
+                             options=[dict(optionId="yes", name="Allow", kind="allow_once")]))
+            send(method="$/cancel_request", params=dict(requestId=71))
+            continue
+        if prompt == "background":
+            finish()
+            running = None
+            update("tool_call", toolCallId="bg", title="Build", status="in_progress")
+            update("usage_update", used=1, size=100)
+            continue
+        if prompt == "Check your Goblins inbox and process the next item." and os.path.exists("fail-inbox"):
+            send(id=running, error=dict(code=-32000, message="overloaded"))
+            running = None
+            continue
+        if prompt == "long stream":
+            text("a" * 70000)
+            text("é")
+            text("🌲")
+            continue
+        if prompt == "stream":
+            text("é")
+            text("🌲")
+            update("tool_call", toolCallId="live", title="Live", status="in_progress")
+            continue
+        if prompt == "approve":
+            send(id="permission", method="session/request_permission",
+                 params=dict(sessionId=session, toolCall=dict(toolCallId="t", title="Read", kind="read"),
+                             options=[dict(optionId="no", name="Deny", kind="reject_once"),
+                                      dict(optionId="yes", name="Allow", kind="allow_once")]))
+            continue
+        if prompt == "inherited stdout":
+            # The descendant retains stdout until the client reports parent exit.
+            child = """import os, time
+for _ in range(400):
+    if os.path.exists("exited") or not os.path.exists("agent"):
+        break
+    time.sleep(.02)
+"""
+            parent = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {child!r}])"
+            send(id="create", method="terminal/create", params=dict(
+                sessionId=session, command=sys.executable, args=["-c", parent]))
+            continue
+        if prompt == "tools" or prompt.startswith("tools /tmp/"):
+            written = prompt.removeprefix("tools ") if prompt != "tools" else os.path.abspath("written")
+            send(id="write", method="fs/write_text_file", params=dict(
+                sessionId=session, path=written, content="one\ntwo\n"))
+            continue
+        if prompt == "late":
+            update("tool_call_update", toolCallId="watch",
+                   _meta=dict(terminal_output_delta=dict(data=" done", terminal_id="watch")))
+            update("tool_call_update", toolCallId="watch", status="completed")
+            update("plan", entries=[dict(content="Read files", status="in_progress")])
+        if prompt == "big":
+            update("tool_call", toolCallId="a", title="Read", status="in_progress")
+            update("tool_call", toolCallId="b", title="Other", status="pending")
+            update("tool_call_update", toolCallId="a", status="completed", rawOutput="🌲" * 80000)
+        finish()
+        running = None
+    elif method == "_session/steering":
+        value = params["prompt"][0]["text"]
+        if value.endswith("wait for cancel"):
+            continue
+        if value.endswith("race"):
+            finish()
+            running = None
+            send(id=rid, result=dict(outcome="injected"))
+            continue
+        if value.endswith("reject"):
+            send(id=rid, error=dict(code=-32000, message="refused"))
+            continue
+        assert params["_meta"]["steering"]["idleBehavior"] == "promptRequired"
+        send(id=rid, result=dict(outcome="injected"))
+        if prompt == "stream":
+            update("tool_call_update", toolCallId="live", status="completed", rawOutput="done")
+        text(value)
+        if value.endswith("fail"):
+            send(id=running, error=dict(code=-32000, message="turn failed"))
+        else:
+            finish()
+        running = None
+    elif method == "session/cancel":
+        if prompt == "paused background":
+            update("tool_call_update", toolCallId="bg", status="failed")
+            update("usage_update", used=2, size=100, cost=dict(amount=0, currency="USD"))
+            continue
+        finish("cancelled")
+        if prompt == "cancel steering":
+            send(id="steer", result=dict(outcome="failed"))
+        running = None
+    elif rid == "child-approval":
+        assert request["result"]["outcome"]["optionId"] == "yes"
+        update("tool_call_update", source="child", toolCallId="shared", status="completed")
+        update("state_update", source="child", state="idle")
+        update("subagent_update", sessionId="child", description="done")
+        text("parent answer")
+        finish()
+        running = None
+    elif rid == 71:
+        assert request["result"]["outcome"] == dict(outcome="cancelled")
+        text(" resumed")
+        finish()
+        running = None
+    elif rid == "bg-approval":
+        assert request["result"]["outcome"]["outcome"] == "cancelled"
+    elif rid == "write":
+        assert request["result"] == {}
+        send(id="read", method="fs/read_text_file", params=dict(
+            sessionId=session, path=written, line=2, limit=1))
+    elif rid == "read":
+        assert request["result"]["content"] == "two\n"
+        send(id="create", method="terminal/create", params=dict(
+            sessionId=session, command=sys.executable, outputByteLimit=5,
+            args=["-c", "import sys; open(sys.argv[1], 'w').write('terminal'); print('x🌲')",
+                  written + ".terminal"]))
+    elif rid == "create":
+        term = dict(sessionId=session, terminalId=request["result"]["terminalId"])
+        send(id="wait", method="terminal/wait_for_exit", params=term)
+    elif rid == "wait":
+        assert request["result"]["exitCode"] == 0
+        if prompt == "inherited stdout":
+            open("exited", "w").close()
+            send(id="release", method="terminal/release", params=term)
+        else:
+            send(id="output", method="terminal/output", params=term)
+    elif rid == "output":
+        assert request["result"]["truncated"]
+        text(request["result"]["output"])
+        send(id="release", method="terminal/release", params=term)
+    elif rid == "release":
+        assert request["result"] == {}
+        finish()
+        running = None
+    elif rid == "permission":
+        text(request["result"]["outcome"].get("optionId", "cancelled"))
+        finish()
+        running = None
+    else:
+        send(id=rid, error=dict(code=-32601, message="unknown"))

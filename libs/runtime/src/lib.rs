@@ -90,7 +90,7 @@ pub enum Source {
         /// The complete arguments when launch options were chosen, fixed
         /// from `configuration` at acceptance, instead of its `args`.
         arguments: Option<Vec<String>>,
-        /// The digest of the manifest contents `arguments` were fixed from
+        /// The digest fixing the attachment protocol and any chosen arguments
         /// (`config::digest`). The launch fails when the contents changed.
         manifest_digest: Option<String>,
         grants: Vec<goblins_protocol::contract::LaunchGrant>,

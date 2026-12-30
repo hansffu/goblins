@@ -117,6 +117,7 @@ pub fn launch(config: &Configuration) -> Result<Launch> {
             sandbox_etc: config.sandbox_etc.clone(),
             dev_shell_sandbox_etc: config.dev_shell_sandbox_etc.clone(),
             integration: config.integration.clone(),
+            protocol: config.protocol,
             docker: config.docker.clone(),
             binds: config.binds.clone(),
             allowed_devices: config.allowed_devices.clone(),

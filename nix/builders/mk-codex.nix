@@ -36,6 +36,8 @@ let
     builtins.all builtins.isString args && check args;
 in
 {
+  protocol ? "terminal",
+  acpPkg ? pkgs.codex-acp,
   pkg ? pkgs.codex,
   binName ? "codex",
   description ? "Codex running in a Goblins sandbox",
@@ -48,10 +50,19 @@ in
   bypassPermissions ? false,
   # The App Server's options: -c, --enable, --disable and -p.
   # `goblins resume` loads the conversation the adapter recorded last.
-  resumeCommand ? literal args ++ [
-    "--thread"
-    "{session_id}"
-  ],
+  resumeCommand ?
+    if protocol == "acp" then
+      [
+        "--resume"
+        "{session_id}"
+      ]
+      ++ literal args
+    else
+      literal args
+      ++ [
+        "--thread"
+        "{session_id}"
+      ],
   rw ? [ ],
   env ? { },
   injectedFiles ? { },
@@ -63,6 +74,10 @@ in
   launchOptions ? { },
   ...
 }@options:
+assert pkgs.lib.assertMsg (builtins.elem protocol [
+  "terminal"
+  "acp"
+]) "protocol must be terminal or acp";
 assert lib.assertMsg (serverOptions args)
   "mkCodexGoblin: args are App Server options only: -c, --enable, --disable and -p, each with its value";
 let
@@ -85,13 +100,28 @@ let
   # filterUnavailableMcp probes `codex mcp list` with the raw arguments, and
   # Codex refuses a repeated --profile: the profile stays in args.
   selectsProfile = arg: builtins.match "-p.*|--profile(=.*)?" arg != null;
+  build =
+    if protocol == "acp" then
+      (import ./mk-acp.nix { inherit pkgs commonTools; }) {
+        inherit
+          pkg
+          binName
+          acpPkg
+          filterUnavailableMcp
+          box
+          ;
+        directory = codex.runtimeDirectory codexConfigDir;
+      }
+    else
+      mkGoblin;
   userSkills = codex.mkUserSkills skills;
   box = options.runtime or "bubblewrap" == "boxlite";
 in
 assert lib.assertMsg (builtins.all (choice: serverOptions (choice.args or [ ])) choices)
   "mkCodexGoblin: launchOptions choices add App Server options only: -c, --enable and --disable, each with its value";
-assert lib.assertMsg (!builtins.any selectsProfile choiceArgs)
-  "mkCodexGoblin: launchOptions choices cannot select a profile (-p, --profile); set it in args";
+assert lib.assertMsg (
+  !builtins.any selectsProfile choiceArgs
+) "mkCodexGoblin: launchOptions choices cannot select a profile (-p, --profile); set it in args";
 assert codex.validate {
   inherit
     pkg
@@ -114,7 +144,7 @@ let
       ;
   };
 in
-mkGoblin (
+build (
   codex.goblinOptions options
   // {
     inherit
@@ -135,7 +165,8 @@ mkGoblin (
       "{session_id}"
     ];
     # `codex` runs its own engine with the goblin's settings.
-    allowedPackages = allowedPackages ++ codex.packages ++ [ launcher ];
+    allowedPackages =
+      allowedPackages ++ codex.packages ++ lib.optional (protocol == "terminal") launcher;
     rw = pkgs.lib.unique (rw ++ [ codexConfigDir ]);
     injectedFiles =
       injectedFiles

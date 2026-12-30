@@ -171,9 +171,10 @@ pub mod terminal;
 /// sender can use as a `send` recipient and its role.
 /// Launch options as `NAME=CHOICE, ...`, or None when there are none.
 pub fn launch_choices(options: &serde_json::Value) -> Option<String> {
-    let pairs: Vec<_> = options
-        .as_object()?
-        .iter()
+    let mut entries: Vec<_> = options.as_object()?.iter().collect();
+    entries.sort_unstable_by_key(|(name, _)| *name);
+    let pairs: Vec<_> = entries
+        .into_iter()
         .map(|(name, choice)| plain_text(&format!("{name}={}", choice.as_str().unwrap_or("?"))))
         .collect();
     (!pairs.is_empty()).then(|| pairs.join(", "))

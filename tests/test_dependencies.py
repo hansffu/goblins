@@ -18,7 +18,7 @@ LIBRARIES = {
     "tunnel": {"init", "unix"},
     "unix": set(),
 }
-SANDBOX = {"packages/sandbox-cli", "packages/adapter-codex", "packages/adapter-claude", "features/worktrees/cli",
+SANDBOX = {"packages/acp", "packages/sandbox-cli", "packages/adapter-codex", "packages/adapter-claude", "features/worktrees/cli",
            "features/secrets/cli"}
 
 # The executable that assembles the features, and the worktree check that

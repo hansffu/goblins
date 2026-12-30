@@ -1,0 +1,807 @@
+;;; goblins-acp-tests.el --- Agent chat tests -*- lexical-binding: t; -*-
+
+(require 'ert)
+(require 'goblins-acp)
+
+(defun goblins-acp-test--exchange ()
+  (with-temp-buffer
+    (insert-file-contents
+     (expand-file-name "../packages/acp/schema/example.jsonl"
+                       (file-name-directory (file-truename (locate-library "goblins")))))
+    (split-string (buffer-string) "\n" t)))
+
+(defun goblins-acp-test--until (predicate)
+  "Run timers until PREDICATE, a function called in this buffer, holds."
+  (with-timeout (5 (ert-fail (list "Timed out" predicate (buffer-string))))
+    (while (not (funcall predicate)) (accept-process-output nil 0.01))))
+
+(defun goblins-acp-test--draw ()
+  "Bring the chat up to date, with what agent-shell answers later."
+  (let ((end (+ (float-time) 0.02)))
+    (while (< (float-time) end) (accept-process-output nil 0.01)))
+  (goblins-acp--render))
+
+(defmacro goblins-acp-test--with-chat (&rest body)
+  "Run BODY in the agent-shell buffer of a goblin that is not connected."
+  (declare (indent 0))
+  `(let* ((agent-shell-inhibit-system-sleep nil)
+          (kill-buffer-query-functions nil)
+          (goblins-acp-render-interval 60)
+          (goblins-acp-auto-connect-tramp nil)
+          ;; A window left over from another test may show this buffer.
+          (goblins-acp-auto-load-history nil)
+          (buffer (goblins-acp--buffer nil "s" "gribble" temporary-file-directory)))
+     ;; Leave the user's saved input history alone.
+     (cl-letf (((symbol-function 'shell-maker--write-input-ring-history) #'ignore))
+       (unwind-protect (with-current-buffer buffer ,@body)
+         (kill-buffer buffer)))))
+
+(defmacro goblins-acp-test--viewer (&rest body)
+  "Run BODY in a chat attached to the exchange in example.jsonl.
+SENT has the requests, newest first, and FRAMES the exchange."
+  (declare (indent 0))
+  `(goblins-acp-test--with-chat
+     (let ((frames (goblins-acp-test--exchange))
+           (send (symbol-function 'process-send-string))
+           sent)
+       (setq goblins--bridge (make-pipe-process :name "relay" :buffer nil :noquery t)
+             goblins--session-key '("/state" "instance" "s"))
+       (cl-letf (((symbol-function 'process-send-string)
+                  (lambda (process text)
+                    (if (eq process goblins--bridge) (push (goblins-acp--json text) sent)
+                      (funcall send process text))))
+                 ((symbol-function 'goblins--forget-terminal) #'ignore))
+         (let* ((bytes (encode-coding-string (concat (nth 0 frames) "\n" (nth 2 frames) "\n")
+                                             'utf-8-unix))
+                (split (1+ (string-search (unibyte-string #xc3) bytes))))
+           (goblins-acp--filter (substring bytes 0 split))
+           (goblins-acp--filter (substring bytes split)))
+         (goblins-acp-test--until (lambda () goblins-acp--load))
+         (goblins-acp--render)
+         (goblins-acp-test--draw)
+         ,@body))))
+
+(ert-deftest goblins-acp-tramp-load ()
+  (dolist (failure '(nil file-error quit))
+    (let ((enabled (and failure t))
+          (goblins--pins (make-hash-table :test #'equal))
+          (attributes (symbol-function 'file-attributes))
+          opened)
+      (cl-letf (((symbol-function 'file-attributes)
+                 (lambda (file &rest args)
+                   (if (equal file "/goblins:s:/")
+                       (progn
+                         (push (cons file tramp-error-show-message-timeout) opened)
+                         (signal (or failure 'file-error) '("Unavailable")))
+                     (apply attributes file args)))))
+        (goblins-acp-test--with-chat
+          (setq goblins--session-key '("/state" "instance" "s")
+                goblins-acp-auto-connect-tramp enabled
+                goblins-acp--seq 1)
+          (goblins-acp-test--until (lambda () goblins-acp--load))
+          (goblins-acp--render)
+          (should goblins-acp--told)
+          (goblins-acp--render)
+          (should (equal opened (and enabled '(("/goblins:s:/")))))
+          (should (eq enabled (goblins-tramp--host-in-use-p "s"))))
+        (should-not (goblins-tramp--host-in-use-p "s"))))))
+
+(ert-deftest goblins-acp-disconnect-during-tramp-setup ()
+  (with-temp-buffer
+    (let ((other (current-buffer))
+          (goblins--pins (make-hash-table :test #'equal)))
+      (unwind-protect
+          (goblins-acp-test--with-chat
+            (setq goblins--session-key '("/state" "instance" "s")
+                  goblins-acp-auto-connect-tramp t
+                  goblins-acp--seq 1)
+            (goblins-acp-test--until (lambda () goblins-acp--load))
+            (cl-letf (((symbol-function 'goblins--forget-terminal) #'ignore)
+                      ((symbol-function 'goblins--terminal-exited) #'ignore)
+                      ((symbol-function 'goblins-tramp--hold)
+                       (lambda (_)
+                         (setq goblins-tramp--held-host "s")
+                         (with-current-buffer other
+                           (goblins-acp--schedule)
+                           (should-not goblins-acp--timer))
+                         (goblins-acp--finish "lost\n" nil)
+                         (should goblins-tramp--held-host))))
+              (goblins-acp--render))
+            (should-not goblins-tramp--held-host)
+            (should (buffer-local-value 'goblins-acp--timer other)))
+        (when goblins-acp--timer (cancel-timer goblins-acp--timer))))))
+
+(defun goblins-acp-test--shown (text)
+  "Return how often TEXT is in the buffer."
+  (save-excursion (goto-char (point-min)) (how-many (regexp-quote text))))
+
+(defun goblins-acp-test--change (&rest changes)
+  (mapc #'goblins-acp--change changes)
+  (goblins-acp--render))
+
+(defun goblins-acp-test--press (label)
+  "Press RET on the last button LABEL."
+  (goto-char (point-max))
+  (search-backward label)
+  (call-interactively (key-binding (kbd "RET")))
+  (goblins-acp-test--draw))
+
+(defun goblins-acp-test--answer (id result)
+  "Answer request ID with RESULT and show what follows."
+  (goblins-acp--receive (list :id id :result result))
+  (goblins-acp-test--draw))
+
+(defun goblins-acp-test--type (text)
+  (goto-char (point-max))
+  (insert text))
+
+(ert-deftest goblins-acp-selects-chat-only-when-advertised ()
+  (cl-letf (((symbol-function 'goblins-acp-open) (lambda (integration &rest _) integration))
+            ((symbol-function 'goblins--open-terminal) (lambda (&rest _) 'terminal)))
+    (should (equal (goblins--open-agent '(:protocol "acp" :integration "codex")) "codex"))
+    (should (eq (goblins--open-agent '(:protocol "terminal")) 'terminal))
+    (should (eq (goblins--open-agent nil) 'terminal))))
+
+(ert-deftest goblins-acp-is-an-agent-shell-without-side-effects ()
+  (let ((map (copy-keymap agent-shell-mode-map))
+        (queries (default-value 'kill-buffer-query-functions)))
+    (goblins-acp-test--viewer
+      (should (derived-mode-p 'agent-shell-mode))
+      (should (equal (buffer-name) "*Goblin: gribble*"))
+      (should (shell-maker-busy))
+      (should-not (local-variable-p 'goblins-acp--state (get-buffer-create "*scratch*")))
+      ;; Its commands act on the sandbox, whatever key runs them.
+      (should (eq (key-binding (kbd "M-RET")) #'goblins-acp-steer))
+      (should (eq (key-binding (kbd "S-<return>")) #'newline))
+      (should (eq (command-remapping 'agent-shell-reload) #'goblins-acp-reload))
+      (should-error (call-interactively (command-remapping 'agent-shell-restart)) :type 'user-error)
+      (should (eq (key-binding (kbd "C-d")) #'delete-char))
+      (dolist (key '("C-c C-d" "C-c C-\\")) (call-interactively (key-binding (kbd key))))
+      (should (process-live-p (get-buffer-process (current-buffer))))
+      (should (eq (key-binding (kbd "C-c g i")) #'goblins-info))
+      (should-not (key-binding (kbd "C-c g v"))))
+    (should (equal map agent-shell-mode-map))
+    (should (equal queries (default-value 'kill-buffer-query-functions)))))
+
+(ert-deftest goblins-acp-pages-while-streaming ()
+  (goblins-acp-test--viewer
+    (should (equal (car sent) (goblins-acp--json (nth 1 frames))))
+    (goblins-acp-test--type "local draft")
+    (goto-char (point-min))
+    (search-forward "Say ")
+    (goblins-acp-load-history)
+    (should (equal (car sent) (goblins-acp--json (nth 3 frames))))
+    (let ((event (encode-coding-string (nth 4 frames) 'utf-8-unix)))
+      (goblins-acp--filter (substring event 0 10))
+      (goblins-acp--filter (concat (substring event 10) "\n" event "\n" (nth 5 frames) "\n")))
+    (goblins-acp--render)
+    (should (looking-at "hello"))
+    (should (save-excursion (search-backward "Tests passed." nil t)))
+    (should (= 1 (goblins-acp-test--shown "Tests passed.")))
+    (should (= 1 (goblins-acp-test--shown "Héllo!")))
+    (should (equal "local draft" (goblins-acp--draft)))
+    (goblins-acp--fetch "b3")
+    (should (equal (car sent) (goblins-acp--json (nth 6 frames))))
+    (goblins-acp--receive (goblins-acp--json (nth 7 frames)))
+    (should (equal "Héllo!" (plist-get (gethash "b3" goblins-acp--details) :text)))))
+
+(ert-deftest goblins-acp-pages-within-a-turn-during-streaming ()
+  (goblins-acp-test--viewer
+    (setf (car goblins-acp--turns) (plist-put (car goblins-acp--turns) :before "b2"))
+    (goblins-acp--render)
+    (goblins-acp-test--press "Earlier blocks")
+    (should (equal (plist-get (car sent) :params) '(:id "t2" :before "b2")))
+    (goblins-acp--receive (goblins-acp--json (nth 4 frames)))
+    (goblins-acp-test--answer 2 '(:id "t2" :kind "human" :active t
+                              :blocks [(:id "b1" :kind "user" :text "Earlier prompt" :revision 1)]))
+    (goblins-acp-test--change
+     '(:type "turn" :turn (:id "t2" :kind "human" :active :false :before "b3"
+                           :blocks [(:id "b3" :kind "assistant" :revision 3 :text "Héllo!!")])))
+    (goto-char (point-min))
+    (should-not (save-excursion (search-forward "Earlier blocks" nil t)))
+    (search-forward "Earlier prompt")
+    (search-forward "Say hello")
+    (search-forward "Héllo!!")
+    (should-not (shell-maker-busy))))
+
+(ert-deftest goblins-acp-resynchronizes-on-gap-or-wrong-byte-offset ()
+  (dolist (bad '(:gap :offset))
+    (goblins-acp-test--viewer
+      (let ((frame (goblins-acp--json (nth 4 frames))))
+        (if (eq bad :gap)
+            (setf (plist-get (plist-get frame :params) :seq) 9)
+          (setf (plist-get (aref (plist-get (plist-get frame :params) :changes) 0) :offset) 2))
+        (goblins-acp--receive frame))
+      (should (= (length sent) 2))
+      (should (equal (if (eq bad :gap) "attach" "block") (plist-get (car sent) :method)))
+      (when (eq bad :gap) (should-not goblins-acp--seq)))))
+
+(ert-deftest goblins-acp-replaced-text-and-late-output-stay-in-place ()
+  (goblins-acp-test--viewer
+    (goblins-acp-test--change
+     '(:type "block" :turnId "t2" :block (:id "b4" :kind "tool" :revision 1 :title "Read" :text "x"))
+     '(:type "block" :turnId "t2" :block (:id "b3" :kind "assistant" :revision 2 :text "Hé there"))
+     '(:type "turn" :turn (:id "t3" :kind "human" :active t
+                           :blocks [(:id "b5" :kind "user" :revision 1 :text "Next prompt")])))
+    (goblins-acp-test--change
+     '(:type "block" :turnId "t2" :block (:id "b3" :kind "assistant" :revision 3 :text "Corrected")))
+    (should (= 0 (goblins-acp-test--shown "Hé there")))
+    (goblins-acp-test--change
+     '(:type "block" :turnId "t2" :block (:id "b3" :kind "assistant" :revision 4 :text "Correct")))
+    (should (= 0 (goblins-acp-test--shown "Corrected")))
+    (goto-char (point-min))
+    (mapc #'search-forward '("Say hello" "Correct" "Read" "Next prompt"))))
+
+(ert-deftest goblins-acp-submits-queues-steers-and-interrupts ()
+  (goblins-acp-test--viewer
+    (goblins-acp-test--change '(:type "turn" :turn (:id "t2" :kind "human" :active :false
+                                                :blocks [(:id "b2" :kind "user" :revision 1 :text "Say hello")])))
+    (should-not (shell-maker-busy))
+    (goblins-acp-test--type "run **it**")
+    (call-interactively (key-binding (kbd "RET")))
+    (goblins-acp-test--draw)
+    (should (equal (car sent) '(:jsonrpc "2.0" :id 2 :method "submit" :params (:text "run **it**"))))
+    (goblins-acp-test--answer 2 '(:returned []))
+    (goblins-acp-test--change '(:type "turn" :turn (:id "t3" :kind "human" :active t
+                                                :blocks [(:id "b5" :kind "user" :revision 1 :text "run **it**")])))
+    (should (= 1 (goblins-acp-test--shown "run **it**")))
+    (should (shell-maker-busy))
+    ;; Busy: RET queues, M-RET steers, and what is refused comes back.
+    (goblins-acp-test--type "queued")
+    (call-interactively (key-binding (kbd "RET")))
+    (should (equal (plist-get (car sent) :params) '(:text "queued")))
+    (should (equal (plist-get (car sent) :method) "submit"))
+    (goblins-acp-test--answer 3 '(:returned []))
+    (should (string-empty-p (goblins-acp--draft)))
+    (goblins-acp-test--type "draft")
+    (call-interactively (key-binding (kbd "M-RET")))
+    (should (equal (plist-get (car sent) :method) "steer"))
+    ;; They go before what was typed since, in order.
+    (goblins-acp-test--type "next")
+    (call-interactively (key-binding (kbd "M-RET")))
+    (goblins-acp-test--type "last")
+    (dolist (id '(4 5))
+      (goblins-acp--receive `(:id ,id :error (:message "unsupported")))
+      (goblins-acp-test--draw))
+    (should (equal (goblins-acp--draft) "draft\n\nnext\n\nlast"))
+    (should (shell-maker-busy))
+    ;; The queue alone is enough to steer with.
+    (goblins-acp-test--change '(:type "state" :state (:status "working" :queue [(:id "q" :text "queued")])))
+    (agent-shell--clear-prompt-input)
+    (call-interactively (key-binding (kbd "M-RET")))
+    (should (equal (plist-get (car sent) :params) '(:text "")))
+    (goblins-acp-test--type "more")
+    (let ((agent-shell-confirm-interrupt nil)) (agent-shell-interrupt t))
+    (should (equal (plist-get (car sent) :method) "interrupt"))
+    (goblins-acp-test--answer 7 '(:returned ["first" "second"]))
+    (should (equal (goblins-acp--draft) "more\n\nfirst\n\nsecond"))
+    (goblins-acp-test--change '(:type "state" :state (:status "paused"))
+                          '(:type "turn" :turn (:id "t3" :kind "human" :active :false :blocks [])))
+    (should-not (shell-maker-busy))
+    ;; A paused queue takes the prompt without starting on it.
+    (call-interactively (key-binding (kbd "RET")))
+    (goblins-acp-test--draw)
+    (goblins-acp-test--answer 8 '(:returned []))
+    (goblins-acp--receive
+     '(:method "events" :params (:seq 8 :changes [(:type "state" :state (:status "paused" :queue [(:id "q" :text "more")]))])))
+    (goblins-acp-test--draw)
+    (goblins-acp-test--draw)
+    (should-not (shell-maker-busy))
+    (should (= 1 (goblins-acp-test--shown "Queued more")))
+    (should (= 1 (goblins-acp-test--shown "more")))))
+
+(ert-deftest goblins-acp-asks-for-decisions-without-guessing-what-they-mean ()
+  (goblins-acp-test--viewer
+    (goblins-acp-test--change
+     '(:type "state" :state (:status "working"
+                             :pending [(:id "p" :title "Run rm?" :block "b9"
+                                        :options [(:id "yes" :label "Proceed" :kind "allow_once")
+                                                  (:id "odd" :label "Something new" :kind "future")])])))
+    ;; The tool may be in history that is not loaded.
+    (should (equal (plist-get (car sent) :params) '(:id "b9" :follow t)))
+    (goto-char (point-min))
+    (search-forward "Run rm?")
+    (search-forward "[ Proceed (y) ]")
+    (search-forward "[ Something new ]")
+    (goblins-acp-test--press "Something new")
+    (should (equal (plist-get (car sent) :params) '(:id "p" :option "odd")))
+    ;; A refused answer leaves the question open.
+    (goblins-acp--receive '(:id 3 :error (:message "try again")))
+    (goblins-acp-test--draw)
+    (should (= 1 (goblins-acp-test--shown "Something new")))
+    (goblins-acp-test--change '(:type "state" :state (:status "working" :pending [])))
+    (should (= 0 (goblins-acp-test--shown "Something new")))
+    ;; One that comes while the user types does not take their keys.
+    (goblins-acp-test--type "yes, but")
+    (goblins-acp-test--change
+     '(:type "state" :state (:status "working"
+                             :pending [(:id "p2" :title "Run ls?"
+                                        :options [(:id "yes" :label "Proceed" :kind "allow_once")])])))
+    (should (eobp))
+    (should (= 1 (goblins-acp-test--shown "Hé")))))
+
+(ert-deftest goblins-acp-decisions-send-only-the-answer ()
+  (let ((agent-shell-permission-responder-function #'agent-shell-permission-allow-always)
+        visited)
+    (goblins-acp-test--viewer
+      (goblins-acp-test--change
+       '(:type "state" :state (:status "working"
+                               :pending [(:id "p" :title "Edit it?" :block "b9"
+                                          :options [(:id "yes" :label "Proceed" :kind "allow_once")
+                                                    (:id "no" :label "Deny" :kind "reject_once")])])))
+      (goblins-acp-test--answer
+       2 (list :id "b9" :revision 1 :offset 0 :next nil
+               :data (json-serialize '(:id "b9" :kind "tool" :title "Edit it?" :text "" :revision 1 :truncated :false
+                                       :detail (:content [(:type "diff" :path "/src/test"
+                                                           :oldText "a\n" :newText "b\n")])))))
+      (should (= 2 (length sent)))
+      ;; The diff opens the sandbox's file.
+      (cl-letf (((symbol-function 'find-file) (lambda (file) (setq visited file)))
+                ((symbol-function 'agent-shell-diff--jump-to-anchor) #'ignore))
+        (save-window-excursion
+          (goblins-acp-test--press "View (v)")
+          (with-current-buffer (window-buffer) (call-interactively #'agent-shell-diff-open-file)
+                               (agent-shell-diff-kill-buffer (current-buffer)))))
+      (should (equal visited "/goblins:s:/src/test"))
+      (goblins-acp-test--press "Deny")
+      (should (= 3 (length sent)))
+      (should (equal (plist-get (car sent) :params) '(:id "p" :option "no"))))))
+
+(ert-deftest goblins-acp-withdrawn-commands-disappear ()
+  (goblins-acp-test--viewer
+    (goblins-acp-test--change
+     '(:type "state" :state (:status "working" :commands [(:name "review" :description "Review it")])))
+    (should (= 1 (length (map-elt agent-shell--state :available-commands))))
+    (goblins-acp-test--change '(:type "state" :state (:status "working" :commands [])))
+    (should (= 0 (length (map-elt agent-shell--state :available-commands))))
+    (should (= 0 (goblins-acp-test--shown "review")))))
+
+(ert-deftest goblins-acp-shows-queue-subagents-and-trouble-above-the-prompt ()
+  (goblins-acp-test--viewer
+    (goblins-acp-test--type "draft")
+    (goblins-acp-test--change
+     '(:type "state" :state (:status "paused" :error "overloaded"
+                             :queue [(:id "q" :text "later") (:id "r" :text "last")]
+                             :subagents [(:title "Checker" :status "idle" :description "Done checking")
+                                         (:title "Archived" :status "unknown")
+                                         (:title "Runner" :status "running" :description "Run checks")])))
+    (goto-char (point-min))
+    (mapc #'search-forward '("Hé" "Subagent Runner running · Run checks" "overloaded"
+                             "Queued later" "Queued last" "Continue" "Agent> draft"))
+    (should (= 0 (goblins-acp-test--shown "Checker")))
+    (should (= 0 (goblins-acp-test--shown "Archived")))
+    (goblins-acp-test--press "Continue")
+    (should (equal (plist-get (car sent) :method) "continue"))
+    (goblins-acp-test--press "Remove")
+    (should (equal (plist-get (car sent) :params) '(:id "r")))
+    (goblins-acp-test--answer 3 '(:returned ["last"]))
+    (should (equal (goblins-acp--draft) "draft"))
+    (goto-char (point-min))
+    (search-forward "Queued later")
+    (search-forward "Edit")
+    (call-interactively (key-binding (kbd "RET")))
+    (should (equal (plist-get (car sent) :params) '(:id "q")))
+    (goblins-acp-test--answer 4 '(:returned ["later"]))
+    (should (equal (goblins-acp--draft) "draft\n\nlater"))
+    (goblins-acp-test--change '(:type "state" :state (:status "working")))
+    (should (= 0 (goblins-acp-test--shown "Queued")))))
+
+(ert-deftest goblins-acp-reads-tools-only-while-they-are-open ()
+  (goblins-acp-test--viewer
+    (goblins-acp-test--change
+     '(:type "block" :turnId "t2"
+       :block (:id "b4" :revision 1 :kind "tool" :title "Run tests" :category "execute" :text "preview")))
+    (should (= 1 (length sent)))
+    (agent-shell-ui-toggle-all-fragments)
+    (goto-char (point-min))
+    (search-forward "Run tests")
+    (when (map-elt (get-text-property (1- (point)) 'agent-shell-ui-state) :collapsed)
+      (agent-shell-ui-toggle-fragment))
+    (should (equal (plist-get (car sent) :params) '(:id "b4" :follow t)))
+    (let ((data (json-serialize '(:id "b4" :kind "tool" :title "Run tests" :text "line one" :revision 2
+                                  :category "execute" :status "completed" :truncated :false
+                                  :detail (:rawInput (:command "printf blåbær")
+                                           :rawOutput "line one"
+                                           :content [(:type "diff" :path "/src/test"
+                                                      :oldText "before\n" :newText "after\n")])))))
+      (goblins-acp-test--answer 2 (list :id "b4" :revision 2 :offset 0 :next nil
+                                    :data (decode-coding-string data 'utf-8))))
+    (goto-char (point-min))
+    (mapc #'search-forward '("printf blåbær" "/src/test" "-before" "+after"))
+    ;; Binary data stays out of files on this computer.
+    (cl-letf (((symbol-function 'agent-shell--data-to-cache-file)
+               (lambda (&rest _) (ert-fail "Wrote a file"))))
+      (let ((tool (goblins-acp--tool
+                   '(:id "b5" :kind "tool" :detail
+                     (:content [(:type "content" :content (:type "image" :mimeType "image/png" :data "AAAA"))])))))
+        (should (equal "[image/png, not shown]"
+                       (agent-shell--tool-call-update-output-markdown tool)))))
+    ;; Following ends with the first change after it is folded.
+    (goblins-acp-test--change '(:type "invalidate" :id "b4" :revision 3))
+    (should (equal (plist-get (car sent) :method) "block"))
+    (setq goblins-acp--fetches (make-hash-table :test #'equal))
+    (goto-char (point-min))
+    (search-forward "Run tests")
+    (agent-shell-ui-toggle-fragment)
+    (goblins-acp-test--change '(:type "invalidate" :id "b4" :revision 4))
+    (should (equal (plist-get (car sent) :method) "collapse"))
+    ;; So does reading a large result.
+    (goblins-acp--fetch "b4")
+    (goblins-acp--receive (list :id (plist-get (car sent) :id)
+                                :result '(:id "b4" :revision 4 :offset 0 :next 1 :data "{")))
+    (should (equal (plist-get (car sent) :method) "collapse"))))
+
+(ert-deftest goblins-acp-finished-turns-fold-their-tools ()
+  (goblins-acp-test--viewer
+    (goblins-acp-test--change
+     '(:type "block" :turnId "t2" :block (:id "b4" :revision 1 :kind "tool" :title "Run tests" :text "x")))
+    (should (map-elt agent-shell--state :expanded-activity-group))
+    ;; Even when nothing but the end of the turn is new.
+    (goblins-acp-test--change
+     (list :type "turn" :turn (plist-put (copy-sequence (car goblins-acp--turns)) :active :false)))
+    (goto-char (point-max))
+    (search-backward "Run tests")
+    (should (invisible-p (point)))))
+
+(ert-deftest goblins-acp-long-replies-load-in-full ()
+  (goblins-acp-test--viewer
+    (goblins-acp-test--change '(:type "block" :turnId "t2"
+                            :block (:id "b3" :kind "assistant" :text "Hé" :revision 2 :truncated t)))
+    (should (equal (plist-get (car sent) :params) '(:id "b3" :follow t)))
+    (goblins-acp-test--answer 2 (plist-get (goblins-acp--json (nth 7 frames)) :result))
+    (should (= 1 (goblins-acp-test--shown "Héllo!")))))
+
+(ert-deftest goblins-acp-markdown-acts-on-nothing-by-itself ()
+  (goblins-acp-test--viewer
+    (let ((agent-shell-markdown-render-functions (list (lambda (&rest _) (ert-fail "external renderer"))))
+          opened)
+      (goblins-acp-test--change
+       '(:type "block" :turnId "t2"
+         :block (:id "b3" :kind "assistant" :revision 2
+                 :text "Hé **bold** [notes](/etc/notes.txt:12) [web](https://example.org/a) ![img](https://example.org/i.png)")))
+      (should (= 0 (goblins-acp-test--shown "**bold**")))
+      (should-not (text-property-any (point-min) (point-max) 'display '(image)))
+      ;; A file is the goblin's, not this computer's.
+      (cl-letf (((symbol-function 'goblins-acp-find-file) (lambda (&rest target) (setq opened target))))
+        (goblins-acp-test--press "notes"))
+      (should (equal opened '("/etc/notes.txt" 12)))
+      (search-forward "web")
+      (should (equal (get-text-property (1- (point)) 'agent-shell-markdown-url)
+                     "https://example.org/a")))))
+
+(ert-deftest goblins-acp-image-links-use-the-chat-session ()
+  (goblins-acp-test--viewer
+    (let ((goblins--pins (make-hash-table :test #'equal))
+          (default-directory "/ssh:remote:/project/")
+          opened)
+      (goblins-acp-test--change
+       '(:type "block" :turnId "t2"
+         :block (:id "b3" :kind "assistant" :revision 2
+                 :text "![Chart](/tmp/riddler-guesses.svg)\n\n![Plot](pics/plot.png)\n\n`![literal](/tmp/code.svg)`")))
+      (goto-char (point-min))
+      (search-forward "Chart")
+      (should (equal (get-text-property (1- (point)) 'agent-shell-markdown-url)
+                     "/goblins:s:/tmp/riddler-guesses.svg"))
+      (should (equal (get-text-property (1- (point)) 'agent-shell-markdown-source)
+                     "![Chart](/tmp/riddler-guesses.svg)"))
+      (search-forward "Plot")
+      (should (equal (get-text-property (1- (point)) 'agent-shell-markdown-url)
+                     "/goblins:s:/project/pics/plot.png"))
+      (search-forward "![literal](/tmp/code.svg)")
+      (should-not (get-text-property (1- (point)) 'goblins-acp-path))
+      (cl-letf (((symbol-function 'find-file) (lambda (file) (setq opened file))))
+        (goblins-acp-test--press "Chart"))
+      (should (equal opened "/goblins:s:/tmp/riddler-guesses.svg"))
+      (should (equal (goblins-pin "s") goblins--session-key)))))
+
+(ert-deftest goblins-acp-previews-image-markup-and-standalone-links ()
+  (with-temp-buffer
+    (setq-local goblins--session-key '("/state" "instance" "s"))
+    (let ((goblins--pins (make-hash-table :test #'equal))
+          previews)
+      (insert "See [link](/tmp/a.svg) and ![Chart](/tmp/b.svg).\n\n  [Plot](/tmp/c.svg)  \n")
+      (cl-letf (((symbol-function 'image-supported-file-p) (lambda (_) 'svg))
+                ((symbol-function 'agent-shell-markdown--resolve-image-url) #'identity)
+                ((symbol-function 'agent-shell-markdown--show-file-preview)
+                 (lambda (&rest args) (push (plist-get args :path) previews))))
+        (goblins-acp--render-markdown :complete t))
+      (should (equal (nreverse previews) '("/goblins:s:/tmp/b.svg" "/goblins:s:/tmp/c.svg")))
+      (goto-char (point-min))
+      (search-forward "link")
+      (should (get-text-property (1- (point)) 'face))
+      (dolist (label '("Chart" "Plot"))
+        (search-forward label)
+        (should-not (get-text-property (1- (point)) 'face))
+        (should-not (get-text-property (1- (point)) 'font-lock-face))))))
+
+(ert-deftest goblins-acp-shows-plans-and-subagent-activity ()
+  (goblins-acp-test--viewer
+    (goblins-acp-test--change '(:type "block" :turnId "t2"
+                            :block (:id "b4" :kind "plan" :revision 1 :text "serialized" :truncated t))
+                          '(:type "block" :turnId "t2"
+                            :block (:id "b5" :kind "subagent" :revision 1 :title "Verifier" :text "Building")))
+    (should (equal (plist-get (car sent) :params) '(:id "b4" :follow t)))
+    (puthash "b4" '(:id "b4" :kind "plan" :revision 1
+                    :detail (:entries [(:content "Compile" :status "completed")
+                                       (:content "Check" :status "in_progress")]))
+             goblins-acp--details)
+    (goblins-acp--render)
+    (goto-char (point-min))
+    (mapc #'search-forward '("Compile" "Check" "Subagent: Verifier" "Building"))
+    (should (= 0 (goblins-acp-test--shown "serialized")))))
+
+(ert-deftest goblins-acp-background-activity-opens-closes-and-promotes ()
+  (goblins-acp-test--viewer
+    (push '(:id "a" :kind "activity" :summary (:count 2 :participants ["snaga"] :assessment "Earlier"))
+          goblins-acp--turns)
+    (goblins-acp--render)
+    (goto-char (point-min))
+    (mapc #'search-forward '("Background activity" "2 messages · snaga" "Earlier" "Say hello"))
+    (goblins-acp-test--press "Show the work")
+    (should (equal (plist-get (car sent) :params) '(:id "a" :limit 20)))
+    (goblins-acp-test--answer 2 '(:turns [(:id "child" :kind "background" :parent "a"
+                                       :blocks [(:id "b" :kind "assistant" :revision 1 :text "hidden")])]
+                              :cursor "child"))
+    (goto-char (point-min))
+    (mapc #'search-forward '("Older activity" "hidden" "Say hello"))
+    ;; Steering moves the turn out to the end of the chat.
+    (goblins-acp-test--change '(:type "turn" :turn (:id "child" :kind "human" :active t
+                                                :blocks [(:id "b" :kind "assistant" :revision 2 :text "live")])))
+    (should (= 0 (goblins-acp-test--shown "hidden")))
+    (goto-char (point-min))
+    (mapc #'search-forward '("Say hello" "live"))
+    (goblins-acp-test--press "Hide the work")
+    (should (equal (plist-get (car sent) :method) "collapse"))
+    (should (= 1 (goblins-acp-test--shown "live")))
+    (should (= 1 (goblins-acp-test--shown "Show the work")))))
+
+(ert-deftest goblins-acp-eviction-keeps-visible-turns-and-enables-reload ()
+  (goblins-acp-test--viewer
+    (let ((goblins-acp-max-loaded-turns 1))
+      (save-window-excursion
+        (switch-to-buffer (current-buffer))
+        (goblins-acp-test--change '(:type "turn" :turn (:id "t3" :kind "human" :active t
+                                                    :blocks [(:id "b4" :kind "user" :revision 1 :text "new")])))
+        (goto-char (point-min))
+        (goblins-acp--render)
+        (should (= 1 (goblins-acp-test--shown "Say hello")))
+        (goto-char (point-max))
+        (set-window-start nil (save-excursion (search-backward "new") (pos-bol)))
+        (goblins-acp--render)
+        (should (= 0 (goblins-acp-test--shown "Say hello")))
+        (goblins-acp-load-history)
+        (should (equal "t3" (plist-get (plist-get (car sent) :params) :cursor)))))))
+
+(ert-deftest goblins-acp-undo-after-streaming-only-changes-draft ()
+  (goblins-acp-test--viewer
+    (buffer-enable-undo)
+    (goblins-acp-test--type "kept")
+    (goblins-acp--receive (goblins-acp--json (nth 4 frames)))
+    (goblins-acp--render)
+    (undo-boundary)
+    (insert " typed after")
+    (undo-boundary)
+    (undo)
+    (should (equal "kept" (goblins-acp--draft)))
+    (should (= 1 (goblins-acp-test--shown "Héllo!")))))
+
+(ert-deftest goblins-acp-scroll-honors-preferences-and-coalesces-requests ()
+  (goblins-acp-test--viewer
+    (let ((goblins-acp-page-size 6))
+      (goblins-acp--scroll nil 1)
+      (should (= (length sent) 1))
+      (setq goblins-acp-auto-load-history t)
+      (goblins-acp--scroll nil 1)
+      (goblins-acp--scroll nil 1)
+      (should (= (length sent) 2))
+      (should (equal (plist-get (car sent) :params) '(:cursor "t2" :limit 6))))))
+
+(ert-deftest goblins-acp-streaming-keeps-the-readers-place ()
+  (goblins-acp-test--viewer
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (let ((body (apply #'concat "Hé" (make-list 200 "paragraph\n"))))
+        (goblins-acp-test--change
+         (list :type "block" :turnId "t2"
+               :block (list :id "b3" :kind "assistant" :text body :revision 2)))
+        (goto-char (point-min))
+        (search-forward "paragraph" nil nil 40)
+        (let ((point (point)) (start (save-excursion (forward-line -9) (point))))
+          (set-window-start nil start)
+          (goblins-acp-test--change
+           (list :type "append" :turnId "t2" :id "b3" :revision 3 :field "text"
+                 :offset (string-bytes body) :text "more"))
+          (should (= start (window-start)))
+          (should (= point (point))))))))
+
+(ert-deftest goblins-acp-coalesces-invalidations-while-fetching ()
+  (goblins-acp-test--viewer
+    (goblins-acp--fetch "b3")
+    (dotimes (i 5)
+      (goblins-acp--change (list :type "invalidate" :id "b3" :revision (+ 3 i))))
+    ;; Attach and one block request, despite a slow round trip.
+    (should (= 2 (length sent)))
+    (goblins-acp--receive (list :id 2 :result (plist-get (goblins-acp--json (nth 7 frames)) :result)))
+    (goblins-acp--render)
+    (should (string-search "Héllo!" (buffer-string)))
+    (should (= 3 (length sent)))
+    (should (equal (plist-get (car sent) :params) '(:id "b3" :follow t)))
+    (goblins-acp--receive
+     '(:id 3 :result (:id "b3" :revision 7 :offset 0 :next nil
+                      :data "{\"id\":\"b3\",\"revision\":7,\"kind\":\"assistant\",\"text\":\"caught up\",\"truncated\":false}")))
+    (goblins-acp--render)
+    (should (string-search "caught up" (buffer-string)))
+    (should (= 3 (length sent)))))
+
+(ert-deftest goblins-acp-evil-keys-are-those-of-agent-shell ()
+  (defvar evil-want-keybinding)
+  (let ((evil-want-keybinding nil)) (require 'evil))
+  (skip-unless (require 'evil-collection nil t))
+  (evil-collection-init '(agent-shell))
+  (goblins-acp-test--viewer
+    (evil-local-mode 1)
+    (dolist (state '(normal insert))
+      (evil-change-state state)
+      (let ((shared (with-temp-buffer
+                      (setq major-mode 'agent-shell-mode)
+                      (use-local-map agent-shell-mode-map)
+                      (evil-local-mode 1)
+                      (evil-change-state state)
+                      (mapcar (lambda (key) (cons key (key-binding (kbd key) nil t)))
+                              '("RET" "TAB" "<backtab>" "C-c C-c" "y" "n" "!" "v" "j" "i"
+                                "gs" "gx" "gm" "gv" "go" "gp" "gr" "gR" "gc" "gq" "gt")))))
+        (pcase-dolist (`(,key . ,command) shared)
+          (should (equal (cons key command) (cons key (key-binding (kbd key) nil t))))))
+      (should (eq (key-binding (kbd "M-RET")) #'goblins-acp-steer)))
+    (evil-change-state 'normal)
+    (should (eq (key-binding "gr") #'goblins-acp-reload))
+    ;; RET presses what is at point, and y answers from anywhere.
+    (goblins-acp-test--change
+     '(:type "state" :state (:status "working" :queue [(:id "q" :text "later")]
+                             :pending [(:id "p" :title "Run rm?"
+                                        :options [(:id "yes" :label "Proceed" :kind "allow_once")])])))
+    (goblins-acp-test--press "Remove")
+    (should (equal (plist-get (car sent) :params) '(:id "q")))
+    (goto-char (point-max))
+    (call-interactively (key-binding "y"))
+    (should (equal (plist-get (car sent) :params) '(:id "p" :option "yes")))))
+
+(ert-deftest goblins-acp-uses-a-raw-pty-and-keeps-diagnostics-separate ()
+  (goblins-acp-test--with-chat
+    (goblins-acp--connect
+     (list "python3" "-c"
+           "import json, os, select, sys, tty
+assert os.isatty(0) and os.environ['GOBLINS_NEW_TERMINAL'] == '1'
+assert not select.select([0], [], [], 0)[0]
+print('Starting...', file=sys.stderr)
+tty.setraw(0)
+print(json.dumps(dict(jsonrpc='2.0', method='ready', params=dict(version=1))), flush=True)
+assert json.loads(input())['method'] == 'attach'
+print(json.dumps(dict(jsonrpc='2.0', id=1, result=dict(seq=9, state=dict(status='working'), turns=[], cursor=None))), flush=True)
+input()"))
+    (goblins-acp-test--until (lambda () (or goblins-acp--seq (not (process-live-p goblins--bridge)))))
+    (should (equal goblins-acp--seq 9))
+    (should-not (string-search "Starting..." (buffer-string)))
+    (let ((process goblins--bridge) (errors goblins-acp--stderr))
+      (goblins-acp--close)
+      (should-not (process-live-p process))
+      (should-not (buffer-live-p errors)))))
+
+(ert-deftest goblins-acp-transport-loss-keeps-unacknowledged-text ()
+  (dolist (end (list (lambda () (goblins-acp--receive
+                                 '(:method "disconnected" :params (:reason "connection_lost")))
+                       (goblins-acp--finish "finished\n" nil))
+                     (lambda () (goblins-acp--filter "{\"text\":\"partial\303")
+                       (goblins-acp--finish "finished\n" nil))
+                     (lambda () (goblins-acp--finish "exited abnormally with code 1\n" "broken"))))
+    (goblins-acp-test--viewer
+      (goblins-acp-test--type "check before repeating")
+      (call-interactively (key-binding (kbd "RET")))
+      (should (string-empty-p (goblins-acp--draft)))
+      (cl-letf (((symbol-function 'goblins--terminal-exited)
+                 (lambda (&rest _) (ert-fail "Asked to close"))))
+        (funcall end)
+        (goblins-acp-test--draw))
+      (should (equal "check before repeating" (goblins-acp--draft)))
+      (should (= 1 (goblins-acp-test--shown "Submission outcome unknown")))
+      (should (= 1 (goblins-acp-test--shown "Hé")))
+      ;; Nothing more can be sent, and nothing typed is lost.
+      (goto-char (point-max))
+      (setq goblins--bridge nil)
+      (call-interactively (key-binding (kbd "RET")))
+      (goblins-acp-test--draw)
+      (should (equal "check before repeating" (goblins-acp--draft))))))
+
+(ert-deftest goblins-acp-loss-closes-only-killed-goblins-without-unsent-work ()
+  (dolist (case '(("exited abnormally with code 137\n" "killed" "" nil t)
+                  ("finished\n" "killed" "" nil t)
+                  ("finished\n" nil "" nil nil)
+                  ("finished\n" "killed" "draft" nil nil)
+                  ("finished\n" "killed" "" (("sent")) nil)))
+    (pcase-let ((`(,event ,reason ,draft ,unacknowledged ,close) case))
+      (goblins-acp-test--viewer
+        (goblins-acp-test--type draft)
+        (setq goblins-acp--loss "connection_lost"
+              goblins-acp--unacknowledged unacknowledged)
+        (let ((goblins-kill-buffer-on-detach t) closed)
+          (cl-letf (((symbol-function 'goblins--ask-daemon)
+                     (lambda (_directory _instance _method _params callback)
+                       (funcall callback (if reason (list :state "stopped" :stop_reason reason)
+                                           '(:state "running")))))
+                    ((symbol-function 'goblins--kill-detached)
+                     (lambda (buffer) (setq closed (eq buffer (current-buffer))))))
+            (goblins-acp--finish event nil)
+            (should (eq close closed))))))))
+
+(ert-deftest goblins-acp-clean-detach-discards-the-draft ()
+  (goblins-acp-test--viewer
+    (goblins-acp-test--type "discard this")
+    (let ((goblins-kill-buffer-on-detach nil))
+      (goblins-acp--finish "finished\n" nil)
+      (should (equal "Disconnected" (plist-get goblins-acp--state :status)))
+      (should (string-empty-p (goblins-acp--draft))))))
+
+(ert-deftest goblins-acp-follows-only-the-pinned-daemon-session ()
+  (require 'goblins-tramp)
+  (with-temp-buffer
+    (let ((source (current-buffer))
+          (session '(:id "s" :state "running" :cwd "/launch"
+                     :selected_directory (:path "/selected"))))
+      (setq-local goblins--directory "/state"
+                  goblins--instance "current"
+                  goblins--snapshot (list :sessions (vector session)))
+      (goblins-acp-test--with-chat
+        (setq-local goblins--directory "/state" default-directory "/launch/")
+        (dolist (pin '(("/other" "current" "s") ("/state" "old" "s") ("/state" "current" "other")))
+          (setq goblins--session-key pin)
+          (with-current-buffer source (goblins--follow-worktrees))
+          (should (equal "/launch/" default-directory))
+          (should-not (goblins-tramp--current-session source)))
+        (setq goblins--session-key '("/state" "current" "s"))
+        (with-current-buffer source (goblins--follow-worktrees))
+        (should (equal "/selected/" default-directory))
+        (should (eq session (goblins-tramp--current-session source)))
+        (setf (plist-get session :state) "stopped")
+        (should-not (goblins-tramp--current-session source))))))
+
+(ert-deftest goblins-acp-resume-preflights-the-recorded-configuration ()
+  (require 'goblins-completion)
+  (with-temp-buffer
+    (let (checked)
+      (cl-letf (((symbol-function 'goblins--configurations)
+                 (lambda (_) '(:configuration "/manifest" :names ("cli" "chat")
+                               :protocols (:cli "terminal" :chat "acp"))))
+                ((symbol-function 'goblins--require-viewer)
+                 (lambda (configs name &optional _)
+                   (setq checked (goblins--configuration-field configs :protocols name))
+                   (user-error "Missing viewer")))
+                ((symbol-function 'goblins--host-call)
+                 (lambda (&rest _) (ert-fail "Started before checking viewer"))))
+        (should-error (goblins-resume (current-buffer) '(:id "r" :configuration "chat"))
+                      :type 'user-error)
+        (should (equal "acp" checked))))))
+
+(ert-deftest goblins-acp-older-block-changes-wait-for-their-page ()
+  (goblins-acp-test--viewer
+    (setf (car goblins-acp--turns) (plist-put (car goblins-acp--turns) :before "b2"))
+    (goblins-acp--older-blocks "t2" "b2")
+    (goblins-acp--receive
+     '(:method "events" :params
+       (:seq 8 :changes
+        [(:type "block" :turnId "t2" :block (:id "b1" :revision 2 :kind "tool" :text "old preview"))
+         (:type "append" :turnId "t2" :id "b0" :revision 3 :field "text" :offset 7 :text "more")
+         (:type "block" :turnId "t2" :block (:id "b3" :revision 2 :kind "assistant" :text "updated"))
+         (:type "block" :turnId "t2" :block (:id "b4" :revision 1 :kind "assistant" :text "new"))])))
+    (should (= 2 (length sent)))
+    (should (equal (mapcar #'goblins-acp--id (plist-get (car goblins-acp--turns) :blocks))
+                   '("b2" "b3" "b4")))
+    (goblins-acp--receive
+     '(:id 2 :result (:id "t2" :kind "human" :active t
+                      :blocks [(:id "b0" :kind "assistant" :revision 3 :text "earlier more")
+                               (:id "b1" :kind "tool" :revision 2 :text "authoritative")])))
+    (let ((blocks (plist-get (car goblins-acp--turns) :blocks)))
+      (should (equal (mapcar #'goblins-acp--id blocks) '("b0" "b1" "b2" "b3" "b4")))
+      (should (equal "updated" (plist-get (goblins-acp--find "b3" blocks) :text))))))
+
+(provide 'goblins-acp-tests)
+;;; goblins-acp-tests.el ends here

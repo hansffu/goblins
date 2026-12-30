@@ -138,6 +138,7 @@
     },
     "server_stop": {"accepted": true, "future_result": {"new": "field"}},
     "host_session": {
+      "protocol": "terminal",
       "id": "session-id",
       "agent_name": "goblin",
       "name": "shell",
@@ -192,6 +193,7 @@
       "future": {"ignored": true}
     },
     "sandbox_session": {
+      "protocol": "terminal",
       "id": "session-id",
       "agent_name": "goblin",
       "name": "shell",
@@ -217,6 +219,7 @@
       "future": {"ignored": true}
     },
     "host_launch": {
+      "protocol": "terminal",
       "session": "session-id",
       "agent_name": "goblin",
       "state": "starting",
@@ -224,9 +227,10 @@
       "attach": "/host/attach.sock",
       "future": {"ignored": true}
     },
-    "member_launch": {"session": "session-id", "agent_name": "goblin", "state": "starting", "future": {"ignored": true}},
+    "member_launch": {"protocol": "terminal", "session": "session-id", "agent_name": "goblin", "state": "starting", "future": {"ignored": true}},
     "run_targets": [
       {
+        "protocol": "terminal",
         "name": "shell",
         "description": "Shell",
         "options": {
@@ -241,6 +245,7 @@
     ]
   },
   "self_status": {
+    "protocol": "terminal",
     "id": "session-id",
     "agent_name": "goblin",
     "name": "shell",
@@ -345,6 +350,7 @@
     {"schema": "SelfStatusReply", "result": {"state": "finished", "agent_state": "future-activity"}, "valid": false}
   ],
   "host_session": {
+    "protocol": "terminal",
     "id": "session-id",
     "agent_name": "goblin",
     "name": "shell",
@@ -399,6 +405,7 @@
     "ports": [{"direction": "forward", "host_address": "127.0.0.1", "host_port": 41000, "goblin_port": 9229, "spec": "0:9229", "source": "host"}]
   },
   "sandbox_session": {
+    "protocol": "terminal",
     "id": "session-id",
     "agent_name": "goblin",
     "name": "shell",
@@ -1037,15 +1044,17 @@
     }
   ],
   "host_launch": {
+    "protocol": "terminal",
     "session": "session-id",
     "agent_name": "goblin",
     "state": "starting",
     "terminal": "/host/terminal.sock",
     "attach": "/host/attach.sock"
   },
-  "member_launch": {"session": "session-id", "agent_name": "goblin", "state": "starting"},
+  "member_launch": {"protocol": "terminal", "session": "session-id", "agent_name": "goblin", "state": "starting"},
   "run_targets": [
     {
+      "protocol": "terminal",
       "name": "shell",
       "description": "Shell",
       "options": {

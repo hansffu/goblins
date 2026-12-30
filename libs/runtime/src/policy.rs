@@ -14,6 +14,8 @@ pub struct Policy {
     /// `allowedRunTargets`.
     pub run_targets: Vec<String>,
     pub integration: Option<String>,
+    #[serde(default)]
+    pub protocol: goblins_protocol::contract::AgentProtocol,
     pub bypass_permissions: bool,
     pub editor: Option<Editor>,
     /// `allowNix`: the whole store and the host Nix daemon.
@@ -40,6 +42,7 @@ impl Policy {
             description: "Test shell running in a Goblins sandbox".into(),
             run_targets: run_targets.iter().map(|t| t.to_string()).collect(),
             integration: None,
+            protocol: Default::default(),
             bypass_permissions: false,
             editor: None,
             nix: false,

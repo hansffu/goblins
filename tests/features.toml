@@ -147,6 +147,12 @@ python = ["test_docker.DockerSharedScopeWorkflow.test_raid_path_grants_across_re
 checks = ["rust"]
 paths = ["libs/runtime/src/history.rs", "packages/daemon/src/history.rs", "packages/daemon/src/records.rs"]
 
+[features.acp]
+description = "Viewer contracts, sandbox ACP client, packaged agent launchers and Emacs chat"
+python = ["test_acp", "test_viewer_contract", "test_api_contract"]
+checks = ["rust", "nix", "emacs"]
+paths = ["packages/acp/*", "emacs/goblins-acp*.el", "nix/builders/mk-acp.nix", "nix/builders/mk-codex.nix", "nix/builders/mk-claude.nix", "nix/demo-goblins/*"]
+
 [features.codex]
 description = "Codex configuration, native adapter and operation notices"
 python = ["test_codex_native", "test_codex_config", "test_fake_codex", "test_operation_notices.CodexNoticesWorkflow", "test_direct_chat.CodexDirectChat"]

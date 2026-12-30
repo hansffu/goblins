@@ -201,8 +201,8 @@ impl Worker {
                         // replacement (its attach mode, its catalogue) is
                         // used either.
                         let digest = match (&arguments, &manifest_digest) {
-                            (None, _) => None,
-                            (Some(_), Some(digest)) => Some(digest.as_str()),
+                            (None, None) => None,
+                            (_, Some(digest)) => Some(digest.as_str()),
                             (Some(_), None) => {
                                 return Err("launch options without a manifest digest".into());
                             }
@@ -866,7 +866,7 @@ mod output_tests {
     /// Run a host launch of `manifest` with launch options fixed against
     /// `digest`, and return why it failed and whether it reported an attach
     /// mode or published a manifest first.
-    fn failed_host_launch(root: &std::path::Path, digest: String) -> (String, bool) {
+    fn failed_host_launch(root: &std::path::Path, digest: String, options: bool) -> (String, bool) {
         let source = Source::Host {
             configuration: root.join("manifest.json"),
             name: "shell".into(),
@@ -878,7 +878,7 @@ mod output_tests {
             history: None,
             recreate: None,
             sequence: 1,
-            arguments: Some(vec!["--fast".into()]),
+            arguments: options.then(|| vec!["--fast".into()]),
             grants: vec![],
             manifest_digest: Some(digest),
         };
@@ -922,7 +922,10 @@ mod output_tests {
         // Replaced between acceptance and startup: the launch fails before
         // the replacement's attach mode or catalogue is used.
         std::fs::write(root.join("manifest.json"), manifest("--replaced")).unwrap();
-        let (error, used) = failed_host_launch(&root, digest.clone());
+        let (error, used) = failed_host_launch(&root, digest.clone(), false);
+        assert!(error.contains("changed after the launch was accepted"), "{error}");
+        assert!(!used);
+        let (error, used) = failed_host_launch(&root, digest.clone(), true);
         assert!(
             error.contains("changed after the launch was accepted"),
             "{error}"
@@ -931,7 +934,7 @@ mod output_tests {
         // Unchanged, the check passes and the manifest is used; this fixture
         // then fails for its own reasons, later.
         std::fs::write(root.join("manifest.json"), &accepted).unwrap();
-        let (error, used) = failed_host_launch(&root, digest);
+        let (error, used) = failed_host_launch(&root, digest, true);
         assert!(
             !error.contains("changed after the launch was accepted"),
             "{error}"

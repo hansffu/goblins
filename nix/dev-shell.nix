@@ -5,6 +5,18 @@
 let
   system = "x86_64-linux";
   pkgs = import nixpkgs { inherit system; };
+  # The demo runs the developer's Emacs, which may use a different bytecode
+  # version. Supply only source as a fallback for optional viewer packages.
+  viewerSources =
+    let
+      e = pkgs.emacsPackagesFor pkgs.emacs-nox;
+    in
+    pkgs.runCommand "goblins-viewer-elisp" { } ''
+      mkdir "$out"
+      for package in ${e.agent-shell} ${e.shell-maker} ${e.acp}; do
+        ln -s "$package"/share/emacs/site-lisp/elpa/*/*.el "$out/"
+      done
+    '';
   # The Emacs the tests run, with the packages the Emacs code and its
   # optional integrations need, so no test depends on a local Emacs.
   testEmacs =
@@ -35,10 +47,13 @@ let
     (pkgs.emacsPackagesFor pkgs.emacs-nox).emacsWithPackages (e: [
       e.magit-section
       e.markdown-mode
+      e.agent-shell
+      e.shell-maker
       e.rust-mode
       e.transient
       (ghostel e)
       e.evil
+      e.evil-collection
       e.consult
       e.embark
       e.embark-consult
@@ -52,6 +67,7 @@ in
 pkgs.mkShell {
   # Not on PATH: `just emacs` keeps running the developer's own Emacs.
   GOBLINS_TEST_GRAMMARS = "${testGrammars}/lib";
+  GOBLINS_ACP_ELISP = viewerSources;
   GOBLINS_TEST_EMACS = "${testEmacs}/bin/emacs";
   buildInputs = [ ghostty.packages.${system}.libghostty-vt ];
   packages = [
