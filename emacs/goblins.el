@@ -2829,6 +2829,7 @@ reason, and after a clean exit one that is still running was detached."
                                           (not (goblins--finished-p record))))
                              (goblins--kill-detached buffer))))))
 
+(autoload 'goblins-acp-demo "goblins-acp-demo" nil t)
 (autoload 'goblins-acp-open "goblins-acp")
 
 (defun goblins--require-viewer (configs name &optional snapshot)

@@ -7,7 +7,7 @@ connects to the server through the Goblins CLI (=goblins rpc --stdio=), so
 
 * Load and use
 
-Goblins loads =agent-shell= only when you open an [[file:../docs/guides/ACP.org][ACP chat]]. You can build the Emacs package with just =magit-section= and install =agent-shell= separately. If you package the files yourself, include the =.el= sources alongside the compiled files so Emacs can load =goblins-acp.el= on demand.
+Goblins loads =agent-shell= only when you open an [[file:../docs/guides/ACP.org][ACP chat]] or the local demo. You can build the Emacs package with just =magit-section= and install =agent-shell= separately. If you package the files yourself, include the =.el= sources alongside the compiled files so Emacs can load =goblins-acp.el= on demand.
 
 With your existing Emacs/Nix packages available, evaluate:
 
@@ -222,6 +222,15 @@ This package starts a daemon only when you run =goblins-start-server=. It does n
 dependencies, run a package manager, or alter your Emacs configuration.
 Nix-managed Emacs packages can be used
 directly; there is no need to download another copy of Magit.
+
+* Try the experimental ACP viewer
+
+With =agent-shell= installed, run =M-x goblins-acp-demo= from a project buffer. Each invocation opens a fresh comint buffer with a local mock relay. Replies and tool results are scripted. Nothing runs in a sandbox, and your normal ACP chats keep using the existing viewer.
+
+1. Type =/ch= and press =TAB= to complete =/check=. Press =RET= to start the reply. Try =/long= for a foldable thought and enough output to scroll.
+2. Type while the reply streams. Use =C-j= for a newline, =M-p= and =M-n= for history, and =TAB= after =@= for file completion in the starting directory. History lives only in this buffer. When streaming moves the prompt, undo treats the current draft as one edit.
+3. Press =RET= again to queue a prompt. Edit returns an entry to your draft and Remove discards it. On completion the demo sends queued entries together. Use =M-RET= to steer with the queue and draft, or =C-c C-c= to interrupt and recover the queue. Try =/reject= to see a refused submission.
+4. Use =TAB= and =S-TAB= to visit activity and queue actions. Open the activity group and then the command with =RET= or the mouse to load the mock result. Kill the buffer to stop the demo.
 
 * Workspace
 
