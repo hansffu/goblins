@@ -534,5 +534,27 @@ input()"))
     (should-not (string-search "Subagent  Builder" (buffer-string)))
     (should (= 3 (length (plist-get goblins-acp--state :subagents))))))
 
+(ert-deftest goblins-acp-older-block-changes-wait-for-their-page ()
+  (goblins-test--viewer
+    (setf (car goblins-acp--turns) (plist-put (car goblins-acp--turns) :before "b2"))
+    (goblins-acp--older-blocks "t2" "b2")
+    (goblins-acp--receive
+     '(:method "events" :params
+       (:seq 8 :changes
+        [(:type "block" :turnId "t2" :block (:id "b1" :revision 2 :kind "tool" :text "old preview"))
+         (:type "append" :turnId "t2" :id "b0" :revision 3 :field "text" :offset 7 :text "more")
+         (:type "block" :turnId "t2" :block (:id "b3" :revision 2 :kind "assistant" :text "updated"))
+         (:type "block" :turnId "t2" :block (:id "b4" :revision 1 :kind "assistant" :text "new"))])))
+    (should (= 2 (length sent)))
+    (should (equal (mapcar #'goblins-acp--id (plist-get (car goblins-acp--turns) :blocks))
+                   '("b2" "b3" "b4")))
+    (goblins-acp--receive
+     '(:id 2 :result (:id "t2" :kind "human" :active t
+                      :blocks [(:id "b0" :kind "assistant" :revision 3 :text "earlier more")
+                               (:id "b1" :kind "tool" :revision 2 :text "authoritative")])))
+    (let ((blocks (plist-get (car goblins-acp--turns) :blocks)))
+      (should (equal (mapcar #'goblins-acp--id blocks) '("b0" "b1" "b2" "b3" "b4")))
+      (should (equal "updated" (plist-get (goblins-acp--find "b3" blocks) :text))))))
+
 (provide 'goblins-acp-tests)
 ;;; goblins-acp-tests.el ends here

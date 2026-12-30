@@ -311,6 +311,8 @@
       ((or "block" "append")
        (when-let* ((turn (goblins-acp--turn (plist-get change :turnId))))
          (let* ((blocks (plist-get turn :blocks))
+                (update (or (plist-get change :block) change))
+                (id (goblins-acp--id update))
                 (old (goblins-acp--find id blocks))
                 (block
                  (or (plist-get change :block)
@@ -322,16 +324,17 @@
                                (plist-get new :text) (concat (plist-get old :text)
                                                             (plist-get change :text)))
                          new)))))
-           (if block
-               (progn
-                 (setf (plist-get turn :blocks) (goblins-acp--upsert block blocks))
-                 (if (gethash (goblins-acp--id block) goblins-acp--details)
-                     (goblins-acp--fetch (goblins-acp--id block))
-                   (goblins-acp--follow-reply turn)))
-             (if old
+           (cond
+            ;; Later revisions of unknown blocks belong to the unloaded
+            ;; prefix.  Its page will supply them in chronological order.
+            ((and (plist-get turn :before) (not old) (> (plist-get update :revision) 1)) nil)
+            (block
+             (setf (plist-get turn :blocks) (goblins-acp--upsert block blocks))
+             (if (gethash id goblins-acp--details)
                  (goblins-acp--fetch id)
-               (goblins-acp--snapshot)
-               (throw 'resync nil))))))
+               (goblins-acp--follow-reply turn)))
+            (old (goblins-acp--fetch id))
+            (t (goblins-acp--snapshot) (throw 'resync nil))))))
       (_ (goblins-acp--snapshot) (throw 'resync nil)))))
 
 ;;; Input lives after shell-maker's process mark.
