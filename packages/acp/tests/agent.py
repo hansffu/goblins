@@ -3,7 +3,6 @@
 import json
 import os
 import sys
-import time
 
 
 def send(**fields):
@@ -33,6 +32,7 @@ controls = [control("model", ["default", "test-model"]),
             control("effort", ["low", "high"])]
 session = "scripted-acp"
 running = None
+prompt = None
 for line in sys.stdin:
     request = json.loads(line)
     method = request.get("method")
@@ -81,6 +81,12 @@ for line in sys.stdin:
                 if option["id"] == params["configId"]:
                     option["currentValue"] = params["value"]
             send(id=rid, result=dict(configOptions=controls))
+        # The viewer signals that it has inspected the running tool and queued a prompt.
+        if prompt == "background":
+            update("tool_call_update", toolCallId="bg", status="completed")
+            for part in ("The ", "tests ", "all ", "passed."):
+                update("agent_message_chunk", messageId="m", content=dict(type="text", text=part))
+            update("usage_update", used=7, size=100, cost=dict(amount=1, currency="USD"))
     elif method == "session/prompt":
         running = rid
         prompt = params["prompt"][0]["text"]
@@ -158,12 +164,6 @@ for line in sys.stdin:
             running = None
             update("tool_call", toolCallId="bg", title="Build", status="in_progress")
             update("usage_update", used=1, size=100)
-            time.sleep(3.2)  # Longer than the quiet fallback, while the tool is open.
-            update("tool_call_update", toolCallId="bg", status="completed")
-            time.sleep(0.7)
-            for part in ("The ", "tests ", "all ", "passed."):
-                update("agent_message_chunk", messageId="m", content=dict(type="text", text=part))
-            update("usage_update", used=7, size=100, cost=dict(amount=1, currency="USD"))
             continue
         if prompt == "Check your Goblins inbox and process the next item." and os.path.exists("fail-inbox"):
             send(id=running, error=dict(code=-32000, message="overloaded"))

@@ -490,6 +490,9 @@ fn between_turn_updates_share_one_background_turn() {
         -32003
     );
     v.submit("next");
+    assert_eq!(v.snapshot()["state"]["queue"][0]["text"], "next");
+    // Release the scripted tool only after we have observed the queued prompt.
+    v.ok("configure", json!({"id":"effort","value":"high"}));
     let done = v.idle();
     assert_eq!(
         done["turns"][1]["summary"]["assessment"],

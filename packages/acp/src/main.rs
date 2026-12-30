@@ -81,6 +81,13 @@ struct Background {
     cancelled: bool,
 }
 
+impl Background {
+    fn quiet(&self, now: Instant, history: &History) -> bool {
+        now.duration_since(self.updated) >= Duration::from_secs(3)
+            && (self.cancelled || !history.pending_tool())
+    }
+}
+
 struct Client {
     tx: Sender,
     agent: ChildStdin,
@@ -256,10 +263,11 @@ impl Client {
             }
             // Unsolicited ACP v1 output has no prompt response. Fall back
             // to a quiet period only when no tool or permission is outstanding.
-            if self.background.as_ref().is_some_and(|bg| {
-                bg.updated.elapsed() >= Duration::from_secs(3)
-                    && (bg.cancelled || !self.history.pending_tool())
-            }) && self.state.pending.is_empty()
+            if self
+                .background
+                .as_ref()
+                .is_some_and(|bg| bg.quiet(Instant::now(), &self.history))
+                && self.state.pending.is_empty()
             {
                 self.end_background()?;
             }
@@ -1167,4 +1175,24 @@ impl Client {
         self.accept(rid, returned);
         Ok(())
     }
+}
+
+#[test]
+fn background_quiet_period_keeps_open_tools_and_resets_on_completion() -> Result<()> {
+    let mut history = History::new()?;
+    history.begin(false)?;
+    let start = Instant::now();
+    let mut bg = Background {
+        updated: start,
+        cancelled: false,
+    };
+    let tool = |status| Some(json!({"toolCallId":"bg","status":status}));
+    history.update("tool", "", tool("in_progress"), Some("bg".into()));
+    let completed = start + Duration::from_secs(4);
+    assert!(!bg.quiet(completed, &history));
+    history.update("tool", "", tool("completed"), Some("bg".into()));
+    bg.updated = completed;
+    assert!(!bg.quiet(completed + Duration::from_millis(2999), &history));
+    assert!(bg.quiet(completed + Duration::from_secs(3), &history));
+    Ok(())
 }
