@@ -607,8 +607,12 @@ A /goblins: buffer's goblin is its host's pin, when SOURCE's daemon has it."
                            nil))
          (find (lambda (id) (and id (cl-find id sessions :key (lambda (s) (plist-get s :id))
                                              :test #'equal))))
-         (id (alist-get 'session (bound-and-true-p ghostel-identity)))
-         (vec (goblins-tramp--vec default-directory))
+         (id (if goblins--session-key
+                 (goblins--pinned-session-id (buffer-local-value 'goblins--directory source)
+                                             (buffer-local-value 'goblins--instance source))
+               (alist-get 'session (bound-and-true-p ghostel-identity))))
+         ;; A stale agent pin must not fall back to another host by name.
+         (vec (unless goblins--session-key (goblins-tramp--vec default-directory)))
          (pin (and vec (goblins-pin (tramp-file-name-host vec)))))
     (cl-find-if #'goblins-tramp--running-p
                 (list (funcall find id)

@@ -15,6 +15,7 @@
 (require 'agent-shell-ui)
 (require 'agent-shell-markdown)
 (require 'button)
+(require 'diff-mode)
 
 (declare-function evil-set-initial-state "evil-core" (mode state))
 (declare-function evil-define-key* "evil-core" (state keymap key def &rest bindings))
@@ -173,13 +174,17 @@
        (remhash id goblins-acp--activities)
        (goblins-acp--report err)))))
 
+(cl-defstruct goblins-acp--fetch dirty)
+
 (defun goblins-acp--fetch (id)
-  "Follow ID.  A fresh token invalidates outstanding chunks on change."
-  (let ((token (make-symbol "loading")))
+  "Follow ID with at most one outstanding request, even on a slow link."
+  (if-let* ((pending (gethash id goblins-acp--fetches)))
+      (setf (goblins-acp--fetch-dirty pending) t)
     (unless (gethash id goblins-acp--details)
       (puthash id 'loading goblins-acp--details))
-    (puthash id token goblins-acp--fetches)
-    (goblins-acp--chunk id token nil 0 nil)))
+    (let ((token (make-goblins-acp--fetch)))
+      (puthash id token goblins-acp--fetches)
+      (goblins-acp--chunk id token nil 0 nil))))
 
 (defun goblins-acp--chunk (id token revision offset parts)
   (goblins-acp--request
@@ -197,6 +202,7 @@
                (/= offset (plist-get chunk :offset))
                (and revision (/= revision rev))
                (and next (/= next (+ offset (string-bytes data)))))
+           (remhash id goblins-acp--fetches)
            (goblins-acp--fetch id))
           (next (goblins-acp--chunk id token rev next chunks))
           (t
@@ -212,15 +218,20 @@
                                    (cl-loop for group being the hash-values of goblins-acp--activities
                                             append (cdr group))))
                (when-let* ((old (goblins-acp--find id (plist-get turn :blocks)))
-                           ((not (goblins-acp--lazy-p old))))
+                           ((not (goblins-acp--lazy-p old)))
+                           ((<= (plist-get old :revision) rev)))
                  (setf (plist-get turn :blocks)
-                       (goblins-acp--upsert block (plist-get turn :blocks)))))))))))
+                       (goblins-acp--upsert block (plist-get turn :blocks)))))
+             ;; Show the completed revision while catching up on changes.
+             (when (goblins-acp--fetch-dirty token)
+               (goblins-acp--fetch id))))))))
    (lambda (err)
      (when (eq token (gethash id goblins-acp--fetches))
+       (remhash id goblins-acp--fetches)
        (if (and revision (eq -32002 (plist-get err :code)))
            (goblins-acp--fetch id)
-         (remhash id goblins-acp--fetches)
-         (remhash id goblins-acp--details)
+         (when (eq 'loading (gethash id goblins-acp--details))
+           (remhash id goblins-acp--details))
          (goblins-acp--report err))))))
 
 (defun goblins-acp--collapse (id)
@@ -479,8 +490,11 @@ With STEER, redirect the current turn using queued input and the draft."
       (insert (format "  Context %s/%s" (goblins--safe used) (goblins--safe size))))
     (insert "\n")
     (mapc (lambda (sub)
-            (insert "Subagent  " (goblins--safe (or (plist-get sub :name) (plist-get sub :sessionId)))
-                    "  " (goblins--safe (plist-get sub :status)) "\n"))
+            (insert "Subagent  " (goblins--safe (or (plist-get sub :title) (plist-get sub :name)
+                                                    (plist-get sub :sessionId)))
+                    "  " (goblins--safe (plist-get sub :status)) "\n")
+            (when-let* ((description (plist-get sub :description)))
+              (insert "  " (goblins--safe description) "\n")))
           (plist-get state :subagents))
     (dolist (err (list (plist-get state :error) goblins-acp--error))
       (when err (insert (propertize (goblins--safe err) 'face 'error) "\n")))
@@ -513,6 +527,80 @@ With STEER, redirect the current turn using queued input and the draft."
               (insert (plist-get queued :text) "\n")))
           (plist-get state :queue))))
 
+(defun goblins-acp--literal (value)
+  "Show untrusted VALUE as inert text, retaining unknown structured data."
+  (if (stringp value) value
+    (decode-coding-string (json-serialize value) 'utf-8)))
+
+(defun goblins-acp--section (label text)
+  (concat (propertize label 'face 'bold) "\n" text))
+
+(defun goblins-acp--diff-lines (text prefix face)
+  (propertize (mapconcat (lambda (line) (concat prefix line))
+                         (split-string (string-remove-suffix "\n" text) "\n") "\n")
+              'face face))
+
+(defun goblins-acp--tool-content (item)
+  (pcase (and (listp item) (plist-get item :type))
+    ("diff"
+     (let ((old (plist-get item :oldText))
+           (new (plist-get item :newText)))
+       (if (and (or (null old) (stringp old)) (stringp new))
+           (goblins-acp--section
+            (concat "Diff  " (goblins--safe (plist-get item :path)))
+            (concat (when old
+                      (concat (goblins-acp--diff-lines old "- " 'diff-removed) "\n"))
+                    (goblins-acp--diff-lines new "+ " 'diff-added)))
+         (goblins-acp--literal item))))
+    ("content"
+     (let ((content (plist-get item :content)))
+       (or (and (listp content) (stringp (plist-get content :text)) (plist-get content :text))
+           (goblins-acp--literal item))))
+    (_ (goblins-acp--literal item))))
+
+(defun goblins-acp--tool-body (text detail)
+  "Show command, arguments and output once, including any file changes."
+  (let* ((input (plist-get detail :rawInput))
+         (command (and (listp input) (plist-get input :command)))
+         (output (plist-get detail :rawOutput))
+         (content (plist-get detail :content))
+         (parts (when (vectorp content) (mapcar #'goblins-acp--tool-content content)))
+         (raw (when output (goblins-acp--literal output)))
+         (sections nil))
+    (when command
+      (push (goblins-acp--section
+             "Command" (if (and (vectorp command) (cl-every #'stringp command))
+                           (mapconcat #'shell-quote-argument command " ")
+                         (goblins-acp--literal command)))
+            sections)
+      (setq input (copy-sequence input))
+      (cl-remf input :command))
+    (when input (push (goblins-acp--section "Input" (goblins-acp--literal input)) sections))
+    (when (and raw (not (member raw parts))) (push raw parts))
+    (when (and (not (string-empty-p text)) (not (member text parts))) (push text parts))
+    (when parts (push (goblins-acp--section "Output" (string-join parts "\n\n")) sections))
+    (unless (or (plist-get detail :rawInput) output (vectorp content))
+      (push (goblins-acp--literal detail) sections))
+    (string-join (nreverse sections) "\n\n")))
+
+(defun goblins-acp--block-body (kind text detail complete)
+  (cond
+   ((and (equal kind "tool") (consp detail))
+    (goblins-acp--tool-body text detail))
+   ((and (equal kind "plan") (consp detail) (vectorp (plist-get detail :entries)))
+    (mapconcat (lambda (entry)
+                 (if (and (listp entry) (stringp (plist-get entry :content)))
+                     (format "• [%s] %s" (goblins--safe (plist-get entry :status))
+                             (plist-get entry :content))
+                   (goblins-acp--literal entry)))
+               (plist-get detail :entries) "\n"))
+   ((and (equal kind "subagent") (consp detail) (plist-get detail :sessionId))
+    (goblins-acp--markdown text complete))
+   (t
+    (concat (if (member kind '("assistant" "thought" "plan" "subagent"))
+                (goblins-acp--markdown text complete) text)
+            (when detail (concat "\n" (goblins-acp--literal detail)))))))
+
 (defun goblins-acp--fragment (block expanded complete)
   (let* ((kind (plist-get block :kind))
          (label (or (plist-get block :title)
@@ -527,9 +615,7 @@ With STEER, redirect the current turn using queued input and the draft."
                  :block-id (goblins-acp--id block)
                  :label-left (propertize (goblins--safe label) 'face 'bold)
                  :label-right (when-let* ((status (plist-get block :status))) (goblins--safe status))
-                 :body (concat (if (member kind '("assistant" "thought" "plan" "subagent"))
-                                   (goblins-acp--markdown body complete) body)
-                               (when detail (concat "\n" (decode-coding-string (json-serialize detail) 'utf-8)))))))
+                 :body (goblins-acp--block-body kind body detail complete))))
     (insert (with-temp-buffer
               (agent-shell-ui-update-fragment model :expanded expanded :navigation 'always)
               (remove-list-of-text-properties (point-min) (point-max)
