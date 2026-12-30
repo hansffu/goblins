@@ -61,6 +61,7 @@ pub fn command(
     program: &str,
     args: &[String],
     terminal: bool,
+    new_terminal: bool,
 ) -> io::Result<Vec<String>> {
     if destination.is_empty() || destination.starts_with('-') {
         return Err(io::Error::new(
@@ -71,8 +72,13 @@ pub fn command(
     let mut command = vec![
         if terminal { "-t" } else { "-T" }.to_string(),
         destination.to_string(),
-        quote(program),
     ];
+    // SSH normally leaves this flag behind. Clearing a fresh PTY would
+    // put escape sequences before the ACP viewer's first JSON frame.
+    if terminal && new_terminal {
+        command.extend(["env".into(), "GOBLINS_NEW_TERMINAL=1".into()]);
+    }
+    command.push(quote(program));
     command.extend(args.iter().map(|arg| quote(arg)));
     Ok(command)
 }
@@ -81,7 +87,8 @@ pub fn command(
 /// process's own arguments `args`. Returns only when that failed.
 pub fn run(destination: &str, program: &str, args: &[String]) -> io::Error {
     let terminal = unsafe { libc::isatty(0) == 1 && libc::isatty(1) == 1 };
-    let command = match command(destination, program, &forwarded(args), terminal) {
+    let new_terminal = std::env::var_os("GOBLINS_NEW_TERMINAL").is_some();
+    let command = match command(destination, program, &forwarded(args), terminal, new_terminal) {
         Ok(command) => command,
         Err(error) => return error,
     };
@@ -128,7 +135,7 @@ pub fn open(
         Command::new(&ssh)
             .env_remove("GOBLINS_MANIFEST")
             .env_remove("GOBLINS_DEFAULT_MANIFEST")
-            .args(command(destination, program, args, false)?)
+            .args(command(destination, program, args, false, false)?)
             .stdin(std::process::Stdio::null())
             .output()
     };
@@ -256,16 +263,16 @@ mod tests {
     fn command_is_what_ssh_receives() {
         let args = words(&["exec", "grub", "--", "echo", "it's"]);
         assert_eq!(
-            command("hans@box", "goblins", &args, true).unwrap(),
+            command("hans@box", "goblins", &args, true, false).unwrap(),
             words(&["-t", "hans@box", "'goblins'", "'exec'", "'grub'", "'--'", "'echo'", r"'it'\''s'"])
         );
-        assert_eq!(command("box", "/opt/my goblins", &[], false).unwrap(), words(&["-T", "box", "'/opt/my goblins'"]));
+        assert_eq!(command("box", "/opt/my goblins", &[], false, false).unwrap(), words(&["-T", "box", "'/opt/my goblins'"]));
     }
 
     #[test]
     fn command_refuses_a_destination_ssh_would_read_as_an_option() {
         for destination in ["", "-oProxyCommand=evil"] {
-            let error = command(destination, "goblins", &[], false).unwrap_err();
+            let error = command(destination, "goblins", &[], false, false).unwrap_err();
             assert!(error.to_string().contains("--host needs an ssh destination"), "{error}");
         }
     }

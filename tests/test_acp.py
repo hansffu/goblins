@@ -16,12 +16,16 @@ from terminal_support import Terminal
 
 class Viewer:
     """Read raw bytes. Terminal.expect strips escapes and CR, hiding corruption."""
-    def __init__(self, case, session):
+    def __init__(self, case, session, *, remote=False):
         self.case = case
         d = case.d
-        self.cli = Terminal([str(d.app), "--state-dir", str(d.state), "attach", session,
-                             "--instance", d.rpc.init["instance"]],
-                            env={**d.env, "GOBLINS_NEW_TERMINAL": "1"})
+        command = [str(d.app)]
+        env = {**d.env, "GOBLINS_NEW_TERMINAL": "1"}
+        if remote:
+            command.extend(["--host", "fake", "--remote-program", str(d.app)])
+            env["GOBLINS_SSH"] = str(Path(__file__).resolve().with_name("fake-ssh"))
+        command.extend(["--state-dir", str(d.state), "attach", session, "--instance", d.rpc.init["instance"]])
+        self.cli = Terminal(command, env=env)
         case.addCleanup(self.cli.close)
         self.serial = 0
         case.assertEqual(self.read(), dict(jsonrpc="2.0", method="ready", params={"version": 1}))
@@ -145,7 +149,7 @@ class AcpWorkflow(unittest.TestCase):
         viewer.call("submit", text=queued)
         d.cli("detach", session)
         self.assertEqual(viewer.cli.wait(), 0)
-        again = Viewer(self, session)
+        again = Viewer(self, session, remote=True)
         snap = again.snapshot()
         self.assertTrue(snap["turns"][-1]["active"])
         self.assertEqual([q["text"] for q in snap["state"]["queue"]], [queued])
