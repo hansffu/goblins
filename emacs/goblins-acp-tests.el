@@ -427,5 +427,22 @@ input()"))
         (setf (plist-get session :state) "stopped")
         (should-not (goblins-tramp--current-session source))))))
 
+(ert-deftest goblins-acp-resume-preflights-the-recorded-configuration ()
+  (require 'goblins-completion)
+  (with-temp-buffer
+    (let (checked)
+      (cl-letf (((symbol-function 'goblins--configurations)
+                 (lambda (_) '(:configuration "/manifest" :names ("cli" "chat")
+                               :protocols (:cli "terminal" :chat "acp"))))
+                ((symbol-function 'goblins--require-viewer)
+                 (lambda (configs name &optional _)
+                   (setq checked (goblins--configuration-field configs :protocols name))
+                   (user-error "Missing viewer")))
+                ((symbol-function 'goblins--host-call)
+                 (lambda (&rest _) (ert-fail "Started before checking viewer"))))
+        (should-error (goblins-resume (current-buffer) '(:id "r" :configuration "chat"))
+                      :type 'user-error)
+        (should (equal "acp" checked))))))
+
 (provide 'goblins-acp-tests)
 ;;; goblins-acp-tests.el ends here
