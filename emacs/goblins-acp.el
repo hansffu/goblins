@@ -776,8 +776,10 @@ from both sides of POSITION, by moving their window past what is added."
            (windows (mapcar (lambda (window)
                               (let ((start (window-start window)) (point (window-point window)))
                                 (list window
+                                      ;; Keep the queue in view when the prompt is
+                                      ;; at the top. Turn output still scrolls past.
                                       (copy-marker (if (and hold (<= start position point)) position start)
-                                                   t)
+                                                   (not (eq region goblins-acp--root)))
                                       (copy-marker point t))))
                             (get-buffer-window-list nil nil t)))
            (after (null anchor)))
@@ -945,10 +947,11 @@ from both sides of POSITION, by moving their window past what is added."
 (defun goblins-acp--button (label function)
   "Return a button with LABEL that calls FUNCTION."
   (agent-shell--make-button
-   :text label :help label :kind 'goblins
+   :text label :help label
    :action (lambda () (interactive) (funcall function) (goblins-acp--schedule))
    ;; What agent-shell's item navigation stops at.
-   :properties (list 'agent-shell-markdown-url (concat "goblins:" label))))
+   :properties (list 'goblins-acp-button t
+                     'agent-shell-markdown-url (concat "goblins:" label))))
 
 (defun goblins-acp--draw-buttons (region id buttons)
   "Show BUTTONS, a list of (LABEL FUNCTION), as fragment ID of REGION, if any."
@@ -1690,7 +1693,7 @@ Only agent-shell's own remote image support may preview a linked image."
       (let ((url (prop-match-value match)) (start (prop-match-beginning match))
             (end (prop-match-end match)))
         (unless (or (get-text-property start 'goblins-acp-path)
-                    (eq (get-text-property start 'button) 'goblins)
+                    (get-text-property start 'goblins-acp-button)
                     (string-match-p "\\`\\(?:https?://\\|mailto:\\|www\\.\\)" url))
           (let* ((target (goblins-acp--link-target url))
                  (path (car target))

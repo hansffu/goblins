@@ -61,10 +61,11 @@ The daemon cannot tell such a client from one that opened the socket itself, so 
 =goblins --host DESTINATION ARGS…= does nothing locally except run:
 
 #+begin_example
-ssh (-t | -T) DESTINATION PROGRAM QUOTED-ARGS…
+ssh (-t | -T) DESTINATION [GOBLINS_NEW_TERMINAL=1] PROGRAM QUOTED-ARGS…
 #+end_example
 
 - =DESTINATION= is an ssh destination, as typed after =ssh=. One that is empty or starts with =-= is refused.
+- The assignment precedes the program only with =-t= and a local =GOBLINS_NEW_TERMINAL= setting.
 - =PROGRAM= is =goblins=, or the value of =--remote-program=. =--remote-program= requires =--host=.
 - The ssh program is =ssh=, or the value of the environment variable =GOBLINS_SSH=. The variable exists for the tests.
 - =-t= is passed when standard input and standard output are both terminals, otherwise =-T=. This matches =exec --tty=auto= and keeps piped output free of terminal translation.
