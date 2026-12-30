@@ -525,6 +525,7 @@ input()"))
      '(:type "state" :state (:status "working"
                             :subagents [(:title "Checker" :status "idle" :description "Done checking")
                                         (:title "Builder" :status "completed")
+                                        (:title "Archived" :status "unknown" :description "Closed thread")
                                         (:title "Runner" :status "running")])))
     (goblins-acp--render)
     (should (string-search "Checked files" (buffer-string)))
@@ -532,7 +533,9 @@ input()"))
     (should-not (string-search "Subagent  Checker" (buffer-string)))
     (should-not (string-search "Done checking" (buffer-string)))
     (should-not (string-search "Subagent  Builder" (buffer-string)))
-    (should (= 3 (length (plist-get goblins-acp--state :subagents))))))
+    (should-not (string-search "Subagent  Archived" (buffer-string)))
+    (should-not (string-search "Closed thread" (buffer-string)))
+    (should (= 4 (length (plist-get goblins-acp--state :subagents))))))
 
 (ert-deftest goblins-acp-older-block-changes-wait-for-their-page ()
   (goblins-test--viewer
