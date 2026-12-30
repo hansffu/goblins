@@ -76,7 +76,7 @@ pub fn command(
     // SSH normally leaves this flag behind. Clearing a fresh PTY would
     // put escape sequences before the ACP viewer's first JSON frame.
     if terminal && new_terminal {
-        command.extend(["env".into(), "GOBLINS_NEW_TERMINAL=1".into()]);
+        command.push("GOBLINS_NEW_TERMINAL=1".into());
     }
     command.push(quote(program));
     command.extend(args.iter().map(|arg| quote(arg)));
