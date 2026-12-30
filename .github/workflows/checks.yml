@@ -74,7 +74,7 @@ jobs:
           - group: sandbox
             checks: rust-sandbox-cli rust-mount-helper secrets-sandbox worktrees-sandbox
           - group: adapters
-            checks: rust-adapter-claude rust-adapter-codex secrets-host docker-engine
+            checks: rust-adapter-claude rust-adapter-codex rust-acp secrets-host docker-engine
           - group: host-tests
             checks: rust-host-helper
     steps: &package-steps
@@ -353,7 +353,7 @@ jobs:
         id: build
         env:
           # Beside the goblins package; test_features.py checks that none is missing.
-          INSTALLED: rust-sandbox-cli rust-mount-helper secrets-sandbox worktrees-sandbox rust-adapter-claude rust-adapter-codex docker-engine rust-guest-agent box-docker
+          INSTALLED: rust-sandbox-cli rust-mount-helper secrets-sandbox worktrees-sandbox rust-adapter-claude rust-adapter-codex rust-acp docker-engine rust-guest-agent box-docker
         run: |
           read -ra installed <<< "$INSTALLED"
           paths=$(nix build --no-link --print-out-paths --print-build-logs \
