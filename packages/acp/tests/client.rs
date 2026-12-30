@@ -864,3 +864,52 @@ fn late_child_completion_updates_the_original_turn() {
     let full: Value = serde_json::from_str(chunk["data"].as_str().unwrap()).unwrap();
     assert_eq!(full["detail"]["status"], "idle");
 }
+
+#[test]
+fn child_context_omits_session_status() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("child context");
+    let done = v.idle();
+    let blocks = done["turns"][0]["blocks"].as_array().unwrap();
+    assert_eq!(blocks.len(), 6);
+    assert_eq!(blocks[2]["status"], "idle");
+    for (block, text) in blocks[3..]
+        .iter()
+        .zip(["task", "thinking", "- check (pending)"])
+    {
+        assert_eq!(block["text"], text);
+        assert!(block.get("status").is_none());
+        let chunk = v.ok("block", json!({"id":block["id"]}));
+        let full: Value = serde_json::from_str(chunk["data"].as_str().unwrap()).unwrap();
+        assert!(full["detail"].get("status").is_none());
+    }
+}
+
+#[test]
+fn child_answer_continues_once_per_turn() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("child start");
+    let first = v.idle();
+    let child = &first["turns"][0]["blocks"][2];
+    v.submit("child continue");
+    let next = v.idle();
+    let old = &next["turns"][0]["blocks"][2];
+    assert_eq!(old["id"], child["id"]);
+    assert_eq!(old["status"], "continued");
+    assert_eq!(old["revision"], child["revision"].as_u64().unwrap() + 1);
+    assert_eq!(old["text"], "first answer");
+    let chunk = v.ok("block", json!({"id":old["id"]}));
+    let full: Value = serde_json::from_str(chunk["data"].as_str().unwrap()).unwrap();
+    assert_eq!(full["detail"]["status"], "continued");
+    let current = &next["turns"][1]["blocks"][2];
+    assert_eq!(current["status"], "running");
+    assert_eq!(current["text"], "second answer");
+    v.submit("child finish");
+    let done = v.idle();
+    assert_eq!(done["turns"][0]["blocks"][2], *old);
+    assert_eq!(done["turns"][1]["blocks"][2]["status"], "idle");
+}
