@@ -3,4 +3,6 @@
 while [ $# -gt 0 ]; do case "$1" in -t|-T) shift ;; *) break ;; esac; done
 shift
 if [ -n "$GOBLINS_FAKE_SSH_DELAY" ]; then sleep "$GOBLINS_FAKE_SSH_DELAY"; fi
+# SSH does not forward the viewer’s local terminal setting.
+unset GOBLINS_NEW_TERMINAL
 exec sh -c "$*"

@@ -738,7 +738,8 @@ class DockerFailureWorkflow(DockerWorkflow):
             try:
                 fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
                 return fields[0] == "Z" or fields[19] != start
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):
+                # Exit before open gives ENOENT, exit before read gives ESRCH.
                 return True
 
         self.d.wait(lambda: all(dead(pid, start) for pid, start in descendants.items()))

@@ -356,6 +356,23 @@ SENT has the requests, newest first, and FRAMES the exchange."
     (should (= 0 (length (map-elt agent-shell--state :available-commands))))
     (should (= 0 (goblins-acp-test--shown "review")))))
 
+(ert-deftest goblins-acp-queue-stays-in-view-at-the-prompt ()
+  (goblins-acp-test--viewer
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (goto-char (point-max))
+      (goblins-acp-test--type "later")
+      (call-interactively (key-binding (kbd "RET")))
+      (goblins-acp-test--answer 2 '(:returned []))
+      (set-window-start nil (goblins-acp--prompt-start))
+      (goblins-acp-test--change
+       '(:type "state" :state (:status "working" :queue [(:id "q" :text "later")])))
+      (should (search-backward "Queued later" (window-start) t))
+      (goto-char (point-max))
+      (goblins-acp-test--change
+       '(:type "state" :state (:status "working" :queue [(:id "q" :text "later") (:id "r" :text "next")])))
+      (should (search-backward "Queued next" (window-start) t)))))
+
 (ert-deftest goblins-acp-shows-queue-subagents-and-trouble-above-the-prompt ()
   (goblins-acp-test--viewer
     (goblins-acp-test--type "draft")

@@ -576,7 +576,7 @@ goblins --host buildbox attach grub
 goblins --host hans@big.example --remote-program /opt/goblins/bin/goblins --state-dir /var/lib/goblins exec grub -- make test
 #+end_src
 
-=DESTINATION= is what you would type after =ssh=: a host name, =user@host=, or a =Host= alias from =~/.ssh/config=. Goblins runs =ssh DESTINATION goblins ARGS…= and becomes that ssh process, so the command's output and exit status are the remote command's. ssh gets a terminal (=-t=) when both standard input and standard output are terminals, and none (=-T=) otherwise, so piped output arrives unchanged. Arguments reach the remote command exactly as typed, whether the login shell there is a POSIX shell or fish.
+=DESTINATION= is what you would type after =ssh=: a host name, =user@host=, or a =Host= alias from =~/.ssh/config=. Goblins runs =ssh DESTINATION goblins ARGS…= and becomes that ssh process, so the command's output and exit status are the remote command's. ssh gets a terminal (=-t=) when both standard input and standard output are terminals, and none (=-T=) otherwise, so piped output arrives unchanged. For a fresh terminal, Emacs sets ~GOBLINS_NEW_TERMINAL=1~ and the local CLI prefixes the remote terminal command with the same setting so screen clearing cannot corrupt the ACP stream. Arguments reach the remote command exactly as typed, whether the login shell there is a POSIX shell or fish.
 
 Everything else on the command line is meant for the other machine: =--state-dir= names a directory there, and paths in arguments are paths there. =run= starts the goblin in the remote login directory, not in a copy of the current one. The server must already be running there; start it with =goblins --host DESTINATION server start=.
 
