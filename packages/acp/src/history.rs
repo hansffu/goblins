@@ -81,12 +81,20 @@ fn window(mut turn: Turn) -> Result<Turn> {
     Ok(turn)
 }
 
+#[derive(PartialEq, Eq)]
+pub enum Patch {
+    Current,
+    Patched,
+    Missing,
+}
+
 pub struct History {
     db: Connection,
     next: u64,
     current: Option<Turn>,
     activity: Option<Turn>,
     tools: HashMap<String, usize>,
+    child_messages: HashMap<String, String>,
     dirty: HashSet<usize>,
     pub changes: Vec<Change>,
     pub follows: HashSet<String>,
@@ -108,6 +116,7 @@ impl History {
             current: None,
             activity: None,
             tools: Default::default(),
+            child_messages: Default::default(),
             dirty: Default::default(),
             changes: vec![],
             follows: Default::default(),
@@ -122,9 +131,9 @@ impl History {
     }
     // An update by itself never creates a turn. Patch the original cached
     // block and its page preview, even if a new turn is already running.
-    pub fn patch_previous(&mut self, key: &str, text: &str, detail: &Value) -> Result<bool> {
+    pub fn patch_previous(&mut self, key: &str, text: &str, detail: &Value) -> Result<Patch> {
         if self.tools.contains_key(key) {
-            return Ok(false);
+            return Ok(Patch::Current);
         }
         let rows = self
             .db
@@ -136,7 +145,7 @@ impl History {
             )
             .optional()?;
         let Some((turn, body)) = rows else {
-            return Ok(true);
+            return Ok(Patch::Missing);
         };
         let mut t: Turn = serde_json::from_str(&turn)?;
         let mut b: Block = serde_json::from_str(&body)?;
@@ -146,7 +155,7 @@ impl History {
             .blocks
             .iter_mut()
             .find(|x| x.id == b.id)
-            .ok_or_else(|| anyhow::anyhow!("missing tool preview"))?;
+            .ok_or_else(|| anyhow::anyhow!("missing block preview"))?;
         *slot = block.clone();
         let tx = self.db.transaction()?;
         tx.execute(
@@ -170,7 +179,7 @@ impl History {
                 revision: b.revision,
             });
         }
-        Ok(true)
+        Ok(Patch::Patched)
     }
     pub fn pending_tool(&self) -> bool {
         self.current.as_ref().is_some_and(|turn| {
@@ -303,6 +312,7 @@ impl History {
             }
         }
         self.tools.clear();
+        self.child_messages.clear();
         Ok(())
     }
     pub fn permission_block(&mut self, tool: &Value) -> Option<String> {
@@ -312,6 +322,29 @@ impl History {
         self.update("tool", "", Some(tool.clone()), Some(key.clone()));
         Some(self.current.as_ref()?.blocks[self.tools[&key]].id.clone())
     }
+    pub fn child_text(
+        &mut self,
+        key: String,
+        mut text: String,
+        record: Value,
+        message: Option<&str>,
+    ) {
+        if let Some(id) = message {
+            match self.child_messages.get_mut(&key) {
+                Some(old) if old != id => {
+                    text.insert_str(0, "\n\n");
+                    id.clone_into(old);
+                }
+                None => {
+                    self.child_messages.insert(key.clone(), id.into());
+                }
+                _ => {}
+            }
+        }
+        let detail = (!self.tools.contains_key(&key)).then_some(record);
+        self.update("subagent", &text, detail, Some(key));
+    }
+
     pub fn update(&mut self, kind: &str, text: &str, detail: Option<Value>, key: Option<String>) {
         let visible = self.visible();
         let id = self.id("b");
@@ -360,10 +393,11 @@ impl History {
             b.text.push_str(text);
             return;
         }
+        let append = detail.is_none();
         patch(b, text, detail);
         // Appends beyond the truncated preview change only the retrievable
         // detail. Publish the final revision with the completed turn.
-        if !visible || (offset > PREVIEW && b.detail.is_none()) {
+        if !visible || (offset > PREVIEW && append) {
             if self.follows.contains(&b.id) {
                 self.changes.push(Change::Invalidate {
                     id: b.id.clone(),
@@ -372,7 +406,7 @@ impl History {
             }
             return;
         }
-        if index.is_some() && b.detail.is_none() && b.text.len() <= PREVIEW {
+        if index.is_some() && append && b.text.len() <= PREVIEW {
             self.changes.push(Change::Append {
                 turn_id: t.id.clone(),
                 id: b.id.clone(),

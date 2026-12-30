@@ -798,3 +798,69 @@ fn subagent_sessions_keep_separate_text_controls_and_tool_ids() {
         assert_eq!(blocks[5]["text"], "parent answer");
     }
 }
+
+#[test]
+fn child_stream_uses_bounded_appends_and_preserves_messages() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("child stream");
+    let mut bytes = 0;
+    let mut prefix = String::new();
+    let mut appended = false;
+    'stream: loop {
+        let event = v.next();
+        bytes += event.to_string().len();
+        assert!(bytes < 150_000, "sent {bytes} bytes for 18 KiB of text");
+        for change in event["params"]["changes"].as_array().unwrap() {
+            if change["type"] == "append" {
+                assert_eq!(change["offset"], prefix.len());
+                prefix.push_str(change["text"].as_str().unwrap());
+                appended = true;
+            }
+            if change["state"]["status"] == "idle" {
+                break 'stream;
+            }
+        }
+    }
+    assert!(appended);
+    let expected = format!("first answer\n\n{}", "🌲hello".repeat(2000));
+    assert!(expected.starts_with(&prefix));
+    let done = v.snapshot();
+    let child = &done["turns"][0]["blocks"][2];
+    assert_eq!(child["title"], "Worker");
+    assert_eq!(child["truncated"], true);
+    assert_eq!(
+        child["text"].as_str().unwrap().len(),
+        expected.floor_char_boundary(4096)
+    );
+    let chunk = v.ok(
+        "block",
+        json!({"id":child["id"],"revision":child["revision"]}),
+    );
+    let block: Value = serde_json::from_str(chunk["data"].as_str().unwrap()).unwrap();
+    assert_eq!(block["detail"]["sessionId"], "worker");
+    assert_eq!(block["text"], expected);
+}
+
+#[test]
+fn late_child_completion_updates_the_original_turn() {
+    let s = Session::claude();
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("child start");
+    let initial = v.idle();
+    let child = &initial["turns"][0]["blocks"][2];
+    assert_eq!(child["status"], "running");
+    v.submit("child finish");
+    let done = v.idle();
+    assert_eq!(done["state"]["subagents"][0]["status"], "idle");
+    let original = &done["turns"][0]["blocks"][2];
+    assert_eq!(original["id"], child["id"]);
+    assert_eq!(original["status"], "idle");
+    assert_eq!(original["text"], "first answer");
+    assert_eq!(done["turns"][1]["blocks"].as_array().unwrap().len(), 2);
+    let chunk = v.ok("block", json!({"id":child["id"]}));
+    let full: Value = serde_json::from_str(chunk["data"].as_str().unwrap()).unwrap();
+    assert_eq!(full["detail"]["status"], "idle");
+}
