@@ -1,4 +1,4 @@
-;;; goblins-tests.el --- Goblins frontend tests -*- lexical-binding: t; -*-
+;;; goblins-tests.el --- Goblins frontend tests -*- lexical-binding: t; no-byte-compile: t; -*-
 
 (require 'ert)
 (require 'goblins)

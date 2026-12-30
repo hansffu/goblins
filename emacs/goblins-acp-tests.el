@@ -1,4 +1,4 @@
-;;; goblins-acp-tests.el --- Agent chat tests -*- lexical-binding: t; -*-
+;;; goblins-acp-tests.el --- Agent chat tests -*- lexical-binding: t; no-byte-compile: t; -*-
 
 (require 'ert)
 (require 'goblins-acp)
