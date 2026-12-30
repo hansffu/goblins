@@ -444,5 +444,55 @@ input()"))
                       :type 'user-error)
         (should (equal "acp" checked))))))
 
+(ert-deftest goblins-acp-tool-details-show-command-output-and-diff-once ()
+  (goblins-test--viewer
+    (let ((detail '(:rawInput (:command "printf hello" :cwd "/src")
+                    :rawOutput "line one\nline two"
+                    :content [(:type "content" :content (:type "text" :text "line one\nline two"))
+                              (:type "diff" :path "/src/test" :oldText "before\nold" :newText "after\nnew")
+                              (:type "future" :payload "https://example.org/")])))
+      (goblins-acp--change '(:type "block" :turnId "t2"
+                             :block (:id "b3" :kind "tool" :title "Run" :text "preview")))
+      (puthash "b3" (list :id "b3" :kind "tool" :title "Run" :status "completed"
+                          :text "line one\nline two" :detail detail)
+               goblins-acp--details)
+      (goblins-acp--render)
+      (goto-char (point-min))
+      (search-forward "Command\nprintf hello")
+      (search-forward "/src")
+      (search-forward "Output\nline one\nline two")
+      (should-not (search-forward "line one" nil t))
+      (search-forward "Diff  /src/test")
+      (search-forward "- before\n- old")
+      (search-forward "+ after\n+ new")
+      (search-forward "https://example.org/")
+      (should-not (get-text-property (1- (point)) 'keymap))
+      (should-not (string-search "rawOutput" (buffer-string)))
+      (should (equal "printf hello" (plist-get (plist-get detail :rawInput) :command))))))
+
+(ert-deftest goblins-acp-plans-and-child-activity-are-readable ()
+  (goblins-test--viewer
+    (goblins-acp--change '(:type "block" :turnId "t2"
+                           :block (:id "b3" :kind "plan" :text "serialized preview")))
+    (puthash "b3" '(:id "b3" :kind "plan" :text "serialized preview"
+                    :detail (:entries [(:content "Compile" :status "completed")
+                                       (:content "Check" :status "in_progress")]))
+             goblins-acp--details)
+    (goblins-acp--change '(:type "state" :state (:status "working"
+                            :subagents [(:sessionId "child-1" :title "Verifier" :status "running"
+                                         :description "Run checks")])))
+    (goblins-acp--change '(:type "block" :turnId "t2"
+                           :block (:id "b4" :kind "subagent" :title "Verifier"
+                                   :text "Building" :detail (:sessionId "child-1"))))
+    (goblins-acp--render)
+    (goto-char (point-min))
+    (search-forward "[completed] Compile")
+    (search-forward "[in_progress] Check")
+    (search-forward "Building")
+    (search-forward "Subagent  Verifier  running")
+    (search-forward "Run checks")
+    (should-not (string-search "serialized preview" (buffer-string)))
+    (should-not (string-search "child-1" (buffer-string)))))
+
 (provide 'goblins-acp-tests)
 ;;; goblins-acp-tests.el ends here
