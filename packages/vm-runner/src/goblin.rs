@@ -591,24 +591,30 @@ mod tests {
         let dir = goblins_unix::temp_directory().unwrap();
         fs::create_dir(dir.join("shared")).unwrap();
         fs::create_dir(dir.join("shared/package")).unwrap();
+        // Create the helper in the child shell. A concurrent test can fork
+        // while Rust writes it and inherit a writer, causing ETXTBSY on exec.
         let script = concat!(
             include_str!("mount-store.sh"),
             r#"
+            printf '%s\n' '#!/bin/sh' 'echo "$@" >&2' 'exit "$AGENT_STATUS"' >agent
+            chmod +x agent
             mount() { echo "$@"; }
             mount_store ./agent shared store
             "#
         );
         for code in [0, 1, 126, 127] {
-            let helper = dir.join("agent");
-            fs::write(&helper, format!("#!/bin/sh\nexit {code}\n")).unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
             fs::create_dir(dir.join("store")).unwrap();
             let output = Command::new("/bin/sh")
                 .args(["-euc", script])
+                .env("AGENT_STATUS", code.to_string())
                 .current_dir(&dir)
                 .output()
                 .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                "--mount-store\n",
+                "agent exit {code}"
+            );
             assert_eq!(output.status.code(), Some(if code == 1 { 1 } else { 0 }));
             if matches!(code, 126 | 127) {
                 assert_eq!(output.stdout, b"--bind shared/package store/package\n");

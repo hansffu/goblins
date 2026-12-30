@@ -88,7 +88,7 @@ To pin a specific [[https://github.com/hansffu/goblins/releases][release]], use 
 
 ** Binary cache
 
-You can download prebuilt Goblins packages from a public cache instead of compiling them. Add it to your NixOS configuration:
+The public cache provides prebuilt Goblins packages, including the ACP client, mount helper, compiled BoxLite runner, and default box image. Nix fetches the BoxLite runtime from upstream and builds a small wrapper locally. Add it to your NixOS configuration:
 
 #+begin_src nix
 nix.settings = {
@@ -103,7 +103,7 @@ Without NixOS, add the same two settings to =/etc/nix/nix.conf= and restart the 
 
 Nix compiles Goblins as before when the cache does not have what you ask for:
 
-- New package versions are published once the [[https://github.com/hansffu/goblins/actions/workflows/test.yml?query=branch%3Amaster][tests on =master=]] have passed. Other commits and branches use the same packages wherever theirs have not changed.
+- New package versions are published once the [[https://github.com/hansffu/goblins/actions/workflows/test.yml?query=branch%3Amaster][tests on =master=]] have passed. Other commits and branches use the same packages wherever theirs have not changed. The release commit changes the version after publication, so Nix may still build the small versioned launcher locally.
 - With =inputs.goblins.inputs.nixpkgs.follows = "nixpkgs"= Goblins is built with your nixpkgs. That gives other store paths than the published ones, unless your nixpkgs happens to have the same compiler and libraries. Leave it out to use the cache.
 
 If you compile Goblins yourself, Ghostty's own cache can save you building the terminal library that Goblins uses from it: =https://ghostty.cachix.org= with the key =ghostty.cachix.org-1:QB389yTa6gTyneehvqG58y0WnHjQOqgnA+wBnpWWxns==.
