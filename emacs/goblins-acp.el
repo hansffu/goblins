@@ -1430,39 +1430,77 @@ Only while the reader is at the prompt, and never a turn they can see."
 
 ;;; Markdown
 
-(cl-defun goblins-acp--render-markdown (&rest arguments &key &allow-other-keys)
-  "Render Markdown as agent-shell does, without acting on what it names.
-Showing a chat must not fetch an image, run another program or reach another
-computer, and a file it names is the goblin's."
-  (let ((agent-shell-markdown-render-functions nil)
+(defun goblins-acp--image-links (context)
+  "Let agent-shell treat sandbox images as file links, outside code in CONTEXT."
+  (let ((avoid (agent-shell-markdown-sort-ranges
+                (agent-shell-markdown--source-block-ranges (map-elt context :source-blocks))
+                (map-elt context :inline-code-ranges)))
+        (regexp (agent-shell-markdown--link-markup-regexp :as-image? t)))
+    (goto-char (point-min))
+    (while (re-search-forward regexp nil t)
+      (let ((start (match-beginning 0)) (end (match-end 0))
+            (url (agent-shell-markdown--link-markup-url)))
+        (unless (or (agent-shell-markdown-in-avoid-range-p start end avoid)
+                    (eq (char-before start) ?\\)
+                    (string-match-p "\\`\\(?:[[:alpha:]][[:alnum:]+.-]*:\\|//\\)"
+                                    (string-remove-prefix "file://" url)))
+          ;; Let the normal link pass handle the label.  Keep the original
+          ;; markup for copying, including the exclamation mark.
+          (let ((source (buffer-substring-no-properties start end)))
+            (when (= (match-beginning 1) (match-end 1))
+              (save-excursion
+                (goto-char (match-beginning 1))
+                (insert-and-inherit "Image"))
+              (cl-incf end (length "Image")))
+            (add-text-properties start end
+                                 (list 'goblins-acp-image t 'agent-shell-markdown-source source))
+            (delete-region start (1+ start))))))))
+
+(declare-function agent-shell-markdown--show-file-preview "agent-shell-markdown")
+
+(cl-defun goblins-acp--render-markdown (&rest arguments &key (render-images t)
+                                           image-cache-directory &allow-other-keys)
+  "Render sandbox file links through this goblin's TRAMP pin.
+Only agent-shell's own remote image support may preview a linked image."
+  (let ((agent-shell-markdown-render-functions '(goblins-acp--image-links))
         (file-name-handler-alist nil))
     (apply #'agent-shell-markdown-replace-markup
            (append '(:render-images nil :image-cache-directory nil) arguments)))
   (save-excursion
     (goto-char (point-min))
     (while-let ((match (text-property-search-forward 'agent-shell-markdown-url)))
-      (let ((url (prop-match-value match)) (start (prop-match-beginning match)))
-        (unless (or (eq (get-text-property start 'button) 'goblins)
+      (let ((url (prop-match-value match)) (start (prop-match-beginning match))
+            (end (prop-match-end match)))
+        (unless (or (get-text-property start 'goblins-acp-path)
+                    (eq (get-text-property start 'button) 'goblins)
                     (string-match-p "\\`\\(?:https?://\\|mailto:\\|www\\.\\)" url))
-          (let ((open (lambda () (interactive) (goblins-acp--open-link url))))
+          (let* ((target (goblins-acp--link-target url))
+                 (path (car target))
+                 (file (concat (goblins-acp--host) path))
+                 (open (lambda () (interactive) (goblins-acp-find-file path (cdr target)))))
             (add-text-properties
-             start (prop-match-end match)
+             start end
              (list 'keymap (define-keymap "RET" open "<mouse-1>" open)
-                   'goblins-acp-path (car (goblins-acp--link-target url))
-                   'help-echo (concat "Open in the goblin: " url)
-                   'cursor-sensor-functions nil))))))))
+                   'agent-shell-markdown-url (if (cdr target) (format "%s:%d" file (cdr target)) file)
+                   'goblins-acp-path path 'help-echo (concat "Open in the goblin: " path)
+                   'cursor-sensor-functions nil))
+            ;; Let agent-shell decide whether the TRAMP file can be previewed.
+            ;; Earlier releases only support local images.  Leave the link then.
+            (when (and render-images (get-text-property start 'goblins-acp-image)
+                       (fboundp 'agent-shell-markdown--show-file-preview)
+                       (image-supported-file-p file)
+                       (agent-shell-markdown--resolve-image-url file))
+              (agent-shell-markdown--show-file-preview
+               :start start :end end :path file :image-cache-directory image-cache-directory))))))))
 
 (defun goblins-acp--link-target (url)
   "Return the sandbox path and line in the local link URL as (PATH . LINE)."
   (string-match "\\`\\(?:file://\\)?\\(.*?\\)\\(?:\\(?::\\|#L\\)\\([0-9]+\\)[-:0-9L]*\\)?\\'" url)
   (let ((path (match-string 1 url)) (line (match-string 2 url)))
-    (cons (let ((file-name-handler-alist nil))
-            (expand-file-name path (or (file-remote-p default-directory 'localname) default-directory)))
+    (cons (let ((base (file-local-name default-directory))
+                (file-name-handler-alist nil))
+            (expand-file-name path base))
           (and line (string-to-number line)))))
-
-(defun goblins-acp--open-link (url)
-  (let ((target (goblins-acp--link-target url)))
-    (goblins-acp-find-file (car target) (cdr target))))
 
 ;;; Opening
 

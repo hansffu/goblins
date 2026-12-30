@@ -418,6 +418,31 @@ SENT has the requests, newest first, and FRAMES the exchange."
       (should (equal (get-text-property (1- (point)) 'agent-shell-markdown-url)
                      "https://example.org/a")))))
 
+(ert-deftest goblins-acp-image-links-use-the-chat-session ()
+  (goblins-acp-test--viewer
+    (let ((goblins--pins (make-hash-table :test #'equal))
+          (default-directory "/ssh:remote:/project/")
+          opened)
+      (goblins-acp-test--change
+       '(:type "block" :turnId "t2"
+         :block (:id "b3" :kind "assistant" :revision 2
+                 :text "![Chart](/tmp/riddler-guesses.svg)\n\n![Plot](pics/plot.png)\n\n`![literal](/tmp/code.svg)`")))
+      (goto-char (point-min))
+      (search-forward "Chart")
+      (should (equal (get-text-property (1- (point)) 'agent-shell-markdown-url)
+                     "/goblins:s:/tmp/riddler-guesses.svg"))
+      (should (equal (get-text-property (1- (point)) 'agent-shell-markdown-source)
+                     "![Chart](/tmp/riddler-guesses.svg)"))
+      (search-forward "Plot")
+      (should (equal (get-text-property (1- (point)) 'agent-shell-markdown-url)
+                     "/goblins:s:/project/pics/plot.png"))
+      (search-forward "![literal](/tmp/code.svg)")
+      (should-not (get-text-property (1- (point)) 'goblins-acp-path))
+      (cl-letf (((symbol-function 'find-file) (lambda (file) (setq opened file))))
+        (goblins-acp-test--press "Chart"))
+      (should (equal opened "/goblins:s:/tmp/riddler-guesses.svg"))
+      (should (equal (goblins-pin "s") goblins--session-key)))))
+
 (ert-deftest goblins-acp-shows-plans-and-subagent-activity ()
   (goblins-acp-test--viewer
     (goblins-acp-test--change '(:type "block" :turnId "t2"
