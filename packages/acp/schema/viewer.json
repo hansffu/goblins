@@ -34,6 +34,21 @@
         "text"
       ]
     },
+    "Form": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "type": "object"
+        },
+        "blocking": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "schema",
+        "blocking"
+      ]
+    },
     "Pending": {
       "type": "object",
       "properties": {
@@ -51,6 +66,9 @@
         },
         "block": {
           "type": "string"
+        },
+        "form": {
+          "$ref": "#/definitions/Form"
         }
       },
       "required": [

@@ -15,6 +15,13 @@
       (error "Missing %s in Queued" key)))
   value)
 
+(defun goblins-acp-read-form (value)
+  "Check required Form fields in plist VALUE and return it."
+  (dolist (key '(:schema :blocking))
+    (unless (plist-member value key)
+      (error "Missing %s in Form" key)))
+  value)
+
 (defun goblins-acp-read-pending (value)
   "Check required Pending fields in plist VALUE and return it."
   (dolist (key '(:id :title :options))

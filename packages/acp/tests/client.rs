@@ -335,16 +335,62 @@ fn failed_inbox_without_human_queue_allows_direct_delivery() {
     inbox_delivery(true);
 }
 fn inbox_delivery(fail: bool) {
-    use goblins_jsonrpc as rpc;
-    use std::os::unix::net::UnixListener;
     let dir = tempfile::tempdir().unwrap();
     if fail {
         std::fs::write(dir.path().join("fail-inbox"), "").unwrap()
     }
+    let daemon = daemon(&dir);
+    let s = Session::in_dir(&[], dir);
+    let mut v = s.connect();
+    let snapshot = v.until(|s| s["turns"][0]["active"] == false);
+    let timeout = Duration::from_secs(5);
+    daemon.registration.recv_timeout(timeout).unwrap();
+    if fail {
+        assert_eq!(snapshot["state"]["status"], "idle");
+        assert_eq!(snapshot["state"]["error"], "overloaded");
+    }
+    assert!(!snapshot.to_string().contains("mailbox only"));
+    let activity = &snapshot["turns"][0];
+    assert_eq!(activity["kind"], "activity");
+    assert_eq!(activity["blocks"], json!([]));
+    assert_eq!(activity["summary"]["participants"], json!(["Alice"]));
+    assert_eq!(activity["summary"]["count"], 1);
+    let expanded = v.ok("activity", json!({"id":activity["id"]}));
+    assert_eq!(expanded["turns"][0]["parent"], activity["id"]);
+    assert_eq!(expanded["turns"][0]["kind"], "background");
+    v.detach();
+    daemon.deliver.send(()).unwrap();
+    let ack = daemon.received.recv_timeout(timeout).unwrap();
+    assert_eq!(ack["id"], "p");
+    assert!(ack["refused"].is_null());
+    let mut v = s.connect();
+    let done = v.idle();
+    assert_eq!(done["turns"][1]["kind"], "human");
+    assert_eq!(done["turns"][1]["blocks"][0]["text"], "direct");
+    assert!(done["state"]["error"].is_null());
+}
+
+/// What the scripted daemon was told, and when it delivers a direct prompt.
+struct Daemon {
+    deliver: mpsc::Sender<()>,
+    received: mpsc::Receiver<Value>,
+    registration: mpsc::Receiver<()>,
+    states: mpsc::Receiver<Value>,
+}
+impl Daemon {
+    fn reports(&self, state: &str) {
+        while self.states.recv_timeout(Duration::from_secs(5)).unwrap() != state {}
+    }
+}
+/// Serve one waiting inbox item and one direct prompt.
+fn daemon(dir: &TempDir) -> Daemon {
+    use goblins_jsonrpc as rpc;
+    use std::os::unix::net::UnixListener;
     let daemon = UnixListener::bind(dir.path().join("isolated")).unwrap();
     let (sent, received) = mpsc::channel();
     let (deliver, when) = mpsc::channel();
     let (reported, registration) = mpsc::channel();
+    let (activity, states) = mpsc::channel();
     thread::spawn(move || {
         let mut drop_ack = true;
         let mut next = Some(when);
@@ -392,40 +438,22 @@ fn inbox_delivery(fail: bool) {
                     sent.send(call["params"].clone()).unwrap();
                     json!({"accepted":true})
                 }
-                "sessions.set-state" => json!({"accepted":true}),
+                "sessions.set-state" => {
+                    let _ = activity.send(call["params"]["state"].clone());
+                    json!({"accepted":true})
+                }
                 m => panic!("{m}"),
             };
             peer.write_all(&rpc::encode(&rpc::result(id, result)).unwrap())
                 .unwrap();
         }
     });
-    let s = Session::in_dir(&[], dir);
-    let mut v = s.connect();
-    let snapshot = v.until(|s| s["turns"][0]["active"] == false);
-    registration.recv_timeout(Duration::from_secs(5)).unwrap();
-    if fail {
-        assert_eq!(snapshot["state"]["status"], "idle");
-        assert_eq!(snapshot["state"]["error"], "overloaded");
+    Daemon {
+        deliver,
+        received,
+        registration,
+        states,
     }
-    assert!(!snapshot.to_string().contains("mailbox only"));
-    let activity = &snapshot["turns"][0];
-    assert_eq!(activity["kind"], "activity");
-    assert_eq!(activity["blocks"], json!([]));
-    assert_eq!(activity["summary"]["participants"], json!(["Alice"]));
-    assert_eq!(activity["summary"]["count"], 1);
-    let expanded = v.ok("activity", json!({"id":activity["id"]}));
-    assert_eq!(expanded["turns"][0]["parent"], activity["id"]);
-    assert_eq!(expanded["turns"][0]["kind"], "background");
-    v.detach();
-    deliver.send(()).unwrap();
-    let ack = received.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert_eq!(ack["id"], "p");
-    assert!(ack["refused"].is_null());
-    let mut v = s.connect();
-    let done = v.idle();
-    assert_eq!(done["turns"][1]["kind"], "human");
-    assert_eq!(done["turns"][1]["blocks"][0]["text"], "direct");
-    assert!(done["state"]["error"].is_null());
 }
 
 #[test]
@@ -922,4 +950,207 @@ fn child_answer_continues_once_per_turn() {
     let done = v.idle();
     assert_eq!(done["turns"][0]["blocks"][2], *old);
     assert_eq!(done["turns"][1]["blocks"][2]["status"], "idle");
+}
+
+fn asked(s: &Value) -> bool {
+    s["state"]["pending"][0]["form"].is_object()
+}
+/// What the agent received for its question `id`, in order.
+fn answers(s: &Session, id: &str) -> Vec<Value> {
+    s.calls()
+        .into_iter()
+        .filter(|c| c["id"] == id && c.get("method").is_none())
+        .map(|c| c["result"].clone())
+        .collect()
+}
+
+#[test]
+fn a_question_survives_detach_and_bad_answers() {
+    // Permission bypass must not answer it either.
+    let s = Session::start(&["--bypass-permissions"]);
+    let mut v = s.connect();
+    v.snapshot();
+    assert_eq!(
+        s.calls()[0]["params"]["clientCapabilities"]["elicitation"],
+        json!({"form":{}})
+    );
+    v.submit("ask");
+    let snap = v.until(asked);
+    let question = &snap["state"]["pending"][0];
+    let blocks = snap["turns"][0]["blocks"].as_array().unwrap();
+    assert_eq!(question["block"], blocks.last().unwrap()["id"]);
+    assert_eq!(blocks.last().unwrap()["title"], "Ask");
+    assert_eq!(question["title"], "Which way?");
+    assert_eq!(question["options"], json!([]));
+    assert_eq!(question["form"]["blocking"], true);
+    let schema = &question["form"]["schema"];
+    assert_eq!(schema["properties"]["way"]["oneOf"][1]["const"], "right");
+    // A viewer shows the fields in the order the agent sent them.
+    let fields: Vec<_> = schema["properties"].as_object().unwrap().keys().collect();
+    assert_eq!(fields, ["way", "also", "note", "count", "certain"]);
+    let id = &question["id"];
+    for bad in [
+        json!({"id":id,"action":"accept"}),
+        json!({"id":id,"action":"accept","content":{}}),
+        json!({"id":id,"action":"accept","content":["left"]}),
+        json!({"id":id,"action":"accept","content":{"way":"left","other":1}}),
+        json!({"id":id,"action":"decline","content":{"way":"left"}}),
+        json!({"id":id,"action":"later"}),
+    ] {
+        assert_eq!(v.rpc("respond", bad)["error"]["code"], -32602);
+    }
+    let wrong = v.rpc("answer", json!({"id":id,"option":"left"}));
+    assert_eq!(wrong["error"]["code"], -32602);
+    v.detach();
+    let mut v = s.connect();
+    assert_eq!(v.snapshot()["state"]["pending"][0], *question);
+    let content = json!({"way":"right","also":["map"],"count":2,"certain":false});
+    let answer = json!({"id":id,"action":"accept","content":content});
+    v.ok("respond", answer.clone());
+    assert_eq!(v.rpc("respond", answer)["error"]["code"], -32002);
+    assert_eq!(v.idle()["state"]["pending"], json!([]));
+    assert_eq!(
+        answers(&s, "ask"),
+        [json!({"action":"accept","content":content})]
+    );
+}
+
+#[test]
+fn declining_or_cancelling_a_question_keeps_the_turn() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    for action in ["decline", "cancel"] {
+        v.submit("ask");
+        let id = v.until(asked)["state"]["pending"][0]["id"].clone();
+        v.ok("respond", json!({"id":id,"action":action}));
+        assert!(v.idle()["state"]["error"].is_null());
+    }
+    assert_eq!(
+        answers(&s, "ask"),
+        [json!({"action":"decline"}), json!({"action":"cancel"})]
+    );
+    assert!(!s.calls().iter().any(|c| c["method"] == "session/cancel"));
+}
+
+#[test]
+fn only_blocking_questions_end_with_their_turn() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    let cancelled = json!({"action":"cancel"});
+    v.submit("ask and end");
+    assert_eq!(v.idle()["state"]["pending"], json!([]));
+    v.submit("ask and withdraw");
+    assert_eq!(v.idle()["state"]["pending"], json!([]));
+    assert_eq!(answers(&s, "ask"), [cancelled.clone(), cancelled.clone()]);
+    // The question stays open while later turns come and go.
+    v.submit("ask async");
+    let open = v.idle()["state"]["pending"].clone();
+    assert_eq!(open[0]["form"]["blocking"], false);
+    v.submit("next");
+    assert_eq!(v.idle()["state"]["pending"], open);
+    assert_eq!(answers(&s, "async"), [] as [Value; 0]);
+    // Interrupting withdraws it, during a turn and between turns.
+    v.ok("interrupt", json!({}));
+    v.submit("ask async and hold");
+    v.until(asked);
+    v.ok("interrupt", json!({}));
+    v.submit("ask async");
+    let open = v.until(|s| asked(s) && s["state"]["status"] == "idle");
+    let answer =
+        json!({"id":open["state"]["pending"][0]["id"],"action":"accept","content":{"way":"left"}});
+    v.ok("respond", answer);
+    // The answer starts no turn here. What the agent then writes does.
+    let prompts = |s: &Session| {
+        let calls = s.calls();
+        calls
+            .iter()
+            .filter(|c| c["method"] == "session/prompt")
+            .count()
+    };
+    v.until(|s| s["turns"].as_array().unwrap().last().unwrap()["kind"] == "activity");
+    assert_eq!(prompts(&s), 6);
+    assert_eq!(answers(&s, "async")[..2], [cancelled.clone(), cancelled]);
+}
+
+#[test]
+fn a_question_and_an_approval_can_be_open_together() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("ask twice");
+    let open = v.until(|s| s["state"]["pending"][1].is_object());
+    let pending = &open["state"]["pending"];
+    assert!(asked(&open));
+    assert!(pending[1].get("form").is_none());
+    let approval = json!({"id":pending[1]["id"],"action":"decline"});
+    assert_eq!(v.rpc("respond", approval)["error"]["code"], -32602);
+    v.ok("respond", json!({"id":pending[0]["id"],"action":"decline"}));
+    let left = v.idle();
+    assert_eq!(answers(&s, "ask"), [json!({"action":"decline"})]);
+    assert_eq!(left["state"]["pending"], json!([]));
+}
+
+#[test]
+fn unsupported_and_oversized_forms_are_refused() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("ask badly");
+    let done = v.idle();
+    assert!(done.to_string().contains(" url -32602 large -32602"));
+    assert_eq!(done["state"]["pending"], json!([]));
+}
+
+#[test]
+fn a_blocking_question_holds_prompts() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("ask-early"), "").unwrap();
+    let daemon = daemon(&dir);
+    let s = Session::in_dir(&[], dir);
+    let mut v = s.connect();
+    let open = v.until(|s| asked(s) && s["state"]["status"] == "idle");
+    daemon.reports("waiting-input");
+    v.submit("next");
+    assert_eq!(
+        v.rpc("steer", json!({"text":"more"}))["error"]["code"],
+        -32003
+    );
+    daemon.deliver.send(()).unwrap();
+    let refused = daemon
+        .received
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    assert!(refused["refused"].is_string());
+    let held = v.snapshot();
+    assert_eq!(held["state"]["queue"][0]["text"], "next");
+    assert_eq!(held["turns"], json!([]));
+    let id = &open["state"]["pending"][0]["id"];
+    v.ok("respond", json!({"id":id,"action":"decline"}));
+    let done = v.until(|s| s["turns"][0]["active"] == false);
+    assert_eq!(done["turns"][0]["blocks"][0]["text"], "next");
+    daemon.reports("working");
+}
+
+#[test]
+fn a_non_blocking_question_holds_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("ask-early"), "async").unwrap();
+    let daemon = daemon(&dir);
+    let s = Session::in_dir(&[], dir);
+    let mut v = s.connect();
+    // The inbox reminder came through, and so does a direct message.
+    v.until(|s| s["turns"][0]["active"] == false);
+    daemon.reports("working");
+    daemon.reports("waiting-input");
+    daemon.deliver.send(()).unwrap();
+    let accepted = daemon
+        .received
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    assert!(accepted["refused"].is_null());
+    let done = v.until(|s| s["turns"][1]["active"] == false);
+    assert_eq!(done["turns"][1]["blocks"][0]["text"], "direct");
+    assert!(asked(&done));
 }

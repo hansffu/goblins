@@ -28,6 +28,20 @@ def control(name, values):
                 options=[dict(value=v, name=v) for v in values])
 
 
+def ask(id, *, source=None, delivery=None, **fields):
+    """Ask a question.  Its fields are not in alphabetical order."""
+    send(id=id, method="elicitation/create", params=dict(
+        dict(sessionId=source or session, mode="form", message="Which way?",
+             requestedSchema=dict(type="object", required=["way"], properties=dict(
+                 way=dict(type="string", title="Way", oneOf=[
+                     dict(const="left", title="Left", description="Shorter"),
+                     dict(const="right", title="Right")]),
+                 also=dict(type="array", items=dict(enum=["map", "lamp"])),
+                 note=dict(type="string"), count=dict(type="integer"),
+                 certain=dict(type="boolean")))),
+        **(dict(_meta=dict(codex=dict(delivery=delivery))) if delivery else {}), **fields))
+
+
 controls = [control("model", ["default", "test-model"]),
             control("effort", ["low", "high"])]
 session = "scripted-acp"
@@ -50,6 +64,9 @@ for line in sys.stdin:
             for part in ("ear", "lier"):
                 update("user_message_chunk", messageId="u1", content=dict(type="text", text=part))
             text("replayed")
+        if os.path.exists("ask-early"):
+            with open("ask-early", encoding="utf-8") as early:
+                ask("ask", delivery=early.read() or None)
         send(id=rid, result=dict(sessionId=session, configOptions=controls))
     elif method == "session/set_config_option":
         if running and prompt == "paused background":
@@ -153,6 +170,33 @@ for line in sys.stdin:
             finish("cancelled")
             running = None
             continue
+        if prompt == "ask":
+            update("tool_call", toolCallId="q", title="Ask", status="in_progress",
+                   rawInput=dict(questions=[dict(question="Which way?")]))
+            ask("ask", toolCallId="q")
+            continue
+        if prompt == "ask async":
+            ask("async", delivery="async")
+        if prompt == "ask async and hold":
+            ask("async", delivery="async")
+            continue
+        if prompt == "ask and end":
+            ask("ask")
+        if prompt == "ask twice":
+            update("subagent_update", sessionId="child", title="Checker", state=dict(state="running"))
+            ask("ask", source="child")
+            send(id="permission", method="session/request_permission",
+                 params=dict(sessionId=session, toolCall=dict(toolCallId="t", title="Read"),
+                             options=[dict(optionId="yes", name="Allow", kind="allow_once")]))
+            continue
+        if prompt == "ask and withdraw":
+            ask("ask")
+            send(method="$/cancel_request", params=dict(requestId="ask"))
+            continue
+        if prompt == "ask badly":
+            ask("url", mode="url", url="https://example.com", elicitationId="e")
+            ask("large", message="a" * 256 * 1024)
+            continue
         if prompt == "withdraw":
             send(id=71, method="session/request_permission",
                  params=dict(sessionId=session, toolCall=dict(toolCallId="x", title="Read"),
@@ -244,6 +288,18 @@ for _ in range(400):
         if prompt == "cancel steering":
             send(id="steer", result=dict(outcome="failed"))
         running = None
+    elif rid in ("ask", "async"):
+        # Interrupting ends the turn before its questions are cancelled.
+        if running or rid == "async" and request["result"]["action"] != "cancel":
+            text(" " + json.dumps(request["result"]))
+        if running and rid == "ask":
+            finish()
+            running = None
+    elif rid in ("url", "large"):
+        text(f" {rid} {request['error']['code']}")
+        if rid == "large":
+            finish()
+            running = None
     elif rid == "child-approval":
         assert request["result"]["outcome"]["optionId"] == "yes"
         update("tool_call_update", source="child", toolCallId="shared", status="completed")

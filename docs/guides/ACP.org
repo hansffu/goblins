@@ -41,7 +41,7 @@ Install [[https://github.com/xenodium/agent-shell][agent-shell]] alongside the [
 
 The first attachment waits for the daemon to learn the agent's session ID. If that report fails, the client keeps the chat running and retries in the background, spacing attempts up to ten seconds apart.
 
-On a persistent server, run =M-x goblins-run= to start a chat. Close its buffer to detach. From the other computer, connect to the same daemon using [[file:../../emacs/README.org][goblins-endpoints]] and select the running goblin with =M-x goblins-switch=. Only one viewer may attach. If the previous viewer is still there, explicitly detach it first. Pending approvals also appear in Needs you.
+On a persistent server, run =M-x goblins-run= to start a chat. Close its buffer to detach. From the other computer, connect to the same daemon using [[file:../../emacs/README.org][goblins-endpoints]] and select the running goblin with =M-x goblins-switch=. Only one viewer may attach. If the previous viewer is still there, explicitly detach it first. Pending approvals and questions also appear in Needs you.
 
 These keys act on the goblin or are added by Goblins. The rest are agent-shell's.
 
@@ -53,7 +53,7 @@ These keys act on the goblin or are added by Goblins. The rest are agent-shell's
 | =C-c C-c= | Interrupt and return queued entries to the draft in order. |
 | Continue, =C-c C-r= | Continue after a failed turn paused the queue. |
 | =C-c C-v=, =C-c C-t=, =C-c RET=, =C-c C-s= | Change the model, thought level, mode or any other setting. Busy agents may defer changes until the next prompt. |
-| =TAB=, =S-TAB= | Move between items. =RET= on one expands, collapses or presses it. |
+| =TAB=, =S-TAB= | Move between items, including the fields of a question. =RET= on one expands, collapses, picks or presses it. |
 | Show the work | Expand a background activity summary. |
 | Earlier blocks in this turn | Load the preceding part of an unusually long turn. |
 | =C-c C-l= | Fetch older history manually. |
@@ -71,6 +71,19 @@ A direct human message counts as a human turn. Consecutive inbox and background 
 
 Customize =goblins-acp-initial-turns= (10), =goblins-acp-page-size= (20) and =goblins-acp-auto-load-history= (t) for history loading. Page sizes count human turns. Set =goblins-acp-max-loaded-turns= (nil by default) to evict off-screen history from Emacs. This leaves the client cache intact. =goblins-acp-render-interval= controls batching in seconds (0.05 by default).
 
+* Answer the agent's questions
+
+Claude, Codex and the MCP servers they use can ask you a question in the chat: a form with options to pick from, several at once if the question allows it, and fields for text, numbers and yes or no. It is agent-shell's own form. Press =RET= on an option or field to change it and on Submit to send your answer. A form that arrives while you are typing or reading leaves your cursor alone. What you entered stays while the chat goes on around the form, and if the goblin refuses the answer you can correct it and send it again.
+
+- Decline tells the agent that you will not answer, and it carries on. In agent-shell's own chats Decline can also interrupt the turn. Here it does not. To stop the turn, interrupt it with =C-c C-c=, which withdraws its questions.
+- An open question stays when you detach, and you can answer it from another computer. A half-completed form does not travel. A stopped goblin loses its open questions.
+- The goblin shows that it needs input while it waits for an answer. An approval that is also open shows as waiting for approval instead.
+- Codex can ask some questions without waiting. It keeps working, your prompts and its inbox keep flowing, and the question stays open after the turn. The goblin then only shows that it needs input once it is otherwise idle.
+- The agent can withdraw a question, for example when it times out. The form then disappears.
+- =bypassPermissions= only approves permission requests. Questions still reach you.
+
+Forms need an agent-shell from October 2026 or later. With an older one, the chat shows the question's text and a Decline button. Requests to open a web page, such as an MCP server's sign-in, are not supported.
+
 * Command line and recovery
 
 #+begin_src sh
@@ -85,4 +98,4 @@ Use the detach command only when another viewer is connected. Plain attach expos
 {"jsonrpc":"2.0","id":1,"method":"attach","params":{"version":1,"limit":10}}
 #+end_src
 
-Detach from another terminal with =goblins detach assistant=. Attaching to a live goblin keeps its session, running work, accepted queue and approvals. If you stop it instead, use =goblins history= and =goblins resume ID --detached= or =M-x goblins-resume=. A new client rebuilds its disposable cache from what the agent can replay. Background grouping can change, and pending decisions, queued input and running work may be lost. If loading fails, check the server log named in the launch error and verify that the adapter supports session loading and the agent still has the recorded session.
+Detach from another terminal with =goblins detach assistant=. Attaching to a live goblin keeps its session, running work, accepted queue, approvals and questions. If you stop it instead, use =goblins history= and =goblins resume ID --detached= or =M-x goblins-resume=. A new client rebuilds its disposable cache from what the agent can replay. Background grouping can change, and pending decisions, queued input and running work may be lost. If loading fails, check the server log named in the launch error and verify that the adapter supports session loading and the agent still has the recorded session.

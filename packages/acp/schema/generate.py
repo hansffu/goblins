@@ -11,7 +11,8 @@ ROOT = HERE.parents[2]
 records = {
     "Choice": "id:string label:string kind?:string",
     "Queued": "id:string text:string",
-    "Pending": "id:string title:string options:Choice[] block?:string",
+    "Form": "schema:object blocking:boolean",
+    "Pending": "id:string title:string options:Choice[] block?:string form?:Form",
     "Control": "id:string label:string value:string options:Choice[] category?:string",
     "Command": "name:string description:string",
     "State": ("status:string queue:Queued[] pending:Pending[] controls:Control[] "
@@ -41,6 +42,7 @@ methods = {
     "continue": ("", "Accepted"),
     "remove": ("id:string", "Accepted"),
     "answer": ("id:string option:string", "Accepted"),
+    "respond": ("id:string action:string content?:object", "Accepted"),
     "configure": ("id:string value:string", "Accepted"),
 }
 changes = {

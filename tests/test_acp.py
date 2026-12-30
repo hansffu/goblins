@@ -163,6 +163,16 @@ class AcpWorkflow(unittest.TestCase):
         [pending] = third.snapshot()["state"]["pending"]
         third.call("answer", id=pending["id"], option="yes")
         d.wait(lambda: d.get(session)["agent_state"] == "idle")
+        third.call("submit", text="ask")
+        d.wait(lambda: d.get(session)["agent_state"] == "waiting-input")
+        d.cli("detach", session)
+        third.cli.wait()
+        third = Viewer(self, session)
+        [question] = third.snapshot()["state"]["pending"]
+        self.assertIn("way", question["form"]["schema"]["properties"])
+        third.call("respond", id=question["id"], action="accept", content={"way": "right", "note": "🌲"})
+        d.wait(lambda: d.get(session)["agent_state"] == "idle")
+        self.assertIn('"way": "right"', json.dumps(third.snapshot()).replace('\\"', '"'))
         self.assertEqual(d.variables(session)["session_id"], "scripted-acp")
         record = d.record(session)["id"]
         d.cli("stop", session)

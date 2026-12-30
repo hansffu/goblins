@@ -118,6 +118,10 @@ A **Turn** the **Human** starts with a prompt or steers while it is in progress.
 The transcript of an agent **Goblin**'s **Turns**, including its work between **Human turns**. A **Message** in the **Inbox** stays in Goblins messaging even when it prompts the agent to write in the chat.
 _Avoid_: Conversation (alone), **Host conversation**
 
+**Chat question**:
+A form an agent, or an MCP server it uses, shows the **Human** in the **Agent chat** to get a structured answer. It stays open across detach.
+_Avoid_: Elicitation (the ACP term), **Question** (a **Message** in a **Host conversation**), permission request
+
 **ACP viewer**:
 The part of a **Client** through which the **Human** reads and interacts with a running **Goblin**'s **Agent chat** while **Attached**.
 _Avoid_: ACP client (the part of the **Agent integration** that talks to the agent)

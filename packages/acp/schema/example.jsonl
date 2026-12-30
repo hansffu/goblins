@@ -6,3 +6,7 @@
 {"jsonrpc":"2.0","id":2,"result":{"turns":[{"id":"a1","kind":"activity","active":false,"summary":{"count":null,"participants":[],"assessment":"Tests passed."},"blocks":[]}],"cursor":null}}
 {"jsonrpc":"2.0","id":3,"method":"block","params":{"id":"b3","follow":true}}
 {"jsonrpc":"2.0","id":3,"result":{"id":"b3","revision":2,"offset":0,"data":"{\"id\":\"b3\",\"kind\":\"assistant\",\"text\":\"Héllo!\",\"revision\":2,\"truncated\":false}","next":null}}
+{"jsonrpc":"2.0","method":"events","params":{"seq":9,"changes":[{"type":"state","state":{"status":"working","pending":[{"id":"p4","title":"Which way?","options":[],"form":{"schema":{"type":"object","properties":{"way":{"type":"string","title":"Way","oneOf":[{"const":"left","title":"Left","description":"Shorter"},{"const":"right","title":"Right"}]},"note":{"type":"string","title":"Note"}},"required":["way"]},"blocking":true}}],"queue":[],"commands":[],"controls":[],"usage":null,"subagents":[],"error":null}}]}}
+{"jsonrpc":"2.0","id":4,"method":"respond","params":{"id":"p4","action":"accept","content":{"way":"left"}}}
+{"jsonrpc":"2.0","id":4,"result":{"returned":[]}}
+{"jsonrpc":"2.0","method":"events","params":{"seq":10,"changes":[{"type":"state","state":{"status":"working","pending":[],"queue":[],"commands":[],"controls":[],"usage":null,"subagents":[],"error":null}}]}}
