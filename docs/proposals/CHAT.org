@@ -2,7 +2,7 @@
 
 * What the experiment established
 
-A plain Emacs buffer can use agent-shell's own chat badges, Markdown and folding controls. Pressing =RET= on the activity group expanded and collapsed the nested command in both viewers. This part of the experience survives without a shell-maker buffer. Loading the chat label library still loads shell-maker as a dependency.
+A plain Emacs buffer can use agent-shell's own chat badges, Markdown and folding controls. In both viewers the experiment invoked the command bound to =RET= on the activity group twice. The first invocation revealed the nested command and the second hid it again. This part of the experience survives without a shell-maker buffer. Loading the chat label library still loads shell-maker as a dependency.
 
 The reason to change the viewer is ownership of conversation state. In [[file:../../emacs/goblins-acp.el][the current viewer]], =goblins-acp--enter= swaps eight fields in and out of agent-shell whenever drawing switches turns. A new upstream field could silently change grouping. Open questions can outlive a turn, so the viewer also saves and reinstates forms when agent-shell finishes a prompt.
 
@@ -15,11 +15,13 @@ These are graphical Emacs 31.1 captures under Xvfb at 1040 × 740 with Modus Ope
 | Scene | Current viewer | Independent buffer | What to compare |
 |-------+----------------+--------------------+-----------------|
 | Working with queued input | [[file:chat/before.png][Before]] | [[file:chat/after.png][After]] | Badge positions, indentation, bold text, queue above a populated prompt |
-| After pressing RET on Run a command | [[file:chat/open-before.png][Before]] | [[file:chat/open-after.png][After]] | Fold indicator, command nested under the summary, later reply and draft moving together |
+| Expanded Run a command group | [[file:chat/open-before.png][Before]] | [[file:chat/open-after.png][After]] | Fold indicator, command nested under the summary, later reply and draft moving together |
 | Approval | [[file:chat/approval-before.png][Before]] | [[file:chat/approval-after.png][After]] | Warning title, question, action order and separation from the draft |
 | Question | [[file:chat/form-before.png][Before]] | [[file:chat/form-after.png][After]] | Selected option, description, multiple choices, empty fields, checkbox and action row |
 
-The prototype used =agent-shell-chat-label-function=, =agent-shell-markdown-replace-markup=, =agent-shell-ui-mode=, =agent-shell-ui-make-fragment-model= and =agent-shell-ui-update-fragment=. It placed the labels itself. The header, prompt indicator, queue, approval and form were visual stand-ins. The approval used the same sample wording. The form drew fields from the example schema. No answer or queue operation was sent from the prototype.
+The prototype used =agent-shell-chat-label-function=, =agent-shell-markdown-replace-markup=, =agent-shell-ui-mode=, =agent-shell-ui-make-fragment-model= and =agent-shell-ui-update-fragment=. It placed the badges itself. The folding control came from agent-shell, but the prototype supplied the literal summary “Run a command”, the status glyph and the label “Command”. The tool title “Run tests” came from the block.
+
+The header, prompt indicator, queue, approval and form were visual stand-ins. The approval used the same sample wording. The form drew its fields from =goblins-acp-test--form= in the [[file:../../emacs/goblins-acp-tests.el][viewer tests]]. No answer or queue operation was sent from the prototype.
 
 The pictures agree on the position of the messages and draft. The mode line, activity indicator, some colors, box edges and button widths differ. The last list line still has a literal dash in both captures of the unfinished reply. Check the final Markdown pass separately. The screenshots start at the conversation or at the same list item above the form, so they say nothing about startup or automatic scrolling.
 
@@ -32,6 +34,7 @@ Use the [[file:../guides/ACP.org][current chat guide]] for user-facing behavior 
 | Surface | Reuse to investigate | What a user must be able to do |
 |---------+----------------------+--------------------------------|
 | Transcript | Chat labels, faces and UI text updates | Distinguish user, agent and steered messages. Stream, replace and finish a reply without duplicated text. Update an older turn in place during a newer one. |
+| Activity labels | Investigate =agent-shell-status-kind-label-function= with status and kind strings | Update the tool icon and kind as work progresses. Reflect counts, thoughts and changes of tense in the group summary. |
 | Activity | UI groups, fragments and fragment keymap | Open with RET or click, collapse, reopen and fold a whole group. Keep the reader's folds during updates. Fetch long thoughts and tool output on demand and stop following hidden work. |
 | Background work | Public fragments with Goblins block IDs | Expand a summary, follow a subagent, see plan progress and promote a background activity without duplicating it. |
 | Paging | Goblins turn and block cursors | Load older history by scrolling or C-c C-l. Load earlier blocks within a turn. Keep visible content through eviction and recover missing data on reload. |
@@ -64,4 +67,10 @@ Use the [[file:../guides/ACP.org][current chat guide]] for user-facing behavior 
 
 Run the same draft, history, queue and reconnect scenarios with both prompt implementations. Compare which existing commands and user settings work unchanged and which would need replacements. In particular, test prompt range detection, interaction navigation and marking output on replayed and steered messages. Keeping shell-maker alone does not provide agent-shell's session-aware commands.
 
-The highest-value upstream additions to investigate are public fold visibility notifications for individual blocks and groups, and standalone permission and question renderers that accept data and callbacks. A public command that still needs an agent-shell session cannot serve as an independent renderer. Keep the current viewer available while these gaps remain open.
+Three public interfaces would make independent rendering easier.
+
+- The viewer already uses =agent-shell-ui-post-expand-fragment-at-point-hook=. It runs when a fragment body opens and provides no documented block ID. To follow only visible work, investigate notifications that identify the affected blocks on expansion, collapse and group toggles.
+- In agent-shell 1.1.12, =agent-shell-activity-group-descriptive-label= and =agent-shell-make-tool-call-label= require session state. A summary function accepting tool and thought data directly would let the viewer reuse upstream wording as a group changes.
+- Standalone permission and question renderers could take data and callbacks while Goblins controls when requests expire.
+
+Keep the current viewer available while these gaps remain open.
