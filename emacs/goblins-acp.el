@@ -753,8 +753,10 @@ from both sides of POSITION, by moving their window past what is added."
            (windows (mapcar (lambda (window)
                               (let ((start (window-start window)) (point (window-point window)))
                                 (list window
+                                      ;; Keep the queue in view when the prompt is
+                                      ;; at the top. Turn output still scrolls past.
                                       (copy-marker (if (and hold (<= start position point)) position start)
-                                                   t)
+                                                   (not (eq region goblins-acp--root)))
                                       (copy-marker point t))))
                             (get-buffer-window-list nil nil t)))
            after)
