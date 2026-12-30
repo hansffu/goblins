@@ -233,10 +233,9 @@ fn run() -> Result<i32, String> {
                     key: random_key()?,
                     target: id,
                 };
-                println!(
-                    "{}",
-                    call_typed_with_wire::<contract::sandbox::SessionsResume>(params)?.1
-                );
+                let (mut socket, _) = connect()?;
+                let wire = resume(&mut socket, params).map_err(|e| e.to_string())?;
+                println!("{wire}");
                 return Ok(0);
             }
             cli::Command::List => {
@@ -919,6 +918,19 @@ fn granted(
         ),
     }
 }
+// A dev-shell resume replies only after startup checks the approved generation.
+fn resume(
+    socket: &mut UnixStream,
+    params: contract::MemberResumeParams,
+) -> std::io::Result<serde_json::Value> {
+    contract::exchange_waiting_with_wire::<contract::sandbox::SessionsResume>(
+        socket,
+        json!(1),
+        params,
+    )
+    .map(|(_, wire)| wire)
+}
+
 pub(crate) fn call_typed_with_wire<M: contract::Method>(
     params: M::Params,
 ) -> Result<(M::Result, serde_json::Value), String> {
@@ -1016,6 +1028,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn resume_waits_for_startup_and_preserves_wire_fields() {
+        let (mut socket, mut daemon) = UnixStream::pair().unwrap();
+        let expected = json!({"session":"new","agent_name":"bob","state":"starting",
+                              "protocol":"terminal","extension":null});
+        let reply = rpc::encode(&rpc::result(json!(1), expected.clone())).unwrap();
+        let peer = std::thread::spawn(move || {
+            let request = rpc::read(&mut daemon).unwrap();
+            assert_eq!(request["method"], "sessions.resume");
+            assert_eq!(request["params"]["target"], "old");
+            std::thread::sleep(rpc::TIMEOUT + std::time::Duration::from_millis(500));
+            daemon.write_all(&reply).unwrap();
+        });
+        let params = contract::MemberResumeParams {
+            key: "resume-key".into(),
+            target: "old".into(),
+        };
+        assert_eq!(resume(&mut socket, params).unwrap(), expected);
+        peer.join().unwrap();
     }
 
     #[test]

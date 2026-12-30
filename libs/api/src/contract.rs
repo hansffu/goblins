@@ -988,27 +988,37 @@ pub fn exchange<M: Method>(
     })
 }
 
-/// CLI JSON output retains the original wire fields after typed validation.
-/// This preserves nulls, omitted legacy fields and unknown result extensions.
-/// `exchange` for a call the daemon may hold open, such as `prompts.next`:
-/// waits for its reply without a limit.
+/// Wait for a reply the daemon may hold open, such as `prompts.next`.
 pub fn exchange_waiting<M: Method>(
     stream: &mut UnixStream,
     id: Value,
     params: M::Params,
 ) -> io::Result<M::Result> {
-    use std::io::Write;
-    invoke::<M, io::Error>(params, |method, params| {
-        stream.set_write_timeout(Some(rpc::TIMEOUT))?;
-        stream.write_all(&rpc::encode(&rpc::request(id.clone(), method, params))?)?;
-        let reply = rpc::read(stream)?;
-        rpc::validate_response(&reply, &id)?;
-        match reply.get("error") {
-            Some(e) => Err(io::Error::other(e.to_string())),
-            None => Ok(reply["result"].clone()),
-        }
-    })
+    exchange_waiting_with_wire::<M>(stream, id, params).map(|(result, _)| result)
 }
+
+/// Like `exchange_with_wire`, but start the read deadline at the first reply byte.
+pub fn exchange_waiting_with_wire<M: Method>(
+    stream: &mut UnixStream,
+    id: Value,
+    params: M::Params,
+) -> io::Result<(M::Result, Value)> {
+    use std::io::Write;
+    let request = rpc::request(id.clone(), M::NAME, params_value::<M>(params)?);
+    stream.set_write_timeout(Some(rpc::TIMEOUT))?;
+    stream.write_all(&rpc::encode(&request)?)?;
+    let mut reply = rpc::read(stream)?;
+    rpc::validate_response(&reply, &id)?;
+    if let Some(error) = reply.get("error") {
+        return Err(io::Error::other(error.to_string()));
+    }
+    let wire = reply["result"].take();
+    let result = M::Result::decode(wire.clone())?;
+    Ok((result, wire))
+}
+
+/// CLI JSON output retains the original wire fields after typed validation.
+/// This preserves nulls, omitted legacy fields and unknown result extensions.
 pub fn exchange_with_wire<M: Method>(
     stream: &mut UnixStream,
     id: Value,
