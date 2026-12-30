@@ -403,5 +403,29 @@ input()"))
     (should (string-search "caught up" (buffer-string)))
     (should (= 3 (length sent)))))
 
+(ert-deftest goblins-acp-follows-only-the-pinned-daemon-session ()
+  (require 'goblins-tramp)
+  (with-temp-buffer
+    (let ((source (current-buffer))
+          (session '(:id "s" :state "running" :cwd "/launch"
+                     :selected_directory (:path "/selected"))))
+      (setq-local goblins--directory "/state"
+                  goblins--instance "current"
+                  goblins--snapshot (list :sessions (vector session)))
+      (with-temp-buffer
+        (goblins-acp-mode)
+        (setq-local goblins--directory "/state" default-directory "/launch/")
+        (dolist (pin '(("/other" "current" "s") ("/state" "old" "s") ("/state" "current" "other")))
+          (setq goblins--session-key pin)
+          (with-current-buffer source (goblins--follow-worktrees))
+          (should (equal "/launch/" default-directory))
+          (should-not (goblins-tramp--current-session source)))
+        (setq goblins--session-key '("/state" "current" "s"))
+        (with-current-buffer source (goblins--follow-worktrees))
+        (should (equal "/selected/" default-directory))
+        (should (eq session (goblins-tramp--current-session source)))
+        (setf (plist-get session :state) "stopped")
+        (should-not (goblins-tramp--current-session source))))))
+
 (provide 'goblins-acp-tests)
 ;;; goblins-acp-tests.el ends here
