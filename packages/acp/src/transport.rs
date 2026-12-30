@@ -7,7 +7,11 @@ use std::{
     net::Shutdown,
     os::unix::net::{UnixListener, UnixStream},
     path::PathBuf,
-    sync::mpsc::{SyncSender, sync_channel},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc::{self, sync_channel},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -80,15 +84,25 @@ pub fn relay() -> Result<()> {
     }
 }
 
+// Count encoded bytes, including the frame currently being written. A burst
+// of small updates should not evict a reader that is keeping up.
+const OUTPUT_BUDGET: usize = 4 * 1024 * 1024;
+
 pub struct Viewer {
     pub generation: u64,
     pub attached: bool,
-    output: SyncSender<Value>,
+    output: mpsc::Sender<Vec<u8>>,
+    pending: Arc<AtomicUsize>,
     stream: UnixStream,
 }
 impl Viewer {
     pub fn send(&self, message: Value) {
-        if self.output.try_send(message).is_err() {
+        let mut bytes = serde_json::to_vec(&message).expect("serialize viewer frame");
+        bytes.push(b'\n');
+        let size = bytes.len();
+        let queued = self.pending.fetch_add(size, Ordering::Relaxed);
+        if queued + size > OUTPUT_BUDGET || self.output.send(bytes).is_err() {
+            self.pending.fetch_sub(size, Ordering::Relaxed);
             // Discard the subscription, never block the agent or silently drop a delta.
             let _ = self.stream.shutdown(Shutdown::Both);
         }
@@ -116,20 +130,22 @@ pub fn listen(tx: Sender) -> Result<()> {
 fn serve(stream: UnixStream, generation: u64, tx: Sender) -> Result<()> {
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream.try_clone()?);
-    let (output, messages) = sync_channel::<Value>(32);
+    let (output, messages) = mpsc::channel::<Vec<u8>>();
+    let pending = Arc::new(AtomicUsize::new(0));
+    let outstanding = Arc::clone(&pending);
     thread::spawn(move || {
-        for msg in messages {
-            let mut bytes = msg.to_string().into_bytes();
-            bytes.push(b'\n');
+        for bytes in messages {
             if writer.write_all(&bytes).is_err() {
                 break;
             }
+            outstanding.fetch_sub(bytes.len(), Ordering::Relaxed);
         }
         let _ = writer.shutdown(Shutdown::Both);
     });
     tx.send(Input::Connect(Viewer {
         generation,
         output,
+        pending,
         stream,
         attached: false,
     }))?;
@@ -155,4 +171,36 @@ fn serve(stream: UnixStream, generation: u64, tx: Sender) -> Result<()> {
 
 pub fn ready() -> Value {
     json!({"jsonrpc":"2.0","method":"ready","params":{"version":1}})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queued_frames_are_limited_by_encoded_bytes() {
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        peer.set_nonblocking(true).unwrap();
+        let (output, messages) = mpsc::channel();
+        let viewer = Viewer {
+            generation: 0,
+            attached: true,
+            output,
+            pending: Arc::new(AtomicUsize::new(0)),
+            stream,
+        };
+        // Quotes and LF bring each frame to exactly 64 KiB. Keep the writer
+        // paused so the boundary is independent of socket buffer sizes.
+        let frame = json!("a".repeat(65536 - 3));
+        for _ in 0..64 {
+            viewer.send(frame.clone());
+        }
+        assert_eq!(
+            peer.read(&mut [0]).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        viewer.send(json!(0));
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+        assert_eq!(messages.try_iter().count(), 64);
+    }
 }
