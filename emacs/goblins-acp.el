@@ -25,6 +25,16 @@
 (require 'agent-shell)
 (require 'agent-shell-anthropic)
 (require 'agent-shell-openai)
+(require 'agent-shell-elicitation nil t)
+;; Some versions have forms but do not offer them to agents by themselves.
+(defvar agent-shell-elicitation--experimental-feature-enabled)
+(declare-function agent-shell-elicitation-act "agent-shell-elicitation")
+(declare-function agent-shell-elicitation-jump-to-latest-form "agent-shell-elicitation")
+(declare-function agent-shell-elicitation--assoc-put "agent-shell-elicitation")
+(declare-function agent-shell-elicitation--control-at-point "agent-shell-elicitation")
+(declare-function agent-shell-elicitation--put "agent-shell-elicitation")
+(declare-function agent-shell-elicitation--render "agent-shell-elicitation")
+(declare-function agent-shell-elicitation--respond "agent-shell-elicitation")
 ;; Newer versions offer to restore earlier chats when one starts.
 (defvar agent-shell--restoring-sessions)
 
@@ -600,7 +610,7 @@ is drawn.  ACCEPTED is the last event before the sandbox accepted it."
                        (lambda (err) (goblins-acp--finish-prompt prompt err)))))
 
 (defvar-local goblins-acp--asked nil
-  "Alist of pending ID to (REGION TOOL . DETAIL) of the questions shown.")
+  "Alist of pending ID to (REGION TOOL . DETAIL) of the permission requests shown.")
 
 (cl-defun goblins-acp--on-notification (&key client notification &allow-other-keys)
   "Handle NOTIFICATION, which agent-shell sent through CLIENT."
@@ -609,8 +619,11 @@ is drawn.  ACCEPTED is the last event before the sandbox accepted it."
       (goblins-acp--mutate "interrupt" nil t))))
 
 (cl-defun goblins-acp--on-response (&key client response)
-  "Send agent-shell's answer to a permission request, RESPONSE, through CLIENT."
+  "Send agent-shell's answer to a decision, RESPONSE, through CLIENT."
   (with-current-buffer (map-elt client :context-buffer)
+    (when-let* ((action (map-nested-elt response '(:result action))))
+      (goblins-acp--respond (map-elt response :request-id) action
+                            (map-nested-elt response '(:result content))))
     ;; Interrupting withdraws every request in the sandbox by itself.
     (when-let* ((option (map-nested-elt response '(:result outcome optionId)))
                 (id (map-elt response :request-id)))
@@ -737,13 +750,23 @@ drawn cursor or summary."
       (marker-position (goblins-acp--region-start next))
     (goblins-acp--bottom)))
 
+(cl-defstruct (goblins-acp--form (:include goblins-acp--region))
+  "A question, drawn as a region of its own that stays where it was asked.
+HOST is the turn whose text it is part of, or nil above every turn.  SENT is
+non-nil while an answer awaits the sandbox's acknowledgement."
+  host sent)
+
+(defvar goblins-acp--drawing nil "Non-nil inside `goblins-acp--draw-at'.")
+
 (defun goblins-acp--draw-at (position region function &optional hold)
   "Call FUNCTION with the buffer ending at POSITION, for drawing in REGION.
 Readers keep their place.  With HOLD, that is also so for those who see text
 from both sides of POSITION, by moving their window past what is added."
   (save-restriction
     (widen)
-    (let* ((inhibit-read-only t)
+    (let* ((goblins-acp--drawing t)
+           (anchor (if (goblins-acp--form-p region) (goblins-acp--form-host region) region))
+           (inhibit-read-only t)
            (buffer-undo-list t)
            (shell-maker-inhibit-auto-scroll t)
            (agent-shell--stream-render-interval nil)
@@ -757,11 +780,11 @@ from both sides of POSITION, by moving their window past what is added."
                                                    t)
                                       (copy-marker point t))))
                             (get-buffer-window-list nil nil t)))
-           after)
+           (after (null anchor)))
       ;; What precedes the new text at POSITION stays, the rest moves on.
       (dolist (other goblins-acp--regions)
         (set-marker-insertion-type (goblins-acp--region-start other) after)
-        (when (eq other region) (setq after t)))
+        (when (eq other anchor) (setq after t)))
       (set-marker-insertion-type (goblins-acp--prompt-start) t)
       (goblins-acp--enter region)
       ;; Let agent-shell draw everything, including what the user said.
@@ -1121,9 +1144,12 @@ agent-shell would write the data to a file on this computer."
 
 (defun goblins-acp--draw-pending ()
   "Ask for each outstanding decision at the end of the running turn."
-  (let ((region (goblins-acp--live))
-        (pending (append (plist-get goblins-acp--state :pending) nil))
-        new)
+  (let* ((region (goblins-acp--live))
+         (all (append (plist-get goblins-acp--state :pending) nil))
+         (pending (cl-remove-if (lambda (item) (plist-get item :form)) all))
+         (asked (goblins-acp--draw-questions
+                 (cl-remove-if-not (lambda (item) (plist-get item :form)) all)))
+         new)
     (pcase-dolist (`(,id . (,where . ,tool)) (copy-sequence goblins-acp--asked))
       (unless (and (eq where region) (goblins-acp--find id pending))
         (setf (alist-get id goblins-acp--asked nil t #'equal) nil)
@@ -1145,8 +1171,9 @@ agent-shell would write the data to a file on this computer."
                                 (lambda () (goblins-acp--ask item detail))))))
     (goblins-acp--enter region)
     ;; As agent-shell does, but never under someone who is typing or reading.
-    (when (and new (null (agent-shell--prompt-input)) (goblins-acp--at-prompt-p))
-      (agent-shell-jump-to-latest-permission-button-row))))
+    (when (and (or new asked) (null (agent-shell--prompt-input)) (goblins-acp--at-prompt-p))
+      (if new (agent-shell-jump-to-latest-permission-button-row)
+        (agent-shell-elicitation-jump-to-latest-form)))))
 
 (defun goblins-acp--withdraw (tool)
   "Remove the question about TOOL."
@@ -1205,6 +1232,167 @@ agent-shell would write the data to a file on this computer."
                 :tool-call (map-nested-elt agent-shell--state (list :tool-calls tool))
                 :tool-call-id tool :client (map-elt agent-shell--state :client)
                 :state agent-shell--state))))))
+
+;;; Questions: agent-shell's own forms
+
+(defvar-local goblins-acp--forms nil
+  "Alist of question ID to its `goblins-acp--form', or `waiting' for its tool.")
+
+(defun goblins-acp--forms-p ()
+  "Return non-nil when the installed agent-shell can show forms."
+  (featurep 'agent-shell-elicitation))
+
+(defun goblins-acp--entry (id)
+  "Return agent-shell's state of the form for question ID."
+  (map-nested-elt agent-shell--state (list :elicitations id)))
+
+(defun goblins-acp--form-end (form)
+  "Return where the text around FORM ends."
+  (cond ((goblins-acp--form-host form) (goblins-acp--end (goblins-acp--form-host form)))
+        (goblins-acp--regions
+         (marker-position (goblins-acp--region-start (car goblins-acp--regions))))
+        (t (goblins-acp--bottom))))
+
+(defun goblins-acp--draw-in-form (form function)
+  "Call FUNCTION to draw in FORM."
+  (goblins-acp--draw-at (goblins-acp--form-end form) form function)
+  (goblins-acp--enter (goblins-acp--live)))
+
+(defun goblins-acp--around-form (draw &rest arguments)
+  "Let agent-shell DRAW the form that ARGUMENTS name where the chat shows it.
+By itself it would draw in the turn that runs now."
+  (let ((buffer (map-elt (plist-get arguments :state) :buffer)))
+    (if-let* (((not goblins-acp--drawing))
+              (form (alist-get (plist-get arguments :id)
+                               (buffer-local-value 'goblins-acp--forms buffer) nil nil #'equal))
+              ((goblins-acp--form-p form)))
+        (with-current-buffer buffer
+          (goblins-acp--draw-in-form form (lambda () (apply draw arguments))))
+      (apply draw arguments))))
+
+(with-eval-after-load 'agent-shell-elicitation
+  (advice-add 'agent-shell-elicitation--render :around #'goblins-acp--around-form)
+  (advice-add 'agent-shell-elicitation--settle :around #'goblins-acp--around-form))
+
+(defun goblins-acp--draw-questions (questions)
+  "Show the open QUESTIONS once each and remove those no longer open.
+Return non-nil when there is a new form."
+  (let (new)
+    (pcase-dolist (`(,id . ,form) (copy-sequence goblins-acp--forms))
+      (unless (or (goblins-acp--find id questions)
+                  ;; Its answer may still be refused.
+                  (and (goblins-acp--form-p form) (goblins-acp--form-sent form) goblins-acp--seq))
+        (when (goblins-acp--form-p form) (goblins-acp--remove-form id form))
+        (setf (alist-get id goblins-acp--forms nil t #'equal) nil)))
+    (dolist (question questions)
+      (let* ((id (goblins-acp--id question))
+             (key (plist-get question :block))
+             (form (alist-get id goblins-acp--forms nil nil #'equal)))
+        (cond
+         ((goblins-acp--form-p form)
+          (when-let* ((host (goblins-acp--form-host form))
+                      ((not (memq host goblins-acp--regions)))
+                      ((not (goblins-acp--form-sent form))))
+            ;; Its turn was drawn anew elsewhere, or is no longer loaded.
+            (goblins-acp--draw-question question (map-elt (goblins-acp--entry id) :values))))
+         ;; The tool tells agent-shell which fields belong together.
+         ((and key (not form) (not (goblins-acp--detail key)))
+          (setf (alist-get id goblins-acp--forms nil nil #'equal) 'waiting)
+          (unless (gethash key goblins-acp--details) (goblins-acp--fetch key)))
+         ((and key (eq 'loading (gethash key goblins-acp--details))))
+         (t (goblins-acp--draw-question question)
+            (setq new (goblins-acp--forms-p))))))
+    new))
+
+(defun goblins-acp--draw-question (question &optional values)
+  "Ask QUESTION at the end of the running turn, with the VALUES entered before."
+  (let* ((id (goblins-acp--id question))
+         (key (plist-get question :block))
+         (live (goblins-acp--live))
+         (form (make-goblins-acp--form
+                :id id :host (if (eq live goblins-acp--root) (car (last goblins-acp--regions)) live))))
+    (goblins-acp--draw-in-form
+     form
+     (lambda ()
+       (if (not (goblins-acp--forms-p))
+           (goblins-acp--draw-plain-question form question)
+         (when-let* ((detail (and key (goblins-acp--detail key)))
+                     (input (map-elt (goblins-acp--alist (plist-get detail :detail)) 'rawInput)))
+           (agent-shell--save-tool-call agent-shell--state key `((:raw-input . ,input))))
+         (let ((agent-shell-elicitation--experimental-feature-enabled t))
+           (goblins-acp--deliver
+            :request-handlers "elicitation/create"
+            `((mode . "form") (message . ,(plist-get question :title))
+              ,@(when key `((toolCallId . ,key)))
+              (requestedSchema . ,(goblins-acp--alist
+                                   (plist-get (plist-get question :form) :schema))))
+            id))
+         (when values (goblins-acp--change-form id :values values)))))
+    (setf (alist-get id goblins-acp--forms nil nil #'equal) form)))
+
+(defun goblins-acp--draw-plain-question (form question)
+  "Show QUESTION in FORM without a way to answer it here."
+  (let ((id (goblins-acp--id question)))
+    (agent-shell--update-fragment
+     :state agent-shell--state :block-id "question" :expanded t :navigation 'never
+     :body (concat (plist-get question :title)
+                   "\n\nAnswering needs a newer agent-shell, with support for forms."))
+    (goblins-acp--draw-buttons
+     form "decline"
+     `(("Decline" ,(lambda ()
+                     (unless (goblins-acp--form-sent form)
+                       (goblins-acp--respond id "decline"))))))))
+
+(defun goblins-acp--change-form (id key value)
+  "Set KEY of agent-shell's form for question ID to VALUE and draw it."
+  (when-let* ((entry (goblins-acp--entry id)))
+    (agent-shell-elicitation--put
+     agent-shell--state id (agent-shell-elicitation--assoc-put entry key value))
+    (agent-shell-elicitation--render :state agent-shell--state :id id)))
+
+(defun goblins-acp--remove-form (id form)
+  "Forget FORM of question ID, and remove it unless it was answered."
+  (let ((entry (goblins-acp--entry id)))
+    (when (or (null entry) (eq (map-elt entry :status) 'pending) (goblins-acp--form-sent form))
+      (goblins-acp--draw-in-form
+       form
+       (lambda ()
+         (dolist (block (list (format "elicitation-%s" id) "question" "decline"))
+           (agent-shell--delete-fragment :state agent-shell--state :block-id block)))))
+    (when entry
+      (map-put! agent-shell--state :elicitations
+                (map-delete (copy-alist (map-elt agent-shell--state :elicitations)) id)))))
+
+(defun goblins-acp--respond (id action &optional content)
+  "Answer question ID with ACTION and the alist CONTENT."
+  ;; Interrupting withdraws every question in the sandbox by itself.
+  (unless (equal action "cancel")
+    (let ((form (alist-get id goblins-acp--forms nil nil #'equal)))
+      (goblins-acp--request
+       "respond" (append (list :id id :action action)
+                         (when (equal action "accept")
+                           (list :content (or content (make-hash-table)))))
+       (lambda (_) (setf (goblins-acp--form-sent form) nil))
+       (lambda (err)
+         ;; agent-shell already settled the form.  Ask again with the same
+         ;; values.  If the question is gone, the next render removes it.
+         (goblins-acp--later (lambda ()
+                               (goblins-acp--change-form id :status 'pending)
+                               (setf (goblins-acp--form-sent form) nil)
+                               (goblins-acp--schedule)))
+         (goblins-acp--report err)))
+      (setf (goblins-acp--form-sent form) t))))
+
+(defun goblins-acp-act ()
+  "Act on the question control at point.
+Unlike in agent-shell's own chats, declining lets the turn go on."
+  (interactive)
+  (let ((control (agent-shell-elicitation--control-at-point)))
+    (if (not (eq (map-elt control :action) 'decline))
+        (call-interactively #'agent-shell-elicitation-act)
+      (agent-shell-elicitation--respond
+       :state agent-shell--state :id (map-elt control :id) :action 'decline)
+      (message "Declined"))))
 
 ;;; The lines above the prompt
 
@@ -1300,9 +1488,12 @@ agent-shell would write the data to a file on this computer."
   (goblins-acp--remove-echo prompt)
   (goblins-acp--remove-panel)
   (when (eq prompt goblins-acp--prompt) (setq goblins-acp--prompt nil))
-  (goblins-acp--outside-turns
-    (if err (funcall (goblins-acp--prompt-failure prompt) (goblins-acp--acp-error err) nil)
-      (funcall (goblins-acp--prompt-success prompt) '((stopReason . "end_turn")))))
+  ;; agent-shell drops its forms with the turn, but a question can outlive it.
+  (let ((forms (map-elt agent-shell--state :elicitations)))
+    (goblins-acp--outside-turns
+      (if err (funcall (goblins-acp--prompt-failure prompt) (goblins-acp--acp-error err) nil)
+        (funcall (goblins-acp--prompt-success prompt) '((stopReason . "end_turn")))))
+    (when forms (map-put! agent-shell--state :elicitations forms)))
   (goblins-acp--schedule))
 
 (defun goblins-acp--answered-p (prompt)
@@ -1558,6 +1749,7 @@ including Evil's."
   "<remap> <agent-shell-prompt-queue-resume>" #'goblins-acp-continue
   "<remap> <agent-shell-reload>" #'goblins-acp-reload
   "<remap> <agent-shell-restart>" #'goblins-acp-restart
+  "<remap> <agent-shell-elicitation-act>" #'goblins-acp-act
   ;; shell-maker's process holds the prompt for the viewer's lifetime.
   "<remap> <comint-delchar-or-maybe-eof>" #'delete-char
   "<remap> <comint-send-eof>" #'ignore

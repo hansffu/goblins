@@ -4,7 +4,7 @@ The [[file:guides/ACP.org][ACP guide]] explains setup. A viewer controls the sin
 
 * Contract and transport
 
-The [[file:../packages/acp/schema/viewer.openrpc.json][OpenRPC document]] gives the named parameters and results. The adjacent [[file:../packages/acp/schema/viewer.json][JSON Schema]] defines records. [[file:../packages/acp/schema/example.jsonl][An example exchange]] interleaves both directions, including a live Unicode append while an older page is in flight. Run =nix develop -c python3 packages/acp/schema/generate.py= after changing the field catalogue to refresh both documents and the Rust and Emacs bindings.
+The [[file:../packages/acp/schema/viewer.openrpc.json][OpenRPC document]] gives the named parameters and results. The adjacent [[file:../packages/acp/schema/viewer.json][JSON Schema]] defines records. [[file:../packages/acp/schema/example.jsonl][An example exchange]] interleaves both directions, including a live Unicode append while an older page is in flight and a question with its answer. Run =nix develop -c python3 packages/acp/schema/generate.py= after changing the field catalogue to refresh both documents and the Rust and Emacs bindings.
 
 Use JSON-RPC 2.0 over an ordered, reliable connection. Each request has a distinct nonnegative integer =id= and object =params=, even when empty. Match responses by =id=. Only the server sends notifications. Ignore extra fields and unknown display features. For an unfamiliar state change, request a snapshot before acting. Treat unknown controls as read-only. Never infer permission from an unknown option.
 
@@ -42,7 +42,7 @@ On expansion or an inconsistent delta, request =block= with =id= and =follow= tr
 
 * State and decisions
 
-=State.status= is =starting=, =idle=, =working= or =paused=. =error= is a diagnostic string or null. =queue= contains accepted entries in submission order, each with =id= and =text=. =pending= holds outstanding requests, each with =id=, =title= and =options=. When present, =block= is the tool block ID to inspect with the =block= request before deciding. Surface pending requests even when the associated work is hidden. A choice has machine =id= and display =label=. In a pending request it can also have the ACP permission =kind=, such as =allow_once= or =reject_always=. Offer a choice with an absent or unfamiliar kind by its label alone. =controls= lists supported settings with =id=, =label=, confirmed =value=, available =options= and, when known, a =category= such as =model=, =mode= or =thought_level=. =commands= lists slash commands with =name= and =description=. =usage= is an optional metrics object or null. =subagents= lists activity objects. Display only understood metrics and activity fields.
+=State.status= is =starting=, =idle=, =working= or =paused=. =error= is a diagnostic string or null. =queue= contains accepted entries in submission order, each with =id= and =text=. =pending= holds outstanding requests, each with =id=, =title= and =options=. When present, =block= is the tool block ID to inspect with the =block= request before deciding. Surface pending requests even when the associated work is hidden. A choice has machine =id= and display =label=. In a pending request it can also have the ACP permission =kind=, such as =allow_once= or =reject_always=. Offer a choice with an absent or unfamiliar kind by its label alone. A pending item with a =form= is a question, described in [[*Questions][Questions]]. Without one it is a permission request. =controls= lists supported settings with =id=, =label=, confirmed =value=, available =options= and, when known, a =category= such as =model=, =mode= or =thought_level=. =commands= lists slash commands with =name= and =description=. =usage= is an optional metrics object or null. =subagents= lists activity objects. Display only understood metrics and activity fields.
 
 Mutations and =collapse= return =Accepted= with =returned=, an array of strings in submission order, empty unless removing or interrupting. Keep submitted text until success and return it to the draft on failure. Use ordered changes for authoritative state. Actions are serialized with completion. A queue entry already consumed by completion cannot be edited. On disconnect before a response the outcome is uncertain. Inspect the new snapshot before deciding whether to repeat the action.
 
@@ -51,9 +51,35 @@ Mutations and =collapse= return =Accepted= with =returned=, an array of strings 
 | submit | Send =text= when idle or enqueue while busy. After success, join the queue with blank lines into one human prompt before inbox reminders. |
 | steer | Send queued input followed by draft =text=, which may be empty with a queue. While busy, acceptance promotes the existing turn. Rejection leaves the queue and draft intact. |
 | remove | Remove queue entry =id=. For editing append the returned text to the local draft. |
-| interrupt | Cancel the turn and return the cleared queue to the draft. Preserve existing draft text. |
+| interrupt | Cancel the turn and every pending item, and return the cleared queue to the draft. Without a turn it still cancels open questions. Preserve existing draft text. |
 | continue | Resume after failure. Failure pauses automatic submission and keeps the queue across detach. |
-| answer | Resolve pending =id= with an offered choice ID in =option=. |
+| answer | Resolve permission request =id= with an offered choice ID in =option=. |
+| respond | Answer question =id= with =action= and, to accept, =content=. |
 | configure | Set control =id= to =value=. A busy adapter can defer application until before the next prompt. Display only confirmed values. |
 
-A local draft belongs to one viewer and is discarded on detach. The running client retains accepted entries and unresolved approvals. An error has integer =code= and diagnostic =message=. JSON-RPC errors cover malformed JSON (=-32700=), invalid requests (=-32600=), unknown methods (=-32601=), invalid parameters (=-32602=) and internal errors (=-32603=). For =-32001= stop and use a compatible version. For =-32002= refresh missing or stale data. For =-32003= keep the draft and report the refusal. For =-32004= reduce the request size or limit. Treat unfamiliar errors as failures.
+A local draft belongs to one viewer and is discarded on detach. The running client retains accepted entries, unresolved approvals and open questions. An error has integer =code= and diagnostic =message=. JSON-RPC errors cover malformed JSON (=-32700=), invalid requests (=-32600=), unknown methods (=-32601=), invalid parameters (=-32602=) and internal errors (=-32603=). For =-32001= stop and use a compatible version. For =-32002= refresh missing or stale data. For =-32003= keep the draft and report the refusal. For =-32004= reduce the request size or limit. Treat unfamiliar errors as failures.
+
+* Questions
+
+An agent, or an MCP server it uses, can ask for a structured answer. Such a pending item has a =form=, an empty =options= array and the question's message as its =title=. A viewer that does not know =form= sees a request without choices and can still interrupt. =form.schema= is the =requestedSchema= of the Agent Client Protocol's =elicitation/create= request, unchanged and with its fields in the agent's order: an object schema whose =properties= are strings, numbers, integers, booleans or arrays of strings. =oneOf= or =enum= lists the options of a string and =items.anyOf= or =items.enum= those of an array. Its names, titles, descriptions, defaults and =_meta= are untrusted display data. Show a field of an unknown type as one that cannot be answered. The client refuses a request larger than 256 KiB.
+
+Send =respond= with the pending =id= and an =action=:
+
+| Action | Meaning |
+|--------+---------|
+| accept | Send the answer in =content=, an object from field name to value. It is required, may leave out optional fields and can be empty when none is required. |
+| decline | Refuse to answer. The turn goes on. |
+| cancel | Dismiss the question without deciding. The agent may stop what it was doing. |
+
+=content= is refused with =decline= and =cancel=. The client checks that =content= names only fields of the schema and has every required one. Limits such as patterns and ranges are left to the agent or MCP server, which can ask again. Invalid parameters (=-32602=) leave the question open, so keep what was entered. A question that is unknown or already settled gives =-32002=. =answer= and =respond= refuse each other's items with =-32602=. The first accepted response settles a question, and it leaves =pending= in the state change that follows.
+
+=form.blocking= tells whether the agent waits:
+
+| | Blocking | Not blocking |
+|---+---+---|
+| Turn ends | Cancelled, like a permission request | Stays open |
+| Interrupt | Cancelled | Cancelled |
+| Queue, direct messages and inbox reminders | Held | Not affected |
+| Goblin activity | =waiting-input= | =waiting-input= only when the agent is otherwise idle |
+
+While a permission request is also open, the activity is =waiting-approval=. An answer to a non-blocking question starts no human turn, but the agent can write in response to it. The agent can withdraw a question at any time, for example on a timeout. It then disappears from =pending=, so remove its form without answering. Every state change repeats the open questions. Update a form only when its question first appears or disappears, and keep a half-completed one. That one belongs to the viewer, like a draft, and is discarded on detach.

@@ -305,6 +305,40 @@
       }
     },
     {
+      "name": "respond",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "action",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "content",
+          "schema": {
+            "type": "object"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "viewer.json#/definitions/Accepted"
+        },
+        "required": true
+      }
+    },
+    {
       "name": "configure",
       "paramStructure": "by-name",
       "params": [

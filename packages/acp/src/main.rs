@@ -41,6 +41,9 @@ enum Cli {
     },
 }
 type Sender = mpsc::SyncSender<Input>;
+/// Every state change repeats the open forms, and a viewer has an output limit.
+const FORM_LIMIT: usize = 256 * 1024;
+
 enum Input {
     Connect(transport::Viewer),
     Disconnect(u64),
@@ -76,6 +79,26 @@ fn plan_text(u: &Value) -> String {
         .join("\n")
 }
 
+fn blocking(item: &viewer::Pending) -> bool {
+    item.form.as_ref().is_none_or(|form| form.blocking)
+}
+
+/// Check the names only. Whoever defined the form checks its other limits.
+fn check_content(schema: &Value, content: &Value) -> Result<()> {
+    let content = content.as_object().context("expected an object")?;
+    for name in content.keys() {
+        ensure!(
+            schema["properties"].get(name).is_some(),
+            "unknown field {name}"
+        );
+    }
+    for name in schema["required"].as_array().into_iter().flatten() {
+        let name = name.as_str().unwrap_or_default();
+        ensure!(content.contains_key(name), "missing field {name}");
+    }
+    Ok(())
+}
+
 struct Background {
     updated: Instant,
     cancelled: bool,
@@ -108,7 +131,8 @@ struct Client {
     state: State,
     changed: bool,
     history: History,
-    permissions: HashMap<String, Value>,
+    /// The agent's request ID of each pending item.
+    requests: HashMap<String, Value>,
     tools: tools::Tools,
     reporter: Option<mpsc::Sender<AgentState>>,
     reported: Option<AgentState>,
@@ -174,7 +198,7 @@ fn main() -> Result<()> {
         seq: 0,
         changed: true,
         history: History::new()?,
-        permissions: HashMap::new(),
+        requests: HashMap::new(),
         tools: Default::default(),
         reporter: None,
         reported: None,
@@ -213,7 +237,10 @@ impl Client {
                 .read_text_file(true)
                 .write_text_file(true))
             .terminal(true)
-            .subagents(acp::SubagentCapabilities::new());
+            .subagents(acp::SubagentCapabilities::new())
+            .elicitation(
+                acp::ElicitationCapabilities::new().form(acp::ElicitationFormCapabilities::new()),
+            );
         self.call(
             "init",
             "initialize",
@@ -246,7 +273,7 @@ impl Client {
                             let reason = if at.elapsed() > Duration::from_secs(3)
                                 || self.state.status != "idle"
                                 || self.config.is_some()
-                                || !self.state.pending.is_empty()
+                                || self.blocked()
                             {
                                 Some("ACP session is busy".into())
                             } else {
@@ -262,12 +289,12 @@ impl Client {
                 }
             }
             // Unsolicited ACP v1 output has no prompt response. Fall back
-            // to a quiet period only when no tool or permission is outstanding.
+            // to a quiet period only when no tool, permission or blocking question is outstanding.
             if self
                 .background
                 .as_ref()
                 .is_some_and(|bg| bg.quiet(Instant::now(), &self.history))
-                && self.state.pending.is_empty()
+                && !self.blocked()
             {
                 self.end_background()?;
             }
@@ -296,12 +323,16 @@ impl Client {
         let mut changes = std::mem::take(&mut self.history.changes);
         if self.changed {
             self.changed = false;
-            let state = if !self.state.pending.is_empty() {
+            let pending = &self.state.pending;
+            let state = if pending.iter().any(|p| p.form.is_none()) {
                 AgentState::WaitingApproval
+            } else if self.blocked() {
+                AgentState::WaitingInput
             } else {
                 match self.state.status.as_str() {
                     "working" => AgentState::Working,
                     "paused" => AgentState::WaitingInput,
+                    _ if !pending.is_empty() => AgentState::WaitingInput,
                     _ => AgentState::Idle,
                 }
             };
@@ -333,7 +364,7 @@ impl Client {
         }
         if self.state.status == "idle"
             && self.config.is_none()
-            && self.state.pending.is_empty()
+            && !self.blocked()
             && self.state.queue.is_empty()
             && self.reminders.len() < 3
             && self
@@ -398,7 +429,7 @@ impl Client {
             self.state.status = "idle".into();
             self.changed = true;
         }
-        if !self.state.queue.is_empty() {
+        if !self.state.queue.is_empty() && !self.blocked() {
             let text = self.take_queue().join("\n\n");
             self.prompt(text, true)?;
         }
@@ -419,12 +450,77 @@ impl Client {
         self.changed = true;
         self.state.queue.drain(..).map(|q| q.text).collect()
     }
-    fn cancel_permissions(&mut self) -> Result<()> {
-        self.state.pending.clear();
+    /// Whether anything but a non-blocking question waits for the human.
+    fn blocked(&self) -> bool {
+        self.state.pending.iter().any(blocking)
+    }
+    /// Start on what waited for a decision that is now settled.
+    fn unblocked(&mut self) -> Result<()> {
         self.changed = true;
-        for (_, id) in std::mem::take(&mut self.permissions) {
-            self.permission(id, None)?;
+        if let Some(bg) = &mut self.background {
+            bg.updated = Instant::now()
         }
+        if self.ready { self.advance() } else { Ok(()) }
+    }
+    /// Cancel the pending items that `gone` selects.
+    fn withdraw(&mut self, gone: impl Fn(&viewer::Pending) -> bool) -> Result<()> {
+        let (gone, kept) = std::mem::take(&mut self.state.pending)
+            .into_iter()
+            .partition::<Vec<_>, _>(gone);
+        self.state.pending = kept;
+        self.changed = true;
+        for item in gone {
+            let id = self.requests.remove(&item.id).unwrap();
+            if item.form.is_some() {
+                self.question(id, "cancel", None)?;
+            } else {
+                self.permission(id, None)?;
+            }
+        }
+        Ok(())
+    }
+    fn question(&mut self, id: Value, action: &str, content: Option<Value>) -> Result<()> {
+        let mut answer = json!({"action":action});
+        if let Some(content) = content {
+            answer["content"] = content;
+        }
+        self.send(tools::response(id, Ok(answer)))
+    }
+    fn ask(&mut self, id: &Value, p: &Value) -> Result<()> {
+        let schema = &p["requestedSchema"];
+        let problem = if p["mode"] != "form" {
+            Some("unsupported elicitation mode")
+        } else if !schema.is_object() || !p["message"].is_string() {
+            Some("invalid form")
+        } else if p.to_string().len() > FORM_LIMIT {
+            Some("form exceeds 256 KiB")
+        } else {
+            None
+        };
+        if let Some(message) = problem {
+            let error = json!({"code":-32602,"message":message});
+            return self.send(json!({"jsonrpc":"2.0","id":id,"error":error}));
+        }
+        if self.cancelling {
+            return self.question(id.clone(), "cancel", None);
+        }
+        let key = self.history.id("p");
+        self.requests.insert(key.clone(), id.clone());
+        let block = p["toolCallId"].is_string().then(|| {
+            let tool = json!({"toolCallId":p["toolCallId"]});
+            self.scoped_tool(&p["sessionId"], &tool)
+        });
+        self.state.pending.push(viewer::Pending {
+            id: key,
+            block: block.and_then(|tool| self.history.permission_block(&tool)),
+            title: p["message"].as_str().unwrap().into(),
+            options: vec![],
+            form: Some(viewer::Form {
+                schema: schema.clone(),
+                blocking: p["_meta"]["codex"]["delivery"] != "async",
+            }),
+        });
+        self.changed = true;
         Ok(())
     }
     fn permission(&mut self, id: Value, option: Option<&str>) -> Result<()> {
@@ -442,16 +538,15 @@ impl Client {
                 "session/update" => self.session_update(&p["sessionId"], &p["update"])?,
                 "$/cancel_request" => {
                     if let Some(key) = self
-                        .permissions
+                        .requests
                         .iter()
                         .find_map(|(key, id)| (id == &p["requestId"]).then(|| key.clone()))
                     {
-                        let id = self.permissions.remove(&key).unwrap();
-                        self.state.pending.retain(|item| item.id != key);
-                        self.changed = true;
-                        self.permission(id, None)?;
+                        self.withdraw(|item| item.id == key)?;
+                        self.unblocked()?;
                     }
                 }
+                "elicitation/create" => self.ask(id, p)?,
                 "session/request_permission" => {
                     let options = p["options"]
                         .as_array()
@@ -468,7 +563,7 @@ impl Client {
                             .permission(id.clone(), if self.cancelling { None } else { choice });
                     }
                     let key = self.history.id("p");
-                    self.permissions.insert(key.clone(), id.clone());
+                    self.requests.insert(key.clone(), id.clone());
                     let tool = self.scoped_tool(&p["sessionId"], &p["toolCall"]);
                     self.state.pending.push(viewer::Pending {
                         id: key,
@@ -487,6 +582,7 @@ impl Client {
                                 })
                             })
                             .collect(),
+                        form: None,
                     });
                     self.changed = true;
                 }
@@ -608,7 +704,7 @@ impl Client {
                     s.completion = Some(v);
                     return Ok(());
                 }
-                self.cancel_permissions()?;
+                self.withdraw(blocking)?;
                 let success = error.is_none()
                     && matches!(
                         result["stopReason"].as_str(),
@@ -809,7 +905,7 @@ impl Client {
             "usage_update" => {
                 self.state.usage = Some(u.clone());
                 // Claude includes cost on the cycle result, not on token updates.
-                if self.claude && u["cost"].is_object() && self.state.pending.is_empty() {
+                if self.claude && u["cost"].is_object() && !self.blocked() {
                     self.end_background()?;
                 }
             }
@@ -1098,6 +1194,9 @@ impl Client {
                 if self.config.is_some() {
                     reject!(-32003, "configuration pending")
                 }
+                if self.blocked() {
+                    reject!(-32003, "waiting for a decision")
+                }
                 self.take_queue();
                 self.state.error = None;
                 self.prompt(text, true)?;
@@ -1111,8 +1210,9 @@ impl Client {
                         self.cancelling = true;
                     }
                     self.send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.session}}))?;
-                    self.cancel_permissions()?;
                 }
+                // A question can also be open between turns.
+                self.withdraw(|_| true)?;
                 // Send cancellation immediately. Only the steering reply can
                 // tell us which queued messages still belong in the draft.
                 if let Some(s) = &mut self.steering {
@@ -1148,12 +1248,34 @@ impl Client {
                     reject!(-32602, "invalid option")
                 }
                 self.state.pending.remove(i);
-                let request = self.permissions.remove(&id).unwrap();
+                let request = self.requests.remove(&id).unwrap();
                 self.permission(request, Some(&option))?;
-                if let Some(bg) = &mut self.background {
-                    bg.updated = Instant::now()
+                self.unblocked()?;
+            }
+            Request::Respond {
+                id,
+                action,
+                content,
+            } => {
+                let Some(i) = self.state.pending.iter().position(|p| p.id == id) else {
+                    reject!(-32002, "unknown question")
+                };
+                let Some(form) = &self.state.pending[i].form else {
+                    reject!(-32602, "not a question")
+                };
+                match (action.as_str(), &content) {
+                    ("accept", Some(content)) => {
+                        if let Err(e) = check_content(&form.schema, content) {
+                            reject!(-32602, &e.to_string())
+                        }
+                    }
+                    ("decline" | "cancel", None) => {}
+                    _ => reject!(-32602, "invalid action or content"),
                 }
-                self.changed = true;
+                self.state.pending.remove(i);
+                let request = self.requests.remove(&id).unwrap();
+                self.question(request, &action, content)?;
+                self.unblocked()?;
             }
             Request::Configure { id, value } => {
                 if self.config.is_some() {

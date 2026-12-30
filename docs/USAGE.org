@@ -1303,6 +1303,8 @@ Activity appears in =goblin status=, =goblin raid members=, the host TUI and the
 
 Claude goblins report activity through the Goblins mod: working while a turn or background subagent runs, or while a background command or Monitor started in a turn has not finished; waiting-approval at a permission prompt; waiting-input when Claude asks you something; idle otherwise, including after Esc.
 
+Goblins with an ACP chat report waiting-approval while a permission request is open and waiting-input while the agent waits for the answer to a [[file:guides/ACP.org::*Answer the agent's questions][question in the chat]]. A question the agent does not wait for shows as waiting-input only when the agent is otherwise idle.
+
 When activity is =unknown= for a reason, the goblin carries an activity problem, and every view shows it as a warning: =mod-not-loaded= (Claude Code did not load the Goblins mod), =reporter-silent= (no report for 30 seconds), or a Codex App Server or thread problem (=codex-disconnected=, =codex-thread-missing=, =codex-thread-not-loaded=, =codex-system-error=, =codex-status-unavailable=). The host TUI shows it in the Activity column and in the goblin's details; Emacs shows =⚠= in the sidebar, the dashboard and the goblin's details and info page. In Emacs, =goblins-activity-functions= run on every activity change with the goblin's record, its new activity and its previous activity; see =emacs/README.org=.
 
 The subscription-backed counting game is a manual acceptance exercise, never a

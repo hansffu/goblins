@@ -14,12 +14,19 @@ pub struct Queued {
     pub text: String,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Form {
+    pub schema: serde_json::Value,
+    pub blocking: bool,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pending {
     pub id: String,
     pub title: String,
     pub options: Vec<Choice>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub block: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub form: Option<Form>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Control {
@@ -204,6 +211,12 @@ pub enum Request {
     Answer {
         id: String,
         option: String,
+    },
+    Respond {
+        id: String,
+        action: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        content: Option<serde_json::Value>,
     },
     Configure {
         id: String,

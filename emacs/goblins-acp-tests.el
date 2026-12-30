@@ -347,6 +347,158 @@ SENT has the requests, newest first, and FRAMES the exchange."
       (should (= 3 (length sent)))
       (should (equal (plist-get (car sent) :params) '(:id "p" :option "no"))))))
 
+(defconst goblins-acp-test--form
+  '(:id "p" :title "Which way?" :options []
+    :form (:blocking t
+           :schema (:type "object" :required ["way"]
+                    :properties (:way (:type "string" :title "Way"
+                                       :oneOf [(:const "left" :title "Left" :description "Shorter")
+                                               (:const "right" :title "Right")])
+                                 :also (:type "array" :title "Also" :items (:enum ["map" "lamp"]))
+                                 :way_custom (:type "string" :title "Other")
+                                 :count (:type "integer" :title "Count")
+                                 :certain (:type "boolean" :title "Certain")))))
+  "A pending question with every type of field.")
+
+(defun goblins-acp-test--pending (status &rest pending)
+  "Show PENDING items in a chat with STATUS."
+  (goblins-acp-test--change
+   `(:type "state" :state (:status ,status :pending ,(vconcat pending)))))
+
+(ert-deftest goblins-acp-questions-are-answered-in-agent-shells-form ()
+  (goblins-acp-test--viewer
+    (goblins-acp-test--pending "working" goblins-acp-test--form)
+    (goto-char (point-min))
+    (mapc #'search-forward '("Which way?" "Left" "Shorter" "Right" "map" "Count" "Certain" "Submit"))
+    (goblins-acp-test--press "Right")
+    (goblins-acp-test--press "lamp")
+    (goblins-acp-test--press "Certain")
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (&rest _)
+                 ;; The chat goes on while the human types.
+                 (goblins-acp-test--change
+                  '(:type "append" :turnId "t2" :id "b3" :revision 2 :field "text" :offset 3 :text "llo!"))
+                 "3")))
+      (goblins-acp-test--press "Count:"))
+    ;; Updates that leave the question open keep what was entered.
+    (goblins-acp-test--pending "working" goblins-acp-test--form)
+    (should (= 1 (goblins-acp-test--shown "Héllo!")))
+    (dolist (text '("(*) Right" "( ) Left" "[x] lamp" "[x] Certain" "Count: 3" "Which way?"))
+      (should (= 1 (goblins-acp-test--shown text))))
+    (should (= 1 (length sent)))
+    (goblins-acp-test--press "Submit")
+    (let ((params (plist-get (car sent) :params)))
+      (should (equal (plist-get (car sent) :method) "respond"))
+      (should (equal (plist-get params :action) "accept"))
+      (should (equal (plist-get params :content)
+                     '(:way "right" :also ["lamp"] :count 3 :certain t))))
+    ;; A refused answer can be corrected and sent again.
+    (goblins-acp--receive '(:id 2 :error (:message "try again")))
+    (goblins-acp-test--draw)
+    (should (= 1 (goblins-acp-test--shown "Count: 3")))
+    (goblins-acp-test--press "Left")
+    (goblins-acp-test--press "Submit")
+    (should (equal "left" (plist-get (plist-get (plist-get (car sent) :params) :content) :way)))
+    (goblins-acp-test--answer 3 '(:returned []))
+    (goblins-acp-test--pending "working")
+    (should (= 1 (goblins-acp-test--shown "Way: Left")))
+    (should (= 0 (goblins-acp-test--shown "Submit")))
+    (should (= 3 (length sent)))))
+
+(ert-deftest goblins-acp-questions-from-a-tool-wait-for-it ()
+  (goblins-acp-test--viewer
+    (goblins-acp-test--pending "working" (append '(:block "b9") goblins-acp-test--form))
+    (should (= 0 (goblins-acp-test--shown "Which way?")))
+    (goblins-acp-test--answer
+     2 (list :id "b9" :revision 1 :offset 0 :next nil
+             :data (json-serialize
+                    '(:id "b9" :kind "tool" :title "Ask" :text "" :revision 1 :truncated :false
+                      :detail (:rawInput (:questions [(:question "Which way?")]))))))
+    (should (= 1 (goblins-acp-test--shown "Which way?")))
+    ;; Declining sends only that.
+    (goblins-acp-test--press "Decline")
+    (should (= 3 (length sent)))
+    (should (equal (plist-get (car sent) :params) '(:id "p" :action "decline"))))
+  ;; Without the tool, the question is shown all the same.
+  (goblins-acp-test--viewer
+    (goblins-acp-test--pending "working" (append '(:block "b9") goblins-acp-test--form))
+    (goblins-acp--receive '(:id 2 :error (:message "gone")))
+    (goblins-acp-test--draw)
+    (goblins-acp--render)
+    (should (= 1 (goblins-acp-test--shown "Which way?")))
+    (should (= 2 (length sent)))))
+
+(ert-deftest goblins-acp-withdrawn-questions-disappear ()
+  (goblins-acp-test--viewer
+    (goblins-acp-test--type "a draft")
+    (goblins-acp-test--pending "working" goblins-acp-test--form)
+    ;; It did not take the keys of someone typing.
+    (should (eobp))
+    (goblins-acp-test--pending "working")
+    (should (= 0 (goblins-acp-test--shown "Which way?")))
+    (should (equal "a draft" (goblins-acp--draft)))
+    (agent-shell--clear-prompt-input)
+    (goblins-acp-test--pending "working" goblins-acp-test--form)
+    ;; Now it did: where in the form is up to agent-shell.
+    (should (< (save-excursion (goto-char (point-min)) (search-forward "╭─"))
+               (point) (goblins-acp--prompt-start)))
+    ;; One withdrawn while its answer was on the way was not answered.
+    (goblins-acp-test--press "Right")
+    (goblins-acp-test--press "Submit")
+    (goblins-acp-test--pending "working")
+    (goblins-acp--receive '(:id 2 :error (:code -32002 :message "unknown question")))
+    (goblins-acp-test--draw)
+    (goblins-acp--render)
+    (should (= 0 (goblins-acp-test--shown "Way: Right")))
+    (should (= 0 (goblins-acp-test--shown "Which way?")))
+    ;; Interrupting withdraws it in the sandbox, so it sends no answer.
+    (goblins-acp-test--pending "working" goblins-acp-test--form)
+    (agent-shell-interrupt t)
+    (should (equal (plist-get (car sent) :method) "interrupt"))
+    (should (= 3 (length sent)))))
+
+(ert-deftest goblins-acp-questions-outlive-their-turn ()
+  (goblins-acp-test--viewer
+    (goblins-acp-test--pending "working" goblins-acp-test--form)
+    (goblins-acp-test--press "Right")
+    (goblins-acp-test--change
+     '(:type "turn" :turn (:id "t2" :kind "human" :active :false
+                           :blocks [(:id "b2" :kind "user" :revision 1 :text "Say hello")])))
+    (goblins-acp-test--type "go on")
+    (call-interactively (key-binding (kbd "RET")))
+    (goblins-acp-test--draw)
+    (goblins-acp-test--answer 2 '(:returned []))
+    (dolist (active '(t :false))
+      (goblins-acp-test--change
+       `(:type "turn" :turn (:id "t3" :kind "human" :active ,active
+                             :blocks [(:id "b5" :kind "user" :revision 1 :text "go on")]))))
+    (should-not (shell-maker-busy))
+    (goblins-acp-test--press "lamp")
+    (dolist (text '("(*) Right" "[x] lamp" "Which way?"))
+      (should (= 1 (goblins-acp-test--shown text))))
+    ;; It stayed where it was asked.
+    (goto-char (point-min))
+    (mapc #'search-forward '("Say hello" "Which way?" "Submit" "go on"))
+    ;; Reading the chat again keeps what was entered.
+    (goblins-acp--drop-regions)
+    (goblins-acp--render)
+    (dolist (text '("(*) Right" "[x] lamp" "Which way?"))
+      (should (= 1 (goblins-acp-test--shown text))))
+    (goblins-acp-test--press "Submit")
+    (should (equal (plist-get (plist-get (car sent) :params) :content) '(:way "right" :also ["lamp"])))))
+
+(ert-deftest goblins-acp-questions-without-form-support-can-be-declined ()
+  (cl-letf (((symbol-function 'goblins-acp--forms-p) #'ignore))
+    (goblins-acp-test--viewer
+      (goblins-acp-test--pending "working" goblins-acp-test--form)
+      (should (= 1 (goblins-acp-test--shown "Which way?")))
+      (should (= 1 (goblins-acp-test--shown "newer agent-shell")))
+      (goblins-acp-test--press "Decline")
+      (should (equal (plist-get (car sent) :params) '(:id "p" :action "decline")))
+      (goblins-acp-test--answer 2 '(:returned []))
+      (goblins-acp-test--pending "working")
+      (should (= 0 (goblins-acp-test--shown "Which way?"))))))
+
 (ert-deftest goblins-acp-withdrawn-commands-disappear ()
   (goblins-acp-test--viewer
     (goblins-acp-test--change

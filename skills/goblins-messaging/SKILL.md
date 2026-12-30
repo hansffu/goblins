@@ -12,6 +12,8 @@ When working in a raid, check existing decisions and ask the owner about
 implementation details. For a decision only the user can make, use
 `goblin ask` to put it in the user's Emacs questions inbox. Respect requests
 to proceed independently. Avoid duplicate questions and status updates here.
+If your agent has its own tool for asking the user, use that when they are
+in the chat with you, and `goblin ask` for decisions that belong in the inbox.
 
 ```sh
 goblin ask --question "Keep the old config key for one release?" \
