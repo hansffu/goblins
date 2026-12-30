@@ -120,6 +120,11 @@ because Emacs uses their identity to recognize redo history."
   "TAB" #'goblins-acp-demo-next
   "<backtab>" #'goblins-acp-demo-previous)
 
+(defun goblins-acp-demo--button (label action)
+  (insert-text-button
+   (concat " " label " ") 'face '(:box t) 'keymap goblins-acp-demo--button-map
+   'action action))
+
 (defvar-local goblins-acp-demo--indent nil)
 
 (defun goblins-acp-demo--empty-line (_beg end _old)
@@ -144,10 +149,8 @@ because Emacs uses their identity to recognize redo history."
            (dolist (label '("Edit" "Remove"))
              (let ((edit (equal label "Edit")))
                (insert " ")
-               (insert-text-button
-                (concat " " label " ") 'face '(:box t) 'keymap goblins-acp-demo--button-map
-                'action (lambda (_)
-                          (goblins-acp-demo--mutate "remove" (list :id id) edit)))))
+               (goblins-acp-demo--button
+                label (lambda (_) (goblins-acp-demo--mutate "remove" (list :id id) edit)))))
            (insert "\n\n")))
        (goblins-acp-demo--badge 'user)
        (let ((prompt (if goblins-acp-demo--working "⋯ ❯ " "  ❯ ")))
@@ -328,6 +331,7 @@ because Emacs uses their identity to recognize redo history."
          :commands [(:name "check" :description "Replay the viewer checks")
                     (:name "game" :description "Walk through a number guessing game")
                     (:name "long" :description "Stream a longer answer")
+                    (:name "question" :description "Try buttons without streaming")
                     (:name "reject" :description "Simulate a rejected prompt")]
          :pending [] :controls [] :subagents [] :usage nil :error nil)))
 
@@ -442,6 +446,22 @@ For a shorter example with a code sample and a table of guesses, try `/game`.")
 
 (defun goblins-acp-demo--start (relay text &optional steer)
   (goblins-acp-demo--turn text steer)
+  (if (equal text "/question")
+      (goblins-acp-demo--output
+       (lambda ()
+         (insert "  Which pizza toppings would you like?\n  Each press adds a topping to your draft.\n\n")
+         (dolist (name '("Olives" "Peppers" "Mushrooms"))
+           (insert "  ")
+           (let ((topping name))
+             (goblins-acp-demo--button
+              topping (lambda (_)
+                        (goto-char (point-max))
+                        (unless (string-empty-p (goblins-acp-demo--draft)) (insert ", "))
+                        (insert topping)))))
+         (insert "\n\n")))
+    (goblins-acp-demo--stream relay text)))
+
+(defun goblins-acp-demo--stream (relay text)
   (let* ((command (car (split-string text)))
          (game (equal command "/game"))
          (id (format "b%d" (cl-incf (goblins-acp-demo--relay-serial relay))))

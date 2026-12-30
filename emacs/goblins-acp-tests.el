@@ -1001,6 +1001,21 @@ input()"))
                ,@body))
          (when (buffer-live-p buffer) (kill-buffer buffer))))))
 
+(ert-deftest goblins-acp-demo-question-buttons-stay-idle ()
+  (goblins-acp-test--demo
+    (insert "/question")
+    (let ((goblins-acp-demo--interval 60))
+      (execute-kbd-macro (kbd "RET")))
+    (should-not goblins-acp-demo--working)
+    (should-not (goblins-acp-demo--relay-timer goblins-acp-demo--relay))
+    (insert "Cheese")
+    (dolist (label '("Peppers" "Olives" "Peppers"))
+      (goto-char (goblins-acp-demo--input))
+      (search-backward label)
+      (execute-kbd-macro (kbd "RET")))
+    (should (equal (goblins-acp-demo--draft) "Cheese, Peppers, Olives, Peppers"))
+    (should-not goblins-acp-demo--working)))
+
 (ert-deftest goblins-acp-demo-draft-and-history ()
   (goblins-acp-test--demo
     (should-not (derived-mode-p 'agent-shell-mode))
