@@ -7,6 +7,8 @@ connects to the server through the Goblins CLI (=goblins rpc --stdio=), so
 
 * Load and use
 
+Goblins loads =agent-shell= only when you open an [[file:../docs/guides/ACP.org][ACP chat]]. You can build the Emacs package with just =magit-section= and install =agent-shell= separately. If you package the files yourself, include the =.el= sources alongside the compiled files so Emacs can load =goblins-acp.el= on demand.
+
 With your existing Emacs/Nix packages available, evaluate:
 
 #+begin_src emacs-lisp

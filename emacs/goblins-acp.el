@@ -1,8 +1,11 @@
-;;; goblins-acp.el --- Show an agent chat in agent-shell -*- lexical-binding: t; -*-
+;;; goblins-acp.el --- Show an agent chat in agent-shell -*- lexical-binding: t; no-byte-compile: t; -*-
 
 ;; Package-Requires: ((emacs "29.1") (shell-maker "0.98.2") (agent-shell "0.89.2") (acp "0.17.1"))
 
 ;;; Commentary:
+;; Package builders compile every .el file, including both test suites that
+;; load this one.  Keep all three as source so only opening an ACP viewer
+;; or running its tests requires the user's agent-shell installation.
 ;; The sandbox owns ACP and all agent operations.  This file speaks only the
 ;; viewer protocol and shows the chat in a real agent-shell buffer, so its
 ;; look, keys and commands are agent-shell's own.

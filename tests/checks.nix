@@ -785,6 +785,26 @@ in
       ln -s ${expected} $out
     '';
 
+  # Package the whole directory as downstream users do. The development
+  # shell already includes agent-shell, so ERT alone cannot catch this.
+  emacs-minimal =
+    let
+      e = pkgs.emacsPackagesFor pkgs.emacs-nox;
+    in
+    e.trivialBuild {
+      pname = "goblins";
+      version = "0.1.0";
+      src = ../emacs;
+      packageRequires = [ e.magit-section ];
+      postInstall = ''
+        emacs --batch -l package -f package-initialize -L "$out/share/emacs/site-lisp" \
+          -l goblins --eval "(unless (and (locate-library \"goblins-acp\")
+                                         (not (locate-library \"agent-shell\"))
+                                         (not (featurep 'goblins-acp)))
+                               (error \"Expected a lazy ACP viewer without agent-shell\"))"
+      '';
+    };
+
   # Each runnable Rust package builds with only its listed library sources.
   rust-supervisor-bwrap = import ../packages/supervisor-bwrap { inherit pkgs ghostty-vt; };
   rust-supervisor = import ../libs/supervisor { inherit pkgs ghostty-vt; };
