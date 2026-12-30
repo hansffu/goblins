@@ -4,6 +4,7 @@
 ;; may load shell-maker, but this buffer has no shell or agent-shell session.
 
 (require 'comint)
+(require 'text-property-search)
 (require 'goblins-acp-generated)
 (require 'agent-shell)
 (require 'agent-shell-ui)
@@ -101,7 +102,8 @@ because Emacs uses their identity to recognize redo history."
   (goblins-acp-demo--output
    (lambda ()
      (goblins-acp-demo--badge 'user steered)
-     (insert (propertize text 'line-prefix "  " 'wrap-prefix "  ") "\n\n")
+     (insert (propertize text 'goblins-acp-demo-prompt t
+                         'line-prefix "  " 'wrap-prefix "  ") "\n\n")
      (goblins-acp-demo--badge 'agent))))
 
 (defvar-local goblins-acp-demo--reply nil "Start of the streaming Markdown block.")
@@ -240,6 +242,19 @@ because Emacs uses their identity to recognize redo history."
            (goto-char (button-start button)))
           ((not block) (goto-char (point-max))))))
 
+(defun goblins-acp-demo-previous-prompt ()
+  "Jump to the preceding submitted prompt."
+  (interactive)
+  (text-property-search-backward 'goblins-acp-demo-prompt t t t))
+
+(defun goblins-acp-demo-next-prompt ()
+  "Jump to the next submitted prompt or the live draft."
+  (interactive)
+  (when (< (point) (goblins-acp-demo--input))
+    (if-let* ((match (text-property-search-forward 'goblins-acp-demo-prompt t t t)))
+        (goto-char (prop-match-beginning match))
+      (goto-char (goblins-acp-demo--input)))))
+
 (defun goblins-acp-demo-return ()
   "Activate at point or submit from the prompt."
   (interactive)
@@ -271,6 +286,8 @@ because Emacs uses their identity to recognize redo history."
     (kbd "RET") #'goblins-acp-demo-return
     (kbd "<return>") (kbd "RET"))
   (evil-define-key* 'normal goblins-acp-demo-mode-map
+    (kbd "g k") #'goblins-acp-demo-previous-prompt
+    (kbd "g j") #'goblins-acp-demo-next-prompt
     (kbd "<tab>") #'goblins-acp-demo-next
     (kbd "TAB") #'goblins-acp-demo-next
     (kbd "<backtab>") #'goblins-acp-demo-previous))

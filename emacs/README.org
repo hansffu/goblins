@@ -227,6 +227,8 @@ directly; there is no need to download another copy of Magit.
 
 With =agent-shell= installed, run =M-x goblins-acp-demo= from a project buffer. Each invocation opens a fresh comint buffer with a local mock relay. Replies and tool results are scripted. Nothing runs in a sandbox, and your normal ACP chats keep using the existing viewer.
 
+In Evil normal state, =gk= jumps to the previous prompt and =gj= to the next, ending at the current draft. Each submitted turn counts once, including multiline prompts.
+
 Submit =/question= to try the same buttons as Edit and Remove while the demo stays idle. Click a topping or press =RET= on it to append it to the draft. You can repeat this without submitting the draft.
 
 1. Type =/ch= and press =TAB= to complete =/check=. Press =RET= to start the reply. Try =/game= for a guessing game with a table and Python example, or =/long= for a longer walkthrough with a foldable thought and time to try queueing and interruption.
