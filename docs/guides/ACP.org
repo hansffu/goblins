@@ -37,26 +37,33 @@ Agent settings, MCP configuration, skills and writable configuration directories
 
 * Work in Emacs
 
-Install =agent-shell= and =shell-maker= alongside the [[file:../../emacs/README.org][Goblins Emacs client]]. For a checkout demo, run =just emacs-daemon= inside =nix develop=, start the separate server with =M-x goblins-start-server= and pick =codex-acp= in =M-x goblins-run=. It has the same launch choices as the native =codex= demo. Exiting that demo Emacs also stops its temporary daemon. Use a persistent server for switching computers.
+Install [[https://github.com/xenodium/agent-shell][agent-shell]] alongside the [[file:../../emacs/README.org][Goblins Emacs client]]. The chat is an ordinary agent-shell buffer, so its look, keys and settings are agent-shell's, including the Evil keys from =evil-collection=. Only what is behind it differs: the agent runs in the goblin, and agent-shell's own chats are unaffected. For a checkout demo, run =just emacs-daemon= inside =nix develop=, start the separate server with =M-x goblins-start-server= and pick =codex-acp= in =M-x goblins-run=. It has the same launch choices as the native =codex= demo. Exiting that demo Emacs also stops its temporary daemon. Use a persistent server for switching computers.
 
 The first attachment waits for the daemon to learn the agent's session ID. If that report fails, the client keeps the chat running and retries in the background, spacing attempts up to ten seconds apart.
 
 On a persistent server, run =M-x goblins-run= to start a chat. Close its buffer to detach. From the other computer, connect to the same daemon using [[file:../../emacs/README.org][goblins-endpoints]] and select the running goblin with =M-x goblins-switch=. Only one viewer may attach. If the previous viewer is still there, explicitly detach it first. Pending approvals also appear in Needs you.
 
+These keys act on the goblin or are added by Goblins. The rest are agent-shell's.
+
 | Key or button | Action |
 |---------------+--------|
 | =RET= | Submit now, or queue while working. After success the client sends the queue as one prompt with blank lines between entries, ahead of inbox reminders. |
-| =S-RET= | While working, steer with the queue followed by your draft. A queue alone suffices. A rejection keeps both. |
-| Edit or remove | Take one entry out of the queue. Editing appends it to your local draft. |
+| =M-RET= | While working, steer with the queue followed by your draft. A queue alone suffices. A rejection keeps both. |
+| Edit or Remove | Take one entry out of the queue shown above the prompt. Editing appends it to your local draft. |
 | =C-c C-c= | Interrupt and return queued entries to the draft in order. |
-| =C-c C-r= | Continue after a failed turn paused the queue. |
-| =C-c C-s= | Change a supported setting. Busy agents may defer changes until the next prompt. |
-| =TAB= | Expand or collapse the item at point, including tool output or background activity. |
+| Continue, =C-c C-r= | Continue after a failed turn paused the queue. |
+| =C-c C-v=, =C-c C-t=, =C-c RET=, =C-c C-s= | Change the model, thought level, mode or any other setting. Busy agents may defer changes until the next prompt. |
+| =TAB=, =S-TAB= | Move between items. =RET= on one expands, collapses or presses it. |
+| Show the work | Expand a background activity summary. |
 | Earlier blocks in this turn | Load the preceding part of an unusually long turn. |
-| Load full text | Read a truncated history entry. Emacs follows long replies automatically while the agent writes. |
-| =M-p=, =M-n= | Move between blocks. |
 | =C-c C-l= | Fetch older history manually. |
-| =C-c C-f= | Open a sandbox file explicitly through Goblins TRAMP. |
+| =C-c C-f= | Open a sandbox file explicitly through Goblins TRAMP. A file link in the chat opens the same way. |
+| =C-c g= | The [[file:../../emacs/README.org][Goblins commands]] for this goblin. |
+| =M-x agent-shell-reload= | Read the chat again from the goblin, which keeps running. |
+
+Tool output, long thoughts and subagent work load when you open them and stop updating when you close them. Showing a chat never downloads or opens what it names, so images and diagrams stay as text. As in every agent-shell buffer, Emacs downloads the agent's logo for the header once, and a file you mention with =@= is completed from the goblin's directory as Emacs sees it. Goblins sends only the file's name, and the agent reads its own copy.
+
+Commands that act on a project's agent-shell, such as =agent-shell-send-region=, can pick a goblin's chat. =agent-shell-restart= is refused, because Goblins owns the agent. Input history is kept by agent-shell on the computer running Emacs, but no transcript is written there.
 
 Only accepted entries travel with the chat. Explicit detach from either computer discards an unsent draft. If Emacs detects a broken connection, it keeps the draft in the disconnected buffer for copying, even with =goblins-kill-buffer-on-detach= enabled. If the connection closes before an acknowledgement, inspect the queue and transcript on reattachment before resubmitting. Approval buttons offer the agent's choices even when the relevant activity is collapsed.
 

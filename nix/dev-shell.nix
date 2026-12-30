@@ -53,6 +53,7 @@ let
       e.transient
       (ghostel e)
       e.evil
+      e.evil-collection
       e.consult
       e.embark
       e.embark-consult

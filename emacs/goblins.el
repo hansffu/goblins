@@ -2844,10 +2844,9 @@ SNAPSHOT requests Ghostel snapshot support for a terminal."
 
 (defun goblins--open-agent (record &rest arguments)
   "Use the viewer advertised by a launch or session RECORD with ARGUMENTS."
-  (apply (if (equal (plist-get record :protocol) "acp")
-             #'goblins-acp-open
-           #'goblins--open-terminal)
-         arguments))
+  (if (equal (plist-get record :protocol) "acp")
+      (apply #'goblins-acp-open (goblins--session-integration record) arguments)
+    (apply #'goblins--open-terminal arguments)))
 
 (defun goblins--open-terminal (session agent-name cwd &optional display hidden)
   "Attach a new Ghostel buffer to SESSION and return it.
@@ -2961,11 +2960,12 @@ timeout or a lost connection rather than the daemon's answer."
     (and goblins--connection goblins--instance goblins--subscription t)))
 
 (defun goblins--start-attempt (status params)
-  "Send `sessions.start' with PARAMS on STATUS's connection and return the
-acceptance.  An uncertain outcome is repeated with the same key and
-parameters, but only against the daemon instance of the first attempt, which
-replays a start it accepted; otherwise this signals a `user-error' saying the
-outcome is unknown.  A refusal signals the `jsonrpc-error'."
+  "Send `sessions.start' with PARAMS on STATUS's connection.
+Return the acceptance followed by PARAMS.  An uncertain outcome is repeated
+with the same key and parameters, but only against the daemon instance of the
+first attempt, which replays a start it accepted; otherwise this signals a
+`user-error' saying the outcome is unknown.  A refusal signals the
+`jsonrpc-error'."
   (let ((instance (buffer-local-value 'goblins--instance status))
         (attempts 0))
     (catch 'accepted
@@ -2974,8 +2974,9 @@ outcome is unknown.  A refusal signals the `jsonrpc-error'."
             (with-current-buffer status
               (unless goblins--connection
                 (signal 'jsonrpc-error '("Disconnected" (jsonrpc-error-message . "Disconnected"))))
-              (throw 'accepted (goblins--rpc-sync goblins--connection 'sessions.start params
-                                                :timeout 5)))
+              (throw 'accepted (append (goblins--rpc-sync goblins--connection 'sessions.start
+                                                          params :timeout 5)
+                                       params)))
           (jsonrpc-error
            (unless (goblins--uncertain-p err) (signal (car err) (cdr err)))
            (cl-incf attempts)

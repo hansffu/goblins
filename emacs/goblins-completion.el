@@ -384,7 +384,9 @@ directory."
       (push session goblins--resuming)
       (goblins--report-resumed)
       (condition-case err
-          (goblins--open-agent launch session (plist-get launch :agent_name)
+          (goblins--open-agent (append launch (list :name name :configuration
+                                                    (plist-get configs :configuration)))
+                                  session (plist-get launch :agent_name)
                                   (file-name-as-directory
                                    (if (stringp cwd)
                                        (goblins--host-file daemon cwd)
