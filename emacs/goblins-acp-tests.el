@@ -62,14 +62,15 @@ SENT has the requests, newest first, and FRAMES the exchange."
          ,@body))))
 
 (ert-deftest goblins-acp-tramp-load ()
-  (dolist (enabled '(nil t))
-    (let ((goblins--pins (make-hash-table :test #'equal))
+  (dolist (failure '(nil file-error quit))
+    (let ((enabled (and failure t))
+          (goblins--pins (make-hash-table :test #'equal))
           (attributes (symbol-function 'file-attributes))
           opened)
       (cl-letf (((symbol-function 'file-attributes)
                  (lambda (file &rest args)
                    (if (equal file "/goblins:s:/")
-                       (progn (push file opened) (signal 'file-error '("Unavailable")))
+                       (progn (push file opened) (signal (or failure 'file-error) '("Unavailable")))
                      (apply attributes file args)))))
         (goblins-acp-test--with-chat
           (setq goblins--session-key '("/state" "instance" "s")
@@ -82,6 +83,31 @@ SENT has the requests, newest first, and FRAMES the exchange."
           (should (equal opened (and enabled '("/goblins:s:/"))))
           (should (eq enabled (goblins-tramp--host-in-use-p "s"))))
         (should-not (goblins-tramp--host-in-use-p "s"))))))
+
+(ert-deftest goblins-acp-disconnect-during-tramp-setup ()
+  (with-temp-buffer
+    (let ((other (current-buffer))
+          (goblins--pins (make-hash-table :test #'equal)))
+      (unwind-protect
+          (goblins-acp-test--with-chat
+            (setq goblins--session-key '("/state" "instance" "s")
+                  goblins-acp-auto-connect-tramp t
+                  goblins-acp--seq 1)
+            (goblins-acp-test--until (lambda () goblins-acp--load))
+            (cl-letf (((symbol-function 'goblins--forget-terminal) #'ignore)
+                      ((symbol-function 'goblins--terminal-exited) #'ignore)
+                      ((symbol-function 'goblins-tramp--hold)
+                       (lambda (_)
+                         (setq goblins-tramp--held-host "s")
+                         (with-current-buffer other
+                           (goblins-acp--schedule)
+                           (should-not goblins-acp--timer))
+                         (goblins-acp--finish "lost\n" nil)
+                         (should goblins-tramp--held-host))))
+              (goblins-acp--render))
+            (should-not goblins-tramp--held-host)
+            (should (buffer-local-value 'goblins-acp--timer other)))
+        (when goblins-acp--timer (cancel-timer goblins-acp--timer))))))
 
 (defun goblins-acp-test--shown (text)
   "Return how often TEXT is in the buffer."

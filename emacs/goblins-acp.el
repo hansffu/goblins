@@ -56,7 +56,8 @@ on the first render.  Set to nil to leave connection setup to file visits."
 (defvar-local goblins-acp--fetches nil "Block ID to current fetch token.")
 (defvar-local goblins-acp--blocks nil "Block ID to `goblins-acp--drawn'.")
 (defvar-local goblins-acp--timer nil)
-(defvar-local goblins-acp--connecting nil)
+(defvar goblins-acp--deferred-renders nil
+  "Chats awaiting a render during TRAMP setup, starting with the loading chat.")
 (defvar-local goblins-acp--unacknowledged nil
   "Alist of texts sent to the sandbox, newest first, to whether it refused.")
 (defvar-local goblins-acp--error nil)
@@ -1364,6 +1365,8 @@ agent-shell would write the data to a file on this computer."
 
 (defun goblins-acp--lost ()
   "End what agent-shell waits for after the connection ended."
+  ;; The relay sentinel may have run while TRAMP held its connection lock.
+  (goblins-tramp--unhold)
   (let ((err (list :message (concat "Disconnected. " goblins-acp--error))))
     (when goblins-acp--load
       (funcall (cdr goblins-acp--load) (goblins-acp--acp-error err) nil)
@@ -1394,12 +1397,17 @@ Only while the reader is at the prompt, and never a turn they can see."
 
 (defun goblins-acp--render ()
   "Bring agent-shell up to date with the chat."
-  ;; TRAMP can dispatch relay events while waiting for the shell.  Render
-  ;; the latest state (including a possible disconnect) when it returns.
+  ;; TRAMP temporarily binds timer-list.  Timers scheduled by relay
+  ;; sentinels during connection setup would disappear when it returns.
   (when (and goblins-acp-auto-connect-tramp goblins-acp--seq goblins-acp--load)
-    (let ((goblins-acp--connecting t))
-      (with-demoted-errors "Goblins: opening TRAMP: %S"
-        (goblins-tramp--hold (concat (goblins-acp--host) "/")))))
+    (let ((pending (list (current-buffer))))
+      (let ((goblins-acp--deferred-renders pending))
+        (condition-case err
+            (goblins-tramp--hold (concat (goblins-acp--host) "/"))
+          ((error quit) (message "Goblins: opening TRAMP: %S" err))))
+      (dolist (buffer (cdr pending))
+        (when (buffer-live-p buffer)
+          (with-current-buffer buffer (goblins-acp--schedule))))))
   (cond
    ((equal (plist-get goblins-acp--state :status) "Disconnected") (goblins-acp--lost))
    ((and goblins-acp--seq goblins-acp--load) (goblins-acp--loaded)))
@@ -1419,16 +1427,19 @@ Only while the reader is at the prompt, and never a turn they can see."
       (goblins-acp--draw-panel))))
 
 (defun goblins-acp--schedule ()
-  (unless (or goblins-acp--connecting goblins-acp--timer)
-    (setq goblins-acp--timer
-          (run-at-time
-           goblins-acp-render-interval nil
-           (lambda (buffer)
-             (when (buffer-live-p buffer)
-               (with-current-buffer buffer
-                 (setq goblins-acp--timer nil)
-                 (goblins-acp--render))))
-           (current-buffer)))))
+  (if goblins-acp--deferred-renders
+      (unless (memq (current-buffer) goblins-acp--deferred-renders)
+        (nconc goblins-acp--deferred-renders (list (current-buffer))))
+    (unless goblins-acp--timer
+      (setq goblins-acp--timer
+            (run-at-time
+             goblins-acp-render-interval nil
+             (lambda (buffer)
+               (when (buffer-live-p buffer)
+                 (with-current-buffer buffer
+                   (setq goblins-acp--timer nil)
+                   (goblins-acp--render))))
+             (current-buffer))))))
 
 (defun goblins-acp--scroll (_window start)
   "Load older turns when the window's START comes near the first one."
@@ -1641,7 +1652,6 @@ the relay's final disconnected notification."
       (setq goblins-acp--error
             (concat goblins-acp--error
                     ". Submission outcome unknown. Reattach and check the chat and queue before resending.")))
-    (goblins-tramp--unhold)
     (goblins--forget-terminal)
     (goblins-acp--schedule)
     ;; On loss, only a confirmed kill can close an empty viewer.  Never

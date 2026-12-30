@@ -188,7 +188,10 @@ endpoint names one, else the empty string."
   "The /goblins: connection BUFFER visits or runs in, or nil."
   (with-current-buffer buffer
     (goblins-tramp--vec (or buffer-file-name
-                            (and (stringp default-directory) default-directory)))))
+                            ;; TRAMP warnings can create this global buffer
+                            ;; with the connection's directory.
+                            (and (not (equal (buffer-name) "*Warnings*"))
+                                 (stringp default-directory) default-directory)))))
 
 (defun goblins-tramp--terminal-p (buffer)
   "Whether BUFFER is a Goblins terminal; it outlives the connection."
