@@ -92,6 +92,8 @@ because Emacs uses their identity to recognize redo history."
       (while (< (point) (point-max))
         (unless (get-text-property (point) 'line-prefix)
           (put-text-property (point) (line-end-position) 'line-prefix "  "))
+        (unless (get-text-property (point) 'wrap-prefix)
+          (put-text-property (point) (line-end-position) 'wrap-prefix "  "))
         (forward-line 1))
       (goto-char (point-max)))))
 
@@ -118,15 +120,27 @@ because Emacs uses their identity to recognize redo history."
   "TAB" #'goblins-acp-demo-next
   "<backtab>" #'goblins-acp-demo-previous)
 
+(defvar-local goblins-acp-demo--indent nil)
+
+(defun goblins-acp-demo--empty-line (_beg end _old)
+  ;; At end of buffer there is no character to carry a line prefix.
+  (when (and goblins-acp-demo--indent (not (buffer-narrowed-p)) (= end (point-max)))
+    (overlay-put goblins-acp-demo--indent 'after-string
+                 (when (eq (char-before end) ?\n)
+                   (concat (overlay-get goblins-acp-demo--indent 'line-prefix)
+                           (propertize " " 'cursor t))))))
+
 (defun goblins-acp-demo--panel ()
   (goblins-acp-demo--output
    (lambda ()
      (let ((start (point)) (input (goblins-acp-demo--input)))
        (delete-region start input)
        (dolist (item goblins-acp-demo--queue)
-         (let ((id (plist-get item :id)))
-           (insert "  " (propertize "Queued " 'face 'agent-shell-section-heading)
-                   (plist-get item :text))
+         (let* ((id (plist-get item :id))
+                (label "  Queued ")
+                (indent (make-string (string-width label) ?\s)))
+           (insert (propertize label 'face 'agent-shell-section-heading)
+                   (propertize (plist-get item :text) 'line-prefix indent 'wrap-prefix indent))
            (dolist (label '("Edit" "Remove"))
              (let ((edit (equal label "Edit")))
                (insert " ")
@@ -136,7 +150,14 @@ because Emacs uses their identity to recognize redo history."
                           (goblins-acp-demo--mutate "remove" (list :id id) edit)))))
            (insert "\n\n")))
        (goblins-acp-demo--badge 'user)
-       (insert (if goblins-acp-demo--working "⋯ " "  ") "❯ ")
+       (let ((prompt (if goblins-acp-demo--working "⋯ ❯ " "  ❯ ")))
+         (insert prompt)
+         ;; Keep indentation out of history, copied text and requests.
+         (unless goblins-acp-demo--indent
+           (setq goblins-acp-demo--indent (make-overlay (point) (point-max) nil nil t)))
+         (move-overlay goblins-acp-demo--indent (point) (point-max))
+         (dolist (prop '(line-prefix wrap-prefix))
+           (overlay-put goblins-acp-demo--indent prop (make-string (string-width prompt) ?\s))))
        (add-text-properties start (point)
                             '(read-only t field output front-sticky (read-only) rear-nonsticky t))
        (set-marker input (point))
@@ -298,13 +319,14 @@ because Emacs uses their identity to recognize redo history."
 
 (cl-defstruct goblins-acp-demo--relay queue (serial 0) reply (offset 0) timer tools)
 (defvar-local goblins-acp-demo--relay nil)
-(defvar goblins-acp-demo--interval 0.15 "Seconds per tick, or nil for manual stepping.")
+(defconst goblins-acp-demo--interval 0.05 "Seconds per tick, or nil for manual stepping.")
 
 (defun goblins-acp-demo--notify (relay)
   (goblins-acp-demo--state
    (list :status (if (goblins-acp-demo--relay-reply relay) "working" "idle")
          :queue (vconcat (goblins-acp-demo--relay-queue relay))
          :commands [(:name "check" :description "Replay the viewer checks")
+                    (:name "game" :description "Walk through a number guessing game")
                     (:name "long" :description "Stream a longer answer")
                     (:name "reject" :description "Simulate a rejected prompt")]
          :pending [] :controls [] :subagents [] :usage nil :error nil)))
@@ -315,13 +337,119 @@ because Emacs uses their identity to recognize redo history."
     (cancel-timer timer)
     (setf (goblins-acp-demo--relay-timer relay) nil)))
 
+(defconst goblins-acp-demo--check
+  "Both checks passed.
+
+- Streaming preserves the draft.
+- Undo only changes your input.
+
+### Try a second window
+
+Split the window with `C-x 2`, then send `/long`. Scroll back in one window while you keep typing in the other.
+
+| Action | Key |
+| --- | --- |
+| New line | C-j |
+| Queue while busy | RET |
+| Steer | M-RET |
+| Interrupt | C-c C-c |
+
+> Want a different example? Send `/game` for a worked round of a guessing game.")
+
+(defconst goblins-acp-demo--game
+  "## The missing number
+
+I picked **73**. You had seven guesses to find it among the integers from 1 to 100.
+
+| Guess | Hint | Remaining range |
+| --- | --- | --- |
+| 50 | Higher | 51–100 |
+| 75 | Lower | 51–74 |
+| 62 | Higher | 63–74 |
+| 68 | Higher | 69–74 |
+| 71 | Higher | 72–74 |
+| 73 | Correct | 73 |
+
+### Why 62?
+
+The second hint ruled out 75 itself. That left **24 numbers**, with 62 and 63 in the middle. Either makes a good guess. This version always takes the lower one.
+
+```python
+def guess(low, high):
+    return low + (high - low) // 2
+```
+
+> The key is to discard the number you just tried, even when it sits at the edge of the remaining range.
+
+With two numbers left, rounding down picks the lower one. If the hint is *higher*, the only possible answer is its neighbor.")
+
+(defconst goblins-acp-demo--long
+  "## A chat in two windows
+
+Imagine you are reading a code review in one window and composing a reply in another. Both windows show the same conversation. A new paragraph arrives just as you are about to quote a sentence.
+
+**What should move?** The prompt needs room for the new paragraph. The sentence you are reading should stay where it is.
+
+### 1. Follow the reply
+
+Try this while the text is arriving.
+
+1. Split the window with `C-x 2`.
+2. Leave one cursor at the prompt.
+3. In the other window, move up to the first paragraph.
+4. Select a sentence and copy it with `M-w`.
+
+The two windows share the transcript and the draft. Each still has its own view of the buffer.
+
+### 2. Write a multiline draft
+
+Type the first line, press `C-j`, then type the second. Try pasting the sentence you copied on a third line.
+
+```text
+Could you check the queue?
+I want to keep this draft while the reply streams.
+```
+
+The prompt takes up a few columns. The next line starts under the first word, and the space to its left is purely visual. Copy the draft into another buffer to check the actual whitespace.
+
+### 3. Change direction
+
+There are three ways to send input while the agent works.
+
+| Intent | Action | Result |
+| --- | --- | --- |
+| Wait for the reply | RET | Queue the draft |
+| Redirect the turn | M-RET | Send the queue and draft |
+| Stop and reconsider | C-c C-c | Recover queued text |
+
+Try queuing two short prompts. Choose **Edit** on the first one, add a sentence, and steer. The entry still in the queue goes first.
+
+> If you interrupt instead, the queue returns to the end of your draft. You can review everything before sending it again.
+
+### 4. Inspect the work
+
+Open the activity summary above this reply, then expand the command inside. The viewer requests its result when the command body becomes visible. Close the whole group to hide it again.
+
+- Use **TAB** to move forward and **Shift-TAB** to go back.
+- Use **RET** on a label to toggle it.
+- Return to the prompt and use **M-p** to recall the last input.
+
+### 5. Check the finished conversation
+
+Once the header says *Idle*, look back at the table and the code block. Compare the indentation in a narrow window with the same text in a wide one. The words should wrap without changing the draft.
+
+For a shorter example with a code sample and a table of guesses, try `/game`.")
+
 (defun goblins-acp-demo--start (relay text &optional steer)
   (goblins-acp-demo--turn text steer)
-  (let* ((id (format "b%d" (cl-incf (goblins-acp-demo--relay-serial relay))))
-         (block (list :id id :kind "tool" :category "execute" :status "completed"
-                      :revision 1 :truncated :false :title "Run tests"
-                      :text "Mock viewer check\n  streaming: passed\n  prompt: passed")))
-    (when (string-prefix-p "/long" text)
+  (let* ((command (car (split-string text)))
+         (game (equal command "/game"))
+         (id (format "b%d" (cl-incf (goblins-acp-demo--relay-serial relay))))
+         (block (list :id id :kind "tool" :category (if game "read" "execute") :status "completed"
+                      :revision 1 :truncated :false :title (if game "round.txt" "Run tests")
+                      :text (if game "Secret: 73\nGuesses: 50, 75, 62, 68, 71, 73"
+                              "Mock viewer check\n  streaming: passed\n  prompt: passed"))))
+    (when (equal command "/long")
       (goblins-acp-demo--output
        (lambda ()
          (save-restriction
@@ -334,15 +462,18 @@ because Emacs uses their identity to recognize redo history."
                                'face 'agent-shell-thought-body))
             :create-new t :navigation 'always :no-undo t)
            (goto-char (point-max))))))
-    (goblins-acp-demo--reply "I’ll check **streaming** and the prompt." t)
+    (goblins-acp-demo--reply
+     (cond (game "I’ll read the **round log** and walk through the guesses.")
+           ((equal command "/long") "I’ll walk through the viewer checks in **five steps**.")
+           (t "I’ll check **streaming** and the prompt.")) t)
     (push (cons id block) (goblins-acp-demo--relay-tools relay))
-    (goblins-acp-demo--tool (plist-put (copy-sequence block) :text "")))
+    (goblins-acp-demo--tool (plist-put (copy-sequence block) :text ""))
+    (setf (goblins-acp-demo--relay-reply relay)
+          (pcase command
+            ("/long" goblins-acp-demo--long)
+            ("/game" goblins-acp-demo--game)
+            (_ goblins-acp-demo--check))))
   (setf (goblins-acp-demo--relay-offset relay) 0
-        (goblins-acp-demo--relay-reply relay)
-        (concat (when (string-prefix-p "/long" text)
-                  (mapconcat (lambda (i) (format "%d. Streaming a longer reply.\n" i))
-                             (number-sequence 1 40) ""))
-                "Both checks passed.\n\n- Streaming preserves the draft.\n- Undo only changes your input.")
         (goblins-acp-demo--relay-timer relay)
         (when goblins-acp-demo--interval
           (run-at-time goblins-acp-demo--interval goblins-acp-demo--interval
@@ -358,8 +489,7 @@ because Emacs uses their identity to recognize redo history."
     (with-current-buffer buffer
       (let* ((relay goblins-acp-demo--relay)
              (reply (goblins-acp-demo--relay-reply relay))
-             (offset (cl-incf (goblins-acp-demo--relay-offset relay)
-                              (if (> (length reply) 200) 12 1)))
+             (offset (cl-incf (goblins-acp-demo--relay-offset relay) 12))
              (done (>= offset (length reply))))
         (goblins-acp-demo--reply (substring reply 0 (min offset (length reply))) done)
         (when done
@@ -435,6 +565,7 @@ because Emacs uses their identity to recognize redo history."
   (setq goblins-acp-demo--pipe
         (make-pipe-process :name "goblins-demo" :buffer (current-buffer) :noquery t
                            :filter #'ignore :sentinel #'ignore))
+  (add-hook 'after-change-functions #'goblins-acp-demo--empty-line nil t)
   (add-hook 'post-command-hook #'goblins-acp-demo--visibility nil t)
   (add-hook 'kill-buffer-hook #'goblins-acp-demo--cancel nil t)
   (add-hook 'change-major-mode-hook
@@ -444,7 +575,7 @@ because Emacs uses their identity to recognize redo history."
   (goblins-acp-demo--notify goblins-acp-demo--relay))
 
 (defun goblins-acp-demo ()
-  "Open a fresh local demo.  Submit /check or /long, then queue or steer."
+  "Open a fresh local demo.  Submit /check, /game or /long, then queue or steer."
   (interactive)
   (switch-to-buffer (generate-new-buffer "*Goblin: ACP demo*"))
   (goblins-acp-demo-mode)
