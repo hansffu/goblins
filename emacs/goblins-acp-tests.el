@@ -175,8 +175,11 @@ SENT has the requests, newest first, and FRAMES the exchange."
     (goblins-acp-test--change
      '(:type "block" :turnId "t2" :block (:id "b3" :kind "assistant" :revision 3 :text "Corrected")))
     (should (= 0 (goblins-acp-test--shown "Hé there")))
+    (goblins-acp-test--change
+     '(:type "block" :turnId "t2" :block (:id "b3" :kind "assistant" :revision 4 :text "Correct")))
+    (should (= 0 (goblins-acp-test--shown "Corrected")))
     (goto-char (point-min))
-    (mapc #'search-forward '("Say hello" "Corrected" "Read" "Next prompt"))))
+    (mapc #'search-forward '("Say hello" "Correct" "Read" "Next prompt"))))
 
 (ert-deftest goblins-acp-submits-queues-steers-and-interrupts ()
   (goblins-acp-test--viewer
@@ -202,9 +205,14 @@ SENT has the requests, newest first, and FRAMES the exchange."
     (goblins-acp-test--type "draft")
     (call-interactively (key-binding (kbd "M-RET")))
     (should (equal (plist-get (car sent) :method) "steer"))
-    (goblins-acp--receive '(:id 4 :error (:message "unsupported")))
-    (goblins-acp-test--draw)
-    (should (equal (goblins-acp--draft) "draft"))
+    ;; They go before what was typed since, in order.
+    (goblins-acp-test--type "next")
+    (call-interactively (key-binding (kbd "M-RET")))
+    (goblins-acp-test--type "last")
+    (dolist (id '(4 5))
+      (goblins-acp--receive `(:id ,id :error (:message "unsupported")))
+      (goblins-acp-test--draw))
+    (should (equal (goblins-acp--draft) "draft\n\nnext\n\nlast"))
     (should (shell-maker-busy))
     ;; The queue alone is enough to steer with.
     (goblins-acp-test--change '(:type "state" :state (:status "working" :queue [(:id "q" :text "queued")])))
@@ -214,7 +222,7 @@ SENT has the requests, newest first, and FRAMES the exchange."
     (goblins-acp-test--type "more")
     (let ((agent-shell-confirm-interrupt nil)) (agent-shell-interrupt t))
     (should (equal (plist-get (car sent) :method) "interrupt"))
-    (goblins-acp-test--answer 6 '(:returned ["first" "second"]))
+    (goblins-acp-test--answer 7 '(:returned ["first" "second"]))
     (should (equal (goblins-acp--draft) "more\n\nfirst\n\nsecond"))
     (goblins-acp-test--change '(:type "state" :state (:status "paused"))
                           '(:type "turn" :turn (:id "t3" :kind "human" :active :false :blocks [])))
@@ -222,7 +230,7 @@ SENT has the requests, newest first, and FRAMES the exchange."
     ;; A paused queue takes the prompt without starting on it.
     (call-interactively (key-binding (kbd "RET")))
     (goblins-acp-test--draw)
-    (goblins-acp-test--answer 7 '(:returned []))
+    (goblins-acp-test--answer 8 '(:returned []))
     (goblins-acp--receive
      '(:method "events" :params (:seq 8 :changes [(:type "state" :state (:status "paused" :queue [(:id "q" :text "more")]))])))
     (goblins-acp-test--draw)
@@ -260,6 +268,42 @@ SENT has the requests, newest first, and FRAMES the exchange."
                                         :options [(:id "yes" :label "Proceed" :kind "allow_once")])])))
     (should (eobp))
     (should (= 1 (goblins-acp-test--shown "Hé")))))
+
+(ert-deftest goblins-acp-decisions-send-only-the-answer ()
+  (let ((agent-shell-permission-responder-function #'agent-shell-permission-allow-always)
+        visited)
+    (goblins-acp-test--viewer
+      (goblins-acp-test--change
+       '(:type "state" :state (:status "working"
+                               :pending [(:id "p" :title "Edit it?" :block "b9"
+                                          :options [(:id "yes" :label "Proceed" :kind "allow_once")
+                                                    (:id "no" :label "Deny" :kind "reject_once")])])))
+      (goblins-acp-test--answer
+       2 (list :id "b9" :revision 1 :offset 0 :next nil
+               :data (json-serialize '(:id "b9" :kind "tool" :title "Edit it?" :text "" :revision 1 :truncated :false
+                                       :detail (:content [(:type "diff" :path "/src/test"
+                                                           :oldText "a\n" :newText "b\n")])))))
+      (should (= 2 (length sent)))
+      ;; The diff opens the sandbox's file.
+      (cl-letf (((symbol-function 'find-file) (lambda (file) (setq visited file)))
+                ((symbol-function 'agent-shell-diff--jump-to-anchor) #'ignore))
+        (save-window-excursion
+          (goblins-acp-test--press "View (v)")
+          (with-current-buffer (window-buffer) (call-interactively #'agent-shell-diff-open-file)
+                               (agent-shell-diff-kill-buffer (current-buffer)))))
+      (should (equal visited "/goblins:s:/src/test"))
+      (goblins-acp-test--press "Deny")
+      (should (= 3 (length sent)))
+      (should (equal (plist-get (car sent) :params) '(:id "p" :option "no"))))))
+
+(ert-deftest goblins-acp-withdrawn-commands-disappear ()
+  (goblins-acp-test--viewer
+    (goblins-acp-test--change
+     '(:type "state" :state (:status "working" :commands [(:name "review" :description "Review it")])))
+    (should (= 1 (length (map-elt agent-shell--state :available-commands))))
+    (goblins-acp-test--change '(:type "state" :state (:status "working" :commands [])))
+    (should (= 0 (length (map-elt agent-shell--state :available-commands))))
+    (should (= 0 (goblins-acp-test--shown "review")))))
 
 (ert-deftest goblins-acp-shows-queue-subagents-and-trouble-above-the-prompt ()
   (goblins-acp-test--viewer
@@ -313,6 +357,14 @@ SENT has the requests, newest first, and FRAMES the exchange."
                                     :data (decode-coding-string data 'utf-8))))
     (goto-char (point-min))
     (mapc #'search-forward '("printf blåbær" "/src/test" "-before" "+after"))
+    ;; Binary data stays out of files on this computer.
+    (cl-letf (((symbol-function 'agent-shell--data-to-cache-file)
+               (lambda (&rest _) (ert-fail "Wrote a file"))))
+      (let ((tool (goblins-acp--tool
+                   '(:id "b5" :kind "tool" :detail
+                     (:content [(:type "content" :content (:type "image" :mimeType "image/png" :data "AAAA"))])))))
+        (should (equal "[image/png, not shown]"
+                       (agent-shell--tool-call-update-output-markdown tool)))))
     ;; Following ends with the first change after it is folded.
     (goblins-acp-test--change '(:type "invalidate" :id "b4" :revision 3))
     (should (equal (plist-get (car sent) :method) "block"))
@@ -321,6 +373,11 @@ SENT has the requests, newest first, and FRAMES the exchange."
     (search-forward "Run tests")
     (agent-shell-ui-toggle-fragment)
     (goblins-acp-test--change '(:type "invalidate" :id "b4" :revision 4))
+    (should (equal (plist-get (car sent) :method) "collapse"))
+    ;; So does reading a large result.
+    (goblins-acp--fetch "b4")
+    (goblins-acp--receive (list :id (plist-get (car sent) :id)
+                                :result '(:id "b4" :revision 4 :offset 0 :next 1 :data "{")))
     (should (equal (plist-get (car sent) :method) "collapse"))))
 
 (ert-deftest goblins-acp-finished-turns-fold-their-tools ()

@@ -48,9 +48,10 @@
 (defvar-local goblins-acp--activities nil "Expanded activity ID to background turns.")
 (defvar-local goblins-acp--details nil "Followed block ID to full block or the symbol loading.")
 (defvar-local goblins-acp--fetches nil "Block ID to current fetch token.")
+(defvar-local goblins-acp--blocks nil "Block ID to `goblins-acp--drawn'.")
 (defvar-local goblins-acp--timer nil)
 (defvar-local goblins-acp--unacknowledged nil
-  "Texts sent to the sandbox whose acceptance is still unknown.")
+  "Alist of texts sent to the sandbox, newest first, to whether it refused.")
 (defvar-local goblins-acp--error nil)
 (defvar-local goblins-acp--stderr nil)
 (defvar-local goblins-acp--loss nil "Reason the relay ended before a clean detach.")
@@ -214,6 +215,9 @@
                (and next (/= next (+ offset (string-bytes data)))))
            (remhash id goblins-acp--fetches)
            (goblins-acp--fetch id))
+          ;; Someone folded it before all of it was here.
+          ((and next (gethash id goblins-acp--blocks) (goblins-acp--folded-p id))
+           (goblins-acp--collapse id))
           (next (goblins-acp--chunk id token rev next chunks))
           (t
            (let ((block (goblins-acp-read-block
@@ -372,14 +376,22 @@
 (defun goblins-acp--draft ()
   (substring-no-properties (or (agent-shell--prompt-input) "")))
 
-(defun goblins-acp--restore (texts)
-  "Append TEXTS to the draft."
-  (when (length> texts 0)
-    (let ((text (concat (unless (string-empty-p (goblins-acp--draft)) "\n\n")
-                        (string-join (append texts nil) "\n\n"))))
-      ;; Leave a reader further up where they are.
-      (if (eobp) (insert text)
-        (save-excursion (goto-char (point-max)) (insert text))))))
+(defun goblins-acp--restore (texts &optional first)
+  "Append TEXTS to the draft, or put them FIRST."
+  ;; Steering with the queue alone sends an empty text.
+  (when-let* ((texts (remove "" (append texts nil))))
+    (let ((text (string-join texts "\n\n"))
+          (empty (string-empty-p (goblins-acp--draft))))
+      (cond
+       ((and first (not empty))
+        (save-excursion
+          (goto-char (agent-shell--prompt-input-start))
+          (insert text "\n\n")))
+       (t
+        (unless empty (setq text (concat "\n\n" text)))
+        ;; Leave a reader further up where they are.
+        (if (eobp) (insert text)
+          (save-excursion (goto-char (point-max)) (insert text))))))))
 
 (defun goblins-acp--later (function &rest arguments)
   "Call FUNCTION with ARGUMENTS in this buffer from the event loop.
@@ -390,26 +402,33 @@ drop the connection."
                          (when (buffer-live-p buffer)
                            (with-current-buffer buffer (apply function arguments)))))))
 
+(defun goblins-acp--settle ()
+  "Return refused texts to the draft, in order, once no answer is awaited."
+  (unless (rassq nil goblins-acp--unacknowledged)
+    (goblins-acp--restore (nreverse (mapcar #'car goblins-acp--unacknowledged)) t)
+    (setq goblins-acp--unacknowledged nil)))
+
 (defun goblins-acp--send (method text accepted &optional refused)
   "Send TEXT with METHOD, then call ACCEPTED, or REFUSED with the error.
-A refused TEXT goes back into the draft.  One that was never acknowledged
-does when the connection is lost."
+A refused TEXT goes back before what was typed since.  One that was never
+acknowledged does when the connection is lost."
   (let* ((entry (list text))
          (refuse (lambda (err)
-                   (setq goblins-acp--unacknowledged (delq entry goblins-acp--unacknowledged))
+                   (setcdr entry t)
                    (goblins-acp--later (lambda ()
                                          (when refused (funcall refused err))
-                                         (goblins-acp--restore entry)))
+                                         (goblins-acp--settle)))
                    (goblins-acp--report err))))
     (setq goblins-acp--error nil)
+    (push entry goblins-acp--unacknowledged)
     (condition-case err
         (progn
           (unless goblins-acp--seq (user-error "The goblin is not connected"))
-          (push entry goblins-acp--unacknowledged)
           (goblins-acp--request
            method (list :text text)
            (lambda (result)
              (setq goblins-acp--unacknowledged (delq entry goblins-acp--unacknowledged))
+             (goblins-acp--later #'goblins-acp--settle)
              (goblins-acp-read-accepted result)
              (funcall accepted))
            refuse))
@@ -655,7 +674,6 @@ drawn cursor or summary."
 (cl-defstruct goblins-acp--drawn
   "What REGION shows of a block, as agent-shell's FRAGMENT."
   region kind fragment count text revision detail)
-(defvar-local goblins-acp--blocks nil "Block ID to `goblins-acp--drawn'.")
 
 (defconst goblins-acp--context
   '((:request-count) (:last-entry-type) (:last-agent-message-id) (:chunked-group-count . 0)
@@ -937,7 +955,8 @@ from both sides of POSITION, by moving their window past what is added."
     ;; One block agent-shell cannot draw must not hold up the chat.
     (with-demoted-errors "Goblins: could not show a block: %S"
       (pcase kind
-        ((or "user" "assistant" "thought") (goblins-acp--draw-text id drawn (plist-get best :text)))
+        ((or "user" "assistant" "thought")
+         (goblins-acp--draw-text id drawn (plist-get best :text) (eq t (plist-get best :truncated))))
         ("plan" (goblins-acp--update
                  "plan" (cons 'entries (map-elt (goblins-acp--alist (plist-get detail :detail)) 'entries))))
         (_ (let ((tool (goblins-acp--tool best)))
@@ -956,8 +975,8 @@ from both sides of POSITION, by moving their window past what is added."
           (_ "agent_message_chunk"))
    (cons 'messageId id) `(content . ((type . "text") (text . ,text)))))
 
-(defun goblins-acp--draw-text (id drawn text)
-  "Bring the message ID in DRAWN up to TEXT."
+(defun goblins-acp--draw-text (id drawn text preview)
+  "Bring the message ID in DRAWN up to TEXT, which may be only a PREVIEW."
   (let ((old (goblins-acp--drawn-text drawn))
         (kind (goblins-acp--drawn-kind drawn))
         (state agent-shell--state))
@@ -981,7 +1000,7 @@ from both sides of POSITION, by moving their window past what is added."
         (goblins-acp--announce (goblins-acp--region-start (goblins-acp--drawn-region drawn)) (point))
         (map-put! state :last-entry-type nil)))
      ;; A preview of what is already shown in full.
-     ((string-prefix-p text old) (setq text old))
+     ((and preview (string-prefix-p text old)) (setq text old))
      ((equal kind "user")
       (agent-shell-ui-update-text
        :namespace-id (map-elt state :request-count) :block-id (goblins-acp--drawn-fragment drawn)
@@ -1005,6 +1024,19 @@ from both sides of POSITION, by moving their window past what is added."
                text))))
     (setf (goblins-acp--drawn-text drawn) text)))
 
+(defun goblins-acp--inert (item)
+  "Return ITEM of a tool's content, naming binary data instead of holding it.
+agent-shell would write the data to a file on this computer."
+  (let* ((content (map-elt item 'content))
+         (resource (map-elt content 'resource)))
+    (if (or (map-elt content 'data) (map-elt resource 'blob))
+        `((type . "content")
+          (content . ((type . "text")
+                      (text . ,(format "[%s, not shown]"
+                                       (or (map-elt content 'mimeType) (map-elt resource 'mimeType)
+                                           (map-elt content 'type)))))))
+      item)))
+
 (defun goblins-acp--tool (block)
   "Return the tool call, subagent or unknown BLOCK as an ACP tool call."
   (let* ((kind (plist-get block :kind))
@@ -1012,7 +1044,8 @@ from both sides of POSITION, by moving their window past what is added."
          (text (plist-get block :text))
          (status (plist-get block :status))
          (output (map-elt raw 'rawOutput))
-         (content (when (equal kind "tool") (map-elt raw 'content))))
+         (content (when (equal kind "tool")
+                    (vconcat (mapcar #'goblins-acp--inert (map-elt raw 'content))))))
     ;; The first of two equal keys wins, so these override the agent's own.
     `((toolCallId . ,(goblins-acp--id block))
       (title . ,(concat (when (equal kind "subagent") "Subagent: ")
@@ -1124,21 +1157,31 @@ from both sides of POSITION, by moving their window past what is added."
        (options . ,(mapcar (lambda (choice)
                              `((optionId . ,(goblins-acp--id choice))
                                (name . ,(plist-get choice :label))
-                               (kind . ,(plist-get choice :kind))))
+                               ;; agent-shell would also interrupt the turn.
+                               (kind . ,(unless (equal (plist-get choice :kind) "reject_once")
+                                          (plist-get choice :kind)))))
                            options)))
      id)
     ;; agent-shell leaves out choices of a kind it does not know.  Offer them
-    ;; by name, without a key that would suggest what they mean.
-    (let* ((call (map-nested-elt agent-shell--state (list :tool-calls tool)))
+    ;; by name, without a key that would suggest what they mean.  Its diff
+    ;; viewer opens files, which are the sandbox's.
+    (let* ((host (goblins-acp--host))
+           (call (map-nested-elt agent-shell--state (list :tool-calls tool)))
            (actions (map-elt call :permission-actions))
+           (diffs (mapcar (lambda (diff)
+                            (let ((file (map-elt diff :file)))
+                              (if (or (null file) (string-prefix-p host file)) diff
+                                (map-insert diff :file (concat host file)))))
+                          (map-elt call :diffs)))
            (others (cl-remove-if (lambda (choice)
                                    (cl-find (goblins-acp--id choice) actions :test #'equal
                                             :key (lambda (action) (map-elt action :option-id))))
                                  (append options nil))))
-      (when others
+      (when (or others diffs)
         (agent-shell--save-tool-call
          agent-shell--state tool
-         `((:permission-actions
+         `((:diffs . ,diffs)
+           (:permission-actions
             . ,(append actions
                        (mapcar (lambda (choice)
                                  (let ((label (goblins--safe (plist-get choice :label))))
@@ -1293,10 +1336,15 @@ from both sides of POSITION, by moving their window past what is added."
         (goblins-acp--update "config_option_update" (cons 'configOptions (goblins-acp--options))))
       (when-let* ((usage (changed :usage)))
         (apply #'goblins-acp--update "usage_update" (goblins-acp--alist usage)))
-      (when-let* ((commands (changed :commands)) ((length> commands 0)))
+      (when-let* ((before (or (plist-get goblins-acp--told :commands) []))
+                  (commands (changed :commands))
+                  ((not (equal before commands))))
         (goblins-acp--update "available_commands_update"
                              (cons 'availableCommands
-                                   (vconcat (mapcar #'goblins-acp--alist commands))))))))
+                                   (vconcat (mapcar #'goblins-acp--alist commands))))
+        (when (length= commands 0)
+          (agent-shell-ui-delete-fragment
+           :namespace-id "bootstrapping" :block-id "available_commands_update" :no-undo t))))))
 
 (defun goblins-acp--loaded ()
   "Answer agent-shell's request to load the chat."
@@ -1315,7 +1363,7 @@ from both sides of POSITION, by moving their window past what is added."
       (funcall (cdr goblins-acp--load) (goblins-acp--acp-error err) nil)
       (setq goblins-acp--load nil))
     (when goblins-acp--prompt (goblins-acp--finish-prompt goblins-acp--prompt err))
-    (goblins-acp--restore (nreverse (mapcar #'car goblins-acp--unacknowledged)))
+    (goblins-acp--restore (nreverse (mapcar #'car goblins-acp--unacknowledged)) t)
     (setq goblins-acp--unacknowledged nil)))
 
 (defun goblins-acp--evict ()
@@ -1496,6 +1544,8 @@ goblin's directory."
                   ;; The sandbox decides how much of the chat to load.
                   agent-shell-session-restore-verbosity 'full
                   agent-shell-markdown-render-function #'goblins-acp--render-markdown
+                  ;; Only the sandbox approves anything by itself.
+                  agent-shell-permission-responder-function nil
                   agent-shell-busy-submit-default-function #'goblins-acp--queue
                   agent-shell-busy-submit-override-function #'goblins-acp--redirect)
       (add-hook 'agent-shell-ui-post-expand-fragment-at-point-hook #'goblins-acp--unfolded nil t)
