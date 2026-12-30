@@ -93,6 +93,17 @@ for line in sys.stdin:
                 text("a" * 100)
         if prompt in ("hold", "fail later", "switch", "cancel steering"):
             continue
+        if prompt in ("child stream", "child start"):
+            update("subagent_update", sessionId="worker", title="Worker", state=dict(state="running"))
+            for part in ("first", " answer"):
+                update("agent_message_chunk", source="worker", messageId="m1",
+                       content=dict(type="text", text=part))
+            if prompt == "child stream":
+                for _ in range(2000):
+                    update("agent_message_chunk", source="worker", messageId="m2",
+                           content=dict(type="text", text="🌲hello"))
+        if prompt == "child finish":
+            update("state_update", source="worker", state="idle")
         if prompt == "delegate":
             update("tool_call", toolCallId="shared", title="Main", status="completed")
             update("subagent_update", sessionId="child", title="Checker", state=dict(state="running"))

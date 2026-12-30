@@ -694,9 +694,9 @@ impl Client {
             let record = child.clone();
             self.changed = true;
             let key = format!("child:{id}");
-            if !self.history.active() && !self.replay {
-                self.history.patch_previous(&key, "", &record)?;
-            } else {
+            if self.history.patch_previous(&key, "", &record)? != history::Patch::Patched
+                && (self.history.active() || self.replay)
+            {
                 self.ensure_turn()?;
                 self.history.update("subagent", "", Some(record), Some(key));
             }
@@ -736,15 +736,16 @@ impl Client {
                 ));
                 format!("child-{role}:{session}")
             };
-            let text = if kind == "plan" {
-                record["entries"] = u["entries"].clone();
-                plan_text(u)
-            } else {
-                u["content"]["text"].as_str().unwrap_or_default().to_owned()
-            };
             self.ensure_turn()?;
-            self.history
-                .update("subagent", &text, Some(record), Some(key));
+            if kind == "plan" {
+                record["entries"] = u["entries"].clone();
+                self.history
+                    .update("subagent", &plan_text(u), Some(record), Some(key));
+            } else {
+                let text = u["content"]["text"].as_str().unwrap_or_default().to_owned();
+                self.history
+                    .child_text(key, text, record, u["messageId"].as_str());
+            }
         }
         Ok(())
     }
@@ -827,6 +828,7 @@ impl Client {
                     && self
                         .history
                         .patch_previous(&history::tool_key(u), tool_text, u)?
+                        != history::Patch::Current
                 {
                     return Ok(());
                 }
