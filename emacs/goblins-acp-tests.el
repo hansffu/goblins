@@ -487,6 +487,20 @@ SENT has the requests, newest first, and FRAMES the exchange."
     (goblins-acp-test--press "Submit")
     (should (equal (plist-get (plist-get (car sent) :params) :content) '(:way "right" :also ["lamp"])))))
 
+(ert-deftest goblins-acp-redrawn-questions-keep-a-cleared-default ()
+  (goblins-acp-test--viewer
+    (goblins-acp-test--pending
+     "working" '(:id "p" :title "Anything else?" :options []
+                 :form (:blocking t :schema (:type "object" :properties
+                                             (:note (:type "string" :title "Note" :default "include me"))))))
+    (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "")))
+      (goblins-acp-test--press "Note: include me"))
+    (goblins-acp--drop-regions)
+    (goblins-acp--render)
+    (should (= 1 (goblins-acp-test--shown "Anything else?")))
+    (goblins-acp-test--press "Submit")
+    (should (equal (plist-get (car sent) :params) '(:id "p" :action "accept" :content nil)))))
+
 (ert-deftest goblins-acp-questions-without-form-support-can-be-declined ()
   (cl-letf (((symbol-function 'goblins-acp--forms-p) #'ignore))
     (goblins-acp-test--viewer

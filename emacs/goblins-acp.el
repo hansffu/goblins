@@ -1294,7 +1294,7 @@ Return non-nil when there is a new form."
                       ((not (memq host goblins-acp--regions)))
                       ((not (goblins-acp--form-sent form))))
             ;; Its turn was drawn anew elsewhere, or is no longer loaded.
-            (goblins-acp--draw-question question (map-elt (goblins-acp--entry id) :values))))
+            (goblins-acp--draw-question question (goblins-acp--entry id))))
          ;; The tool tells agent-shell which fields belong together.
          ((and key (not form) (not (goblins-acp--detail key)))
           (setf (alist-get id goblins-acp--forms nil nil #'equal) 'waiting)
@@ -1304,8 +1304,9 @@ Return non-nil when there is a new form."
             (setq new (goblins-acp--forms-p))))))
     new))
 
-(defun goblins-acp--draw-question (question &optional values)
-  "Ask QUESTION at the end of the running turn, with the VALUES entered before."
+(defun goblins-acp--draw-question (question &optional entry)
+  "Ask QUESTION at the end of the running turn.
+Keep what the human entered in ENTRY, agent-shell's state of an earlier form."
   (let* ((id (goblins-acp--id question))
          (key (plist-get question :block))
          (live (goblins-acp--live))
@@ -1327,7 +1328,7 @@ Return non-nil when there is a new form."
               (requestedSchema . ,(goblins-acp--alist
                                    (plist-get (plist-get question :form) :schema))))
             id))
-         (when values (goblins-acp--change-form id :values values)))))
+         (when entry (goblins-acp--change-form id :values (map-elt entry :values))))))
     (setf (alist-get id goblins-acp--forms nil nil #'equal) form)))
 
 (defun goblins-acp--draw-plain-question (form question)
