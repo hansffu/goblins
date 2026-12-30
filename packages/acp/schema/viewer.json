@@ -257,6 +257,9 @@
         },
         "parent": {
           "type": "string"
+        },
+        "before": {
+          "type": "string"
         }
       },
       "required": [

@@ -25,10 +25,26 @@ fn turn(id: String, kind: &str, parent: Option<String>) -> Turn {
         id,
         kind: kind.into(),
         active: true,
+        before: None,
         parent,
         blocks: vec![],
         summary: None,
     }
+}
+
+// Keep the newest contiguous suffix on the wire. The local database
+// keeps the entire turn so an older page can use a stable block ID.
+fn window(mut turn: Turn) -> Result<Turn> {
+    let mut bytes = 0;
+    for (index, block) in turn.blocks.iter().enumerate().rev() {
+        bytes += serde_json::to_vec(block)?.len() + 1;
+        if bytes > 256 * 1024 && index + 1 < turn.blocks.len() {
+            turn.blocks.drain(..=index);
+            turn.before = Some(turn.blocks[0].id.clone());
+            break;
+        }
+    }
+    Ok(turn)
 }
 
 pub struct History {
@@ -96,7 +112,7 @@ impl History {
         self.db.execute("INSERT INTO turns(id,parent,body) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body,parent=excluded.parent",
             params![p.id,p.parent,serde_json::to_string(&p)?])?;
         if p.parent.as_ref().is_none_or(|id| self.follows.contains(id)) {
-            self.changes.push(Change::Turn { turn: p })
+            self.changes.push(Change::Turn { turn: window(p)? })
         }
         Ok(())
     }
@@ -357,7 +373,7 @@ impl History {
             }
             bytes += body.len();
             count += u64::from(slot);
-            turns.push(t);
+            turns.push(window(t)?);
         }
         turns.reverse();
         Ok(Page {
@@ -365,6 +381,26 @@ impl History {
             cursor: next,
         })
     }
+    pub fn blocks(&self, id: &str, before: &str) -> Result<Turn> {
+        let mut page = if let Some(current) = self.current.as_ref().filter(|t| t.id == id) {
+            let mut page = turn(current.id.clone(), &current.kind, current.parent.clone());
+            page.blocks = current.blocks.iter().map(preview).collect();
+            page
+        } else {
+            let body: String =
+                self.db
+                    .query_row("SELECT body FROM turns WHERE id=?", [id], |r| r.get(0))?;
+            serde_json::from_str(&body)?
+        };
+        let end = page
+            .blocks
+            .iter()
+            .position(|b| b.id == before)
+            .ok_or_else(|| anyhow::anyhow!("stale block cursor"))?;
+        page.blocks.truncate(end);
+        window(page)
+    }
+
     pub fn chunk(&mut self, id: String, revision: Option<u64>, offset: u64) -> Result<Chunk> {
         self.flush()?;
         let body: String = self

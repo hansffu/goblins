@@ -271,6 +271,14 @@
       ("turn"
        (let* ((turn (plist-get change :turn))
               (parent (plist-get turn :parent)))
+         ;; A completion can repeat only the tail of a large live turn.
+         (when-let* ((before (plist-get turn :before))
+                     (old (goblins-acp--turn (goblins-acp--id turn)))
+                     (blocks (plist-get old :blocks))
+                     (index (cl-position before blocks :key #'goblins-acp--id :test #'equal)))
+           (setf (plist-get turn :blocks) (append (cl-subseq blocks 0 index)
+                                                   (plist-get turn :blocks) nil)
+                 (plist-get turn :before) (plist-get old :before)))
          (if parent
              (when-let* ((group (gethash parent goblins-acp--activities)))
                (setcdr group (goblins-acp--upsert turn (cdr group))))
@@ -533,7 +541,24 @@ With STEER, redirect the current turn using queued input and the draft."
 (defun goblins-acp--lazy-p (block)
   (or (equal (plist-get block :kind) "tool") (eq (plist-get block :truncated) t)))
 
+(defun goblins-acp--older-blocks (id before)
+  "Prepend blocks of turn ID preceding BEFORE if the window still matches."
+  (goblins-acp--request
+   "blocks" (list :id id :before before)
+   (lambda (page)
+     (when-let* ((turn (goblins-acp--turn id))
+                 ((equal before (plist-get turn :before)))
+                 ((equal id (goblins-acp--id (goblins-acp-read-turn page)))))
+       (setf (plist-get turn :blocks) (append (plist-get page :blocks) (plist-get turn :blocks) nil)
+             (plist-get turn :before) (plist-get page :before))))))
+
 (defun goblins-acp--rows (turn)
+  (let ((before (plist-get turn :before))
+        (id (goblins-acp--id turn))
+        (rows (goblins-acp--content-rows turn)))
+    (if before (cons (list (cons 'older id) id 'older before nil) rows) rows)))
+
+(defun goblins-acp--content-rows (turn)
   (let* ((id (goblins-acp--id turn))
          (summary (plist-get turn :summary))
          (group (gethash id goblins-acp--activities)))
@@ -558,6 +583,10 @@ With STEER, redirect the current turn using queued input and the draft."
   (cl-destructuring-bind (id _turn type model expanded &optional extra complete) row
     (pcase type
       ('footer (goblins-acp--footer))
+      ('older
+       (goblins-acp--button "Earlier blocks in this turn"
+                            (lambda () (goblins-acp--older-blocks (cdr id) model)))
+       (insert "\n"))
       ('block
        (goblins-acp--fragment (if (consp extra) extra model) expanded complete)
        (when (and expanded (not (consp extra)) (eq t (plist-get model :truncated)))

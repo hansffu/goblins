@@ -102,6 +102,33 @@
       }
     },
     {
+      "name": "blocks",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "before",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "viewer.json#/definitions/Turn"
+        },
+        "required": true
+      }
+    },
+    {
       "name": "block",
       "paramStructure": "by-name",
       "params": [

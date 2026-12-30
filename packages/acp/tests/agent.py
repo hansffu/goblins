@@ -75,6 +75,10 @@ for line in sys.stdin:
         running = rid
         prompt = params["prompt"][0]["text"]
         text(prompt)
+        if prompt == "many blocks":
+            for i in range(150):
+                update("agent_message_chunk", messageId=str(i),
+                       content=dict(type="text", text=f"{i}:" + "a" * 4000))
         if prompt == "long":
             for _ in range(160):
                 text("a" * 100)
