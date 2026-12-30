@@ -516,5 +516,23 @@ input()"))
     (should-not (string-search "serialized preview" (buffer-string)))
     (should-not (string-search "child-1" (buffer-string)))))
 
+(ert-deftest goblins-acp-footer-hides-finished-children-without-removing-history ()
+  (goblins-test--viewer
+    (goblins-acp--change
+     '(:type "block" :turnId "t2"
+       :block (:id "child" :kind "subagent" :revision 1 :title "Checker" :text "Checked files")))
+    (goblins-acp--change
+     '(:type "state" :state (:status "working"
+                            :subagents [(:title "Checker" :status "idle" :description "Done checking")
+                                        (:title "Builder" :status "completed")
+                                        (:title "Runner" :status "running")])))
+    (goblins-acp--render)
+    (should (string-search "Checked files" (buffer-string)))
+    (should (string-search "Subagent  Runner" (buffer-string)))
+    (should-not (string-search "Subagent  Checker" (buffer-string)))
+    (should-not (string-search "Done checking" (buffer-string)))
+    (should-not (string-search "Subagent  Builder" (buffer-string)))
+    (should (= 3 (length (plist-get goblins-acp--state :subagents))))))
+
 (provide 'goblins-acp-tests)
 ;;; goblins-acp-tests.el ends here
