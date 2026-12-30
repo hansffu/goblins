@@ -225,16 +225,20 @@ because Emacs uses their identity to recognize redo history."
            (>= (point) (goblins-acp-demo--input)) (goblins-acp-demo--complete))
       (completion-at-point)
     (when (>= (point) (goblins-acp-demo--input)) (goto-char (point-min)))
-    (let ((button (next-button (point))))
-      (unless (agent-shell-ui-forward-block)
-        (goto-char (if button (button-start button) (goblins-acp-demo--input)))))))
+    (let ((button (next-button (point)))
+          (block (agent-shell-ui-forward-block)))
+      (cond ((and button (or (not block) (< (button-start button) block)))
+             (goto-char (button-start button)))
+            ((not block) (goto-char (goblins-acp-demo--input)))))))
 
 (defun goblins-acp-demo-previous ()
   "Visit the previous queue action or activity."
   (interactive)
-  (if-let* ((button (previous-button (point))))
-      (goto-char (button-start button))
-    (unless (agent-shell-ui-backward-block) (goto-char (point-max)))))
+  (let ((button (previous-button (point)))
+        (block (agent-shell-ui-backward-block)))
+    (cond ((and button (or (not block) (> (button-start button) block)))
+           (goto-char (button-start button)))
+          ((not block) (goto-char (point-max))))))
 
 (defun goblins-acp-demo-return ()
   "Activate at point or submit from the prompt."
@@ -261,7 +265,13 @@ because Emacs uses their identity to recognize redo history."
   "<remap> <comint-stop-subjob>" #'ignore)
 
 (with-eval-after-load 'evil
+  ;; Evil Collection binds physical Return separately in comint.  Route it
+  ;; through RET so the button and fragment maps under point still win.
+  (evil-define-key* '(normal insert) goblins-acp-demo-mode-map
+    (kbd "RET") #'goblins-acp-demo-return
+    (kbd "<return>") (kbd "RET"))
   (evil-define-key* 'normal goblins-acp-demo-mode-map
+    (kbd "<tab>") #'goblins-acp-demo-next
     (kbd "TAB") #'goblins-acp-demo-next
     (kbd "<backtab>") #'goblins-acp-demo-previous))
 
