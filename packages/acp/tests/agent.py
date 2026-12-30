@@ -10,9 +10,9 @@ def send(**fields):
     print(json.dumps(dict(jsonrpc="2.0", **fields), ensure_ascii=False), flush=True)
 
 
-def update(kind, **fields):
+def update(kind, *, source=None, **fields):
     send(method="session/update", params=dict(
-        sessionId=session, update=dict(sessionUpdate=kind, **fields)))
+        sessionId=source or session, update=dict(sessionUpdate=kind, **fields)))
 
 
 def text(value, kind="agent_message_chunk"):
@@ -51,6 +51,15 @@ for line in sys.stdin:
             text("replayed")
         send(id=rid, result=dict(sessionId=session, configOptions=controls))
     elif method == "session/set_config_option":
+        if running and prompt == "paused background":
+            send(id=rid, result=dict(configOptions=controls))
+            send(id=running, error=dict(code=-32000, message="turn failed"))
+            running = None
+            update("tool_call", toolCallId="bg", title="Build", status="pending")
+            send(id="bg-approval", method="session/request_permission",
+                 params=dict(sessionId=session, toolCall=dict(toolCallId="bg", title="Build"),
+                             options=[dict(optionId="yes", name="Allow", kind="allow_once")]))
+            continue
         if running and prompt == "switch":
             send(id=rid, error=dict(code=-32000, message="busy"))
             text("ready")
@@ -84,21 +93,43 @@ for line in sys.stdin:
                 text("a" * 100)
         if prompt in ("hold", "fail later", "switch", "cancel steering"):
             continue
+        if prompt == "delegate":
+            update("tool_call", toolCallId="shared", title="Main", status="completed")
+            update("subagent_update", sessionId="child", title="Checker", state=dict(state="running"))
+            update("agent_message_chunk", source="child", content=dict(type="text", text="child "))
+            update("tool_call", source="child", toolCallId="shared", title="Read", status="in_progress")
+            update("agent_message_chunk", source="child", content=dict(type="text", text="answer"))
+            update("usage_update", source="child", used=77, size=100)
+            update("config_option_update", source="child", configOptions=[])
+            update("agent_message_chunk", source="unrelated", content=dict(type="text", text="stray"))
+            send(id="child-approval", method="session/request_permission",
+                 params=dict(sessionId="child", toolCall=dict(toolCallId="shared", title="Read"),
+                             options=[dict(optionId="yes", name="Allow", kind="allow_once")]))
+            continue
         if prompt == "watch":
             update("tool_call", toolCallId="watch", title="Watcher", status="in_progress")
             update("tool_call_update", toolCallId="watch", rawOutput="started")
             finish()
             running = None
             update("tool_call_update", toolCallId="watch", _meta=dict(terminal_output_delta="tick"))
+            update("tool_call_update", toolCallId="unknown", status="completed")
             update("usage_update", used=42, size=100)
             continue
         if prompt == "paused background":
+            continue
+        if prompt == "failed":
             send(id=running, error=dict(code=-32000, message="turn failed"))
             running = None
-            update("tool_call", toolCallId="bg", title="Build", status="pending")
-            send(id="bg-approval", method="session/request_permission",
-                 params=dict(sessionId=session, toolCall=dict(toolCallId="bg", title="Build"),
+            continue
+        if prompt == "cancelled":
+            finish("cancelled")
+            running = None
+            continue
+        if prompt == "withdraw":
+            send(id=71, method="session/request_permission",
+                 params=dict(sessionId=session, toolCall=dict(toolCallId="x", title="Read"),
                              options=[dict(optionId="yes", name="Allow", kind="allow_once")]))
+            send(method="$/cancel_request", params=dict(requestId=71))
             continue
         if prompt == "background":
             finish()
@@ -149,6 +180,11 @@ for _ in range(400):
             send(id="write", method="fs/write_text_file", params=dict(
                 sessionId=session, path=written, content="one\ntwo\n"))
             continue
+        if prompt == "late":
+            update("tool_call_update", toolCallId="watch",
+                   _meta=dict(terminal_output_delta=dict(data=" done", terminal_id="watch")))
+            update("tool_call_update", toolCallId="watch", status="completed")
+            update("plan", entries=[dict(content="Read files", status="in_progress")])
         if prompt == "big":
             update("tool_call", toolCallId="a", title="Read", status="in_progress")
             update("tool_call", toolCallId="b", title="Other", status="pending")
@@ -185,6 +221,19 @@ for _ in range(400):
         finish("cancelled")
         if prompt == "cancel steering":
             send(id="steer", result=dict(outcome="failed"))
+        running = None
+    elif rid == "child-approval":
+        assert request["result"]["outcome"]["optionId"] == "yes"
+        update("tool_call_update", source="child", toolCallId="shared", status="completed")
+        update("state_update", source="child", state="idle")
+        update("subagent_update", sessionId="child", description="done")
+        text("parent answer")
+        finish()
+        running = None
+    elif rid == 71:
+        assert request["result"]["outcome"] == dict(outcome="cancelled")
+        text(" resumed")
+        finish()
         running = None
     elif rid == "bg-approval":
         assert request["result"]["outcome"]["outcome"] == "cancelled"

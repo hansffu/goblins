@@ -59,6 +59,23 @@ struct Steering {
     completion: Option<Value>,
     interrupt: Option<(u64, Value)>,
 }
+fn plan_text(u: &Value) -> String {
+    u["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            let status = entry["status"]
+                .as_str()
+                .unwrap_or("pending")
+                .replace('_', " ");
+            let content = entry["content"].as_str().unwrap_or_default();
+            format!("- {content} ({status})")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 struct Background {
     updated: Instant,
     cancelled: bool,
@@ -188,7 +205,8 @@ impl Client {
             .fs(acp::FileSystemCapabilities::new()
                 .read_text_file(true)
                 .write_text_file(true))
-            .terminal(true);
+            .terminal(true)
+            .subagents(acp::SubagentCapabilities::new());
         self.call(
             "init",
             "initialize",
@@ -378,6 +396,17 @@ impl Client {
         }
         Ok(())
     }
+    fn resume_queue(&mut self) -> Result<()> {
+        self.state.status = if self.history.active() {
+            "working"
+        } else {
+            "idle"
+        }
+        .into();
+        self.state.error = None;
+        self.changed = true;
+        self.advance()
+    }
     fn take_queue(&mut self) -> Vec<String> {
         self.changed = true;
         self.state.queue.drain(..).map(|q| q.text).collect()
@@ -402,7 +431,19 @@ impl Client {
         let p = &v["params"];
         if let Some(method) = v["method"].as_str() {
             match method {
-                "session/update" => self.update(&p["update"])?,
+                "session/update" => self.session_update(&p["sessionId"], &p["update"])?,
+                "$/cancel_request" => {
+                    if let Some(key) = self
+                        .permissions
+                        .iter()
+                        .find_map(|(key, id)| (id == &p["requestId"]).then(|| key.clone()))
+                    {
+                        let id = self.permissions.remove(&key).unwrap();
+                        self.state.pending.retain(|item| item.id != key);
+                        self.changed = true;
+                        self.permission(id, None)?;
+                    }
+                }
                 "session/request_permission" => {
                     let options = p["options"]
                         .as_array()
@@ -420,10 +461,11 @@ impl Client {
                     }
                     let key = self.history.id("p");
                     self.permissions.insert(key.clone(), id.clone());
+                    let tool = self.scoped_tool(&p["sessionId"], &p["toolCall"]);
                     self.state.pending.push(viewer::Pending {
                         id: key,
-                        block: self.history.permission_block(&p["toolCall"]),
-                        title: p["toolCall"]["title"]
+                        block: self.history.permission_block(&tool),
+                        title: tool["title"]
                             .as_str()
                             .unwrap_or("Permission requested")
                             .into(),
@@ -496,7 +538,7 @@ impl Client {
                         .context("missing ACP session id")?
                         .into()
                 }
-                controls::update(&mut self.state.controls, result);
+                self.update_controls(result);
                 if self.bypass
                     && let Some((c, o)) = self.state.controls.iter().find_map(|c| {
                         if !c.id.ends_with("mode") && !c.id.contains("permission") {
@@ -541,7 +583,7 @@ impl Client {
                     if let Some(control) = self.state.controls.iter_mut().find(|c| c.id == key) {
                         control.value = value
                     }
-                    controls::update(&mut self.state.controls, result);
+                    self.update_controls(result);
                 }
                 self.changed = true;
                 self.advance()?;
@@ -563,14 +605,14 @@ impl Client {
                         result["stopReason"].as_str(),
                         Some("end_turn" | "stop_sequence")
                     );
-                let unattended = self.history.background() && self.state.queue.is_empty();
+                let queue_empty = self.state.queue.is_empty();
                 self.history.end(success)?;
                 if success || self.cancelling {
                     if self.state.status != "paused" {
                         self.state.status = "idle".into()
                     }
                 } else {
-                    self.state.status = if unattended { "idle" } else { "paused" }.into();
+                    self.state.status = if queue_empty { "idle" } else { "paused" }.into();
                     self.state.error =
                         error.or_else(|| Some(format!("turn stopped: {}", result["stopReason"])));
                 }
@@ -583,6 +625,148 @@ impl Client {
         Ok(())
     }
 
+    fn scoped_tool(&self, session: &Value, tool: &Value) -> Value {
+        let mut scoped = tool.clone();
+        scoped["sessionId"] = session.clone();
+        if let Some(child) = self
+            .state
+            .subagents
+            .iter()
+            .find(|c| c["sessionId"] == *session)
+            && let Some(title) = tool["title"].as_str()
+        {
+            scoped["title"] = json!(format!(
+                "{}: {title}",
+                child["title"].as_str().unwrap_or("Subagent")
+            ));
+        }
+        scoped
+    }
+
+    // Both adapters announce a child on its parent, then send the child's
+    // own messages on a separate session. Only root updates own chat controls.
+    fn session_update(&mut self, session: &Value, u: &Value) -> Result<()> {
+        let kind = u["sessionUpdate"].as_str().unwrap_or_default();
+        let root = self.session.is_empty() || session == &self.session;
+        if !root
+            && !self
+                .state
+                .subagents
+                .iter()
+                .any(|child| child["sessionId"] == *session)
+        {
+            return Ok(());
+        }
+        if matches!(kind, "tool_call" | "tool_call_update") {
+            return self.update(&self.scoped_tool(session, u));
+        }
+        if kind == "subagent_update" || (!root && kind == "state_update") {
+            let id = if kind == "subagent_update" {
+                &u["sessionId"]
+            } else {
+                session
+            };
+            let Some(name) = id.as_str() else {
+                return Ok(());
+            };
+            if name == self.session {
+                return Ok(());
+            }
+            let children = &mut self.state.subagents;
+            let child = if let Some(index) = children.iter().position(|c| c["sessionId"] == *id) {
+                &mut children[index]
+            } else {
+                children.push(json!({"sessionId":id,"parentSessionId":session,"title":name,"status":"unknown"}));
+                children.last_mut().unwrap()
+            };
+            for field in ["title", "description"] {
+                if u[field].is_string() {
+                    child[field] = u[field].clone()
+                }
+            }
+            if let Some(status) = u["state"]["state"]
+                .as_str()
+                .or_else(|| u["state"].as_str())
+                .or_else(|| u["status"].as_str())
+            {
+                child["status"] = json!(status);
+            }
+            let record = child.clone();
+            self.changed = true;
+            let key = format!("child:{id}");
+            if !self.history.active() && !self.replay {
+                self.history.patch_previous(&key, "", &record)?;
+            } else {
+                self.ensure_turn()?;
+                self.history.update("subagent", "", Some(record), Some(key));
+            }
+            return Ok(());
+        }
+        if root {
+            return self.update(u);
+        }
+        if matches!(
+            kind,
+            "agent_message_chunk"
+                | "agent_message"
+                | "agent_thought_chunk"
+                | "user_message_chunk"
+                | "plan"
+        ) {
+            let child = self
+                .state
+                .subagents
+                .iter()
+                .find(|c| c["sessionId"] == *session)
+                .unwrap()
+                .clone();
+            let mut record = child;
+            let role = match kind {
+                "agent_thought_chunk" => "thought",
+                "user_message_chunk" => "prompt",
+                "plan" => "plan",
+                _ => "answer",
+            };
+            let key = if role == "answer" {
+                format!("child:{session}")
+            } else {
+                record["title"] = json!(format!(
+                    "{} ({role})",
+                    record["title"].as_str().unwrap_or_default()
+                ));
+                format!("child-{role}:{session}")
+            };
+            let text = if kind == "plan" {
+                record["entries"] = u["entries"].clone();
+                plan_text(u)
+            } else {
+                u["content"]["text"].as_str().unwrap_or_default().to_owned()
+            };
+            self.ensure_turn()?;
+            self.history
+                .update("subagent", &text, Some(record), Some(key));
+        }
+        Ok(())
+    }
+
+    fn ensure_turn(&mut self) -> Result<()> {
+        if !self.history.active() {
+            self.history.begin(false)?;
+            if !self.replay {
+                self.background = Some(Background {
+                    updated: Instant::now(),
+                    cancelled: false,
+                });
+                if self.state.status == "idle" {
+                    self.state.status = "working".into()
+                }
+                self.changed = true;
+            }
+        } else if let Some(bg) = &mut self.background {
+            bg.updated = Instant::now();
+        }
+        Ok(())
+    }
     fn update(&mut self, u: &Value) -> Result<()> {
         let kind = u["sessionUpdate"].as_str().unwrap_or_default();
         let text = u["content"]["text"].as_str().unwrap_or_default();
@@ -592,7 +776,6 @@ impl Client {
                 | "current_mode_update"
                 | "available_commands_update"
                 | "usage_update"
-                | "subagent_update"
         ) {
             self.changed = true
         }
@@ -610,9 +793,7 @@ impl Client {
                     })
                     .collect()
             }
-            "config_option_update" | "current_mode_update" => {
-                controls::update(&mut self.state.controls, u)
-            }
+            "config_option_update" | "current_mode_update" => self.update_controls(u),
             "usage_update" => {
                 self.state.usage = Some(u.clone());
                 // Claude includes cost on the cycle result, not on token updates.
@@ -632,60 +813,36 @@ impl Client {
                     self.history.update("user", text, detail, None)
                 }
             }
-            // A watcher can keep emitting output after its turn. A patch
-            // alone must neither start work nor extend another cycle.
-            "tool_call_update"
-                if u["status"].is_null() && !self.history.has_tool(&u["toolCallId"]) => {}
             "agent_message_chunk"
             | "agent_thought_chunk"
             | "tool_call"
             | "tool_call_update"
             | "plan"
-            | "subagent_update"
             | "agent_message" => {
-                if !self.history.active() {
-                    self.history.begin(false)?;
-                    if !self.replay {
-                        self.background = Some(Background {
-                            updated: Instant::now(),
-                            cancelled: false,
-                        });
-                        if self.state.status == "idle" {
-                            self.state.status = "working".into()
-                        }
-                        self.changed = true;
-                    }
-                } else if let Some(bg) = &mut self.background {
-                    bg.updated = Instant::now();
+                let tool_text = u["content"][0]["content"]["text"]
+                    .as_str()
+                    .or_else(|| u["rawOutput"].as_str())
+                    .unwrap_or_default();
+                if kind == "tool_call_update"
+                    && self
+                        .history
+                        .patch_previous(&history::tool_key(u), tool_text, u)?
+                {
+                    return Ok(());
                 }
+                self.ensure_turn()?;
                 match kind {
                     "tool_call" | "tool_call_update" => {
-                        let key = format!("tool:{}", u["toolCallId"]);
-                        let preview = u["content"][0]["content"]["text"]
-                            .as_str()
-                            .or_else(|| u["rawOutput"].as_str())
-                            .unwrap_or_default();
+                        let key = history::tool_key(u);
                         self.history
-                            .update("tool", preview, Some(u.clone()), Some(key))
+                            .update("tool", tool_text, Some(u.clone()), Some(key))
                     }
                     "plan" => self.history.update(
                         "plan",
-                        &u["entries"].to_string(),
+                        &plan_text(u),
                         Some(u.clone()),
                         Some("plan".into()),
                     ),
-                    "subagent_update" => {
-                        self.state
-                            .subagents
-                            .retain(|s| s["sessionId"] != u["sessionId"]);
-                        self.state.subagents.push(u.clone());
-                        self.history.update(
-                            "subagent",
-                            text,
-                            Some(u.clone()),
-                            Some(format!("child:{}", u["sessionId"])),
-                        )
-                    }
                     _ => {
                         let role = if kind == "agent_thought_chunk" {
                             "thought"
@@ -953,20 +1110,15 @@ impl Client {
                     return Ok(());
                 }
                 returned = self.take_queue();
+                if self.state.status == "paused" {
+                    self.resume_queue()?;
+                }
             }
             Request::Continue {} => {
                 if self.state.status != "paused" {
                     reject!(-32003, "queue is not paused")
                 }
-                self.state.status = if self.history.active() {
-                    "working"
-                } else {
-                    "idle"
-                }
-                .into();
-                self.state.error = None;
-                self.changed = true;
-                self.advance()?;
+                self.resume_queue()?;
             }
             Request::Remove { id } => {
                 let Some(i) = self.state.queue.iter().position(|q| q.id == id) else {

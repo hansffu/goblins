@@ -45,7 +45,13 @@ fn choices(options: &Value) -> Vec<Choice> {
     }
     result
 }
-pub fn update(controls: &mut Vec<Control>, data: &Value) {
+impl crate::Client {
+    pub(super) fn update_controls(&mut self, data: &Value) {
+        update(&mut self.state.controls, data, self.claude, self.bypass);
+    }
+}
+
+fn update(controls: &mut Vec<Control>, data: &Value, claude: bool, bypass: bool) {
     if let Some(options) = data["configOptions"].as_array() {
         controls.retain(|c| c.id.starts_with("legacy/"));
         for o in options {
@@ -104,8 +110,30 @@ pub fn update(controls: &mut Vec<Control>, data: &Value) {
             });
         }
     }
+    // Both configure and legacy set_mode validate against these choices.
+    // Codex's other presets replace the launcher's sandbox or approval policy.
+    if !claude {
+        let allowed = if bypass {
+            "agent-full-access"
+        } else {
+            "permission-profile:goblins"
+        };
+        controls.retain_mut(|c| {
+            if matches!(c.id.as_str(), "mode" | "legacy/mode") {
+                c.options.retain(|o| o.id == allowed);
+                return !c.options.is_empty();
+            }
+            true
+        });
+    }
     if let Some(mode) = data["currentModeId"].as_str()
-        && let Some(c) = controls.iter_mut().find(|c| c.id.ends_with("mode"))
+        && let Some(c) = controls.iter_mut().find(|c| {
+            if claude {
+                c.id.ends_with("mode")
+            } else {
+                matches!(c.id.as_str(), "mode" | "legacy/mode")
+            }
+        })
     {
         c.value = mode.into()
     }
@@ -136,5 +164,56 @@ pub fn request(session: &str, c: &Control, value: &str) -> (&'static str, Value)
                 json!({"sessionId":session,"configId":c.id,"value":value}),
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codex_mode_stays_with_the_launch_policy_across_config_refreshes() {
+        let config = json!({"configOptions":[
+            {"id":"collaboration_mode","currentValue":"plan","options":[{"value":"plan"},{"value":"default"}]},
+            {"id":"mode","currentValue":"permission-profile:goblins","options":[
+                {"group":"sandbox-modes","options":[{"value":"agent"},{"value":"agent-full-access"}]},
+                {"group":"permission-profiles","options":[{"value":"permission-profile:goblins"},{"value":"permission-profile:other"}]}
+            ]}
+        ]});
+        let mut controls = vec![];
+        update(&mut controls, &config, true, false);
+        assert_eq!(controls[1].options.len(), 4);
+        for (bypass, expected) in [
+            (false, "permission-profile:goblins"),
+            (true, "agent-full-access"),
+        ] {
+            update(&mut controls, &config, false, bypass);
+            update(
+                &mut controls,
+                &json!({"currentModeId":expected}),
+                false,
+                bypass,
+            );
+            assert_eq!(controls[0].value, "plan");
+            assert_eq!(controls[0].options.len(), 2);
+            assert_eq!(controls[1].options.len(), 1);
+            assert_eq!(controls[1].options[0].id, expected);
+        }
+    }
+
+    #[test]
+    fn legacy_mode_cannot_restore_a_forbidden_codex_choice() {
+        let modes = json!({"modes":{"currentModeId":"agent","availableModes":[
+            {"id":"agent"},{"id":"agent-full-access"}
+        ]}});
+        let mut controls = vec![];
+        update(&mut controls, &modes, false, false);
+        assert!(controls.is_empty());
+        update(&mut controls, &modes, false, true);
+        assert_eq!(controls[0].id, "legacy/mode");
+        assert_eq!(controls[0].options.len(), 1);
+        assert_eq!(controls[0].options[0].id, "agent-full-access");
+        update(&mut controls, &modes, true, false);
+        assert_eq!(controls[0].options.len(), 2);
     }
 }
