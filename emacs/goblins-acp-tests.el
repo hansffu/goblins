@@ -70,7 +70,9 @@ SENT has the requests, newest first, and FRAMES the exchange."
       (cl-letf (((symbol-function 'file-attributes)
                  (lambda (file &rest args)
                    (if (equal file "/goblins:s:/")
-                       (progn (push file opened) (signal (or failure 'file-error) '("Unavailable")))
+                       (progn
+                         (push (cons file tramp-error-show-message-timeout) opened)
+                         (signal (or failure 'file-error) '("Unavailable")))
                      (apply attributes file args)))))
         (goblins-acp-test--with-chat
           (setq goblins--session-key '("/state" "instance" "s")
@@ -80,7 +82,7 @@ SENT has the requests, newest first, and FRAMES the exchange."
           (goblins-acp--render)
           (should goblins-acp--told)
           (goblins-acp--render)
-          (should (equal opened (and enabled '("/goblins:s:/"))))
+          (should (equal opened (and enabled '(("/goblins:s:/")))))
           (should (eq enabled (goblins-tramp--host-in-use-p "s"))))
         (should-not (goblins-tramp--host-in-use-p "s"))))))
 

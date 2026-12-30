@@ -264,7 +264,9 @@ or ID: release it unless a running goblin now has that name."
   "Keep the connection to pinned ROOT open for the current buffer."
   (setq goblins-tramp--held-host (file-remote-p root 'host))
   (unless (file-remote-p root nil t)
-    (file-attributes root)))
+    ;; An automatic probe must not pause to show a TRAMP error buffer.
+    (let ((tramp-error-show-message-timeout nil))
+      (file-attributes root))))
 
 (defun goblins-tramp--unhold ()
   "Stop keeping this buffer's goblin connection open."
