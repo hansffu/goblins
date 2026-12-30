@@ -353,7 +353,8 @@ jobs:
         id: build
         env:
           # Beside the goblins package; test_features.py checks that none is missing.
-          INSTALLED: rust-sandbox-cli rust-mount-helper secrets-sandbox worktrees-sandbox rust-adapter-claude rust-adapter-codex rust-acp docker-engine rust-guest-agent box-docker vm-runner box-image
+          # The local wrapper references the upstream BoxLite runtime.
+          INSTALLED: rust-sandbox-cli rust-mount-helper secrets-sandbox worktrees-sandbox rust-adapter-claude rust-adapter-codex rust-acp docker-engine rust-guest-agent box-docker vm-runner.unwrapped box-image
         run: |
           read -ra installed <<< "$INSTALLED"
           paths=$(nix build --no-link --print-out-paths --print-build-logs \

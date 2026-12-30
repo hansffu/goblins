@@ -17,7 +17,6 @@ let
     sourceRoot = "source/packages/vm-runner";
     cargoLock.lockFile = ./Cargo.lock;
     nativeBuildInputs = [
-      pkgs.makeWrapper
       pkgs.pkg-config
       pkgs.protobuf
     ];
@@ -58,39 +57,49 @@ let
       dontFixup = true;
     }
   );
+  # Cache the tested executable without redistributing the BoxLite runtime.
+  unwrapped = pkgs.rustPlatform.buildRustPackage (
+    build
+    // {
+      pname = "goblins-vm-runner";
+      src = lib.fileset.toSource {
+        root = ../..;
+        fileset = lib.fileset.unions (
+          [
+            ./Cargo.toml
+            ./Cargo.lock
+            ./src
+          ]
+          ++ map (name: ../../libs + "/${name}") libs
+        );
+      };
+      # Cargo compares times: the dependencies are newer than their sources, and
+      # our code is newer than its empty stand-in.
+      preBuild = ''
+        cp -r ${dependencies} target
+        chmod -R u+w target
+        find target -type f -exec touch -r target {} +
+        find ../../packages ../../libs -name target -prune -o -type f -exec touch {} +
+      '';
+    }
+  );
 in
-pkgs.rustPlatform.buildRustPackage (
-  build
-  // {
-    pname = "goblins-vm-runner";
-    src = lib.fileset.toSource {
-      root = ../..;
-      fileset = lib.fileset.unions (
-        [
-          ./Cargo.toml
-          ./Cargo.lock
-          ./src
-        ]
-        ++ map (name: ../../libs + "/${name}") libs
-      );
-    };
-    # Cargo compares times: the dependencies are newer than their sources, and
-    # our code is newer than its empty stand-in.
-    preBuild = ''
-      cp -r ${dependencies} target
-      chmod -R u+w target
-      find target -type f -exec touch -r target {} +
-      find ../../packages ../../libs -name target -prune -o -type f -exec touch {} +
-    '';
-    # BoxLite's jail check runs "true" from PATH.
-    postInstall = ''
-      wrapProgram "$out/bin/goblins-vm-runner" \
-        --set BOXLITE_RUNTIME_DIR ${runtime} \
-        --prefix PATH : ${pkgs.coreutils}/bin
-    '';
+pkgs.runCommand "goblins-vm-runner-${build.version}"
+  {
+    nativeBuildInputs = [ pkgs.makeWrapper ];
     passthru = {
-      inherit runtime makeImage dependencies;
+      inherit
+        runtime
+        makeImage
+        dependencies
+        unwrapped
+        ;
       image = makeImage { };
     };
   }
-)
+  ''
+    # BoxLite's jail check runs "true" from PATH.
+    makeWrapper ${unwrapped}/bin/goblins-vm-runner "$out/bin/goblins-vm-runner" \
+      --set BOXLITE_RUNTIME_DIR ${runtime} \
+      --prefix PATH : ${pkgs.coreutils}/bin
+  ''

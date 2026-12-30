@@ -169,6 +169,9 @@ class FeatureTests(unittest.TestCase):
         packages = set(re.findall(
             r"^  ([a-z-]+) = (?:\(?import \.\./(?:packages|features)/|vmRunner(?:\.image)?;)",
             checks, re.MULTILINE))
+        # Publish the compiled runner without the third-party runtime in its wrapper.
+        packages.remove("vm-runner")
+        packages.add("vm-runner.unwrapped")
         # The goblins package holds these; a new package belongs here or in the list.
         inside = {"rust-daemon", "rust-supervisor-bwrap", "secrets-host"}
         self.assertLessEqual(inside, packages)

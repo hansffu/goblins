@@ -88,7 +88,7 @@ To pin a specific [[https://github.com/hansffu/goblins/releases][release]], use 
 
 ** Binary cache
 
-The public cache provides prebuilt Goblins packages, including the ACP client, mount helper, BoxLite runner and runtime, and default box image. Add it to your NixOS configuration:
+The public cache provides prebuilt Goblins packages, including the ACP client, mount helper, compiled BoxLite runner, and default box image. Nix fetches the BoxLite runtime from upstream and builds a small wrapper locally. Add it to your NixOS configuration:
 
 #+begin_src nix
 nix.settings = {
