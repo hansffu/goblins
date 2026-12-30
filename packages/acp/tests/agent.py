@@ -25,6 +25,7 @@ def finish(reason="end_turn"):
 
 def control(name, values):
     return dict(id=name, name=name, type="select", currentValue=values[0],
+                category="thought_level" if name == "effort" else name,
                 options=[dict(value=v, name=v) for v in values])
 
 
@@ -180,7 +181,7 @@ for line in sys.stdin:
             continue
         if prompt == "approve":
             send(id="permission", method="session/request_permission",
-                 params=dict(sessionId=session, toolCall=dict(toolCallId="t", title="Read"),
+                 params=dict(sessionId=session, toolCall=dict(toolCallId="t", title="Read", kind="read"),
                              options=[dict(optionId="no", name="Deny", kind="reject_once"),
                                       dict(optionId="yes", name="Allow", kind="allow_once")]))
             continue

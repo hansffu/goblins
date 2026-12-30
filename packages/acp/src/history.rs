@@ -22,6 +22,7 @@ fn preview(b: &Block) -> Block {
         truncated: end < b.text.len() || b.detail.is_some(),
         title: b.title.clone(),
         status: b.status.clone(),
+        category: b.category.clone(),
         detail: None,
     }
 }
@@ -33,6 +34,9 @@ fn patch(b: &mut Block, text: &str, detail: Option<Value>) {
         }
         if let Some(status) = d["status"].as_str() {
             b.status = Some(status.into())
+        }
+        if let Some(category) = d["kind"].as_str() {
+            b.category = Some(category.chars().take(64).collect())
         }
         if b.kind == "subagent" && !d["entries"].is_array() {
             b.text.push_str(text)
@@ -377,6 +381,7 @@ impl History {
                 text: String::new(),
                 title: None,
                 status: None,
+                category: None,
                 truncated: false,
                 detail: None,
             });

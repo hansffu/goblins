@@ -9,15 +9,15 @@ ROOT = HERE.parents[2]
 
 # Prefix ? on a type permits null. Suffix ? on a field permits omission.
 records = {
-    "Choice": "id:string label:string",
+    "Choice": "id:string label:string kind?:string",
     "Queued": "id:string text:string",
     "Pending": "id:string title:string options:Choice[] block?:string",
-    "Control": "id:string label:string value:string options:Choice[]",
+    "Control": "id:string label:string value:string options:Choice[] category?:string",
     "Command": "name:string description:string",
     "State": ("status:string queue:Queued[] pending:Pending[] controls:Control[] "
               "commands:Command[] usage:?object subagents:object[] error:?string"),
     "Block": ("id:string kind:string revision:integer text:string truncated:boolean "
-              "title?:string status?:string detail?:object"),
+              "title?:string status?:string category?:string detail?:object"),
     "Summary": "count:?integer participants:string[] assessment:string",
     "Turn": "id:string kind:string active:boolean blocks:Block[] summary?:Summary parent?:string before?:string",
     "Page": "turns:Turn[] cursor:?string",

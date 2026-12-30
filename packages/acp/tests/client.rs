@@ -233,7 +233,14 @@ fn permission_is_session_owned_and_bypass_uses_kind() {
         v.snapshot();
         v.submit("approve");
         if !bypass {
-            v.until(|s| s["state"]["pending"][0].is_object());
+            let asked = v.until(|s| s["state"]["pending"][0].is_object());
+            let blocks = asked["turns"][0]["blocks"].as_array().unwrap();
+            assert_eq!(blocks.last().unwrap()["category"], "read");
+            let options = &asked["state"]["pending"][0]["options"];
+            assert_eq!(options[0]["kind"], "reject_once");
+            assert_eq!(options[1]["kind"], "allow_once");
+            let effort = &asked["state"]["controls"][1];
+            assert_eq!(effort["category"], "thought_level");
             v.detach();
             v = s.connect();
             let id = v.snapshot()["state"]["pending"][0]["id"].clone();

@@ -475,6 +475,7 @@ impl Client {
                                 Some(viewer::Choice {
                                     id: o["optionId"].as_str()?.into(),
                                     label: o["name"].as_str()?.into(),
+                                    kind: o["kind"].as_str().map(str::to_owned),
                                 })
                             })
                             .collect(),

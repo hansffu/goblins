@@ -40,6 +40,7 @@ fn choices(options: &Value) -> Vec<Choice> {
             result.push(Choice {
                 id: id.into(),
                 label: option["name"].as_str().unwrap_or(id).into(),
+                kind: None,
             })
         }
     }
@@ -61,6 +62,7 @@ fn update(controls: &mut Vec<Control>, data: &Value, claude: bool, bypass: bool)
                     .map(|s| Choice {
                         id: s.into(),
                         label: s.into(),
+                        kind: None,
                     })
                     .into()
             } else {
@@ -75,6 +77,7 @@ fn update(controls: &mut Vec<Control>, data: &Value, claude: bool, bypass: bool)
                     .map(str::to_owned)
                     .unwrap_or_else(|| value.to_string()),
                 options,
+                category: o["category"].as_str().map(str::to_owned),
             });
         }
     }
@@ -98,6 +101,7 @@ fn update(controls: &mut Vec<Control>, data: &Value, claude: bool, bypass: bool)
                     Some(Choice {
                         id: id.into(),
                         label: o["name"].as_str().unwrap_or(id).into(),
+                        kind: None,
                     })
                 })
                 .collect();
@@ -107,6 +111,7 @@ fn update(controls: &mut Vec<Control>, data: &Value, claude: bool, bypass: bool)
                 label: name.into(),
                 value: data[key][current].as_str().unwrap_or_default().into(),
                 options,
+                category: Some(name.into()),
             });
         }
     }
