@@ -443,6 +443,26 @@ SENT has the requests, newest first, and FRAMES the exchange."
       (should (equal opened "/goblins:s:/tmp/riddler-guesses.svg"))
       (should (equal (goblins-pin "s") goblins--session-key)))))
 
+(ert-deftest goblins-acp-previews-image-markup-and-standalone-links ()
+  (with-temp-buffer
+    (setq-local goblins--session-key '("/state" "instance" "s"))
+    (let ((goblins--pins (make-hash-table :test #'equal))
+          previews)
+      (insert "See [link](/tmp/a.svg) and ![Chart](/tmp/b.svg).\n\n  [Plot](/tmp/c.svg)  \n")
+      (cl-letf (((symbol-function 'image-supported-file-p) (lambda (_) 'svg))
+                ((symbol-function 'agent-shell-markdown--resolve-image-url) #'identity)
+                ((symbol-function 'agent-shell-markdown--show-file-preview)
+                 (lambda (&rest args) (push (plist-get args :path) previews))))
+        (goblins-acp--render-markdown :complete t))
+      (should (equal (nreverse previews) '("/goblins:s:/tmp/b.svg" "/goblins:s:/tmp/c.svg")))
+      (goto-char (point-min))
+      (search-forward "link")
+      (should (get-text-property (1- (point)) 'face))
+      (dolist (label '("Chart" "Plot"))
+        (search-forward label)
+        (should-not (get-text-property (1- (point)) 'face))
+        (should-not (get-text-property (1- (point)) 'font-lock-face))))))
+
 (ert-deftest goblins-acp-shows-plans-and-subagent-activity ()
   (goblins-acp-test--viewer
     (goblins-acp-test--change '(:type "block" :turnId "t2"

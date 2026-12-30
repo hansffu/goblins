@@ -1486,12 +1486,23 @@ Only agent-shell's own remote image support may preview a linked image."
                    'cursor-sensor-functions nil))
             ;; Let agent-shell decide whether the TRAMP file can be previewed.
             ;; Earlier releases only support local images.  Leave the link then.
-            (when (and render-images (get-text-property start 'goblins-acp-image)
+            (when (and render-images
                        (fboundp 'agent-shell-markdown--show-file-preview)
                        (image-supported-file-p file)
-                       (agent-shell-markdown--resolve-image-url file))
-              (agent-shell-markdown--show-file-preview
-               :start start :end end :path file :image-cache-directory image-cache-directory))))))))
+                       (or (get-text-property start 'goblins-acp-image)
+                           (and (not (text-property-not-all start end 'display nil))
+                                (save-excursion
+                                  (goto-char start)
+                                  (skip-chars-backward " \t")
+                                  (bolp))
+                                (save-excursion
+                                  (goto-char end)
+                                  (skip-chars-forward " \t")
+                                  (eolp))))
+                       (agent-shell-markdown--resolve-image-url file)
+                       (agent-shell-markdown--show-file-preview
+                        :start start :end end :path file :image-cache-directory image-cache-directory))
+              (remove-text-properties start end '(face nil font-lock-face nil)))))))))
 
 (defun goblins-acp--link-target (url)
   "Return the sandbox path and line in the local link URL as (PATH . LINE)."
