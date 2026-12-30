@@ -100,13 +100,18 @@ class AcpWorkflow(unittest.TestCase):
               (with-timeout (15 (error "No snapshot: %S" goblins-acp--error))
                 (while (or (not goblins-acp--seq) (null goblins-acp--told))
                   (accept-process-output nil 0.05)))
+              (unless (file-remote-p (concat (goblins-acp--host) "/") nil t)
+                (error "Chat loaded without a TRAMP connection"))
               (goto-char (point-max))
               (insert "long stream")
               (agent-shell-submit)
               (with-timeout (15 (error "Missing stream: %S %S" goblins-acp--error (buffer-string)))
                 (while (not (string-search (concat (make-string 70000 ?a) "é🌲") (buffer-string)))
                   (accept-process-output nil 0.05)))
-              (kill-buffer buffer))))
+              (let ((root (concat (goblins-acp--host) "/")))
+                (kill-buffer buffer)
+                (when (file-remote-p root nil t)
+                  (error "Unused chat connection still open"))))))
         """
         result = subprocess.run([EMACS, "--init-directory=" + d.temp.name, "--batch", "-Q",
                                  "-l", EMACS_INIT, "--eval", program],

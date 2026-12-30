@@ -27,6 +27,7 @@
   `(let* ((agent-shell-inhibit-system-sleep nil)
           (kill-buffer-query-functions nil)
           (goblins-acp-render-interval 60)
+          (goblins-acp-auto-connect-tramp nil)
           ;; A window left over from another test may show this buffer.
           (goblins-acp-auto-load-history nil)
           (buffer (goblins-acp--buffer nil "s" "gribble" temporary-file-directory)))
@@ -59,6 +60,28 @@ SENT has the requests, newest first, and FRAMES the exchange."
          (goblins-acp--render)
          (goblins-acp-test--draw)
          ,@body))))
+
+(ert-deftest goblins-acp-tramp-load ()
+  (dolist (enabled '(nil t))
+    (let ((goblins--pins (make-hash-table :test #'equal))
+          (attributes (symbol-function 'file-attributes))
+          opened)
+      (cl-letf (((symbol-function 'file-attributes)
+                 (lambda (file &rest args)
+                   (if (equal file "/goblins:s:/")
+                       (progn (push file opened) (signal 'file-error '("Unavailable")))
+                     (apply attributes file args)))))
+        (goblins-acp-test--with-chat
+          (setq goblins--session-key '("/state" "instance" "s")
+                goblins-acp-auto-connect-tramp enabled
+                goblins-acp--seq 1)
+          (goblins-acp-test--until (lambda () goblins-acp--load))
+          (goblins-acp--render)
+          (should goblins-acp--told)
+          (goblins-acp--render)
+          (should (equal opened (and enabled '("/goblins:s:/"))))
+          (should (eq enabled (goblins-tramp--host-in-use-p "s"))))
+        (should-not (goblins-tramp--host-in-use-p "s"))))))
 
 (defun goblins-acp-test--shown (text)
   "Return how often TEXT is in the buffer."

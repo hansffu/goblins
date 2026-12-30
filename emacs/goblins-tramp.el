@@ -254,18 +254,35 @@ or ID: release it unless a running goblin now has that name."
 
 ;; TRAMP keeps a shell open in the goblin for each connection: close it with
 ;; the last buffer that works there, so the goblin shows no idle exec.
+(defvar-local goblins-tramp--held-host nil
+  "Goblin connection needed by this buffer even with a local directory.")
+
+(defun goblins-tramp--hold (root)
+  "Keep the connection to pinned ROOT open for the current buffer."
+  (setq goblins-tramp--held-host (file-remote-p root 'host))
+  (unless (file-remote-p root nil t)
+    (file-attributes root)))
+
+(defun goblins-tramp--unhold ()
+  "Stop keeping this buffer's goblin connection open."
+  (when-let* ((host goblins-tramp--held-host))
+    (setq goblins-tramp--held-host nil)
+    (with-demoted-errors "Goblins: closing a connection: %S"
+      (goblins-tramp--close-unused host))))
+
 (defun goblins-tramp--host-in-use-p (host &optional except)
   "Whether a buffer other than EXCEPT still works in /goblins:HOST: through TRAMP.
 Hidden buffers, TRAMP's own connection and debug buffers, and goblin
 terminals, which reach the goblin through their own exec, do not count."
   (cl-some (lambda (buffer)
              (unless (eq buffer except)
-               (when-let* ((v (goblins-tramp--buffer-vec buffer)))
-                 (and (equal (tramp-file-name-host v) host)
-                      (not (string-prefix-p " " (buffer-name buffer)))
-                      (not (member (buffer-name buffer)
-                                   (list (tramp-buffer-name v) (tramp-debug-buffer-name v))))
-                      (not (goblins-tramp--terminal-p buffer))))))
+               (or (equal host (buffer-local-value 'goblins-tramp--held-host buffer))
+                   (when-let* ((v (goblins-tramp--buffer-vec buffer)))
+                     (and (equal (tramp-file-name-host v) host)
+                          (not (string-prefix-p " " (buffer-name buffer)))
+                          (not (member (buffer-name buffer)
+                                       (list (tramp-buffer-name v) (tramp-debug-buffer-name v))))
+                          (not (goblins-tramp--terminal-p buffer)))))))
            (buffer-list)))
 
 (defun goblins-tramp--close-unused (host &optional except)

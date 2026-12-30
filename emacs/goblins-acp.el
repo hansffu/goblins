@@ -17,6 +17,7 @@
 (require 'goblins)
 (require 'goblins-acp-generated)
 (require 'goblins-terminal)
+(require 'goblins-tramp)
 (require 'map)
 (require 'agent-shell)
 (require 'agent-shell-anthropic)
@@ -31,6 +32,11 @@
   "Number of human turns to request per older page." :type 'natnum)
 (defcustom goblins-acp-auto-load-history t
   "Request older turns when scrolling near the top." :type 'boolean)
+(defcustom goblins-acp-auto-connect-tramp t
+  "Open a TRAMP connection when loading a Goblins chat in agent-shell.
+Keep it open while attached so agent-shell can preview remote images
+on the first render.  Set to nil to leave connection setup to file visits."
+  :type 'boolean)
 (defcustom goblins-acp-max-loaded-turns nil
   "Target number of human turns to retain.  Never evict visible turns."
   :type '(choice (const nil) natnum))
@@ -50,6 +56,7 @@
 (defvar-local goblins-acp--fetches nil "Block ID to current fetch token.")
 (defvar-local goblins-acp--blocks nil "Block ID to `goblins-acp--drawn'.")
 (defvar-local goblins-acp--timer nil)
+(defvar-local goblins-acp--connecting nil)
 (defvar-local goblins-acp--unacknowledged nil
   "Alist of texts sent to the sandbox, newest first, to whether it refused.")
 (defvar-local goblins-acp--error nil)
@@ -523,7 +530,6 @@ Without a running turn, submit the draft."
 
 (defun goblins-acp--host ()
   "Return the TRAMP prefix of this goblin's files."
-  (require 'goblins-tramp)
   (format "/goblins:%s:"
           (apply #'goblins-pin-host (nth 2 goblins--session-key) goblins--session-key)))
 
@@ -1388,6 +1394,12 @@ Only while the reader is at the prompt, and never a turn they can see."
 
 (defun goblins-acp--render ()
   "Bring agent-shell up to date with the chat."
+  ;; TRAMP can dispatch relay events while waiting for the shell.  Render
+  ;; the latest state (including a possible disconnect) when it returns.
+  (when (and goblins-acp-auto-connect-tramp goblins-acp--seq goblins-acp--load)
+    (let ((goblins-acp--connecting t))
+      (with-demoted-errors "Goblins: opening TRAMP: %S"
+        (goblins-tramp--hold (concat (goblins-acp--host) "/")))))
   (cond
    ((equal (plist-get goblins-acp--state :status) "Disconnected") (goblins-acp--lost))
    ((and goblins-acp--seq goblins-acp--load) (goblins-acp--loaded)))
@@ -1407,7 +1419,7 @@ Only while the reader is at the prompt, and never a turn they can see."
       (goblins-acp--draw-panel))))
 
 (defun goblins-acp--schedule ()
-  (unless goblins-acp--timer
+  (unless (or goblins-acp--connecting goblins-acp--timer)
     (setq goblins-acp--timer
           (run-at-time
            goblins-acp-render-interval nil
@@ -1604,6 +1616,7 @@ goblin's directory."
     buffer))
 
 (defun goblins-acp--close ()
+  (goblins-tramp--unhold)
   (when goblins-acp--timer (cancel-timer goblins-acp--timer))
   (when (process-live-p goblins--bridge)
     (set-process-sentinel goblins--bridge #'ignore)
@@ -1628,6 +1641,7 @@ the relay's final disconnected notification."
       (setq goblins-acp--error
             (concat goblins-acp--error
                     ". Submission outcome unknown. Reattach and check the chat and queue before resending.")))
+    (goblins-tramp--unhold)
     (goblins--forget-terminal)
     (goblins-acp--schedule)
     ;; On loss, only a confirmed kill can close an empty viewer.  Never
