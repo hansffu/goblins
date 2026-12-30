@@ -55,6 +55,28 @@
     (goblins-acp--receive (goblins-acp--json (nth 7 frames)))
     (should (equal "Héllo!" (plist-get (gethash "b3" goblins-acp--details) :text)))))
 
+(ert-deftest goblins-acp-pages-within-a-turn-during-streaming ()
+  (goblins-test--viewer
+    (let ((turn (car goblins-acp--turns)))
+      (setf (car goblins-acp--turns) (plist-put turn :before "b2"))
+      (goblins-acp--render)
+      (goto-char (point-min))
+      (search-forward "Earlier blocks")
+      (push-button)
+      (should (equal (plist-get (car sent) :params) '(:id "t2" :before "b2")))
+      (goblins-acp--receive (goblins-acp--json (nth 4 frames)))
+      (goblins-acp--receive
+       '(:id 2 :result (:id "t2" :kind "human" :active t
+                        :blocks [(:id "b1" :kind "user" :text "Earlier prompt" :revision 1)])))
+      (goblins-acp--change
+       '(:type "turn" :turn (:id "t2" :kind "human" :active :false :before "b3"
+                              :blocks [(:id "b3" :kind "assistant" :revision 3 :text "Héllo!!")])))
+      (goblins-acp--render)
+      (goto-char (point-min))
+      (should-not (search-forward "Earlier blocks" nil t))
+      (should (search-forward "Earlier prompt" nil t))
+      (should (search-forward "Héllo!" nil t)))))
+
 (ert-deftest goblins-acp-resynchronizes-on-gap-or-wrong-byte-offset ()
   (dolist (bad '(:gap :offset))
     (goblins-test--viewer

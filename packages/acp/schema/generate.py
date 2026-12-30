@@ -19,7 +19,7 @@ records = {
     "Block": ("id:string kind:string revision:integer text:string truncated:boolean "
               "title?:string status?:string detail?:object"),
     "Summary": "count:?integer participants:string[] assessment:string",
-    "Turn": "id:string kind:string active:boolean blocks:Block[] summary?:Summary parent?:string",
+    "Turn": "id:string kind:string active:boolean blocks:Block[] summary?:Summary parent?:string before?:string",
     "Page": "turns:Turn[] cursor:?string",
     "Snapshot": "seq:integer state:State turns:Turn[] cursor:?string",
     "Chunk": "id:string revision:integer offset:integer data:string next:?integer",
@@ -32,6 +32,7 @@ methods = {
     "attach": ("version:integer limit:integer", "Snapshot"),
     "history": ("cursor:string limit:integer", "Page"),
     "activity": ("id:string cursor?:string limit?:integer", "Page"),
+    "blocks": ("id:string before:string", "Turn"),
     "block": ("id:string revision?:integer offset?:integer follow?:boolean", "Chunk"),
     "collapse": ("id:string", "Accepted"),
     "submit": ("text:string", "Accepted"),

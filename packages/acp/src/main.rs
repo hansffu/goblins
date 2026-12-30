@@ -1010,6 +1010,11 @@ impl Client {
                 self.reply(rid, page);
                 return Ok(());
             }
+            Request::Blocks { id, before } => {
+                let turn = lookup!(self.history.blocks(&id, &before));
+                self.reply(rid, turn);
+                return Ok(());
+            }
             Request::Block {
                 id,
                 revision,

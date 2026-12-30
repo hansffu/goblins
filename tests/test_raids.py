@@ -308,7 +308,8 @@ class OwnerWorkflow(RaidWorkflow):
             original.mkdir()
             (original / "input").write_text("replacement-host-path\n")
             launch = self.json(owner, "goblin raid create crew >&2; goblin run shell --name helper")
-            self.assertEqual(set(launch), {"session", "agent_name", "state"})
+            self.assertEqual(set(launch), {"session", "agent_name", "state", "protocol"})
+            self.assertEqual(launch["protocol"], "terminal")
             helper = launch["session"]
             record = self.running(helper)
             self.assertEqual(record["created_by"], {"id": owner, "agent_name": "owner"})

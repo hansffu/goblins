@@ -72,6 +72,8 @@ pub struct Turn {
     pub summary: Option<Summary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Page {
@@ -165,6 +167,10 @@ pub enum Request {
         cursor: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         limit: Option<u64>,
+    },
+    Blocks {
+        id: String,
+        before: String,
     },
     Block {
         id: String,

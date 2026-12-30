@@ -662,6 +662,32 @@ fn late_output_from_a_previous_tool_does_not_start_a_turn() {
 }
 
 #[test]
+fn one_large_turn_pages_backwards_without_losing_blocks() {
+    let session = Session::start(&[]);
+    let mut v = session.connect();
+    v.snapshot();
+    v.submit("many blocks");
+    let snapshot = v.idle();
+    assert!(snapshot.to_string().len() < 300_000);
+    let mut page = snapshot["turns"][0].clone();
+    let mut seen = vec![];
+    loop {
+        assert!(page.to_string().len() < 300_000);
+        for block in page["blocks"].as_array().unwrap().iter().rev() {
+            if let Some((index, _)) = block["text"].as_str().unwrap().split_once(':') {
+                seen.push(index.parse::<usize>().unwrap());
+            }
+        }
+        let Some(cursor) = page["before"].as_str() else {
+            break;
+        };
+        assert_eq!(page["blocks"][0]["id"], cursor);
+        page = v.ok("blocks", json!({"id":page["id"],"before":cursor}));
+    }
+    assert_eq!(seen, (0..150).rev().collect::<Vec<_>>());
+}
+
+#[test]
 fn relay_marks_socket_loss_only_between_complete_frames() {
     use std::os::unix::net::UnixListener;
     let dir = tempfile::tempdir().unwrap();

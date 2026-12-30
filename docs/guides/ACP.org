@@ -52,6 +52,7 @@ On a persistent server, run =M-x goblins-run= to start a chat. Close its buffer 
 | =C-c C-r= | Continue after a failed turn paused the queue. |
 | =C-c C-s= | Change a supported setting. Busy agents may defer changes until the next prompt. |
 | =TAB= | Expand or collapse the item at point, including tool output or background activity. |
+| Earlier blocks in this turn | Load the preceding part of an unusually long turn. |
 | Load full text | Read a truncated history entry. Emacs follows long replies automatically while the agent writes. |
 | =M-p=, =M-n= | Move between blocks. |
 | =C-c C-l= | Fetch older history manually. |
