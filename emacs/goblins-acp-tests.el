@@ -339,6 +339,27 @@ input()"
       (should (button-at (point)))
       (should (equal "thumbnail" (get-text-property (point) 'display))))))
 
+(ert-deftest goblins-acp-view-evil-paste-and-queue-focus ()
+  (with-temp-buffer
+    (goblins-acp-view-mode)
+    (setq goblins-acp--seq 1)
+    (insert "look")
+    (backward-char)
+    (goblins-acp-test--with-upload
+      (cl-letf (((symbol-function 'goblins-acp-context--preview) (lambda (&rest _) "thumbnail")))
+        (cl-progv '(evil-state) '(normal)
+          (goblins-acp-context--yank 'image/png "pixels"))))
+    (should (equal (goblins-acp-comint--draft) "look\n\n@/tmp/goblins-chat-ZaB2eFg4iJk6.png\n"))
+    (setq goblins-acp-comint--queue (list (list :id "q" :text (goblins-acp-comint--draft))))
+    (delete-region (goblins-acp-comint--input) (point-max))
+    (insert "unfinished")
+    (goblins-acp-comint--panel)
+    (goto-char (point-min))
+    (search-forward "@")
+    (goblins-acp-comint--panel)
+    (should (button-at (point)))
+    (should (equal "thumbnail" (get-text-property (point) 'display)))))
+
 (ert-deftest goblins-acp-view-yank-media-and-open ()
   (ert-with-temp-file root :directory t
     (goblins-acp-test--live

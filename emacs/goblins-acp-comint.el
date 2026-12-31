@@ -22,12 +22,17 @@
 (defvar-local goblins-acp-comint--thumbnails nil
   "Clickable image references uploaded in this buffer.")
 
-(defun goblins-acp-comint--with-thumbnails (text)
+(defun goblins-acp-comint--with-thumbnails (text &optional queue-id)
   "Restore local previews in echoed user TEXT without fetching remote files."
   (if goblins-acp-comint--thumbnails
       (replace-regexp-in-string
        "@/tmp/goblins-chat-[[:alnum:]]+\\.[[:alnum:]+-]+"
-       (lambda (path) (or (car (member path goblins-acp-comint--thumbnails)) path))
+       (lambda (path)
+         (if-let* ((link (car (member path goblins-acp-comint--thumbnails))))
+             (if queue-id
+                 (propertize link 'goblins-action (list 'thumbnail queue-id path))
+               link)
+           path))
        text t t)
     text))
 
@@ -224,7 +229,7 @@ RET on a vanished action must never submit an unfinished draft."
                 (label "  Queued ")
                 (indent (make-string (string-width label) ?\s)))
            (insert (propertize label 'face 'agent-shell-section-heading)
-                   (propertize (goblins-acp-comint--with-thumbnails (plist-get item :text))
+                   (propertize (goblins-acp-comint--with-thumbnails (plist-get item :text) id)
                                'line-prefix indent 'wrap-prefix indent))
            (dolist (label '("Edit" "Remove"))
              (let ((edit (equal label "Edit")))

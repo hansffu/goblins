@@ -182,6 +182,11 @@
     (if (not paste)
         (goblins-acp-context--insert (current-buffer) link)
       (when (< (point) (goblins-acp-comint--input)) (goto-char (point-max)))
+      ;; Evil normal state rests on the character to paste after.
+      (when (and (eq (bound-and-true-p evil-state) 'normal) (not (eolp)))
+        (if-let* ((button (button-at (point))))
+            (goto-char (button-end button))
+          (forward-char)))
       (unless (or (= (point) (goblins-acp-comint--input)) (bolp))
         (insert "\n\n"))
       (insert link)
