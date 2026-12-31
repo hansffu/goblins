@@ -659,7 +659,7 @@
 
 (defun goblins-acp-view--connect (command)
   ;; Markdown previews require an existing TRAMP connection on first draw.
-  (when (display-images-p) (goblins-acp-links-connect))
+  (goblins-acp-links-connect)
   (let ((default-directory (expand-file-name "~/")))
     (setq goblins-acp-view--client
           (goblins-acp-client-open
