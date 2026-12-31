@@ -104,6 +104,8 @@ goblins detach assistant
 GOBLINS_NEW_TERMINAL=1 goblins attach assistant
 #+end_src
 
+For remote sessions, the Emacs viewer runs =goblins attach --snapshot --size 24x80= over SSH without a terminal so remote diagnostics stay on standard error. ACP has no screen to restore, so the viewer reads an empty snapshot before the first JSON message.
+
 Use the detach command only when another viewer is connected. Plain attach exposes the [[file:../VIEWER.org][viewer protocol]] on a PTY for debugging. After the =ready= notification send one JSON object per line, starting with the following request.
 
 #+begin_src json

@@ -266,9 +266,9 @@ From another buffer these commands add to the draft and leave submission to you.
 
 ** Standalone viewer client
 
-The =goblins-acp-client= library speaks the [[file:../docs/VIEWER.org][viewer protocol]] over a fresh PTY. It works without agent-shell. The live comint viewer uses this library.
+The =goblins-acp-client= library speaks the [[file:../docs/VIEWER.org][viewer protocol]] over a fresh PTY locally or pipes for a remote daemon. It works without agent-shell. The live comint viewer uses this library.
 
-Pass the attach command for a session with no other viewer to =goblins-acp-client-open=. Use the session ID and daemon instance from discovery. The relay sends =ready= before it can accept requests.
+Pass the attach command for a session with no other viewer to =goblins-acp-client-open=. For a remote daemon, pass =:snapshot t= so the library adds the bridge options and reads the empty terminal snapshot. Use the session ID and daemon instance from discovery. The relay sends =ready= before it can accept requests.
 
 #+begin_src emacs-lisp
 (require 'goblins-acp-client)

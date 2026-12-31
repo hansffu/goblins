@@ -37,6 +37,38 @@ def send(**fields):
     print(json.dumps(dict(jsonrpc='2.0', **fields)))
 " script)))
 
+(ert-deftest goblins-acp-remote-viewer-uses-pipes ()
+  (with-temp-buffer
+    (goblins-acp-view-mode)
+    (setq-local goblins--directory "/ssh:fake:/state")
+    (let ((goblins-acp-auto-connect-tramp nil))
+      (unwind-protect
+          (progn
+            (goblins-acp-view--connect
+             (list "python3" "-u" "-c"
+                   "import json, os, sys
+assert not os.isatty(0) and not os.isatty(1)
+assert sys.argv[3:] == ['--snapshot', '--size', '24x80']
+print('remote diagnostic', file=sys.stderr)
+os.write(1, bytes(4) + sys.argv[1].encode() + b'\\n')
+assert json.loads(input())['method'] == 'attach'
+print(sys.argv[2])
+input()"
+                   (car (goblins-acp-test--exchange))
+                   (nth 2 (goblins-acp-test--exchange))))
+            (goblins-acp-test--until (lambda () (or goblins-acp--seq goblins-acp--error)))
+            (should-not goblins-acp--error)
+            (should (equal goblins-acp--seq 7)))
+        (goblins-acp-view--close)))))
+
+(ert-deftest goblins-acp-client-split-snapshot-header ()
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (let ((client (goblins-acp-client--create :input (current-buffer) :snapshot t
+                                               :on-ready #'ignore)))
+      (goblins-acp-client--filter client (unibyte-string 0 0))
+      (should-error (goblins-acp-client--filter client (unibyte-string 0 1))))))
+
 (ert-deftest goblins-acp-client-example-over-pty ()
   (let* ((example (string-join (goblins-acp-test--exchange) "\n"))
          (command (append (goblins-acp-test--relay

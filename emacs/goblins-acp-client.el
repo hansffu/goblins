@@ -1,6 +1,6 @@
 ;;; goblins-acp-client.el --- Asynchronous Goblins viewer connection -*- lexical-binding: t; -*-
 
-;; Each attachment owns a PTY.  Only the relay uses the agent's ACP protocol.
+;; Each attachment owns a relay process.  Only the relay uses the agent's ACP protocol.
 ;; This side speaks the line-oriented viewer protocol in docs/VIEWER.org.
 
 (require 'cl-lib)
@@ -9,7 +9,7 @@
 (require 'goblins-acp-client-generated)
 
 (cl-defstruct (goblins-acp-client (:constructor goblins-acp-client--create))
-  process input stderr (phase 'starting) (serial 0)
+  process input stderr snapshot (phase 'starting) (serial 0)
   (pending (make-hash-table :test #'eql)) on-ready on-events on-close)
 
 (defun goblins-acp-client--param (key value type &optional optional)
@@ -115,7 +115,16 @@
       (save-excursion
         (goto-char (point-max))
         (insert bytes)))
+    ;; An onAttach client has no terminal screen.  Its bridge sends a
+    ;; zero length, possibly split across reads or joined to ready.
+    (when (goblins-acp-client-snapshot client)
+      (with-current-buffer input
+        (when (>= (buffer-size) 4)
+          (unless (equal (delete-and-extract-region 1 5) (unibyte-string 0 0 0 0))
+            (error "Expected an empty viewer terminal snapshot"))
+          (setf (goblins-acp-client-snapshot client) nil))))
     (while-let ((line (and (buffer-live-p input)
+                           (not (goblins-acp-client-snapshot client))
                            (with-current-buffer input
                              (when (search-forward "\n" nil 'move)
                                (delete-and-extract-region (point-min) (point)))))))
@@ -135,8 +144,10 @@
             (with-current-buffer (goblins-acp-client-stderr client)
               (string-trim (concat event (buffer-string)))))))))
 
-(cl-defun goblins-acp-client-open (command &key on-ready on-events on-close)
+(cl-defun goblins-acp-client-open (command &key snapshot on-ready on-events on-close)
   "Start the viewer relay COMMAND and return a standalone client.
+With SNAPSHOT, append the CLI snapshot options and use pipes so SSH
+keeps remote diagnostics separate from viewer frames.
 ON-READY receives the client after handshake and should call
 `goblins-acp-client-attach'.  ON-EVENTS receives each Events plist in
 wire order.  ON-CLOSE receives a diagnostic or nil for a clean close.
@@ -146,7 +157,7 @@ pending errors include :disconnected t and the outcome is unknown."
   (let* ((process-environment (cons "GOBLINS_NEW_TERMINAL=1" process-environment))
          (input (generate-new-buffer " *Goblins viewer input*"))
          (stderr (generate-new-buffer " *Goblins viewer stderr*"))
-         (client (goblins-acp-client--create :input input :stderr stderr
+         (client (goblins-acp-client--create :input input :stderr stderr :snapshot snapshot
                                              :on-ready on-ready :on-events on-events
                                              :on-close on-close)))
     (with-current-buffer input (set-buffer-multibyte nil))
@@ -154,7 +165,9 @@ pending errors include :disconnected t and the outcome is unknown."
         (progn
           (setf (goblins-acp-client-process client)
                 (make-process
-                 :name "goblins-viewer" :command command :connection-type 'pty
+                 :name "goblins-viewer"
+                 :command (if snapshot (append command '("--snapshot" "--size" "24x80")) command)
+                 :connection-type (if snapshot 'pipe 'pty)
                  :coding '(binary . utf-8-unix) :noquery t :stderr stderr
                  :filter (lambda (_process bytes)
                            (condition-case problem
