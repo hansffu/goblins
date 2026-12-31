@@ -55,6 +55,19 @@
                         nil t :max-width 200 :max-height 200)
         (create-image file nil nil :max-width 200 :max-height 200)))))
 
+(defun goblins-acp-context--open-image (file bytes)
+  "Show uploaded BYTES at full size without a local file or second transfer."
+  (let ((buffer (get-buffer-create (format "*Goblin image: %s*" (file-name-nondirectory file)))))
+    (with-current-buffer buffer
+      (unless (derived-mode-p 'image-mode)
+        (set-buffer-multibyte nil)
+        (insert bytes)
+        (goto-char (point-min))
+        (set-buffer-modified-p nil)
+        (image-mode)
+        (setq buffer-read-only t)))
+    (pop-to-buffer buffer)))
+
 (defun goblins-acp-context--link (file &optional data lines)
   "Make a clickable draft reference to FILE with optional image DATA or LINES."
   (let* ((path (goblins-acp-context--path file))
@@ -68,11 +81,13 @@
      'goblins-thumbnail-size (and image (length label))
      'help-echo (concat "Open " file) 'rear-nonsticky t
      'keymap goblins-acp-comint--button-map
-     'action (lambda (_)
-               (find-file-other-window file)
-               (when lines
-                 (goto-char (point-min))
-                 (forward-line (1- (cdr lines))))))))
+     'action (if (and data image)
+                 (lambda (_) (goblins-acp-context--open-image file data))
+               (lambda (_)
+                 (find-file-other-window file)
+                 (when lines
+                   (goto-char (point-min))
+                   (forward-line (1- (cdr lines)))))))))
 
 (defun goblins-acp-context--after-edit (start end removed)
   "Remove fragments of a thumbnail left by DEL, C-d or a region edit."
@@ -84,7 +99,9 @@
                   (size (get-text-property pos 'goblins-thumbnail-size))
                   (button (button-at pos))
                   ((< (- (button-end button) (button-start button)) size)))
-        (delete-region (button-start button) (button-end button))))))
+        (delete-region (button-start button) (button-end button))
+        ;; The nested deletion runs with change hooks inhibited.
+        (goblins-acp-comint--empty-line (point-max) (point-max) 0)))))
 
 (defun goblins-acp-context--insert (target text)
   "Append TEXT to TARGET's draft without submitting it."
@@ -118,29 +135,43 @@
                                 (delete-region start (point))
                                 (insert link))))))))))))
 
+(defun goblins-acp-context--write (command data)
+  "Pipe DATA to COMMAND without staging the attachment on local disk."
+  (let ((default-directory (expand-file-name "~/")))
+    (with-temp-buffer
+      (let ((process (make-process :name "goblins-upload" :command command
+                                   :connection-type 'pipe :coding 'binary :noquery t
+                                   :buffer (current-buffer) :sentinel #'ignore)))
+        (unwind-protect
+            (progn
+              (process-send-string process data)
+              (process-send-eof process)
+              (while (process-live-p process) (accept-process-output process 0.1))
+              (unless (and (eq (process-status process) 'exit) (zerop (process-exit-status process)))
+                (user-error "Attachment upload failed: %s" (goblins--safe (string-trim (buffer-string)))))
+              (string-trim-right (buffer-string)))
+          (when (process-live-p process) (delete-process process)))))))
+
 (defun goblins-acp-context--upload (data extension)
   "Store DATA in the current goblin's private /tmp.  Return its pinned file."
   (unless (and goblins-acp--seq goblins--session-key)
     (user-error "Connect the viewer before attaching a file"))
   (require 'goblins-tramp)
-  (let* ((session (nth 2 goblins--session-key))
-         (host (apply #'goblins-pin-host session goblins--session-key))
-         (prefix (format "/goblins:%s:" host))
-         (default-directory (concat prefix "/tmp/"))
-         (suffix (if (and extension (string-match-p "\\`[a-zA-Z0-9+-]+\\'" extension))
-                     (concat "." extension) ""))
-         (template (concat "/tmp/goblins-chat-XXXXXXXXXXXX" suffix))
-         (path (with-temp-buffer
-                 (unless (equal 0 (process-file "mktemp" nil t nil template))
-                   (user-error "Cannot create a private attachment in the goblin"))
-                 (string-trim-right (buffer-string)))))
+  (pcase-let* ((`(,directory ,instance ,session) goblins--session-key)
+               (host (goblins-pin-host session directory instance session))
+               (suffix (if (and extension (string-match-p "\\`[a-zA-Z0-9+-]+\\'" extension))
+                           (concat "." extension) ""))
+               (template (concat "/tmp/goblins-chat-XXXXXXXXXXXX" suffix))
+               (command (append (list goblins-executable) (goblins--daemon-arguments directory)
+                                (list "exec" "--instance" instance "--session" session session
+                                      "--" "/bin/sh" "-c"
+                                      "file=$(mktemp \"$1\") && cat > \"$file\" && printf '%s' \"$file\""
+                                      "sh" template)))
+               (path (goblins-acp-context--write command data)))
     (unless (string-match-p (concat "\\`/tmp/goblins-chat-[a-zA-Z0-9]\\{12\\}"
                                     (regexp-quote suffix) "\\'") path)
       (user-error "Unexpected attachment path from the goblin"))
-    (let ((file (concat prefix path))
-          (coding-system-for-write 'no-conversion))
-      (write-region data nil file nil 'silent)
-      file)))
+    (concat "/goblins:" host ":" path)))
 
 (defun goblins-acp-context--attach (data extension)
   (let ((file (goblins-acp-context--upload data extension)))

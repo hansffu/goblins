@@ -258,6 +258,12 @@ input()"
     (should (equal (goblins-acp-comint--draft) "next\n\nmore"))
     (should (string-search "Refused" (buffer-string)))))
 
+(ert-deftest goblins-acp-view-upload-is-binary ()
+  (let* ((data (unibyte-string 0 13 10 128 255))
+         (command (list "python3" "-c"
+                        "import sys; assert sys.stdin.buffer.read() == bytes([0,13,10,128,255]); print('done')")))
+    (should (equal "done" (goblins-acp-context--write command data)))))
+
 (defmacro goblins-acp-test--with-upload (&rest body)
   "Exercise the actual pinned path handling with an in-memory goblin."
   (declare (indent 0))
@@ -265,18 +271,15 @@ input()"
          (goblins--session-key '("/state" "instance" "viewer"))
          (uploads (make-hash-table :test #'equal)))
      (require 'goblins-tramp)
-     (cl-letf (((symbol-function 'process-file)
-                (lambda (command _input _output _display template)
-                  (should (equal command "mktemp"))
-                  (should (equal default-directory "/goblins:viewer:/tmp/"))
-                  (should (string-prefix-p "/tmp/goblins-chat-XXXXXXXXXXXX." template))
-                  (insert (string-replace "XXXXXXXXXXXX" "ZaB2eFg4iJk6" template) "\n")
-                  0))
-               ((symbol-function 'write-region)
-                (lambda (data _end file &rest _)
-                  (should (eq coding-system-for-write 'no-conversion))
-                  (should (string-prefix-p "/goblins:viewer:/tmp/goblins-chat-" file))
-                  (puthash file data uploads))))
+     (cl-letf (((symbol-function 'goblins-acp-context--write)
+                (lambda (command data)
+                  (should (equal (seq-take (member "exec" command) 7)
+                                 '("exec" "--instance" "instance" "--session" "viewer" "viewer" "--")))
+                  (let* ((template (car (last command)))
+                         (path (string-replace "XXXXXXXXXXXX" "ZaB2eFg4iJk6" template)))
+                    (should (string-prefix-p "/tmp/goblins-chat-XXXXXXXXXXXX." template))
+                    (puthash (concat "/goblins:viewer:" path) data uploads)
+                    path))))
        ,@body)))
 
 (ert-deftest goblins-acp-view-private-attachment ()
@@ -307,7 +310,11 @@ input()"
             (goto-char start)
             (delete-char 1))
           (should (equal "before  after" (goblins-acp-comint--draft)))
-          (delete-region (goblins-acp-comint--input) (point-max)))))))
+          (delete-region (goblins-acp-comint--input) (point-max))))
+      (insert "look\n\n" (goblins-acp-context--link "/tmp/image.png"))
+      (delete-char -1)
+      (should (equal (goblins-acp-comint--draft) "look\n\n"))
+      (should (overlay-get goblins-acp-comint--indent 'after-string)))))
 
 (ert-deftest goblins-acp-view-yank-media-and-open ()
   (ert-with-temp-file root :directory t
