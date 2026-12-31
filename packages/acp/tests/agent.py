@@ -99,6 +99,11 @@ for line in sys.stdin:
                     option["currentValue"] = params["value"]
             send(id=rid, result=dict(configOptions=controls))
         # The viewer signals that it has inspected the running tool and queued a prompt.
+        if running and prompt == "approved tool":
+            update("tool_call_update", toolCallId="t", status="completed")
+            if params["configId"] == "effort":
+                finish()
+                running = None
         if prompt == "background":
             update("tool_call_update", toolCallId="bg", status="completed")
             for part in ("The ", "tests ", "all ", "passed."):
@@ -276,6 +281,8 @@ for _ in range(400):
             continue
         assert params["_meta"]["steering"]["idleBehavior"] == "promptRequired"
         send(id=rid, result=dict(outcome="injected"))
+        if value == "at start":
+            continue
         if prompt == "stream":
             update("tool_call_update", toolCallId="live", status="completed", rawOutput="done")
         text(value)

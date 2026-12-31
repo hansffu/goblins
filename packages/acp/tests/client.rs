@@ -499,6 +499,43 @@ fn queued_messages_join_the_turn_at_the_next_tool_call() {
 }
 
 #[test]
+fn input_during_a_tool_joins_at_completion_as_a_separate_message() {
+    let s = Session::start(&[]);
+    let mut v = queue_before_tool(&s, &["at start"]);
+    v.until(|s| s["state"]["queue"] == json!([]));
+    v.submit("during");
+    v.ok("configure", json!({"id":"model","value":"test-model"}));
+    let done = v.idle();
+    assert_eq!(done["turns"].as_array().unwrap().len(), 1);
+    let users: Vec<_> = done["turns"][0]["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b["kind"] == "user")
+        .map(|b| b["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(users, ["approved tool", "at start", "during"]);
+    assert_eq!(
+        s.calls()
+            .iter()
+            .filter(|c| c["method"] == "_session/steering")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn queued_slash_command_uses_the_prompt_parser() {
+    let s = Session::start(&[]);
+    let mut v = queue_before_tool(&s, &[" /compact"]);
+    v.until(|s| s["turns"][0]["blocks"][2]["status"] == "in_progress");
+    v.ok("configure", json!({"id":"effort","value":"high"}));
+    let done = v.idle();
+    assert_eq!(done["turns"][1]["blocks"][0]["text"], " /compact");
+    assert!(!s.calls().iter().any(|c| c["method"] == "_session/steering"));
+}
+
+#[test]
 fn late_automatic_steering_falls_back_once() {
     let s = Session::start(&[]);
     let mut v = queue_before_tool(&s, &["too late"]);

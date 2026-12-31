@@ -956,7 +956,8 @@ impl Client {
                             && !self.cancelling
                             && self.steer_supported
                             && self.steering.is_none()
-                            && !self.state.queue.is_empty()
+                            // Slash commands need the adapter's session/prompt parser.
+                            && self.state.queue.first().is_some_and(|q| !q.text.trim_start().starts_with('/'))
                         {
                             self.steer(self.queued_text(""), None)?;
                         }
@@ -1020,7 +1021,10 @@ impl Client {
                 self.state.queue.drain(..s.queued);
                 self.changed = true;
                 self.history.promote()?;
-                self.history.update("user", &s.text, None, None);
+                // A tool result patches its original block, so consecutive
+                // steers can be adjacent. Keep each accepted message distinct.
+                let key = self.history.id("steer");
+                self.history.update("user", &s.text, None, Some(key));
             }
             if let Some((viewer, id)) = s.requester
                 && self.connected(viewer)
