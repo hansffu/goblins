@@ -801,11 +801,12 @@ Keep the original BLOCK intact for expansion and future stream updates."
           (goblins-acp-client-open
            command
            :on-ready (goblins-acp-view--callback
-                      (lambda (_)
+                      (lambda (client)
                         ;; Exec needs a running sandbox.  Wait for the relay,
                         ;; then connect before requesting the first snapshot.
                         (goblins-acp-links-connect)
-                        (goblins-acp-view--snapshot)))
+                        (when (eq (goblins-acp-client-phase client) 'ready)
+                          (goblins-acp-view--snapshot))))
            :on-events (goblins-acp-view--callback #'goblins-acp-model-events)
            :on-close (goblins-acp-view--callback #'goblins-acp-view--disconnected))
           goblins--bridge (goblins-acp-client-process goblins-acp-view--client))))

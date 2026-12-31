@@ -929,13 +929,25 @@ input()"
                   ((symbol-function 'goblins-acp-client-open)
                    (lambda (_command &rest callbacks)
                      (should-not calls)
-                     (funcall (plist-get callbacks :on-ready) nil)))
+                     (funcall (plist-get callbacks :on-ready)
+                              (goblins-acp-client--create :phase 'ready))))
                   ((symbol-function 'goblins-acp-view--snapshot)
                    (lambda () (push 'attach calls) (throw 'attached t))))
           (catch 'attached (goblins-acp-view--connect '("viewer")))
           (should (equal (reverse calls) (if (eq mode 'disabled)
                                              '(attach)
                                            '("/goblins:viewer:/" attach)))))))))
+
+(ert-deftest goblins-acp-view-disconnect-during-tramp ()
+  (cl-letf (((symbol-function 'goblins-acp-links-connect)
+             (lambda ()
+               ;; TRAMP waits can dispatch the relay's close callback.
+               (goblins-acp-client--finish goblins-acp-view--client "connection_lost"))))
+    (goblins-acp-test--live "input()"
+      (goblins-acp-test--until
+       (lambda () (eq (goblins-acp-client-phase goblins-acp-view--client) 'closed)))
+      (should (equal goblins-acp-view--status "Disconnected"))
+      (should (equal goblins-acp--error "connection_lost")))))
 
 (ert-deftest goblins-acp-view-pinned-markdown-links ()
   (with-temp-buffer
