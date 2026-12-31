@@ -10,6 +10,8 @@
 (defvar-local goblins-acp-view--client nil)
 (defvar-local goblins-acp-view--rows nil "Rendered rows paired with start markers.")
 (defvar-local goblins-acp-view--panel nil)
+(defvar-local goblins-acp-view--unread-page nil
+  "Keep history loaded from the draft until the reader visits it or submits.")
 (defvar-local goblins-acp-view--expanded nil)
 (defvar-local goblins-acp-view--outbox nil "Unsettled submissions in send order.")
 (defvar-local goblins-acp-view--returned nil)
@@ -36,6 +38,8 @@
            (goblins-acp-view--callback
             (lambda (result)
               (funcall success result)
+              (when (equal method "history")
+                (setq goblins-acp-view--unread-page (>= (point) (goblins-acp-comint--input))))
               (when (equal method "attach")
                 ;; A new snapshot invalidates detail subscriptions even
                 ;; when the rows and pending decisions are unchanged.
@@ -73,7 +77,8 @@
      (lambda (err)
        (if entry (goblins-acp-view--settle entry err) (goblins-acp--report err))))
     ;; If dispatch itself signals, the editor still has the original draft.
-    (when entry (setq goblins-acp-view--outbox (nconc goblins-acp-view--outbox (list entry))))))
+    (when entry (setq goblins-acp-view--unread-page nil
+                      goblins-acp-view--outbox (nconc goblins-acp-view--outbox (list entry))))))
 
 (defun goblins-acp-view--restore ()
   ;; Do not edit while Evil or a mouse gesture is holding positions.
@@ -124,6 +129,8 @@
 (defun goblins-acp-view--visibility ()
   "Follow expanded tools using the visibility of our own body text."
   (when goblins-acp--seq
+    (when (< (point) goblins-acp-comint--panel)
+      (setq goblins-acp-view--unread-page nil))
     (maphash
      (lambda (id pos)
        (when-let* ((at (marker-position pos)))
@@ -280,17 +287,19 @@
       (cond
        ((and goblins-acp-auto-load-history first (eq (car header) 'history)
              (equal (cadr header) goblins-acp--cursor)
-             ;; Do not immediately reload history just evicted at the prompt.
-             (or (not goblins-acp-max-loaded-turns)
-                 (< (window-point window) goblins-acp-comint--panel))
+             ;; Redisplay can also run this hook at attachment or eviction.
+             (< (window-point window) goblins-acp-comint--panel)
              (<= (save-excursion (goto-char start) (forward-line -3) (point)) first))
         (goblins-acp-load-history))
        (goblins-acp-max-loaded-turns (goblins-acp-view--schedule))))))
 
 (defun goblins-acp-view--evict ()
   "Release off-screen turns when all readers have returned to the draft."
+  (when (< (point) goblins-acp-comint--panel)
+    (setq goblins-acp-view--unread-page nil))
   (when (and goblins-acp-max-loaded-turns goblins-acp--seq
              (>= (point) (goblins-acp-comint--input))
+             (not goblins-acp-view--unread-page)
              (cl-every (lambda (w) (>= (window-point w) (goblins-acp-comint--input)))
                        (get-buffer-window-list nil nil t)))
     (let ((starts (make-hash-table :test #'equal)))
@@ -303,9 +312,18 @@
           (goblins-acp-model-evict (lambda (id) (gethash id starts)))
           ;; Eviction ends detail subscriptions. Reload those tools folded.
           (unless (eq before goblins-acp--turns)
-            (setq goblins-acp-view--expanded
+            ;; A pending question may still need an evicted tool's details.
+            (setq goblins-acp-view--panel nil
+                  goblins-acp-view--expanded
                   (cl-remove-if-not (lambda (id) (gethash id goblins-acp--details))
                                     goblins-acp-view--expanded))))))))
+
+(defun goblins-acp-view--row-key (row)
+  "Identify ROW across concurrent changes to its content and status."
+  (pcase row
+    (`(block ,block ,_) (list 'block (goblins-acp--id block)))
+    (`(,(and kind (or 'activity 'work 'older)) ,id . ,_) (list kind id))
+    (_ row)))
 
 (defun goblins-acp-view--anchor (old pos new-rows)
   "Resolve POS from OLD rows once NEW-ROWS has been drawn."
@@ -317,7 +335,9 @@
          (anchor (or header entry))
          (offset (and anchor (- pos (cdr anchor)))))
     (lambda ()
-      (if-let* ((row (and anchor (assoc (car anchor) (funcall new-rows)))))
+      (if-let* ((key (goblins-acp-view--row-key (car anchor)))
+                (row (cl-find key (funcall new-rows) :test #'equal
+                              :key (lambda (pair) (goblins-acp-view--row-key (car pair))))))
           (if header
               (save-excursion
                 (goto-char (cdr row))
