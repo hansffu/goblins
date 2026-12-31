@@ -169,6 +169,39 @@ RET on a vanished action must never submit an unfinished draft."
                    (concat (overlay-get goblins-acp-comint--indent 'line-prefix)
                            (propertize " " 'cursor t))))))
 
+(defvar-local goblins-acp-comint--spinner nil)
+(defvar-local goblins-acp-comint--heartbeat nil)
+
+(defun goblins-acp-comint--spin (buffer)
+  "Animate the prompt without editing the transcript or draft."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (when-let* ((overlay goblins-acp-comint--spinner))
+        (let* ((frames (if (boundp 'agent-shell-prompt-busy-frames)
+                           agent-shell-prompt-busy-frames '("|" "/" "-" "\\")))
+               (frames (if (functionp frames) (funcall frames) frames))
+               (index (or (overlay-get overlay 'frame) 0))
+               (frame (cond ((stringp frames) frames)
+                            ((length> frames 0) (elt frames (mod index (length frames))))
+                            (t " "))))
+          (overlay-put overlay 'frame (1+ index))
+          (overlay-put overlay 'display (propertize frame 'face 'agent-shell-secondary)))))))
+
+(defun goblins-acp-comint--stop-spinner ()
+  (when goblins-acp-comint--heartbeat (cancel-timer goblins-acp-comint--heartbeat))
+  (when goblins-acp-comint--spinner (delete-overlay goblins-acp-comint--spinner))
+  (setq goblins-acp-comint--heartbeat nil goblins-acp-comint--spinner nil))
+
+(defun goblins-acp-comint--update-spinner (start)
+  (if (not goblins-acp-comint--working)
+      (goblins-acp-comint--stop-spinner)
+    (unless goblins-acp-comint--spinner
+      (setq goblins-acp-comint--spinner (make-overlay start (1+ start))
+            goblins-acp-comint--heartbeat
+            (run-at-time 0.15 0.15 #'goblins-acp-comint--spin (current-buffer)))
+      (goblins-acp-comint--spin (current-buffer)))
+    (move-overlay goblins-acp-comint--spinner start (1+ start))))
+
 (defun goblins-acp-comint--panel ()
   (goblins-acp-comint--output
    (lambda ()
@@ -191,8 +224,9 @@ RET on a vanished action must never submit an unfinished draft."
                 (list 'queue id label))))
            (insert "\n\n")))
        (goblins-acp-comint--badge 'user)
-       (let ((prompt (if goblins-acp-comint--working "⋯ ❯ " "  ❯ ")))
+       (let ((prompt "  ❯ "))
          (insert prompt)
+         (goblins-acp-comint--update-spinner (- (point) (length prompt)))
          ;; Keep indentation out of history, copied text and requests.
          (unless goblins-acp-comint--indent
            (setq goblins-acp-comint--indent (make-overlay (point) (point-max) nil nil t)))
@@ -350,6 +384,8 @@ RET on a vanished action must never submit an unfinished draft."
   (setq goblins-acp-comint--pipe
         (make-pipe-process :name "goblins-input" :buffer (current-buffer) :noquery t
                            :filter #'ignore :sentinel #'ignore))
+  (add-hook 'kill-buffer-hook #'goblins-acp-comint--stop-spinner nil t)
+  (add-hook 'change-major-mode-hook #'goblins-acp-comint--stop-spinner nil t)
   (add-hook 'after-change-functions #'goblins-acp-comint--empty-line nil t)
   (add-hook 'change-major-mode-hook
             (lambda () (delete-process goblins-acp-comint--pipe)) nil t))
