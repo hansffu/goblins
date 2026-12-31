@@ -551,6 +551,7 @@
             commands)
   "C-c C-l" #'goblins-acp-load-history
   "C-c C-f" #'goblins-acp-insert-file
+  "C-c C-a" #'goblins-acp-attach-file
   "<remap> <agent-shell-send-file>" #'goblins-acp-send-file
   "<remap> <agent-shell-insert-file>" #'goblins-acp-insert-file
   "<remap> <agent-shell-send-other-file>" #'goblins-acp-send-other-file
@@ -569,6 +570,7 @@
               goblins-acp-comint--send #'goblins-acp-view--send
               goblins-acp-comint--panel-extra #'goblins-acp-view--panel-extra
               header-line-format '("  Goblins   /   ACP      " (:eval (goblins--safe goblins-acp-view--status))))
+  (add-hook 'after-change-functions #'goblins-acp-context--after-edit nil t)
   (add-hook 'post-command-hook #'goblins-acp-view--visibility nil t)
   (add-hook 'kill-buffer-hook #'goblins-acp-view--close nil t)
   (add-hook 'change-major-mode-hook #'goblins-acp-view--close nil t)

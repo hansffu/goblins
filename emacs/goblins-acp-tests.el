@@ -258,13 +258,64 @@ input()"
     (should (equal (goblins-acp-comint--draft) "next\n\nmore"))
     (should (string-search "Refused" (buffer-string)))))
 
+(defmacro goblins-acp-test--with-upload (&rest body)
+  "Exercise the actual pinned path handling with an in-memory goblin."
+  (declare (indent 0))
+  `(let ((goblins--pins (make-hash-table :test #'equal))
+         (goblins--session-key '("/state" "instance" "viewer"))
+         (uploads (make-hash-table :test #'equal)))
+     (require 'goblins-tramp)
+     (cl-letf (((symbol-function 'process-file)
+                (lambda (command _input _output _display template)
+                  (should (equal command "mktemp"))
+                  (should (equal default-directory "/goblins:viewer:/tmp/"))
+                  (should (string-prefix-p "/tmp/goblins-chat-XXXXXXXXXXXX." template))
+                  (insert (string-replace "XXXXXXXXXXXX" "ZaB2eFg4iJk6" template) "\n")
+                  0))
+               ((symbol-function 'write-region)
+                (lambda (data _end file &rest _)
+                  (should (eq coding-system-for-write 'no-conversion))
+                  (should (string-prefix-p "/goblins:viewer:/tmp/goblins-chat-" file))
+                  (puthash file data uploads))))
+       ,@body)))
+
+(ert-deftest goblins-acp-view-private-attachment ()
+  (ert-with-temp-file source :suffix ".pdf"
+    (let ((coding-system-for-write 'no-conversion))
+      (write-region (unibyte-string 37 80 68 70 0 128 255) nil source nil 'silent))
+    (with-temp-buffer
+      (goblins-acp-view-mode)
+      (setq goblins-acp--seq 1)
+      (goblins-acp-test--with-upload
+        (goblins-acp-attach-file source)
+        (should (equal (string-trim (goblins-acp-comint--draft)) "@/tmp/goblins-chat-ZaB2eFg4iJk6.pdf"))
+        (should-not (string-search (file-name-nondirectory source) (goblins-acp-comint--draft)))
+        (delete-region (goblins-acp-comint--input) (point-max))
+        (should (equal (gethash "/goblins:viewer:/tmp/goblins-chat-ZaB2eFg4iJk6.pdf" uploads)
+                       (unibyte-string 37 80 68 70 0 128 255)))))))
+
+(ert-deftest goblins-acp-view-delete-whole-thumbnail ()
+  (with-temp-buffer
+    (goblins-acp-view-mode)
+    (cl-letf (((symbol-function 'goblins-acp-context--preview) (lambda (&rest _) "thumbnail")))
+      (dolist (backward '(t nil))
+        (insert "before ")
+        (let ((start (point)))
+          (insert (goblins-acp-context--link "/tmp/image.png") " after")
+          (if backward
+              (progn (search-backward " after") (delete-char -1))
+            (goto-char start)
+            (delete-char 1))
+          (should (equal "before  after" (goblins-acp-comint--draft)))
+          (delete-region (goblins-acp-comint--input) (point-max)))))))
+
 (ert-deftest goblins-acp-view-yank-media-and-open ()
   (ert-with-temp-file root :directory t
     (goblins-acp-test--live
         "snapshot(0)
 req = receive('submit')
 text = req['params']['text']
-assert text.startswith('look\\n\\n@.agent-shell/screenshots/clipboard-') and text.endswith('.png'), text
+assert text=='look\\n\\n@/tmp/goblins-chat-ZaB2eFg4iJk6.png', text
 send(id=req['id'], error=dict(code=-32003, message='Refused'))
 input()"
       (setq default-directory (file-name-as-directory root))
@@ -272,24 +323,31 @@ input()"
       (insert "look")
       (let ((data (unibyte-string 137 80 78 71 13 10 26 10 0 255))
             opened)
-        (cl-letf (((symbol-function 'image-type-available-p) (lambda (type) (eq type 'png)))
-                  ((symbol-function 'gui-get-selection)
-                   (lambda (_selection target &rest _)
-                     (pcase target ('TARGETS [image/png]) ('image/png data)))))
-          (yank-media))
-        (should (looking-at "\n\n@"))
-        (goblins-acp-comint-submit)
-        (goblins-acp-test--until (lambda () (string-search "Refused" (buffer-string))))
-        (goto-char (point-max))
-        (search-backward "@")
-        (cl-letf (((symbol-function 'find-file-other-window) (lambda (file) (setq opened file))))
-          (push-button))
-        (should (file-in-directory-p opened root))
-        (should (equal (concat "look\n\n@" (file-relative-name opened root)) (goblins-acp-comint--draft)))
-        (with-temp-buffer
-          (set-buffer-multibyte nil)
-          (insert-file-contents-literally opened)
-          (should (equal (buffer-string) data)))))))
+        (goblins-acp-test--with-upload
+          (cl-letf (((symbol-function 'image-type-available-p) (lambda (type) (eq type 'png)))
+                    ((symbol-function 'gui-get-selection)
+                     (lambda (_selection target &rest _)
+                       (pcase target ('TARGETS [image/png]) ('image/png data)))))
+            (yank-media))
+          (should (looking-at "\n\n@"))
+          (goblins-acp-comint-submit)
+          (goblins-acp-test--until (lambda () (string-search "Refused" (buffer-string))))
+          (goto-char (point-max))
+          (search-backward "@")
+          (cl-letf (((symbol-function 'find-file-other-window) (lambda (file) (setq opened file))))
+            (push-button))
+          (should (equal opened "/goblins:viewer:/tmp/goblins-chat-ZaB2eFg4iJk6.png"))
+          (should (equal (concat "look\n\n@" (file-local-name opened)) (goblins-acp-comint--draft)))
+          (should (equal (gethash opened uploads) data))
+          (should-not (directory-files root nil directory-files-no-dot-files-regexp)))))))
+
+(ert-deftest goblins-acp-view-disconnected-does-not-retarget ()
+  (with-temp-buffer
+    (goblins-acp-view-mode)
+    (setq goblins-acp--seq 1)
+    (with-temp-buffer
+      (goblins-acp-view-mode)
+      (should-error (goblins-acp-context--target nil) :type 'user-error))))
 
 (ert-deftest goblins-acp-view-send-file-and-region ()
   (ert-with-temp-file root :directory t
@@ -310,7 +368,7 @@ input()"
             (switch-to-buffer (current-buffer))
             (goblins-acp-send-file))
           (should (equal (with-current-buffer chat (goblins-acp-comint--draft))
-                         "Check\n\n@\"sample text.el\""))
+                         (concat "Check\n\n@" (prin1-to-string file))))
           (goto-char (point-min))
           (forward-line 1)
           (push-mark (point-max) t t)
@@ -328,7 +386,7 @@ input()"
             (goto-char (point-max))
             (funcall (plist-get (nthcdr 3 completion) :exit-function) "sample text.el" 'finished))
           (should (button-at start))
-          (should (string-suffix-p "@\"sample text.el\"" (goblins-acp-comint--draft))))))))
+          (should (string-suffix-p (concat "@" (prin1-to-string file)) (goblins-acp-comint--draft))))))))
 
 (ert-deftest goblins-acp-view-send-dired-files-to ()
   (ert-with-temp-file root :directory t
@@ -352,7 +410,8 @@ input()"
                              (buffer-name chat))))
                   (goblins-acp-send-file-to))
                 (should (eq (current-buffer) chat))
-                (should (equal (string-trim (goblins-acp-comint--draft)) "@a\n\n@b")))
+                (should (equal (string-trim (goblins-acp-comint--draft))
+                               (concat "@" (expand-file-name "a" root) "\n\n@" (expand-file-name "b" root)))))
             (kill-buffer dired)))))))
 
 (ert-deftest goblins-acp-view-detach-closes-only-confirmed-attachments ()

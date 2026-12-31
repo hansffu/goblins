@@ -3,13 +3,16 @@
 (require 'goblins-acp-model)
 (require 'goblins-acp-comint)
 (require 'goblins-terminal)
+(require 'goblins-windows)
 (require 'dired)
 (require 'xref)
 (require 'yank-media)
 
 (defun goblins-acp-context--target (pick)
   "Choose a connected viewer, preferring the current chat or project."
-  (let* ((directory default-directory)
+  (when (and (not pick) (derived-mode-p 'goblins-acp-view-mode) (not goblins-acp--seq))
+    (user-error "Viewer disconnected"))
+  (let* ((directory (expand-file-name default-directory))
          (candidates
           (cl-loop for buffer in (buffer-list)
                    when (with-current-buffer buffer
@@ -17,7 +20,9 @@
                    collect buffer))
          (local (unless pick
                   (seq-filter (lambda (buffer)
-                                (string-prefix-p (buffer-local-value 'default-directory buffer) directory))
+                                (string-prefix-p
+                                 (expand-file-name (buffer-local-value 'default-directory buffer))
+                                 directory))
                               candidates)))
          (choices (or local candidates)))
     (cond ((null choices) (user-error "Open a live Goblins ACP viewer first"))
@@ -33,10 +38,10 @@
                    goblins--session-key
                    (equal (goblins-pin (file-remote-p file 'host)) goblins--session-key)))
     (user-error "Choose a file on the chat's machine"))
-  (let ((name (file-local-name file))
-        (base (file-name-as-directory (file-local-name default-directory))))
+  ;; The agent's launch directory can differ from a selected worktree.
+  (let ((name (file-local-name (expand-file-name file))))
     (when (string-match-p "[[:cntrl:]]" name) (user-error "Invalid file name"))
-    (if (string-prefix-p base name) (substring name (length base)) name)))
+    name))
 
 (defun goblins-acp-context--preview (file &optional data)
   "Return a thumbnail for an explicitly selected image."
@@ -60,6 +65,7 @@
                                   (prin1-to-string path) path)))))
     (make-text-button
      label nil 'face (unless image 'link) 'display image 'pointer 'hand
+     'goblins-thumbnail-size (and image (length label))
      'help-echo (concat "Open " file) 'rear-nonsticky t
      'keymap goblins-acp-comint--button-map
      'action (lambda (_)
@@ -68,11 +74,23 @@
                  (goto-char (point-min))
                  (forward-line (1- (cdr lines))))))))
 
+(defun goblins-acp-context--after-edit (start end removed)
+  "Remove fragments of a thumbnail left by DEL, C-d or a region edit."
+  (when (and (> removed 0) (not undo-in-progress)
+             (>= start (goblins-acp-comint--input)))
+    ;; Only the two edges can cut through the path under an image.
+    (dolist (pos (list end (1- start)))
+      (when-let* (((>= pos (goblins-acp-comint--input)))
+                  (size (get-text-property pos 'goblins-thumbnail-size))
+                  (button (button-at pos))
+                  ((< (- (button-end button) (button-start button)) size)))
+        (delete-region (button-start button) (button-end button))))))
+
 (defun goblins-acp-context--insert (target text)
   "Append TEXT to TARGET's draft without submitting it."
   (unless (eq target (current-buffer))
     (xref-push-marker-stack)
-    (funcall goblins-display-agent-function target))
+    (goblins--display-new-agent target))
   (with-current-buffer target
     (unless goblins-acp--seq (user-error "Viewer disconnected"))
     ;; Keep point above the attachments, ready to type the question.
@@ -100,18 +118,53 @@
                                 (delete-region start (point))
                                 (insert link))))))))))))
 
+(defun goblins-acp-context--upload (data extension)
+  "Store DATA in the current goblin's private /tmp.  Return its pinned file."
+  (unless (and goblins-acp--seq goblins--session-key)
+    (user-error "Connect the viewer before attaching a file"))
+  (require 'goblins-tramp)
+  (let* ((session (nth 2 goblins--session-key))
+         (host (apply #'goblins-pin-host session goblins--session-key))
+         (prefix (format "/goblins:%s:" host))
+         (default-directory (concat prefix "/tmp/"))
+         (suffix (if (and extension (string-match-p "\\`[a-zA-Z0-9+-]+\\'" extension))
+                     (concat "." extension) ""))
+         (template (concat "/tmp/goblins-chat-XXXXXXXXXXXX" suffix))
+         (path (with-temp-buffer
+                 (unless (equal 0 (process-file "mktemp" nil t nil template))
+                   (user-error "Cannot create a private attachment in the goblin"))
+                 (string-trim-right (buffer-string)))))
+    (unless (string-match-p (concat "\\`/tmp/goblins-chat-[a-zA-Z0-9]\\{12\\}"
+                                    (regexp-quote suffix) "\\'") path)
+      (user-error "Unexpected attachment path from the goblin"))
+    (let ((file (concat prefix path))
+          (coding-system-for-write 'no-conversion))
+      (write-region data nil file nil 'silent)
+      file)))
+
+(defun goblins-acp-context--attach (data extension)
+  (let ((file (goblins-acp-context--upload data extension)))
+    (goblins-acp-context--insert (current-buffer) (goblins-acp-context--link file data))))
+
 (defun goblins-acp-context--yank (type data)
-  "Save clipboard DATA of MIME TYPE in the chat project and insert a reference."
-  (unless goblins-acp--seq (user-error "Viewer disconnected"))
-  (let* ((extension (goblins--image-extension type))
-         (directory (expand-file-name ".agent-shell/screenshots/" default-directory))
-         (prefix (expand-file-name (format-time-string "clipboard-%Y%m%d-%H%M%S-") directory))
-         (coding-system-for-write 'no-conversion))
-    (unless (and extension (string-match-p "\\`[[:alnum:]-]+\\'" extension))
-      (user-error "Unsupported image type %s" type))
-    (make-directory directory t)
-    (let ((file (make-temp-file prefix nil (concat "." extension) data)))
-      (goblins-acp-context--insert (current-buffer) (goblins-acp-context--link file data)))))
+  "Save clipboard DATA of MIME TYPE in the goblin and insert a reference."
+  (goblins-acp-context--attach data (goblins--image-extension type)))
+
+(defun goblins-acp-attach-file (file &optional pick)
+  "Upload a private copy of FILE to a live goblin.  With prefix PICK, choose it."
+  (interactive (list (read-file-name "Upload attachment: " nil nil t) current-prefix-arg))
+  (let ((target (goblins-acp-context--target pick))
+        (source (expand-file-name file)))
+    (unless (file-regular-p source) (user-error "Choose a regular file"))
+    (let ((data (with-temp-buffer
+                  (set-buffer-multibyte nil)
+                  (insert-file-contents-literally source)
+                  (buffer-string))))
+      (unless (eq target (current-buffer))
+        (xref-push-marker-stack)
+        (goblins--display-new-agent target))
+      (with-current-buffer target
+        (goblins-acp-context--attach data (file-name-extension source))))))
 
 (defun goblins-acp-send-clipboard-image (&optional pick)
   "Paste an image into a live viewer.  With prefix PICK, choose the chat."
@@ -119,7 +172,7 @@
   (let ((target (goblins-acp-context--target pick)))
     (unless (eq target (current-buffer))
       (xref-push-marker-stack)
-      (funcall goblins-display-agent-function target))
+      (goblins--display-new-agent target))
     (with-current-buffer target (yank-media))))
 
 (defun goblins-acp-send-region (&optional pick)
