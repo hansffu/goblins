@@ -33,7 +33,8 @@ An arbitrary reply could otherwise fetch a URL or open a local file."
     (unless cache
       (setq cache (or goblins-acp-links--cache
                       (setq goblins-acp-links--cache (make-temp-file "goblins-markdown-" t)))))
-    (let ((agent-shell-markdown-render-functions nil)
+    (let ((height (goblins-acp-comint-preview-height))
+          (agent-shell-markdown-render-functions nil)
           (agent-shell-markdown-document-preview-handlers nil))
       (with-temp-buffer
         (insert "![Image](<" file ">)")
@@ -48,6 +49,7 @@ An arbitrary reply could otherwise fetch a URL or open a local file."
                    (copy (expand-file-name (concat key (file-name-extension file t)) cache)))
               (unless (file-exists-p copy) (copy-file file copy))
               (plist-put (cdr image) :file copy)))
+          (setf (image-property image :max-height) height)
           (list 'display image 'face nil 'font-lock-face nil
                 'agent-shell-markdown-image-width-ratio
                 (get-text-property (point-min) 'agent-shell-markdown-image-width-ratio)

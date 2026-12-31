@@ -24,6 +24,10 @@
 (defvar-local goblins-acp-comint--thumbnails nil
   "Clickable image references uploaded in this buffer.")
 
+(defun goblins-acp-comint-preview-height ()
+  "Limit inline previews to ten lines in the chat window."
+  (* 10 (frame-char-height (window-frame (get-buffer-window nil t)))))
+
 (defun goblins-acp-comint--with-thumbnails (text &optional queue-id)
   "Restore previews in echoed user TEXT, preserving QUEUE-ID for navigation."
   (if (or goblins-acp-comint--thumbnails goblins-acp-comint--upload-preview)

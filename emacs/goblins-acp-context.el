@@ -47,13 +47,13 @@
   "Return a thumbnail for an explicitly selected image."
   (when (and (display-images-p) (image-supported-file-p file))
     (ignore-errors
-      (if (or data (file-remote-p file))
-          (create-image (or data (with-temp-buffer
-                                   (set-buffer-multibyte nil)
-                                   (insert-file-contents-literally file)
-                                   (buffer-string)))
-                        nil t :max-width 200 :max-height 200)
-        (create-image file nil nil :max-width 200 :max-height 200)))))
+      (when (and (not data) (file-remote-p file))
+        (setq data (with-temp-buffer
+                     (set-buffer-multibyte nil)
+                     (insert-file-contents-literally file)
+                     (buffer-string))))
+      (create-image (or data file) nil (and data t)
+                    :max-width 200 :max-height (goblins-acp-comint-preview-height)))))
 
 (defun goblins-acp-context--open-image (file bytes)
   "Show uploaded BYTES at full size without a local file or second transfer."
