@@ -20,3 +20,6 @@ Read [AGENTS.md](../../../AGENTS.md) for review, commits and testing. Check the 
 3. For an approved minor, apply `release:minor` before merging (for example, `gh pr edit NUMBER --add-label release:minor`). If the label is missing, arrange its creation with the maintainer. Verify the base, head, label and checks on GitHub. Return the PR link and any blockers. Opening a PR does not authorize merging it.
 
 For an authorized local merge, follow the merge gate in AGENTS.md. To mark a minor, put `Release: minor` in the final trailer block of the merge commit after a blank line. For a patch, omit it. Push each merge separately. Wait for each release and pull master before the next merge. If a milestone run fails or is superseded, repeat its marker on the next push intended to release it. See [release behavior](../../../docs/README.org#releases) before retrying a failed release.
+
+## Access
+If you have a token available through goblins secrets, use that. Otherwise use github connector. Avoid using host requests if possible.
