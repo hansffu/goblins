@@ -1197,6 +1197,36 @@ input()"))
     (should-not goblins-acp-demo--working)
     (should (equal (goblins-acp-demo--draft) "next"))))
 
+(ert-deftest goblins-acp-demo-click-before-finishing-reply ()
+  (goblins-acp-test--demo
+    (dolist (text '("/check" "edit me"))
+      (insert text)
+      (execute-kbd-macro (kbd "RET")))
+    (search-backward "Edit")
+    (let ((before (buffer-string))
+          (this-command 'evil-mouse-drag-region)
+          (track-mouse t))
+      ;; The reply would finish and consume the queue during a long press.
+      (dotimes (_ 50) (goblins-acp-demo--tick (current-buffer)))
+      (should (equal before (buffer-string)))
+      (should (button-at (point))))
+    (push-button)
+    (goblins-acp-demo--tick (current-buffer))
+    (should-not goblins-acp-demo--working)
+    (should (equal (goblins-acp-demo--draft) "edit me"))))
+
+(ert-deftest goblins-acp-demo-selection-survives-stream ()
+  (goblins-acp-test--demo
+    (insert "/long")
+    (execute-kbd-macro (kbd "RET"))
+    (dotimes (_ 70) (goblins-acp-demo--tick (current-buffer)))
+    (search-backward "Select a sentence")
+    (push-mark (point) t t)
+    (forward-char (length "Select a sentence"))
+    (dotimes (_ 5) (goblins-acp-demo--tick (current-buffer)))
+    (should (equal (buffer-substring-no-properties (region-beginning) (region-end))
+                   "Select a sentence"))))
+
 (ert-deftest goblins-acp-demo-second-window-keeps-reading ()
   (goblins-acp-test--demo
     (insert "/long")

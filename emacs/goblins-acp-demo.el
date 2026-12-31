@@ -54,6 +54,7 @@ because Emacs uses their identity to recognize redo history."
                    (if (and replace-from (<= replace-from pos) (< pos goblins-acp-demo--panel))
                        pos (copy-marker pos (and cursor (>= pos goblins-acp-demo--panel))))))
          (here (funcall anchor (point) t))
+         (selection (and (mark t) (funcall anchor (mark t) t)))
          (windows (mapcar (lambda (w)
                             (list w (funcall anchor (window-start w))
                                   (funcall anchor (window-point w) t)))
@@ -71,6 +72,8 @@ because Emacs uses their identity to recognize redo history."
       ;; separate, position-adjusted records for the selected edits.
       (when undo-in-region
         (goblins-acp-demo--move-undo pending-undo-list (- input old))))
+    (when selection
+      (set-marker (mark-marker) (min selection (point-max))))
     (pcase-dolist (`(,window ,start ,pos) windows)
       (set-window-point window (min pos (point-max)))
       (set-window-start window (min start (point-max)) t))
@@ -119,6 +122,7 @@ because Emacs uses their identity to recognize redo history."
 
 (defvar-keymap goblins-acp-demo--button-map
   :parent button-map
+  "<mouse-1>" #'push-button
   "TAB" #'goblins-acp-demo-next
   "<backtab>" #'goblins-acp-demo-previous)
 
@@ -538,13 +542,19 @@ For a shorter example with a code sample and a table of guesses, try `/game`.")
              (reply (goblins-acp-demo--relay-reply relay))
              (offset (cl-incf (goblins-acp-demo--relay-offset relay) 12))
              (done (>= offset (length reply))))
-        (goblins-acp-demo--reply (substring reply 0 (min offset (length reply))) done)
-        (when done
-          (goblins-acp-demo--cancel)
-          (setf (goblins-acp-demo--relay-reply relay) nil)
-          (when-let* ((queue (goblins-acp-demo--take-queue relay)))
-            (goblins-acp-demo--start relay (string-join queue "\n\n")))
-          (goblins-acp-demo--notify relay))))))
+        ;; Keep collecting text while the mouse is down.  Moving a button
+        ;; before release turns a click into a drag.  Emacs 31 tracks drags
+        ;; across commands, while Evil runs a single tracking command.
+        (unless (and (eq buffer (window-buffer))
+                     (or (eq track-mouse 'drag-tracking)
+                         (memq this-command '(mouse-drag-region evil-mouse-drag-region))))
+          (goblins-acp-demo--reply (substring reply 0 (min offset (length reply))) done)
+          (when done
+            (goblins-acp-demo--cancel)
+            (setf (goblins-acp-demo--relay-reply relay) nil)
+            (when-let* ((queue (goblins-acp-demo--take-queue relay)))
+              (goblins-acp-demo--start relay (string-join queue "\n\n")))
+            (goblins-acp-demo--notify relay)))))))
 
 (defun goblins-acp-demo--dispatch (method params)
   (let* ((relay goblins-acp-demo--relay)
