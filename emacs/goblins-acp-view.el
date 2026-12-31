@@ -606,27 +606,32 @@
          (raid (plist-get session :raid))
          (usage (plist-get goblins-acp--state :usage))
          (used (plist-get usage :used))
-         (size (plist-get usage :size)))
-    (concat
-     "  "
-     (string-join
-      (delq nil
-            (append
-             (list (propertize (goblins--safe (or (plist-get session :agent_name)
-                                                 goblins-acp-view--name "Goblins")) 'face 'bold)
-                   (when-let* ((name (plist-get raid :name))) (concat "Raid " (goblins--safe name)))
-                   (when-let* ((role (plist-get raid :role))) (goblins--safe role))
-                   (propertize (goblins--safe goblins-acp-view--status)
-                               'face (pcase goblins-acp-view--status
-                                       ("Disconnected" 'error) ("paused" 'warning)
-                                       ("working" 'success) (_ 'shadow))))
-             (when goblins-acp--seq
-               (cl-loop for category in '("model" "thought_level" "mode")
-                        for control = (goblins-acp-view--control category)
-                        when control collect (goblins-acp-view--setting control)))
-             (when (and goblins-acp--seq (numberp used) (numberp size) (> size 0))
-               (list (format "%d%% context" (round (* 100.0 (/ (float used) size))))))))
-      " · "))))
+         (size (plist-get usage :size))
+         (name (or (plist-get session :agent_name) goblins-acp-view--name "Goblins"))
+         (raid-name (when-let* ((value (plist-get raid :name))) (goblins--safe value)))
+         (role (when-let* ((value (plist-get raid :role))) (goblins--safe value)))
+         (status (propertize (goblins--safe goblins-acp-view--status)
+                             'face (pcase goblins-acp-view--status
+                                     ("Disconnected" 'error) ("paused" 'warning)
+                                     ("working" 'success) (_ 'shadow))))
+         (controls (when goblins-acp--seq
+                     (cl-loop for category in '("model" "thought_level" "mode")
+                              for control = (goblins-acp-view--control category)
+                              when control collect (goblins-acp-view--setting control))))
+         (context (when (and goblins-acp--seq (numberp used) (numberp size) (> size 0))
+                    (format "%d%%" (round (/ (* 100.0 used) size)))))
+         (identity (propertize (goblins--safe name) 'face 'bold))
+         (wide (string-join
+                (delq nil (append (list identity (and raid-name (concat "Raid " raid-name)) role status)
+                                  controls (list (and context (concat context " context")))))
+                " · "))
+         (width (max 1 (- (window-body-width) 3))))
+    (concat "  "
+            (if (<= (string-width wide) width) wide
+              (truncate-string-to-width
+               (string-join (delq nil (append (list identity raid-name role status)
+                                              controls (list context))) " ")
+               width nil nil "…")))))
 
 (defun goblins-acp-view--subagents ()
   (cl-remove-if (lambda (child)
