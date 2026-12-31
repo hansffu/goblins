@@ -544,11 +544,11 @@ For a shorter example with a code sample and a table of guesses, try `/game`.")
              (reply (goblins-acp-demo--relay-reply relay))
              (offset (cl-incf (goblins-acp-demo--relay-offset relay) 12))
              (done (>= offset (length reply))))
-        ;; Keep collecting text while the mouse is down.  Moving a button
-        ;; before release turns a click into a drag.  Emacs 31 tracks drags
-        ;; across commands, while Evil runs a single tracking command.
+        ;; Collect chunks but keep buffer positions stable until the mouse
+        ;; is released or Evil finishes reading a motion (e.g. ciw or dd).
         (unless (and (eq buffer (window-buffer))
-                     (or (eq track-mouse 'drag-tracking)
+                     (or (eq (bound-and-true-p evil-state) 'operator)
+                         (eq track-mouse 'drag-tracking)
                          (memq this-command '(mouse-drag-region evil-mouse-drag-region))))
           (goblins-acp-demo--reply (substring reply 0 (min offset (length reply))) done)
           (when done
