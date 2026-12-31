@@ -2838,10 +2838,9 @@ reason, and after a clean exit one that is still running was detached."
 (autoload 'goblins-acp-send-region "goblins-acp-context" nil t)
 (autoload 'goblins-acp-send-region-to "goblins-acp-context" nil t)
 (autoload 'goblins-acp-send-clipboard-image "goblins-acp-context" nil t)
-(autoload 'goblins-acp-view "goblins-acp-view" nil t)
-(autoload 'goblins-acp-view-open "goblins-acp-view")
-(autoload 'goblins-acp-demo "goblins-acp-demo" nil t)
-(autoload 'goblins-acp-open "goblins-acp-view")
+(autoload 'goblins-acp-view "goblins-acp" nil t)
+(autoload 'goblins-acp-view-open "goblins-acp")
+(autoload 'goblins-acp-open "goblins-acp")
 
 (defun goblins--require-viewer (configs name &optional snapshot)
   "Check the viewer for NAME in CONFIGS before starting a goblin.
@@ -2849,7 +2848,7 @@ SNAPSHOT requests Ghostel snapshot support for a terminal."
   (cond
    ((equal (goblins--configuration-field configs :protocols name) "acp")
     (condition-case nil
-        (require 'goblins-acp-view)
+        (require 'goblins-acp)
       (file-missing (user-error "Install agent-shell to view ACP goblins"))))
    (snapshot (goblins--require-ghostel t))
    (t (goblins--require-ghostel))))

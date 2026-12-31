@@ -13,7 +13,7 @@
 (defvar-local goblins-acp-view--source nil)
 (defvar-local goblins-acp-view--name nil)
 
-(declare-function goblins-acp-view-configure "goblins-acp-view" (&optional id))
+(declare-function goblins-acp-view-configure "goblins-acp" (&optional id))
 
 (defun goblins-acp-header-init (integration)
   "Use the public agent configuration for its name and icon only."

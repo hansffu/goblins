@@ -1,6 +1,6 @@
-;;; goblins-acp-comint.el --- Shared ACP transcript and draft editing -*- lexical-binding: t; no-byte-compile: t; -*-
+;;; goblins-acp-comint.el --- ACP transcript and draft editing -*- lexical-binding: t; no-byte-compile: t; -*-
 
-;; Like goblins-acp.el, load this only on demand.  The optional UI libraries
+;; Load this only on demand.  The optional UI libraries
 ;; may load shell-maker, but this buffer has no shell or agent-shell session.
 
 (require 'comint)
@@ -156,9 +156,7 @@ RET on a vanished action must never submit an unfinished draft."
     (insert text)
     (save-restriction
       (narrow-to-region start (point))
-      (if goblins-acp-comint--render-markdown
-          (funcall goblins-acp-comint--render-markdown :complete complete)
-        (agent-shell-markdown-replace-markup :render-images nil :complete complete))
+      (funcall goblins-acp-comint--render-markdown complete)
       (goto-char (point-min))
       (while (< (point) (point-max))
         (unless (get-text-property (point) 'line-prefix)
@@ -534,7 +532,6 @@ RET on a vanished action must never submit an unfinished draft."
               undo-in-region nil
               scroll-conservatively 101
               comint-input-ring-file-name nil
-              completion-at-point-functions '(goblins-acp-comint--complete)
               goblins-acp-comint--panel (point-marker))
   ;; comint's history commands use the process mark to find editable input.
   (setq goblins-acp-comint--pipe

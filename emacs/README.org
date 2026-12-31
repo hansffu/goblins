@@ -7,7 +7,7 @@ connects to the server through the Goblins CLI (=goblins rpc --stdio=), so
 
 * Load and use
 
-Goblins loads =agent-shell= only when you open an [[file:../docs/guides/ACP.org][ACP chat]] or the local demo. You can build the Emacs package with just =magit-section= and install =agent-shell= separately. If you package the files yourself, include the =.el= sources alongside the compiled files so Emacs can load =goblins-acp.el= on demand.
+Goblins loads =agent-shell= only when you open an [[file:../docs/guides/ACP.org][ACP chat]]. You can build the Emacs package with just =magit-section= and install =agent-shell= separately. If you package the files yourself, include the =.el= sources alongside the compiled files so Emacs can load =goblins-acp.el= on demand.
 
 With your existing Emacs/Nix packages available, evaluate:
 
@@ -231,7 +231,11 @@ Run, Resume and Attach open ACP goblins in the Goblins viewer. It uses comint fo
 
 Run =M-x goblins-acp-view= and choose a running ACP goblin. Detach its existing viewer first with =M-x goblins-detach=. Killing the buffer detaches the viewer and leaves the goblin running.
 
-Use the same draft, history, steering and queue keys as in the local demo below. Open a folded tool or thought with =RET= or a click. The usual =C-c g= prefix is available. Choose permissions using the offered buttons. For questions, use =TAB= and =S-TAB= to visit the options. Click or press =RET= to select a radio button, toggle a checkbox or edit a text or number field in the minibuffer. Single-choice fields start on their default or the first option. Select an optional choice again to clear it. Press =Submit= to send your answers. Running subagents appear above the draft with their current task and status.
+Press =RET= to submit a draft. While a reply streams, =RET= queues another prompt. Use =Edit= to return a queued entry to the draft or =Remove= to discard it. Use =M-RET= to steer with the queue and draft, or =C-c C-c= to interrupt and recover the queue.
+
+Use =M-p= and =M-n= for this buffer's input history. In Evil normal state, =gk= and =gj= visit previous and next prompts, counting each multiline prompt once. Use =TAB= to complete a slash command or file reference in the draft. Otherwise =TAB= and =S-TAB= visit actions and folded sections.
+
+Open a folded tool or thought with =RET= or a click. The usual =C-c g= prefix is available. Choose permissions using the offered buttons. For questions, use =TAB= and =S-TAB= to visit the options. Click or press =RET= to select a radio button, toggle a checkbox or edit a text or number field in the minibuffer. Single-choice fields start on their default or the first option. Select an optional choice again to clear it. Press =Submit= to send your answers. Running subagents appear above the draft with their current task and status.
 
 The header follows =agent-shell-header-style=. The graphical header shows the agent, model, reasoning effort, mode and context usage above the working directory, goblin name, raid, role and status. It uses Agent Shell’s cached logo when available and the bundled Goblins icon otherwise. Click a setting to change it, or use =C-c C-v= for the model, =C-c C-t= for reasoning effort and =C-c C-m= for the mode. Use =C-c C-s= (goblins-acp-view-configure) for all settings offered by the agent.
 
@@ -260,22 +264,9 @@ From another buffer these commands add to the draft and leave submission to you.
 - =goblins-acp-send-file-to= and =goblins-acp-send-region-to= let you choose a chat explicitly. Use a prefix with =goblins-acp-send-clipboard-image= to choose where to paste.
 - Use =M-x xref-go-back= to return to the source buffer.
 
-** Local demo
-
-Run =M-x goblins-acp-demo= from a project buffer. Each invocation opens a fresh comint buffer with a local mock relay. Replies and tool results are scripted. Nothing runs in a sandbox, and your normal ACP chats keep using the existing viewer.
-
-In Evil normal state, =gk= jumps to the previous prompt and =gj= to the next, ending at the current draft. Each submitted turn counts once, including multiline prompts.
-
-Submit =/question= to try the same buttons as Edit and Remove while the demo stays idle. Click a topping or press =RET= on it to append it to the draft. You can repeat this without submitting the draft.
-
-1. Type =/ch= and press =TAB= to complete =/check=. Press =RET= to start the reply. Try =/game= for a guessing game with a table and Python example, or =/long= for a longer walkthrough with a foldable thought and time to try queueing and interruption.
-2. Type while the reply streams. Use =C-j= for a newline, =M-p= and =M-n= for history, and =TAB= after =@= for file completion in the starting directory. History lives only in this buffer. Undo and redo follow draft edits as the prompt moves.
-3. Press =RET= again to queue a prompt. Edit returns an entry to your draft and Remove discards it. While you hold the left mouse button, the reply stops moving and catches up after you release it. On completion the demo sends queued entries together. Use =M-RET= to steer with the queue and draft, or =C-c C-c= to interrupt and recover the queue. Try =/reject= to see a refused submission.
-4. Use =TAB= and =S-TAB= to visit activity and queue actions. Open the activity group and then the command with =RET= or the mouse to load the mock result. Kill the buffer to stop the demo.
-
 ** Standalone viewer client
 
-The experimental =goblins-acp-client= library speaks the [[file:../docs/VIEWER.org][viewer protocol]] over a fresh PTY. It works without agent-shell. The live comint viewer uses this library. The demo uses its own local mock.
+The =goblins-acp-client= library speaks the [[file:../docs/VIEWER.org][viewer protocol]] over a fresh PTY. It works without agent-shell. The live comint viewer uses this library.
 
 Pass the attach command for a session with no other viewer to =goblins-acp-client-open=. Use the session ID and daemon instance from discovery. The relay sends =ready= before it can accept requests.
 

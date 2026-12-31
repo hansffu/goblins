@@ -1,4 +1,4 @@
-;;; goblins-acp-links.el --- Shared Markdown rendering for Goblins ACP -*- lexical-binding: t; no-byte-compile: t; -*-
+;;; goblins-acp-links.el --- Markdown rendering for Goblins ACP -*- lexical-binding: t; no-byte-compile: t; -*-
 
 (require 'goblins-acp-comint)
 (require 'goblins-acp-model)
@@ -21,8 +21,7 @@
      (lambda ()
        (condition-case err
            (goblins-tramp--hold (concat (goblins-acp--host) "/"))
-         ((error quit) (message "Goblins: opening TRAMP: %S" err))))
-     t)))
+         ((error quit) (message "Goblins: opening TRAMP: %S" err)))))))
 
 (defun goblins-acp-links--preview (file cache)
   "Let Agent Shell Markdown size, cache and display a pinned image FILE.
@@ -157,17 +156,13 @@ The next update draws from the original block, never this padded copy."
              'goblins-thumbnail-size (and props (length label))
              'action (lambda (_) (goblins-acp-find-file (substring label 1))) props))))
 
-(cl-defun goblins-acp--render-markdown (&rest arguments &key complete (render-images t)
-                                           image-cache-directory &allow-other-keys)
-  "Render sandbox file links through this goblin's TRAMP pin."
+(defun goblins-acp-links-render (complete)
+  "Render the current Markdown reply, including a partial row until COMPLETE."
   (let ((agent-shell-markdown-render-functions
-         (list (lambda (context)
-                 (goblins-acp-links--prepare
-                  context (and (not complete) (derived-mode-p 'goblins-acp-view-mode))))))
+         (list (lambda (context) (goblins-acp-links--prepare context (not complete)))))
         (file-name-handler-alist nil))
-    (apply #'agent-shell-markdown-replace-markup
-           (append '(:render-images nil :image-cache-directory nil) arguments)))
-  (goblins-acp-links--pin render-images image-cache-directory))
+    (agent-shell-markdown-replace-markup :complete complete :render-images nil :image-cache-directory nil))
+  (goblins-acp-links--pin t nil))
 
 (defun goblins-acp-links-resize-tables ()
   "Reflow Markdown tables and restore sandbox targets on rebuilt links."

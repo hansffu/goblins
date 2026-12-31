@@ -1,7 +1,7 @@
 ;;; goblins-acp-model.el --- Conversation state for Goblins viewers -*- lexical-binding: t; no-byte-compile: t; -*-
 
 ;; One conversation per buffer.  The viewer supplies request dispatch,
-;; fold visibility and scheduling.  Neither renderer owns the wire records.
+;; fold visibility and scheduling.
 
 (require 'goblins)
 (require 'goblins-acp-generated)
@@ -47,21 +47,20 @@ on the first render.  Set to nil to leave connection setup to file visits."
 (defvar-local goblins-acp--activities nil "Expanded activity ID to background turns.")
 (defvar-local goblins-acp--details nil "Followed block ID to full block or the symbol loading.")
 (defvar-local goblins-acp--fetches nil "Block ID to current fetch token.")
-(defvar-local goblins-acp--blocks nil "Block ID to `goblins-acp--drawn'.")
+(defvar-local goblins-acp--blocks nil "Block ID to fragment body marker.")
 (defvar-local goblins-acp--timer nil)
 (defvar-local goblins-acp--error nil)
 
-(defvar-local goblins-acp-model-request-function #'goblins-acp--request)
-(defvar-local goblins-acp-model-folded-function #'goblins-acp--folded-p)
-(defvar-local goblins-acp-model-schedule-function #'goblins-acp--schedule)
+(defvar-local goblins-acp-model-request-function nil)
+(defvar-local goblins-acp-model-folded-function nil)
+(defvar-local goblins-acp-model-schedule-function nil)
 
 (defvar goblins-acp--deferred-renders nil
   "Chats awaiting a render while TRAMP temporarily binds the timer list.")
 
-(defun goblins-acp-model-defer-renders (function &optional rendering)
-  "Run FUNCTION and schedule affected chats after TRAMP restores timers.
-When RENDERING, this chat already has a render in progress."
-  (let ((pending (list (and rendering (current-buffer)))))
+(defun goblins-acp-model-defer-renders (function)
+  "While connecting this chat, defer other chats until TRAMP restores timers."
+  (let ((pending (list (current-buffer))))
     (unwind-protect
         (let ((goblins-acp--deferred-renders pending))
           (funcall function))
