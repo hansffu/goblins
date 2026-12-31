@@ -4,6 +4,7 @@
 (require 'goblins-acp-client)
 (require 'goblins-acp-comint)
 (require 'goblins-acp-context)
+(require 'goblins-acp-links)
 (require 'goblins-views)
 (require 'goblins-terminal)
 
@@ -101,6 +102,7 @@
         (when end (goto-char (point-max)))))))
 
 (defun goblins-acp-view--disconnected (reason)
+  (goblins-acp-links-close)
   (setq goblins-acp--seq nil goblins-acp-view--status "Disconnected"
         goblins-acp--error
         (cond ((rassq 'refused goblins-acp-view--outbox)
@@ -115,6 +117,7 @@
       (goblins--terminal-exited (current-buffer) (if reason "lost\n" "finished\n")))))
 
 (defun goblins-acp-view--close ()
+  (goblins-acp-links-close)
   (setq goblins-acp-view--closing t)
   (when goblins-acp--timer (cancel-timer goblins-acp--timer))
   (when goblins-acp-view--client (goblins-acp-client-close goblins-acp-view--client))
@@ -603,7 +606,10 @@
   (force-mode-line-update))
 
 (defun goblins-acp-view--schedule ()
-  (unless (or goblins-acp--timer goblins-acp-view--closing)
+  (when goblins-acp--deferred-renders
+    (unless (memq (current-buffer) goblins-acp--deferred-renders)
+      (nconc goblins-acp--deferred-renders (list (current-buffer)))))
+  (unless (or goblins-acp--deferred-renders goblins-acp--timer goblins-acp-view--closing)
     (setq goblins-acp--timer
           (run-at-time
            goblins-acp-render-interval nil
@@ -638,6 +644,9 @@
               goblins-acp-model-folded-function #'goblins-acp-view--folded-p
               goblins-acp-model-schedule-function #'goblins-acp-view--schedule
               goblins-acp-view--answers (make-hash-table :test #'equal)
+              goblins-acp-comint--image-renderer '(goblins-acp-links-markup)
+              goblins-acp-comint--render-link #'goblins-acp-links-render
+              goblins-acp-comint--upload-preview #'goblins-acp-links-upload
               goblins-acp-comint--send #'goblins-acp-view--send
               goblins-acp-comint--panel-extra #'goblins-acp-view--panel-extra
               header-line-format '("  Goblins   /   ACP      " (:eval (goblins--safe goblins-acp-view--status))))

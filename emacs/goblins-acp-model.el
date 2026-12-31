@@ -19,6 +19,26 @@
 (defcustom goblins-acp-render-interval 0.05
   "Seconds to batch changes before updating the display." :type 'number)
 
+(defcustom goblins-acp-auto-connect-tramp t
+  "Open a TRAMP connection for image previews in a Goblins chat.
+Keep it open while attached so the viewer can preview remote images
+on the first render.  Set to nil to leave connection setup to file visits."
+  :type 'boolean)
+
+(defun goblins-acp--host ()
+  "Return the TRAMP prefix of this goblin's files."
+  (format "/goblins:%s:"
+          (apply #'goblins-pin-host (nth 2 goblins--session-key) goblins--session-key)))
+
+(defun goblins-acp--link-target (url)
+  "Return the sandbox path and line in the local link URL as (PATH . LINE)."
+  (string-match "\\`\\(?:file://\\)?\\(.*?\\)\\(?:\\(?::\\|#L\\)\\([0-9]+\\)[-:0-9L]*\\)?\\'" url)
+  (let ((path (match-string 1 url)) (line (match-string 2 url)))
+    (cons (let ((base (file-local-name default-directory))
+                (file-name-handler-alist nil))
+            (expand-file-name path base))
+          (and line (string-to-number line)))))
+
 (defvar-local goblins-acp--seq nil)
 (defvar-local goblins-acp--state nil)
 (defvar-local goblins-acp--cursor nil)
@@ -34,6 +54,20 @@
 (defvar-local goblins-acp-model-request-function #'goblins-acp--request)
 (defvar-local goblins-acp-model-folded-function #'goblins-acp--folded-p)
 (defvar-local goblins-acp-model-schedule-function #'goblins-acp--schedule)
+
+(defvar goblins-acp--deferred-renders nil
+  "Chats awaiting a render while TRAMP temporarily binds the timer list.")
+
+(defun goblins-acp-model-defer-renders (function &optional rendering)
+  "Run FUNCTION and schedule affected chats after TRAMP restores timers.
+When RENDERING, this chat already has a render in progress."
+  (let ((pending (list (and rendering (current-buffer)))))
+    (unwind-protect
+        (let ((goblins-acp--deferred-renders pending))
+          (funcall function))
+      (dolist (buffer (cdr pending))
+        (when (buffer-live-p buffer)
+          (with-current-buffer buffer (funcall goblins-acp-model-schedule-function)))))))
 
 (defun goblins-acp-model-init ()
   "Initialize the current buffer's conversation caches."

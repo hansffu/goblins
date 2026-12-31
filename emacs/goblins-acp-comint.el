@@ -19,16 +19,21 @@
 (defvar-local goblins-acp-comint--send nil "Function accepting METHOD, PARAMS and RESTORE.")
 (defvar-local goblins-acp-comint--panel-extra nil "Optional function drawing pending decisions.")
 (defvar-local goblins-acp-comint--commands nil)
+(defvar-local goblins-acp-comint--image-renderer nil)
+(defvar-local goblins-acp-comint--render-link nil)
+(defvar-local goblins-acp-comint--upload-preview nil)
 (defvar-local goblins-acp-comint--thumbnails nil
   "Clickable image references uploaded in this buffer.")
 
 (defun goblins-acp-comint--with-thumbnails (text &optional queue-id)
-  "Restore local previews in echoed user TEXT without fetching remote files."
-  (if goblins-acp-comint--thumbnails
+  "Restore previews in echoed user TEXT, preserving QUEUE-ID for navigation."
+  (if (or goblins-acp-comint--thumbnails goblins-acp-comint--upload-preview)
       (replace-regexp-in-string
        "@/tmp/goblins-chat-[[:alnum:]]+\\.[[:alnum:]+-]+"
        (lambda (path)
-         (if-let* ((link (car (member path goblins-acp-comint--thumbnails))))
+         (if-let* ((link (or (car (member path goblins-acp-comint--thumbnails))
+                             (and goblins-acp-comint--upload-preview
+                                  (funcall goblins-acp-comint--upload-preview path)))))
              (if queue-id
                  (propertize link 'goblins-action (list 'thumbnail queue-id path))
                link)
@@ -124,18 +129,23 @@ RET on a vanished action must never submit an unfinished draft."
 
 (defun goblins-acp-comint--markdown (text complete)
   (let ((start (point))
-        (agent-shell-markdown-render-functions nil))
+        (agent-shell-markdown-render-functions goblins-acp-comint--image-renderer))
     (insert text)
     (save-restriction
       (narrow-to-region start (point))
-      (agent-shell-markdown-replace-markup :render-images nil :complete complete)
+      (let ((file-name-handler-alist nil))
+        (agent-shell-markdown-replace-markup :render-images nil :complete complete))
       ;; A path supplied by the goblin does not name a local file.
       (goto-char (point-min))
       (while-let ((link (text-property-search-forward 'agent-shell-markdown-url)))
-        (unless (string-match-p "\\`\\(?:https?://\\|www\\.\\|mailto:\\)" (prop-match-value link))
-          (remove-list-of-text-properties
-           (prop-match-beginning link) (prop-match-end link)
-           '(keymap cursor-sensor-functions help-echo pointer agent-shell-markdown-url browse-url-data))))
+        (let ((start (prop-match-beginning link)) (end (prop-match-end link))
+              (url (prop-match-value link)))
+          (when (or goblins-acp-comint--render-link
+                    (not (string-match-p "\\`\\(?:https?://\\|www\\.\\|mailto:\\)" url)))
+            (remove-list-of-text-properties
+             start end '(keymap cursor-sensor-functions help-echo pointer agent-shell-markdown-url browse-url-data))
+            (when goblins-acp-comint--render-link
+              (funcall goblins-acp-comint--render-link start end url)))))
       (goto-char (point-min))
       (while (< (point) (point-max))
         (unless (get-text-property (point) 'line-prefix)

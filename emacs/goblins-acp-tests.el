@@ -637,6 +637,69 @@ input()"
     (should-not (get-text-property (point) 'keymap))
     (should-not (get-text-property (point) 'agent-shell-markdown-url))))
 
+(ert-deftest goblins-acp-view-pinned-markdown-links ()
+  (with-temp-buffer
+    (goblins-acp-view-mode)
+    (setq-local goblins--session-key '("/state" "instance" "viewer")
+                default-directory "/ssh:remote:/project/")
+    (let ((goblins--pins (make-hash-table :test #'equal))
+          (goblins-acp-auto-connect-tramp t)
+          visited browsed)
+      (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) t))
+                ((symbol-function 'image-supported-file-p)
+                 (lambda (file) (string-match-p "\\.\\(png\\|svg\\)\\'" file)))
+                ((symbol-function 'agent-shell-markdown-visit-file)
+                 (lambda (&rest args) (setq visited args)))
+                ((symbol-function 'browse-url) (lambda (url &rest _) (setq browsed url))))
+        (goblins-acp-comint--output
+         (lambda ()
+           (goblins-acp-comint--markdown
+            (concat "See ![Chart](out/chart.svg), [notes](/tmp/notes.md#L8) and ![Web](https://example.org/a.png).\n\n"
+                    "[Screen](file:///tmp/screen.png)\n\n/tmp/plot.svg\n\n"
+                    "`![Literal](code.png)`\n\n```text\n![Sample](/tmp/sample.svg)\n```\n") t)))
+        (should (equal (sort (copy-sequence goblins-acp-links--pending) #'string<)
+                       '("/goblins:viewer:/project/out/chart.svg" "/goblins:viewer:/tmp/plot.svg"
+                         "/goblins:viewer:/tmp/screen.png")))
+        (should (equal (goblins-pin "viewer") goblins--session-key))
+        (should-not browsed)
+        (goto-char (point-min))
+        (search-forward "Chart")
+        (backward-char)
+        (goblins-acp-comint-return)
+        (should (equal (plist-get visited :file) "/goblins:viewer:/project/out/chart.svg"))
+        (search-forward "notes")
+        (backward-char)
+        (goblins-acp-comint-return)
+        (should (equal visited '(:file "/goblins:viewer:/tmp/notes.md" :line-start 8)))
+        (search-forward "Web")
+        (backward-char)
+        (goblins-acp-comint-return)
+        (should (equal browsed "https://example.org/a.png"))
+        (search-forward "![Literal](code.png)")
+        (search-forward "![Sample](/tmp/sample.svg)")
+        (goblins-acp-links-close)
+        (should-not goblins-acp-links--timer)))))
+
+(ert-deftest goblins-acp-view-image-fallback-and-history ()
+  (with-temp-buffer
+    (goblins-acp-view-mode)
+    (setq-local goblins--session-key '("/state" "instance" "viewer"))
+    (let ((goblins--pins (make-hash-table :test #'equal))
+          (goblins-acp-auto-connect-tramp nil))
+      (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) t))
+                ((symbol-function 'image-supported-file-p) (lambda (_) t)))
+        (goblins-acp-comint--output
+         (lambda ()
+           (insert (goblins-acp-comint--with-thumbnails "@/tmp/goblins-chat-ZaB2eFg4iJk6.png") "\n")
+           (goblins-acp-comint--markdown "![](/tmp/unavailable.png)" t)))
+        (should-not goblins-acp-links--pending)
+        (goto-char (point-min))
+        (search-forward "@/tmp/")
+        (should (equal (get-text-property (point) 'agent-shell-markdown-url)
+                       "/goblins:viewer:/tmp/goblins-chat-ZaB2eFg4iJk6.png"))
+        (search-forward "Image")
+        (should (button-at (1- (point))))))))
+
 (ert-deftest goblins-acp-view-inline-question ()
   (goblins-acp-test--live
       "fields = dict(

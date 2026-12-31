@@ -38,16 +38,9 @@
 ;; Newer versions offer to restore earlier chats when one starts.
 (defvar agent-shell--restoring-sessions)
 
-(defcustom goblins-acp-auto-connect-tramp t
-  "Open a TRAMP connection when loading a Goblins chat in agent-shell.
-Keep it open while attached so agent-shell can preview remote images
-on the first render.  Set to nil to leave connection setup to file visits."
-  :type 'boolean)
 (defvar-local goblins-acp--partial "")
 (defvar-local goblins-acp--serial 0)
 (defvar-local goblins-acp--requests nil)
-(defvar goblins-acp--deferred-renders nil
-  "Chats awaiting a render during TRAMP setup, starting with the loading chat.")
 (defvar-local goblins-acp--unacknowledged nil
   "Alist of texts sent to the sandbox, newest first, to whether it refused.")
 (defvar-local goblins-acp--stderr nil)
@@ -244,11 +237,6 @@ Without a running turn, submit the draft."
   (when line
     (goto-char (point-min))
     (forward-line (1- line))))
-
-(defun goblins-acp--host ()
-  "Return the TRAMP prefix of this goblin's files."
-  (format "/goblins:%s:"
-          (apply #'goblins-pin-host (nth 2 goblins--session-key) goblins--session-key)))
 
 ;;; What agent-shell asks for
 
@@ -1279,17 +1267,13 @@ Unlike in agent-shell's own chats, declining lets the turn go on."
 
 (defun goblins-acp--render ()
   "Bring agent-shell up to date with the chat."
-  ;; TRAMP temporarily binds timer-list.  Timers scheduled by relay
-  ;; sentinels during connection setup would disappear when it returns.
   (when (and goblins-acp-auto-connect-tramp goblins-acp--seq goblins-acp--load)
-    (let ((pending (list (current-buffer))))
-      (let ((goblins-acp--deferred-renders pending))
-        (condition-case err
-            (goblins-tramp--hold (concat (goblins-acp--host) "/"))
-          ((error quit) (message "Goblins: opening TRAMP: %S" err))))
-      (dolist (buffer (cdr pending))
-        (when (buffer-live-p buffer)
-          (with-current-buffer buffer (goblins-acp--schedule))))))
+    (goblins-acp-model-defer-renders
+     (lambda ()
+       (condition-case err
+           (goblins-tramp--hold (concat (goblins-acp--host) "/"))
+         ((error quit) (message "Goblins: opening TRAMP: %S" err))))
+     t))
   (cond
    ((equal (plist-get goblins-acp--state :status) "Disconnected") (goblins-acp--lost))
    ((and goblins-acp--seq goblins-acp--load) (goblins-acp--loaded)))
@@ -1408,15 +1392,6 @@ Only agent-shell's own remote image support may preview a linked image."
                        (agent-shell-markdown--show-file-preview
                         :start start :end end :path file :image-cache-directory image-cache-directory))
               (remove-text-properties start end '(face nil font-lock-face nil)))))))))
-
-(defun goblins-acp--link-target (url)
-  "Return the sandbox path and line in the local link URL as (PATH . LINE)."
-  (string-match "\\`\\(?:file://\\)?\\(.*?\\)\\(?:\\(?::\\|#L\\)\\([0-9]+\\)[-:0-9L]*\\)?\\'" url)
-  (let ((path (match-string 1 url)) (line (match-string 2 url)))
-    (cons (let ((base (file-local-name default-directory))
-                (file-name-handler-alist nil))
-            (expand-file-name path base))
-          (and line (string-to-number line)))))
 
 ;;; Opening
 
