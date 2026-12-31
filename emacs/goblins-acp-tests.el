@@ -415,6 +415,22 @@ input()"
       (should (equal (goblins-acp-comint--draft) "look\n\n"))
       (should (overlay-get goblins-acp-comint--indent 'after-string)))))
 
+(ert-deftest goblins-acp-view-image-height-respects-renderer-default ()
+  (cl-letf (((symbol-function 'display-images-p) (lambda () t))
+            ((symbol-function 'file-remote-p) (lambda (&rest _) t))
+            ((symbol-function 'file-regular-p) (lambda (_) t))
+            ((symbol-function 'agent-shell-markdown-replace-markup)
+             (lambda (&rest _)
+               (put-text-property (point-min) (point-max) 'display
+                                  (list 'image :type 'png :max-height 500)))))
+    (dolist (goblins-acp-image-max-height '(20 6 nil))
+      (let* ((props (goblins-acp-links--preview "/goblins:test:/tmp/p.png" "/tmp/"))
+             (image (plist-get props 'display)))
+        (should (= (image-property image :max-height)
+                   (if goblins-acp-image-max-height
+                       (* goblins-acp-image-max-height (frame-char-height))
+                     500)))))))
+
 (ert-deftest goblins-acp-view-inline-image ()
   (with-temp-buffer
     (goblins-acp-view-mode)

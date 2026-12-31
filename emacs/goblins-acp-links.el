@@ -49,7 +49,7 @@ An arbitrary reply could otherwise fetch a URL or open a local file."
                    (copy (expand-file-name (concat key (file-name-extension file t)) cache)))
               (unless (file-exists-p copy) (copy-file file copy))
               (plist-put (cdr image) :file copy)))
-          (setf (image-property image :max-height) height)
+          (when height (setf (image-property image :max-height) height))
           (list 'display image 'face nil 'font-lock-face nil
                 'agent-shell-markdown-image-width-ratio
                 (get-text-property (point-min) 'agent-shell-markdown-image-width-ratio)

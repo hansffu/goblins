@@ -24,9 +24,21 @@
 (defvar-local goblins-acp-comint--thumbnails nil
   "Clickable image references uploaded in this buffer.")
 
+(defcustom goblins-acp-image-max-height 20
+  "Maximum height in lines for new inline image previews.
+Set to nil to leave height to the renderer.  Width limits still apply.
+Reattach to apply a change to previously rendered messages."
+  :group 'goblins-acp
+  :type '(choice (const :tag "Renderer default" nil)
+                 (restricted-sexp :tag "Lines" :value 20
+                                  :match-alternatives
+                                  ((lambda (n) (and (integerp n) (> n 0)))))))
+
 (defun goblins-acp-comint-preview-height ()
-  "Limit inline previews to ten lines in the chat window."
-  (* 10 (frame-char-height (window-frame (get-buffer-window nil t)))))
+  "Return the chat's preview height limit in pixels, or nil."
+  (when goblins-acp-image-max-height
+    (* goblins-acp-image-max-height
+       (frame-char-height (window-frame (get-buffer-window nil t))))))
 
 (defun goblins-acp-comint--with-thumbnails (text &optional queue-id)
   "Restore previews in echoed user TEXT, preserving QUEUE-ID for navigation."
