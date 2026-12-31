@@ -324,6 +324,45 @@ input()"
         (should-not goblins-acp-comint--cell-overlays)
         (should (equal (goblins-acp-comint--draft) "draft"))))))
 
+(ert-deftest goblins-acp-view-streaming-table-leaves-code-alone ()
+  (with-temp-buffer
+    (insert "```text\n| a | b |\n|---|---|\n| partial")
+    (let ((before (buffer-string)))
+      (goblins-acp-links--prepare (agent-shell-markdown-context) t)
+      (should (equal (buffer-string) before)))
+    (erase-buffer)
+    (insert "| a | b | c |\n|---|---|---|\n| `a|b` | c\\|d")
+    (goblins-acp-links--prepare (agent-shell-markdown-context) t)
+    (should (string-suffix-p "| `a|b` | c\\|d | |\n" (buffer-string)))))
+
+(ert-deftest goblins-acp-view-streaming-table-renders-partial-row ()
+  (goblins-acp-test--live
+      "md='| Team | Lead | Result |\\n|---|---|---|\\n| Tools | Hana | Done |\\n| Central'
+block=dict(id='a',kind='assistant',revision=1,text=md,truncated=False)
+snapshot(1,[dict(id='t',kind='human',active=True,blocks=[block])])
+for rev,part in enumerate([' | Terry | Detailed',' findings |','\\n\\nFinished'],2):
+    req=receive('submit')
+    accept(req)
+    events(rev,dict(type='append',turnId='t',id='a',field='text',revision=rev,offset=len(md.encode()),text=part))
+    md+=part
+input()"
+    (dolist (word '("Central" "Detailed" "findings" "Finished"))
+      (goblins-acp-test--until (lambda () (string-search word (buffer-string))))
+      (save-excursion
+        (goto-char (point-min))
+        (search-forward "Central")
+        (should (goblins-acp-comint--cell))
+        (should (= 3 (length (goblins-acp-comint--cell-line))))
+        (unless (equal word "Central")
+          (search-forward "Detailed")
+          (should (goblins-acp-comint--cell))))
+      (unless (equal word "Finished")
+        (goto-char (point-max))
+        (insert "continue")
+        (goblins-acp-comint-submit)))
+    (should (equal (plist-get (aref (plist-get (car goblins-acp--turns) :blocks) 0) :text)
+                   "| Team | Lead | Result |\n|---|---|---|\n| Tools | Hana | Done |\n| Central | Terry | Detailed findings |\n\nFinished"))))
+
 (ert-deftest goblins-acp-view-reattach-table-stops-at-complete-row ()
   (goblins-acp-test--live
       "md='| Participant | Team | Points |\\n|---|---|---|\\n| Krug | Forest | 14 |\\n| Snickerdoodle | Terry | This sentence is cut ha'

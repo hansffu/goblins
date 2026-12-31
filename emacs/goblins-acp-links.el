@@ -67,14 +67,42 @@ An arbitrary reply could otherwise fetch a URL or open a local file."
     (goto-char (point-min))
     (forward-line (1- line))))
 
-(defun goblins-acp--image-links (context)
-  "Let the public Markdown link pass handle image labels outside code."
+(defun goblins-acp-links--row-pipes (avoid)
+  "Count cell boundaries on this line, skipping escapes and inline code."
+  (let ((end (line-end-position)) (count 0))
+    (while (re-search-forward (rx (or (seq "\\" nonl) "|")) end t)
+      (when (and (eq (char-after (match-beginning 0)) ?|)
+                 (not (agent-shell-markdown-in-avoid-range-p (1- (point)) (point) avoid)))
+        (cl-incf count)))
+    count))
+
+(defun goblins-acp-links--stream-row (avoid)
+  "Close the last row for this render only, before Agent Shell lays it out.
+The next update draws from the original block, never this padded copy."
+  (save-excursion
+    (goto-char (point-max))
+    (beginning-of-line)
+    (when (and agent-shell-markdown-prettify-tables
+               (looking-at (rx (* blank) "|"))
+               (not (agent-shell-markdown-in-avoid-range-p (point) (match-end 0) avoid))
+               (zerop (forward-line -1))
+               (looking-at (rx (* blank) "|" (+ nonl) "|" (* blank) line-end)))
+      (let ((expected (goblins-acp-links--row-pipes avoid)))
+        (forward-line 1)
+        (let ((missing (- expected (goblins-acp-links--row-pipes avoid))))
+          (goto-char (point-max))
+          (dotimes (_ missing) (insert " |"))
+          (insert "\n"))))))
+
+(defun goblins-acp-links--prepare (context streaming)
+  "Prepare streaming tables and image labels outside code for Markdown."
   (let ((avoid (agent-shell-markdown-sort-ranges
                 (map-elt context :inline-code-ranges)
                 (mapcar (lambda (block)
                           (cons (map-nested-elt block '(:block :start))
                                 (map-nested-elt block '(:block :end))))
                         (map-elt context :source-blocks)))))
+    (when streaming (goblins-acp-links--stream-row avoid))
     (goto-char (point-min))
     (while (re-search-forward "![[][^]\n]*](" nil t)
       (let ((start (match-beginning 0)) (end (point)))
@@ -129,10 +157,13 @@ An arbitrary reply could otherwise fetch a URL or open a local file."
              'goblins-thumbnail-size (and props (length label))
              'action (lambda (_) (goblins-acp-find-file (substring label 1))) props))))
 
-(cl-defun goblins-acp--render-markdown (&rest arguments &key (render-images t)
+(cl-defun goblins-acp--render-markdown (&rest arguments &key complete (render-images t)
                                            image-cache-directory &allow-other-keys)
   "Render sandbox file links through this goblin's TRAMP pin."
-  (let ((agent-shell-markdown-render-functions '(goblins-acp--image-links))
+  (let ((agent-shell-markdown-render-functions
+         (list (lambda (context)
+                 (goblins-acp-links--prepare
+                  context (and (not complete) (derived-mode-p 'goblins-acp-view-mode))))))
         (file-name-handler-alist nil))
     (apply #'agent-shell-markdown-replace-markup
            (append '(:render-images nil :image-cache-directory nil) arguments)))
