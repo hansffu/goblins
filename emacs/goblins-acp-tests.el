@@ -251,8 +251,10 @@ input()"
                 goblins--session-key '("/state" "instance" "id")
                 goblins--snapshot '(:sessions [(:id "id" :agent_name "Maple"
                                                 :raid (:name "Forest" :role "reviewer"))]))
-    (let ((header (goblins-acp-view--header)))
-      (dolist (label '("Maple" "Forest" "reviewer" "High" "25% context"))
+    (goblins-acp-header-init "codex")
+    (let* ((agent-shell-header-style 'text)
+           (header (goblins-acp-header "working")))
+      (dolist (label '("Codex" "Maple" "Forest" "reviewer" "High" "5/20 (25%%)"))
         (should (string-search label header)))
       (should (get-text-property (string-search "High" header) 'local-map header)))
     (should-not (string-search "Finished" (buffer-string)))
@@ -261,6 +263,23 @@ input()"
       (execute-kbd-macro (kbd "C-c C-t")))
     (goblins-acp-test--until (lambda () (not (string-search "Scout" (buffer-string)))))
     (should (equal (goblins-acp-comint--draft) "draft"))))
+
+(ert-deftest goblins-acp-view-header-agent-shell-styles ()
+  (with-temp-buffer
+    (goblins-acp-view-mode)
+    (goblins-acp-header-init "claude")
+    (setq-local goblins-acp-view--name "krug" goblins-acp--seq 1
+                default-directory "/src/goblins/"
+                goblins-acp--state '(:usage (:used 136000 :size 258000)))
+    (let* ((agent-shell-header-style (lambda (model) (map-elt model :session-title)))
+           (model (goblins-acp-header--model "idle"))
+           (rows (goblins-acp-header--rows model)))
+      (should (equal (goblins-acp-header "idle") "krug"))
+      (should (equal (car rows) '("Claude" "136k/258k (53%)")))
+      (should (equal (cadr rows) '("goblins" "krug" "idle")))
+      (should (eq (get-text-property 0 'face (caar rows)) 'agent-shell-buffer-name))
+      (setq agent-shell-header-style nil)
+      (should-not (goblins-acp-header "idle")))))
 
 (ert-deftest goblins-acp-view-table-resize-keeps-draft-and-links ()
   (goblins-acp-test--live
@@ -1210,7 +1229,7 @@ SENT has the requests, newest first, and FRAMES the exchange."
     (dolist (agent '("codex" "claude"))
       (should (equal (goblins--open-agent (list :protocol "acp" :integration agent)
                                           "s" "name" "/project/" nil t)
-                     '("s" "name" "/project/" nil t))))))
+                     (list "s" "name" "/project/" nil t agent))))))
 
 (ert-deftest goblins-acp-is-an-agent-shell-without-side-effects ()
   (let ((map (copy-keymap agent-shell-mode-map))

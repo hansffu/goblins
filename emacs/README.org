@@ -233,7 +233,7 @@ Run =M-x goblins-acp-view= and choose a running ACP goblin. Detach its existing 
 
 Use the same draft, history, steering and queue keys as in the local demo below. Open a folded tool or thought with =RET= or a click. The usual =C-c g= prefix is available. Choose permissions using the offered buttons. For questions, use =TAB= and =S-TAB= to visit the options. Click or press =RET= to select a radio button, toggle a checkbox or edit a text or number field in the minibuffer. Single-choice fields start on their default or the first option. Select an optional choice again to clear it. Press =Submit= to send your answers. Running subagents appear above the draft with their current task and status.
 
-The header shows the goblin’s name, raid and role, plus chat status and context usage when available. Click a setting to change it, or use =C-c C-v= for the model, =C-c C-t= for reasoning effort and =C-c C-m= for the mode. Use =C-c C-s= (goblins-acp-view-configure) for all settings offered by the agent.
+The header follows =agent-shell-header-style=. The graphical header shows the agent, model, reasoning effort, mode and context usage above the working directory, goblin name, raid, role and status. It uses Agent Shell’s cached logo when available and the bundled Goblins icon otherwise. Click a setting to change it, or use =C-c C-v= for the model, =C-c C-t= for reasoning effort and =C-c C-m= for the mode. Use =C-c C-s= (goblins-acp-view-configure) for all settings offered by the agent.
 
 Use =C-j=, =S-RET= or Evil’s normal-state =o= to continue a numbered list or a bullet starting with =-=, =*= or =+=. An empty item ends the list. Pasting multiple lines leaves their text intact.
 
