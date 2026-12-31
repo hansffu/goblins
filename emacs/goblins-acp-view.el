@@ -574,6 +574,7 @@
 (defun goblins-acp-view--render ()
   (goblins-acp-view--evict)
   (goblins-acp-view--transcript)
+  (when goblins-acp-links--cache (agent-shell-markdown-rerender-images))
   (goblins-acp-view--restore)
   (let ((pending (plist-get goblins-acp--state :pending)))
     (unless (or goblins-acp--seq (equal goblins-acp-view--status "Disconnected"))
@@ -644,8 +645,7 @@
               goblins-acp-model-folded-function #'goblins-acp-view--folded-p
               goblins-acp-model-schedule-function #'goblins-acp-view--schedule
               goblins-acp-view--answers (make-hash-table :test #'equal)
-              goblins-acp-comint--image-renderer '(goblins-acp-links-markup)
-              goblins-acp-comint--render-link #'goblins-acp-links-render
+              goblins-acp-comint--render-markdown #'goblins-acp--render-markdown
               goblins-acp-comint--upload-preview #'goblins-acp-links-upload
               goblins-acp-comint--send #'goblins-acp-view--send
               goblins-acp-comint--panel-extra #'goblins-acp-view--panel-extra
@@ -658,6 +658,8 @@
   (goblins-acp-view--render))
 
 (defun goblins-acp-view--connect (command)
+  ;; Markdown previews require an existing TRAMP connection on first draw.
+  (when (display-images-p) (goblins-acp-links-connect))
   (let ((default-directory (expand-file-name "~/")))
     (setq goblins-acp-view--client
           (goblins-acp-client-open

@@ -19,6 +19,7 @@
 ;;; Code:
 (require 'goblins)
 (require 'goblins-acp-model)
+(require 'goblins-acp-links)
 (require 'goblins-terminal)
 (require 'goblins-tramp)
 (require 'map)
@@ -226,17 +227,6 @@ Without a running turn, submit the draft."
   "Explain that Goblins owns the agent agent-shell would restart."
   (interactive)
   (user-error "This agent runs in a goblin.  Stop or resume the goblin instead"))
-
-(defun goblins-acp-find-file (path &optional line)
-  "Visit PATH in the sandbox, at LINE, through this session's TRAMP pin."
-  (interactive (list (read-string "Absolute sandbox path: "
-                                  (get-text-property (point) 'goblins-acp-path))))
-  (unless (and (string-prefix-p "/" path) (not (string-match-p "[[:cntrl:]]" path)))
-    (user-error "Expected an absolute sandbox path"))
-  (find-file (concat (goblins-acp--host) path))
-  (when line
-    (goto-char (point-min))
-    (forward-line (1- line))))
 
 ;;; What agent-shell asks for
 
@@ -1268,12 +1258,7 @@ Unlike in agent-shell's own chats, declining lets the turn go on."
 (defun goblins-acp--render ()
   "Bring agent-shell up to date with the chat."
   (when (and goblins-acp-auto-connect-tramp goblins-acp--seq goblins-acp--load)
-    (goblins-acp-model-defer-renders
-     (lambda ()
-       (condition-case err
-           (goblins-tramp--hold (concat (goblins-acp--host) "/"))
-         ((error quit) (message "Goblins: opening TRAMP: %S" err))))
-     t))
+    (goblins-acp-links-connect))
   (cond
    ((equal (plist-get goblins-acp--state :status) "Disconnected") (goblins-acp--lost))
    ((and goblins-acp--seq goblins-acp--load) (goblins-acp--loaded)))
@@ -1316,82 +1301,6 @@ Unlike in agent-shell's own chats, declining lets the turn go on."
                (goblins-acp--region-start (car goblins-acp--regions))))
       (goblins-acp-load-history))
      (goblins-acp-max-loaded-turns (goblins-acp--schedule)))))
-
-;;; Markdown
-
-(defun goblins-acp--image-links (context)
-  "Let agent-shell treat sandbox images as file links, outside code in CONTEXT."
-  (let ((avoid (agent-shell-markdown-sort-ranges
-                (agent-shell-markdown--source-block-ranges (map-elt context :source-blocks))
-                (map-elt context :inline-code-ranges)))
-        (regexp (agent-shell-markdown--link-markup-regexp :as-image? t)))
-    (goto-char (point-min))
-    (while (re-search-forward regexp nil t)
-      (let ((start (match-beginning 0)) (end (match-end 0))
-            (url (agent-shell-markdown--link-markup-url)))
-        (unless (or (agent-shell-markdown-in-avoid-range-p start end avoid)
-                    (eq (char-before start) ?\\)
-                    (string-match-p "\\`\\(?:[[:alpha:]][[:alnum:]+.-]*:\\|//\\)"
-                                    (string-remove-prefix "file://" url)))
-          ;; Let the normal link pass handle the label.  Keep the original
-          ;; markup for copying, including the exclamation mark.
-          (let ((source (buffer-substring-no-properties start end)))
-            (when (= (match-beginning 1) (match-end 1))
-              (save-excursion
-                (goto-char (match-beginning 1))
-                (insert-and-inherit "Image"))
-              (cl-incf end (length "Image")))
-            (add-text-properties start end
-                                 (list 'goblins-acp-image t 'agent-shell-markdown-source source))
-            (delete-region start (1+ start))))))))
-
-(declare-function agent-shell-markdown--show-file-preview "agent-shell-markdown")
-
-(cl-defun goblins-acp--render-markdown (&rest arguments &key (render-images t)
-                                           image-cache-directory &allow-other-keys)
-  "Render sandbox file links through this goblin's TRAMP pin.
-Only agent-shell's own remote image support may preview a linked image."
-  (let ((agent-shell-markdown-render-functions '(goblins-acp--image-links))
-        (file-name-handler-alist nil))
-    (apply #'agent-shell-markdown-replace-markup
-           (append '(:render-images nil :image-cache-directory nil) arguments)))
-  (save-excursion
-    (goto-char (point-min))
-    (while-let ((match (text-property-search-forward 'agent-shell-markdown-url)))
-      (let ((url (prop-match-value match)) (start (prop-match-beginning match))
-            (end (prop-match-end match)))
-        (unless (or (get-text-property start 'goblins-acp-path)
-                    (get-text-property start 'goblins-acp-button)
-                    (string-match-p "\\`\\(?:https?://\\|mailto:\\|www\\.\\)" url))
-          (let* ((target (goblins-acp--link-target url))
-                 (path (car target))
-                 (file (concat (goblins-acp--host) path))
-                 (open (lambda () (interactive) (goblins-acp-find-file path (cdr target)))))
-            (add-text-properties
-             start end
-             (list 'keymap (define-keymap "RET" open "<mouse-1>" open)
-                   'agent-shell-markdown-url (if (cdr target) (format "%s:%d" file (cdr target)) file)
-                   'goblins-acp-path path 'help-echo (concat "Open in the goblin: " path)
-                   'cursor-sensor-functions nil))
-            ;; Let agent-shell decide whether the TRAMP file can be previewed.
-            ;; Earlier releases only support local images.  Leave the link then.
-            (when (and render-images
-                       (fboundp 'agent-shell-markdown--show-file-preview)
-                       (image-supported-file-p file)
-                       (or (get-text-property start 'goblins-acp-image)
-                           (and (not (text-property-not-all start end 'display nil))
-                                (save-excursion
-                                  (goto-char start)
-                                  (skip-chars-backward " \t")
-                                  (bolp))
-                                (save-excursion
-                                  (goto-char end)
-                                  (skip-chars-forward " \t")
-                                  (eolp))))
-                       (agent-shell-markdown--resolve-image-url file)
-                       (agent-shell-markdown--show-file-preview
-                        :start start :end end :path file :image-cache-directory image-cache-directory))
-              (remove-text-properties start end '(face nil font-lock-face nil)))))))))
 
 ;;; Opening
 

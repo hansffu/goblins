@@ -19,8 +19,7 @@
 (defvar-local goblins-acp-comint--send nil "Function accepting METHOD, PARAMS and RESTORE.")
 (defvar-local goblins-acp-comint--panel-extra nil "Optional function drawing pending decisions.")
 (defvar-local goblins-acp-comint--commands nil)
-(defvar-local goblins-acp-comint--image-renderer nil)
-(defvar-local goblins-acp-comint--render-link nil)
+(defvar-local goblins-acp-comint--render-markdown nil)
 (defvar-local goblins-acp-comint--upload-preview nil)
 (defvar-local goblins-acp-comint--thumbnails nil
   "Clickable image references uploaded in this buffer.")
@@ -129,23 +128,13 @@ RET on a vanished action must never submit an unfinished draft."
 
 (defun goblins-acp-comint--markdown (text complete)
   (let ((start (point))
-        (agent-shell-markdown-render-functions goblins-acp-comint--image-renderer))
+        (agent-shell-markdown-render-functions nil))
     (insert text)
     (save-restriction
       (narrow-to-region start (point))
-      (let ((file-name-handler-alist nil))
+      (if goblins-acp-comint--render-markdown
+          (funcall goblins-acp-comint--render-markdown :complete complete)
         (agent-shell-markdown-replace-markup :render-images nil :complete complete))
-      ;; A path supplied by the goblin does not name a local file.
-      (goto-char (point-min))
-      (while-let ((link (text-property-search-forward 'agent-shell-markdown-url)))
-        (let ((start (prop-match-beginning link)) (end (prop-match-end link))
-              (url (prop-match-value link)))
-          (when (or goblins-acp-comint--render-link
-                    (not (string-match-p "\\`\\(?:https?://\\|www\\.\\|mailto:\\)" url)))
-            (remove-list-of-text-properties
-             start end '(keymap cursor-sensor-functions help-echo pointer agent-shell-markdown-url browse-url-data))
-            (when goblins-acp-comint--render-link
-              (funcall goblins-acp-comint--render-link start end url)))))
       (goto-char (point-min))
       (while (< (point) (point-max))
         (unless (get-text-property (point) 'line-prefix)

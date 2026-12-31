@@ -1,4 +1,4 @@
-;;; goblins-acp-links.el --- Pinned ACP chat links -*- lexical-binding: t; no-byte-compile: t; -*-
+;;; goblins-acp-links.el --- Shared Markdown rendering for Goblins ACP -*- lexical-binding: t; no-byte-compile: t; -*-
 
 (require 'goblins-acp-comint)
 (require 'goblins-acp-model)
@@ -6,112 +6,66 @@
 (require 'map)
 
 (defvar-local goblins-acp-links--cache nil)
-(defvar-local goblins-acp-links--timer nil)
-(defvar-local goblins-acp-links--pending nil)
 
 (defun goblins-acp-links-close ()
-  (when goblins-acp-links--timer (cancel-timer goblins-acp-links--timer))
-  (setq goblins-acp-links--timer nil goblins-acp-links--pending nil)
   (goblins-tramp--unhold)
   (when goblins-acp-links--cache
     (with-demoted-errors "Goblins image cache: %S"
       (delete-directory goblins-acp-links--cache t))
     (setq goblins-acp-links--cache nil)))
 
-(defun goblins-acp-links--preview (file)
-  "Ask Agent Shell Markdown to render only the pinned image link FILE.
-Never pass untrusted Markdown to a renderer with downloads enabled."
-  (when (and goblins--session-key (string-prefix-p (concat (goblins-acp--host) "/") file))
-    (goblins-tramp--hold (concat (goblins-acp--host) "/"))
-    (when (and goblins-acp--seq (file-remote-p file nil t) (file-regular-p file))
-      (unless goblins-acp-links--cache
-        (setq goblins-acp-links--cache (make-temp-file "goblins-markdown-" t)))
-      (let ((cache goblins-acp-links--cache)
-            (agent-shell-markdown-render-functions nil)
-            (agent-shell-markdown-document-preview-handlers nil))
-        (with-temp-buffer
-          ;; A standalone rendered link is a preview candidate. Keeping
-          ;; FILE in a property also handles brackets and spaces literally.
-          (insert (propertize "Image" 'agent-shell-markdown-url file))
-          (agent-shell-markdown-replace-markup
-           :complete t :render-images t :image-cache-directory cache)
-          (when (get-text-property (point-min) 'display)
-            (text-properties-at (point-min))))))))
+(defun goblins-acp-links-connect ()
+  "Connect before rendering, as TRAMP can run process filters while waiting."
+  (when (and goblins-acp-auto-connect-tramp goblins--session-key)
+    (goblins-acp-model-defer-renders
+     (lambda ()
+       (condition-case err
+           (goblins-tramp--hold (concat (goblins-acp--host) "/"))
+         ((error quit) (message "Goblins: opening TRAMP: %S" err))))
+     t)))
 
-(defun goblins-acp-links--show (file)
-  "Apply Markdown's preview to still-present links, keeping the Evil buttons."
-  (when-let* ((props (goblins-acp-links--preview file)))
-    (save-excursion
-      (goto-char (point-min))
-      (with-silent-modifications
-        (while-let ((match (text-property-search-forward 'goblins-preview file #'equal)))
-          (let ((start (prop-match-beginning match)) (end (prop-match-end match)))
-            (add-text-properties start end '(face nil font-lock-face nil))
-            (dolist (key '(display agent-shell-markdown-image-width-ratio
-                                   agent-shell-markdown-image-window-width))
-              (put-text-property start end key (plist-get props key)))))))
-    (agent-shell-markdown-rerender-images)))
+(defun goblins-acp-links--preview (file cache)
+  "Let Agent Shell Markdown size, cache and display a pinned image FILE.
+Only enable the renderer's image pass on an isolated sandbox destination.
+An arbitrary reply could otherwise fetch a URL or open a local file."
+  (when (and (display-images-p) (file-remote-p file nil t)
+             (not (string-match-p "[<>]" file)) (file-regular-p file))
+    (unless cache
+      (setq cache (or goblins-acp-links--cache
+                      (setq goblins-acp-links--cache (make-temp-file "goblins-markdown-" t)))))
+    (let ((agent-shell-markdown-render-functions nil)
+          (agent-shell-markdown-document-preview-handlers nil))
+      (with-temp-buffer
+        (insert "![Image](<" file ">)")
+        (agent-shell-markdown-replace-markup
+         :complete t :render-images t :image-cache-directory cache)
+        (when-let* ((image (get-text-property (point-min) 'display)))
+          ;; Older Markdown versions leave the TRAMP name in the image
+          ;; descriptor. Emacs's native image loader needs local bytes.
+          (when (equal file (plist-get (cdr image) :file))
+            (let* ((mtime (file-attribute-modification-time (file-attributes file)))
+                   (key (md5 (format "%s|%s" file mtime)))
+                   (copy (expand-file-name (concat key (file-name-extension file t)) cache)))
+              (unless (file-exists-p copy) (copy-file file copy))
+              (plist-put (cdr image) :file copy)))
+          (list 'display image 'face nil 'font-lock-face nil
+                'agent-shell-markdown-image-width-ratio
+                (get-text-property (point-min) 'agent-shell-markdown-image-width-ratio)
+                'agent-shell-markdown-image-window-width
+                (get-text-property (point-min) 'agent-shell-markdown-image-window-width)))))))
 
-(defun goblins-acp-links--schedule ()
-  ;; TRAMP waits for process output. Never enter it from a transcript edit.
-  (when (and goblins-acp-links--pending (not goblins-acp-links--timer))
-    (setq goblins-acp-links--timer
-          (run-at-time
-           0.1 nil
-           (lambda (buffer)
-             (when (buffer-live-p buffer)
-               (with-current-buffer buffer
-                 (unwind-protect
-                     (when (and goblins-acp--seq goblins-acp-links--pending)
-                       (let ((file (pop goblins-acp-links--pending)))
-                         (when (save-excursion
-                                 (goto-char (point-min))
-                                 (text-property-search-forward 'goblins-preview file #'equal))
-                           (with-demoted-errors "Goblins image: %S"
-                             (goblins-acp-model-defer-renders
-                              (lambda () (goblins-acp-links--show file)))))))
-                   (setq goblins-acp-links--timer nil)
-                   (when goblins-acp--seq (goblins-acp-links--schedule))))))
-           (current-buffer)))))
+(defun goblins-acp-find-file (path &optional line)
+  "Visit PATH in the sandbox, at LINE, through this session's TRAMP pin."
+  (interactive (list (read-string "Absolute sandbox path: "
+                                  (get-text-property (point) 'goblins-acp-path))))
+  (unless (and (string-prefix-p "/" path) (not (string-match-p "[[:cntrl:]]" path)))
+    (user-error "Expected an absolute sandbox path"))
+  (find-file (concat (goblins-acp--host) path))
+  (when line
+    (goto-char (point-min))
+    (forward-line (1- line))))
 
-(defun goblins-acp-links--file (url)
-  "Resolve URL in the sandbox using the same rules as the agent-shell viewer."
-  (when (and goblins--session-key
-             (not (string-match-p "[[:cntrl:]]" url))
-             (not (string-match-p "\\`\\(?:[[:alpha:]][[:alnum:]+.-]*:\\|//\\)"
-                                  (string-remove-prefix "file://" url))))
-    (pcase-let ((`(,path . ,line) (goblins-acp--link-target url)))
-      (cons (concat (goblins-acp--host) path) line))))
-
-(defun goblins-acp-links--properties (file line)
-  (let ((show (and (not line) (display-images-p) (image-supported-file-p file)
-                   (or goblins-acp-auto-connect-tramp (file-remote-p file nil t)))))
-    (when show
-      (cl-pushnew file goblins-acp-links--pending :test #'equal)
-      (goblins-acp-links--schedule))
-    (list 'goblins-preview (and show file) 'face 'link 'pointer 'hand
-          'keymap goblins-acp-comint--button-map 'help-echo (concat "Open " file)
-          'agent-shell-markdown-url (if line (format "%s:%d" file line) file)
-          'action (lambda (_) (agent-shell-markdown-visit-file :file file :line-start line)))))
-
-(defun goblins-acp-links-upload (label)
-  "Restore a previously uploaded image referenced by LABEL after reattachment."
-  (when-let* ((target (goblins-acp-links--file (substring label 1))))
-    (apply #'make-text-button label nil 'rear-nonsticky t
-           'goblins-thumbnail-size (and (image-supported-file-p (car target)) (length label))
-           (goblins-acp-links--properties (car target) nil))))
-
-(defun goblins-acp-links-render (start end url)
-  "Turn a rendered Markdown link into a button in the pinned session."
-  (if (string-match-p "\\`\\(?:https?://\\|www\\.\\|mailto:\\)" url)
-      (make-text-button start end 'keymap goblins-acp-comint--button-map 'face 'link
-                        'agent-shell-markdown-url url 'help-echo url
-                        'action (lambda (_) (browse-url url)))
-    (when-let* ((target (goblins-acp-links--file url)))
-      (apply #'make-text-button start end
-             (goblins-acp-links--properties (car target) (cdr target))))))
-
-(defun goblins-acp-links-markup (context)
+(defun goblins-acp--image-links (context)
   "Let the public Markdown link pass handle image labels outside code."
   (let ((avoid (agent-shell-markdown-sort-ranges
                 (map-elt context :inline-code-ranges)
@@ -124,6 +78,7 @@ Never pass untrusted Markdown to a renderer with downloads enabled."
       (let ((start (match-beginning 0)) (end (point)))
         (unless (or (eq (char-before start) ?\\)
                     (agent-shell-markdown-in-avoid-range-p start end avoid))
+          (put-text-property start end 'goblins-acp-image t)
           (save-excursion
             (goto-char start)
             (delete-char 1)
@@ -134,6 +89,69 @@ Never pass untrusted Markdown to a renderer with downloads enabled."
         (unless (agent-shell-markdown-in-avoid-range-p start end avoid)
           (add-text-properties start end (list 'agent-shell-markdown-frozen t 'agent-shell-markdown-url url)))))
     nil))
+
+(defun goblins-acp-links--button (start end url preview cache)
+  "Rewrite a Markdown link to a session-pinned file or explicit web action."
+  (remove-list-of-text-properties
+   start end '(keymap cursor-sensor-functions help-echo pointer agent-shell-markdown-url browse-url-data))
+  (cond
+   ((string-match-p "\\`\\(?:https?://\\|www\\.\\|mailto:\\)" url)
+    (make-text-button start end 'keymap goblins-acp-comint--button-map 'face 'link
+                      'agent-shell-markdown-url url 'help-echo url
+                      'action (lambda (_) (browse-url url))))
+   ((and goblins--session-key
+         (not (string-match-p "[[:cntrl:]]" url))
+         (not (string-match-p "\\`\\(?:[[:alpha:]][[:alnum:]+.-]*:\\|//\\)"
+                              (string-remove-prefix "file://" url))))
+    (pcase-let* ((`(,path . ,line) (goblins-acp--link-target url))
+                 (file (concat (goblins-acp--host) path)))
+      (make-text-button start end 'keymap goblins-acp-comint--button-map 'face 'link
+                        'agent-shell-markdown-url (if line (format "%s:%d" file line) file)
+                        'goblins-acp-path path 'help-echo (concat "Open in the goblin: " path)
+                        'action (lambda (_) (goblins-acp-find-file path line)))
+      (when (and preview (not line) (image-supported-file-p file))
+        (when-let* ((props (with-demoted-errors "Goblins image: %S"
+                             (goblins-acp-links--preview file cache))))
+          (add-text-properties start end props)))))))
+
+(defun goblins-acp-links-upload (label)
+  "Resolve a previous upload in the chat's session after reattachment."
+  (when goblins--session-key
+    (let* ((file (concat (goblins-acp--host) (substring label 1)))
+           (props (and (image-supported-file-p file)
+                       (with-demoted-errors "Goblins image: %S"
+                         (goblins-acp-links--preview file nil)))))
+      (apply #'make-text-button
+             label nil 'keymap goblins-acp-comint--button-map 'rear-nonsticky t
+             'agent-shell-markdown-url file 'help-echo (concat "Open " file)
+             'goblins-thumbnail-size (and props (length label))
+             'action (lambda (_) (goblins-acp-find-file (substring label 1))) props))))
+
+(cl-defun goblins-acp--render-markdown (&rest arguments &key (render-images t)
+                                           image-cache-directory &allow-other-keys)
+  "Render sandbox file links through this goblin's TRAMP pin."
+  (let ((agent-shell-markdown-render-functions '(goblins-acp--image-links))
+        (file-name-handler-alist nil))
+    (apply #'agent-shell-markdown-replace-markup
+           (append '(:render-images nil :image-cache-directory nil) arguments)))
+  (save-excursion
+    (goto-char (point-min))
+    (while-let ((match (text-property-search-forward 'agent-shell-markdown-url)))
+      (let ((url (prop-match-value match)) (start (prop-match-beginning match))
+            (end (prop-match-end match)))
+        (unless (or (get-text-property start 'goblins-acp-path)
+                    (get-text-property start 'goblins-acp-button))
+          (when-let* (((get-text-property start 'goblins-acp-image))
+                      (source (get-text-property start 'agent-shell-markdown-source))
+                      ((string-prefix-p "[" source)))
+            (put-text-property start end 'agent-shell-markdown-source (concat "!" source)))
+          (goblins-acp-links--button
+           start end url
+           (and render-images
+                (or (get-text-property start 'goblins-acp-image)
+                    (and (save-excursion (goto-char start) (skip-chars-backward " \t") (bolp))
+                         (save-excursion (goto-char end) (skip-chars-forward " \t") (eolp)))))
+           image-cache-directory))))))
 
 (provide 'goblins-acp-links)
 ;;; goblins-acp-links.el ends here
