@@ -236,6 +236,32 @@ send(method='ready', params=dict(version=1))
     (execute-kbd-macro (kbd "o"))
     (should (string-suffix-p "- pasted\nplain\n1. start\n2. " (goblins-acp-comint--draft)))))
 
+(ert-deftest goblins-acp-view-header-and-subagents ()
+  (goblins-acp-test--live
+      "state.update(usage=dict(used=5,size=20), controls=[dict(id='effort',category='thought_level', label='Reasoning',value='hi',options=[dict(id='hi',label='High'),dict(id='lo',label='Low')])], subagents=[dict(title='Scout',description='Reading files',status='running'),dict(title='Finished',status='completed')])
+snapshot(1)
+req=receive('configure')
+assert req['params']==dict(id='effort',value='lo')
+accept(req)
+state.update(subagents=[])
+events(2,dict(type='state',state=state))
+input()"
+    (goblins-acp-test--until (lambda () (string-search "Scout" (buffer-string))))
+    (setq-local goblins-acp-view--source (current-buffer) goblins--instance "instance"
+                goblins--session-key '("/state" "instance" "id")
+                goblins--snapshot '(:sessions [(:id "id" :agent_name "Maple"
+                                                :raid (:name "Forest" :role "reviewer"))]))
+    (let ((header (goblins-acp-view--header)))
+      (dolist (label '("Maple" "Forest" "reviewer" "High" "25% context"))
+        (should (string-search label header)))
+      (should (get-text-property (string-search "High" header) 'local-map header)))
+    (should-not (string-search "Finished" (buffer-string)))
+    (insert "draft")
+    (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "2. Low")))
+      (execute-kbd-macro (kbd "C-c C-t")))
+    (goblins-acp-test--until (lambda () (not (string-search "Scout" (buffer-string)))))
+    (should (equal (goblins-acp-comint--draft) "draft"))))
+
 (ert-deftest goblins-acp-view-attach-and-resize-show-recent-replies ()
   (goblins-acp-test--live
       "block = dict(id='a', kind='assistant', text='line\\n'*100, revision=1, truncated=False)

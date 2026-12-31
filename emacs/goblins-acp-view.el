@@ -523,10 +523,78 @@
              (goblins-acp-view--send "respond" params nil)))
          (list 'respond id choice))))))
 
+(defvar-local goblins-acp-view--source nil)
+(defvar-local goblins-acp-view--name nil)
+
+(defun goblins-acp-view--control (category)
+  (cl-find category (plist-get goblins-acp--state :controls) :test #'equal
+           :key (lambda (control) (or (plist-get control :category) (plist-get control :id)))))
+
+(defun goblins-acp-view--setting (control)
+  "Display CONTROL's current choice and let a click change it."
+  (let* ((value (plist-get control :value))
+         (option (goblins-acp--find value (plist-get control :options)))
+         (map (make-sparse-keymap)))
+    (define-key map [header-line down-mouse-1] #'ignore)
+    (define-key map [header-line mouse-1]
+                (lambda (event)
+                  (interactive "e")
+                  (with-selected-window (posn-window (event-start event))
+                    (goblins-acp-view-configure (plist-get control :id)))))
+    (propertize (goblins--safe (or (plist-get option :label) value))
+                'face 'link 'mouse-face 'highlight 'local-map map
+                'help-echo (concat "Change " (goblins--safe (plist-get control :label))))))
+
+(defun goblins-acp-view--header ()
+  "Read live raid membership from the attached daemon's snapshot."
+  (let* ((source goblins-acp-view--source)
+         (session (and (buffer-live-p source)
+                       (equal (nth 1 goblins--session-key) (buffer-local-value 'goblins--instance source))
+                       (goblins--snapshot-session (buffer-local-value 'goblins--snapshot source)
+                                                  (nth 2 goblins--session-key))))
+         (raid (plist-get session :raid))
+         (usage (plist-get goblins-acp--state :usage))
+         (used (plist-get usage :used))
+         (size (plist-get usage :size)))
+    (concat
+     "  "
+     (string-join
+      (delq nil
+            (append
+             (list (propertize (goblins--safe (or (plist-get session :agent_name)
+                                                 goblins-acp-view--name "Goblins")) 'face 'bold)
+                   (when-let* ((name (plist-get raid :name))) (concat "Raid " (goblins--safe name)))
+                   (when-let* ((role (plist-get raid :role))) (goblins--safe role))
+                   (propertize (goblins--safe goblins-acp-view--status)
+                               'face (pcase goblins-acp-view--status
+                                       ("Disconnected" 'error) ("paused" 'warning)
+                                       ("working" 'success) (_ 'shadow))))
+             (when goblins-acp--seq
+               (cl-loop for category in '("model" "thought_level" "mode")
+                        for control = (goblins-acp-view--control category)
+                        when control collect (goblins-acp-view--setting control)))
+             (when (and goblins-acp--seq (numberp used) (numberp size) (> size 0))
+               (list (format "%d%% context" (round (* 100.0 (/ (float used) size))))))))
+      " · "))))
+
+(defun goblins-acp-view--subagents ()
+  (cl-remove-if (lambda (child)
+                  (member (plist-get child :status)
+                          '("idle" "completed" "failed" "cancelled" "stopped" "unknown")))
+                (append (plist-get goblins-acp--state :subagents) nil)))
+
 (defun goblins-acp-view--panel-extra ()
   (when-let* ((err (or goblins-acp--error (plist-get goblins-acp--state :error))))
     (insert (propertize (concat "  " (goblins--safe err) "\n\n") 'face 'warning)))
   (when goblins-acp--seq
+    (dolist (child (goblins-acp-view--subagents))
+      (insert (propertize "  Subagent  " 'face 'agent-shell-section-heading)
+              (goblins--safe (or (plist-get child :title) (plist-get child :name)
+                                 (plist-get child :sessionId)))
+              "  " (propertize (goblins--safe (plist-get child :status)) 'face 'agent-shell-secondary)
+              (if-let* ((description (plist-get child :description)))
+                  (concat " · " (goblins--safe description)) "")
+              "\n\n"))
     (when (equal goblins-acp-view--status "paused")
       (goblins-acp-comint--button "Continue" (lambda (_) (goblins-acp-view--send "continue" nil nil)) 'continue)
       (insert "\n\n"))
@@ -561,12 +629,12 @@
          (insert "\n\n")))
      (plist-get goblins-acp--state :pending))))
 
-(defun goblins-acp-view-configure ()
+(defun goblins-acp-view-configure (&optional id)
   "Choose a setting and one of the values advertised by the agent."
   (interactive)
   (let* ((controls (plist-get goblins-acp--state :controls))
-         (id (goblins-acp-view--choice "Setting: " controls))
-         (control (goblins-acp--find id controls))
+         (id (or id (goblins-acp-view--choice "Setting: " controls)))
+         (control (or (goblins-acp--find id controls) (user-error "Setting unavailable")))
          (value (goblins-acp-view--choice
                  (format "Value (currently %s): " (goblins--safe (plist-get control :value)))
                  (plist-get control :options))))
@@ -604,7 +672,7 @@
                             ((not (gethash id goblins-acp--details))))
                   (goblins-acp--fetch id)))
               pending)))
-    (let ((panel (list pending
+    (let ((panel (list pending (goblins-acp-view--subagents)
                        (plist-get goblins-acp--state :queue)
                        (plist-get goblins-acp--state :commands)
                        (plist-get goblins-acp--state :error)
@@ -640,10 +708,21 @@
                    (goblins-acp-view--render)))))
            (current-buffer)))))
 
+(defun goblins-acp-view--configure-category (category)
+  (lambda ()
+    (interactive)
+    (if-let* ((control (goblins-acp-view--control category)))
+        (goblins-acp-view-configure (plist-get control :id))
+      (user-error "Agent does not offer %s" category))))
+
 (defvar-keymap goblins-acp-view-mode-map
   "C-c g" (let ((commands (copy-keymap goblins-goblin-mode-command-map)))
             (keymap-set commands "v" #'goblins-acp-send-clipboard-image)
             commands)
+  "C-c C-s" #'goblins-acp-view-configure
+  "C-c C-v" (goblins-acp-view--configure-category "model")
+  "C-c C-t" (goblins-acp-view--configure-category "thought_level")
+  "C-c C-m" (goblins-acp-view--configure-category "mode")
   "C-c C-l" #'goblins-acp-load-history
   "C-c C-f" #'goblins-acp-insert-file
   "C-c C-a" #'goblins-acp-attach-file
@@ -666,7 +745,7 @@
               goblins-acp-comint--upload-preview #'goblins-acp-links-upload
               goblins-acp-comint--send #'goblins-acp-view--send
               goblins-acp-comint--panel-extra #'goblins-acp-view--panel-extra
-              header-line-format '("  Goblins   /   ACP      " (:eval (goblins--safe goblins-acp-view--status))))
+              header-line-format '(:eval (string-replace "%" "%%" (goblins-acp-view--header))))
   (add-hook 'window-size-change-functions #'goblins-acp-view--layout nil t)
   (add-hook 'window-scroll-functions #'goblins-acp-view--scroll nil t)
   (add-hook 'after-change-functions #'goblins-acp-context--after-edit nil t)
@@ -689,7 +768,8 @@
 
 (defun goblins-acp-view-open (session name cwd &optional display hidden)
   "Open SESSION named NAME in an independent viewer for CWD."
-  (let* ((key (list goblins--directory goblins--instance session))
+  (let* ((source (current-buffer))
+         (key (list goblins--directory goblins--instance session))
          (command (append (list goblins-executable) (goblins--daemon-arguments (car key))
                           (list "attach" session "--instance" (nth 1 key))))
          (buffer (generate-new-buffer (format "*Goblin: %s*" name))))
@@ -697,7 +777,8 @@
         (progn
           (with-current-buffer buffer
             (goblins-acp-view-mode)
-            (setq-local default-directory cwd goblins--session-key key goblins--directory (car key))
+            (setq-local default-directory cwd goblins--session-key key goblins--directory (car key)
+                        goblins-acp-view--name name goblins-acp-view--source source)
             (goblins-acp-view--connect command))
           (puthash key buffer goblins--terminal-buffers)
           (unless hidden
