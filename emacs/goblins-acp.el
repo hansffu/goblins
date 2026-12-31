@@ -285,7 +285,7 @@
                     (when-let* ((status (plist-get block :status))) (concat " · " (goblins--safe status)))))
            (_ (string-join (delq nil (list (goblins-acp-comint--tool-label block)
                                            (goblins--safe (or (plist-get block :title) "Tool")))) " ")))
-         'goblins-action-heading group)
+         'goblins-action-heading id)
         :body (propertize (if (string-empty-p body)
                               (if (eq t (plist-get block :truncated)) "Loading…" "No output")
                             body)
@@ -350,10 +350,12 @@ Agent Shell's own label formatter requires an Agent Shell session."
     (`(group ,id ,members ,current)
      (let* ((group (concat "actions-" id))
             (label (goblins-acp-view--group-label members))
-            (saved (assoc (cons id current) groups))
-            (expanded (if saved (cdr saved)
-                        (if (eq agent-shell-activity-group-expand-by-default 'latest)
-                            current agent-shell-activity-group-expand-by-default))))
+            (saved (assoc id groups))
+            (latest (eq agent-shell-activity-group-expand-by-default 'latest))
+            (expanded (cond ((and latest (not current) (cadr saved)) nil)
+                            (saved (nth 2 saved))
+                            (latest current)
+                            (t agent-shell-activity-group-expand-by-default))))
        (dolist (block members)
          (goblins-acp-view--fragment block group label))
        (unless expanded
@@ -461,6 +463,25 @@ Agent Shell's own label formatter requires an Agent Shell session."
     (`(,(and kind (or 'activity 'work 'older 'group)) ,id . ,_) (list kind id))
     (_ row)))
 
+(defun goblins-acp-view--member-anchor (entry pos)
+  "Track POS relative to its tool heading as earlier group members change."
+  (when (or (eq (caar entry) 'group)
+            (and (eq (caar entry) 'block) (goblins-acp-view--action-p (cadar entry))))
+    (save-excursion
+      (goto-char pos)
+      (end-of-line)
+      (when-let* ((heading (text-property-search-backward 'goblins-action-heading))
+                  (start (prop-match-beginning heading))
+                  ((>= start (cdr entry)))
+                  (id (prop-match-value heading))
+                  (offset (- pos start)))
+        (lambda ()
+          (when-let* ((body (gethash id goblins-acp--blocks)))
+            (save-excursion
+              (goto-char body)
+              (when-let* ((match (text-property-search-backward 'goblins-action-heading id t)))
+                (+ (prop-match-beginning match) offset)))))))))
+
 (defun goblins-acp-view--anchor (old pos new-rows)
   "Resolve POS from OLD rows once NEW-ROWS has been drawn."
   (let* ((entry (cl-loop with previous for item in old while (<= (cdr item) pos)
@@ -469,18 +490,20 @@ Agent Shell's own label formatter requires an Agent Shell session."
          ;; relative to the old first turn instead.
          (header (and (eq (caar entry) 'history) (cadr old)))
          (anchor (or header entry))
-         (offset (and anchor (- pos (cdr anchor)))))
+         (offset (and anchor (- pos (cdr anchor))))
+         (member-anchor (goblins-acp-view--member-anchor entry pos)))
     (lambda ()
-      (if-let* ((key (goblins-acp-view--row-key (car anchor)))
-                (row (cl-find key (funcall new-rows) :test #'equal
-                              :key (lambda (pair) (goblins-acp-view--row-key (car pair))))))
-          (if header
-              (save-excursion
-                (goto-char (cdr row))
-                (forward-line (if (= offset -1) -1 -2))
-                (point))
-            (+ (cdr row) offset))
-        pos))))
+      (or (and member-anchor (funcall member-anchor))
+          (if-let* ((key (goblins-acp-view--row-key (car anchor)))
+                    (row (cl-find key (funcall new-rows) :test #'equal
+                                  :key (lambda (pair) (goblins-acp-view--row-key (car pair))))))
+              (if header
+                  (save-excursion
+                    (goto-char (cdr row))
+                    (forward-line (if (= offset -1) -1 -2))
+                    (point))
+                (+ (cdr row) offset))
+            pos)))))
 
 (defun goblins-acp-view--transcript ()
   ;; Retain unchanged leading rows and their fold state. Usually only the
@@ -498,7 +521,11 @@ Agent Shell's own label formatter requires an Agent Shell session."
           (when (eq (car row) 'group)
             (when-let* ((child (text-property-not-all pos goblins-acp-comint--panel
                                                       'goblins-action-heading nil)))
-              (push (cons (cons (cadr row) (nth 3 row)) (not (invisible-p child))) groups)))
+              (push (list (cadr row) (nth 3 row) (not (invisible-p child))) groups)))
+          (when (and (eq (car row) 'block)
+                     (member (goblins-acp--id (cadr row)) goblins-acp-view--expanded))
+            ;; An open standalone tool may become the first member of a run.
+            (push (list (goblins-acp--id (cadr row)) t t) groups))
           (when-let* (((eq (car row) 'activity))
                       (id (cadr row))
                       (body (text-property-any pos goblins-acp-comint--panel 'goblins-activity-body id))

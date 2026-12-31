@@ -1967,5 +1967,49 @@ input()"
         (should-not (visible "Guess-4"))
         (should (visible "Ran 5 tool calls"))))))
 
+(ert-deftest goblins-acp-view-member-position-survives-group-update ()
+  (goblins-acp-test--viewer
+    (let ((agent-shell-activity-group-expand-by-default t))
+      (cl-labels ((tool (n title revision)
+                    (goblins-acp-test--change
+                     (list :type "block" :turnId "t2"
+                           :block (list :id (format "call-%d" n) :kind "tool"
+                                        :title title :text "" :revision revision)))))
+        (dotimes (i 9) (tool i (format "Tool-%d" i) 1))
+        (search-backward "Tool-7")
+        (set-window-start nil (line-beginning-position))
+        (tool 0 "A much longer command title" 2)
+        (should (looking-at-p "Tool-7"))
+        (should (= (window-start) (line-beginning-position)))
+        (tool 9 "Tool-9" 1)
+        (should (looking-at-p "Tool-7"))))))
+
+(ert-deftest goblins-acp-view-preserves-explicit-group-fold ()
+  (dolist (agent-shell-activity-group-expand-by-default '(nil t))
+    (goblins-acp-test--viewer
+      (goblins-acp-test--change
+       '(:type "block" :turnId "t2" :block (:id "a" :kind "tool" :title "First" :text "" :revision 1))
+       '(:type "block" :turnId "t2" :block (:id "b" :kind "tool" :title "Second" :text "" :revision 1)))
+      (search-backward "Ran 2 tool calls")
+      (execute-kbd-macro (kbd "RET"))
+      (goblins-acp-test--change
+       '(:type "block" :turnId "t2" :block (:id "end" :kind "assistant" :text "Done" :revision 1)))
+      (goto-char (point-min))
+      (search-forward "First")
+      (should (eq (not (invisible-p (1- (point)))) (not agent-shell-activity-group-expand-by-default))))))
+
+(ert-deftest goblins-acp-view-open-tool-becomes-a-group ()
+  (goblins-acp-test--viewer
+    (let ((agent-shell-activity-group-expand-by-default nil))
+      (goblins-acp-test--change
+       '(:type "block" :turnId "t2" :block (:id "a" :kind "tool" :title "First" :text "Output" :revision 1)))
+      (search-backward "First")
+      (execute-kbd-macro (kbd "RET"))
+      (goblins-acp-test--change
+       '(:type "block" :turnId "t2" :block (:id "b" :kind "tool" :title "Second" :text "" :revision 1)))
+      (goto-char (point-min))
+      (search-forward "Output")
+      (should-not (invisible-p (1- (point)))))))
+
 (provide 'goblins-acp-tests)
 ;;; goblins-acp-tests.el ends here
