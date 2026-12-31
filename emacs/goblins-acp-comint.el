@@ -84,6 +84,16 @@ because Emacs uses their identity to recognize redo history."
          (cl-incf (cddddr (car tail)) delta)))
       (setq tail (cdr tail)))))
 
+(defun goblins-acp-comint--shift-draft-undo (old)
+  "Adjust undo positions after transcript changes moved the draft from OLD."
+  (let ((input (goblins-acp-comint--input)))
+    (unless (or (= old input) (eq buffer-undo-list t))
+      (goblins-acp-comint--move-undo buffer-undo-list (- input old))
+      ;; Ordinary undo shares the original list.  Region undo keeps
+      ;; separate, position-adjusted records for the selected edits.
+      (when undo-in-region
+        (goblins-acp-comint--move-undo pending-undo-list (- input old))))))
+
 (defun goblins-acp-comint--action-position (action)
   "Find ACTION after a redraw, falling back to the protected prompt.
 RET on a vanished action must never submit an unfinished draft."
@@ -126,12 +136,7 @@ RET on a vanished action must never submit an unfinished draft."
         (funcall draw)
         (add-text-properties start (point) '(read-only t field output front-sticky (read-only)))
         (set-marker goblins-acp-comint--panel (point))))
-    (unless (or (= old input) (eq buffer-undo-list t))
-      (goblins-acp-comint--move-undo buffer-undo-list (- input old))
-      ;; Ordinary undo shares the original list.  Region undo keeps
-      ;; separate, position-adjusted records for the selected edits.
-      (when undo-in-region
-        (goblins-acp-comint--move-undo pending-undo-list (- input old))))
+    (goblins-acp-comint--shift-draft-undo old)
     (when selection
       (set-marker (mark-marker) (funcall resolve selection)))
     (pcase-dolist (`(,window ,start ,pos) windows)

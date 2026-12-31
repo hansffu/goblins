@@ -136,6 +136,26 @@ An arbitrary reply could otherwise fetch a URL or open a local file."
         (file-name-handler-alist nil))
     (apply #'agent-shell-markdown-replace-markup
            (append '(:render-images nil :image-cache-directory nil) arguments)))
+  (goblins-acp-links--pin render-images image-cache-directory))
+
+(defun goblins-acp-links-resize-tables ()
+  "Reflow Markdown tables and restore sandbox targets on rebuilt links."
+  (save-excursion
+    (save-restriction
+      (narrow-to-region (point-min) goblins-acp-comint--panel)
+      (let ((old (marker-position (goblins-acp-comint--input)))
+            (file-name-handler-alist nil)
+            (agent-shell-markdown-render-functions nil))
+        (agent-shell-markdown-rerender-tables)
+        (goblins-acp-comint--shift-draft-undo old))
+      (with-silent-modifications
+        (goto-char (point-min))
+        (while-let ((table (text-property-search-forward 'agent-shell-markdown-table-source)))
+          (save-restriction
+            (narrow-to-region (prop-match-beginning table) (prop-match-end table))
+            (goblins-acp-links--pin nil nil)))))))
+
+(defun goblins-acp-links--pin (render-images image-cache-directory)
   (save-excursion
     (goto-char (point-min))
     (while-let ((match (text-property-search-forward 'agent-shell-markdown-url)))

@@ -643,6 +643,7 @@
 (defun goblins-acp-view--layout (window)
   "Fit previews to WINDOW and show recent replies above the draft."
   (with-selected-window window
+    (goblins-acp-links-resize-tables)
     (when goblins-acp-links--cache (agent-shell-markdown-rerender-images))
     ;; Leave readers in history and on question buttons where they are.
     (when (>= (point) (goblins-acp-comint--input))

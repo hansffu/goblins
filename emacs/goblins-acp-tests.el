@@ -262,6 +262,35 @@ input()"
     (goblins-acp-test--until (lambda () (not (string-search "Scout" (buffer-string)))))
     (should (equal (goblins-acp-comint--draft) "draft"))))
 
+(ert-deftest goblins-acp-view-table-resize-keeps-draft-and-links ()
+  (goblins-acp-test--live
+      "md='| File | Notes |\\n|---|---|\\n| [Read](/src/a.txt) | '+('words '*20)+' |'
+block=dict(id='a',kind='assistant',revision=1,text=md,truncated=False)
+snapshot(1,[dict(id='t',kind='human',active=False,blocks=[block])])
+input()"
+    (let ((goblins--pins (make-hash-table :test #'equal)))
+      (setq-local goblins--session-key '("/state" "instance" "viewer"))
+      (goblins-acp-test--until (lambda () (string-search "Notes" (buffer-string))))
+      (goto-char (point-max))
+      (insert "draft")
+      (undo-boundary)
+      (insert "!")
+      (undo-boundary)
+      (let ((other (split-window-right)))
+        (dolist (small '(t nil))
+          (unless small (delete-window other))
+          (goblins-acp-view--layout (selected-window))
+          (should (eobp))
+          (save-excursion
+            (search-backward "Notes")
+            (should (get-text-property (point) 'read-only))
+            (should (equal (get-text-property (point) 'agent-shell-markdown-table-width)
+                           (window-body-width nil t)))
+            (search-forward "Read")
+            (should (equal (get-text-property (1- (point)) 'goblins-acp-path) "/src/a.txt")))
+          (when small (undo-only 1))
+          (should (equal (goblins-acp-comint--draft) "draft")))))))
+
 (ert-deftest goblins-acp-view-attach-and-resize-show-recent-replies ()
   (goblins-acp-test--live
       "block = dict(id='a', kind='assistant', text='line\\n'*100, revision=1, truncated=False)
