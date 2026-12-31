@@ -207,7 +207,7 @@
     (when-let* ((pos (text-property-any start (point) 'goblins-view-body id)))
       (puthash id (copy-marker pos) goblins-acp--blocks))))
 
-(defun goblins-acp-view--draw-row (row)
+(defun goblins-acp-view--draw-row (row folded-activities)
   (pcase row
     (`(history ,_)
      (goblins-acp-comint--button "Earlier messages" (lambda (_) (goblins-acp-load-history)))
@@ -218,9 +218,11 @@
     (`(activity ,id ,summary ,active)
      (let* ((text (plist-get summary :assessment))
             (body (cond ((not (string-empty-p text))
-                         (with-temp-buffer
-                           (goblins-acp-comint--markdown text (not active))
-                           (buffer-string)))
+                         ;; Size tables in the chat window.  An assessment
+                         ;; is complete even while the next turn runs.
+                         (let ((start (point)))
+                           (goblins-acp-comint--markdown text t)
+                           (delete-and-extract-region start (point))))
                         (active "Working…")
                         (t "No result"))))
        (save-restriction
@@ -230,8 +232,9 @@
            :block-id id
            :label-left (propertize "Background activity" 'face 'agent-shell-section-heading)
            :label-right (goblins-acp-activity-label summary)
-           :body body)
-          :expanded t :create-new t :navigation 'always :no-undo t)
+           :body (propertize body 'goblins-activity-body id))
+          :expanded (not (member id folded-activities))
+          :create-new t :navigation 'always :no-undo t)
          (goto-char (point-max)))))
     (`(work ,id ,open ,cursor)
      (goblins-acp-comint--button
@@ -266,7 +269,15 @@
       (push (pop old) keep)
       (pop rows))
     (when (or old rows)
-      (let ((start (if old (marker-position (cdar old)) (marker-position goblins-acp-comint--panel))))
+      (let ((start (if old (marker-position (cdar old)) (marker-position goblins-acp-comint--panel)))
+            folded-activities)
+        ;; Only the summaries about to be replaced need their folds saved.
+        (pcase-dolist (`(,row . ,pos) old)
+          (when-let* (((eq (car row) 'activity))
+                      (id (cadr row))
+                      (body (text-property-any pos goblins-acp-comint--panel 'goblins-activity-body id))
+                      ((invisible-p body)))
+            (push id folded-activities)))
         (maphash (lambda (id pos)
                    (when (>= pos start) (remhash id goblins-acp--blocks)))
                  goblins-acp--blocks)
@@ -274,7 +285,7 @@
          (lambda ()
            (dolist (row rows)
              (push (cons row (point-marker)) keep)
-             (goblins-acp-view--draw-row row)))
+             (goblins-acp-view--draw-row row folded-activities)))
          start
          ;; Keep the reader on the same row when history is prepended.
          (when (eq (caaar old) 'history)
