@@ -589,8 +589,14 @@ input()"
 (ert-deftest goblins-acp-view-upload-is-binary ()
   (let* ((data (unibyte-string 0 13 10 128 255))
          (command (list "python3" "-c"
-                        "import sys; assert sys.stdin.buffer.read() == bytes([0,13,10,128,255]); print('done')")))
+                        "import sys; assert sys.stdin.buffer.read() == bytes([0,13,10,128,255]); print('warning',file=sys.stderr); print('done')")))
     (should (equal "done" (goblins-acp-context--write command data)))))
+
+(ert-deftest goblins-acp-view-upload-reports-stderr ()
+  (let ((err (should-error
+              (goblins-acp-context--write '("sh" "-c" "cat >/dev/null; echo full >&2; exit 1") "data")
+              :type 'user-error)))
+    (should (string-match-p "full" (error-message-string err)))))
 
 (defmacro goblins-acp-test--with-upload (&rest body)
   "Exercise the actual pinned path handling with an in-memory goblin."

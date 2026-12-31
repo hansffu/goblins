@@ -137,20 +137,26 @@
 
 (defun goblins-acp-context--write (command data)
   "Pipe DATA to COMMAND without staging the attachment on local disk."
-  (let ((default-directory (expand-file-name "~/")))
-    (with-temp-buffer
-      (let ((process (make-process :name "goblins-upload" :command command
-                                   :connection-type 'pipe :coding 'binary :noquery t
-                                   :buffer (current-buffer) :sentinel #'ignore)))
-        (unwind-protect
-            (progn
-              (process-send-string process data)
-              (process-send-eof process)
-              (while (process-live-p process) (accept-process-output process 0.1))
-              (unless (and (eq (process-status process) 'exit) (zerop (process-exit-status process)))
-                (user-error "Attachment upload failed: %s" (goblins--safe (string-trim (buffer-string)))))
-              (string-trim-right (buffer-string)))
-          (when (process-live-p process) (delete-process process)))))))
+  (let ((default-directory (expand-file-name "~/"))
+        (stderr (generate-new-buffer " *Goblins upload diagnostics*"))
+        process)
+    (unwind-protect
+        (with-temp-buffer
+          (setq process (make-process :name "goblins-upload" :command command
+                                      :connection-type 'pipe :coding 'binary :noquery t
+                                      :buffer (current-buffer) :stderr stderr :sentinel #'ignore))
+          (let ((errors (get-buffer-process stderr)))
+            (set-process-sentinel errors #'ignore)
+            (process-send-string process data)
+            (process-send-eof process)
+            (while (process-live-p process) (accept-process-output process 0.1))
+            (unless (and (eq (process-status process) 'exit) (zerop (process-exit-status process)))
+              (while (accept-process-output errors 0.1))
+              (user-error "Attachment upload failed: %s"
+                          (with-current-buffer stderr (goblins--safe (string-trim (buffer-string))))))
+            (string-trim-right (buffer-string))))
+      (when (and process (process-live-p process)) (delete-process process))
+      (kill-buffer stderr))))
 
 (defun goblins-acp-context--upload (data extension)
   "Store DATA in the current goblin's private /tmp.  Return its pinned file."
