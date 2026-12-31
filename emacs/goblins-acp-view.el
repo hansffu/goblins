@@ -1,0 +1,474 @@
+;;; goblins-acp-view.el --- Independent live ACP viewer -*- lexical-binding: t; no-byte-compile: t; -*-
+
+(require 'goblins-acp-model)
+(require 'goblins-acp-client)
+(require 'goblins-acp-comint)
+(require 'goblins-views)
+
+(defvar-local goblins-acp-view--client nil)
+(defvar-local goblins-acp-view--rows nil "Rendered rows paired with start markers.")
+(defvar-local goblins-acp-view--panel nil)
+(defvar-local goblins-acp-view--expanded nil)
+(defvar-local goblins-acp-view--outbox nil "Unsettled submissions in send order.")
+(defvar-local goblins-acp-view--returned nil)
+(defvar-local goblins-acp-view--status "Connecting")
+(defvar-local goblins-acp-view--closing nil)
+
+(defun goblins-acp-view--callback (fn)
+  "Deliver FN to this attachment, including when another buffer is selected."
+  (let ((buffer (current-buffer)))
+    (lambda (value)
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer
+          (unless goblins-acp-view--closing
+            (funcall fn value)
+            (goblins-acp-view--schedule)))))))
+
+(defun goblins-acp-view--request (method params success &optional failure)
+  ;; Method names come from the local model, never from display data.
+  (unless (or goblins-acp--seq (equal method "attach"))
+    (user-error "Wait for a connected viewer"))
+  (let ((call (intern-soft (concat "goblins-acp-client-" method))))
+    (apply call goblins-acp-view--client
+           :on-success (goblins-acp-view--callback success)
+           :on-error (goblins-acp-view--callback (or failure #'goblins-acp--report))
+           params)))
+
+(defun goblins-acp-view--snapshot ()
+  (setq goblins-acp--error nil goblins-acp-view--status "Connecting")
+  (goblins-acp--snapshot))
+
+(defun goblins-acp-view--settle (entry err)
+  (setcdr entry (if err 'refused 'accepted))
+  (when err (goblins-acp--report err)))
+
+(defun goblins-acp-view--send (method params restore)
+  "Dispatch a draft or queue action without waiting in the command loop."
+  (setq goblins-acp--error nil)
+  (let* ((text (plist-get params :text))
+         (entry (and text (cons text nil))))
+    (goblins-acp-view--request
+     method params
+     (lambda (result)
+       (when entry (goblins-acp-view--settle entry nil))
+       (when restore
+         (setq goblins-acp-view--returned
+               (append goblins-acp-view--returned (plist-get result :returned) nil))))
+     (lambda (err)
+       (if entry (goblins-acp-view--settle entry err) (goblins-acp--report err))))
+    ;; If dispatch itself signals, the editor still has the original draft.
+    (when entry (setq goblins-acp-view--outbox (nconc goblins-acp-view--outbox (list entry))))))
+
+(defun goblins-acp-view--restore ()
+  ;; Do not edit while Evil or a mouse gesture is holding positions.
+  (let ((before (unless (rassq nil goblins-acp-view--outbox)
+                  (prog1 (cl-loop for (text . outcome) in goblins-acp-view--outbox
+                                  when (eq outcome 'refused) collect text)
+                    (setq goblins-acp-view--outbox nil)))))
+    (when (or before goblins-acp-view--returned)
+      (setq comint-input-ring-index nil comint-stored-incomplete-input nil)
+      (let ((end (eobp)))
+        (save-excursion
+          (when-let* ((texts (remove "" before)))
+            (goto-char (goblins-acp-comint--input))
+            (insert (string-join texts "\n\n") (if (eobp) "" "\n\n")))
+          (when goblins-acp-view--returned
+            (goto-char (point-max))
+            (unless (string-empty-p (goblins-acp-comint--draft)) (insert "\n\n"))
+            (insert (string-join goblins-acp-view--returned "\n\n"))
+            (setq goblins-acp-view--returned nil)))
+        (when end (goto-char (point-max)))))))
+
+(defun goblins-acp-view--disconnected (reason)
+  (setq goblins-acp--seq nil goblins-acp-view--status "Disconnected"
+        goblins-acp--error
+        (cond ((rassq 'refused goblins-acp-view--outbox)
+               "Submission outcome unknown. Check the chat before resending.")
+              (reason (goblins--safe reason))))
+  (when goblins--session-key (goblins--forget-terminal)))
+
+(defun goblins-acp-view--close ()
+  (setq goblins-acp-view--closing t)
+  (when goblins-acp--timer (cancel-timer goblins-acp--timer))
+  (when goblins-acp-view--client (goblins-acp-client-close goblins-acp-view--client))
+  (when goblins--session-key (goblins--forget-terminal)))
+
+(defun goblins-acp-view--folded-p (id)
+  (and (gethash id goblins-acp--blocks)
+       (not (member id goblins-acp-view--expanded))
+       (not (cl-find id (plist-get goblins-acp--state :pending)
+                     :key (lambda (item) (plist-get item :block)) :test #'equal))))
+
+(defun goblins-acp-view--visibility ()
+  "Follow expanded tools using the visibility of our own body text."
+  (when goblins-acp--seq
+    (maphash
+     (lambda (id pos)
+       (when-let* ((at (marker-position pos)))
+         (let ((open (member id goblins-acp-view--expanded)))
+           (cond
+            ((and open (invisible-p at))
+             (setq goblins-acp-view--expanded (delete id goblins-acp-view--expanded))
+             (when (goblins-acp-view--folded-p id) (goblins-acp--collapse id)))
+            ((and (not open) (not (invisible-p at)))
+             (push id goblins-acp-view--expanded)
+             (unless (gethash id goblins-acp--details) (goblins-acp--fetch id)))))))
+     goblins-acp--blocks)))
+
+(defun goblins-acp-view--rows ()
+  "Describe immutable display rows in transcript order."
+  (let (rows)
+    (when goblins-acp--cursor (push (list 'history goblins-acp--cursor) rows))
+    (cl-labels
+        ((turn (item)
+           (let* ((id (plist-get item :id))
+                  (group (gethash id goblins-acp--activities))
+                  (active (eq (plist-get item :active) t))
+                  role)
+             (when (equal (plist-get item :kind) "activity")
+               (push (list 'activity id (plist-get item :summary) (and group t) (car group)) rows)
+               (mapc #'turn (cdr group)))
+             (when-let* ((before (plist-get item :before)))
+               (push (list 'older id before) rows))
+             (mapc
+              (lambda (block)
+                (let* ((key (plist-get block :id))
+                       (detail (gethash key goblins-acp--details))
+                       (full (if (consp detail) detail block))
+                       (kind (plist-get full :kind))
+                       (speaker (if (equal kind "user") 'user 'agent)))
+                  (unless (and (eq speaker role) (eq speaker 'agent))
+                    (push (list 'badge id speaker (and role (eq speaker 'user))) rows)
+                    (setq role speaker))
+                  (push (list 'block full active) rows)))
+              (plist-get item :blocks)))))
+      (mapc #'turn goblins-acp--turns))
+    (nreverse rows)))
+
+(defun goblins-acp-view--tool-text (block)
+  "Show inert inputs, result text and file changes without opening files."
+  (let* ((detail (plist-get block :detail))
+         (input (plist-get detail :rawInput))
+         (output (plist-get detail :rawOutput))
+         (parts nil))
+    (when input (push (json-serialize input) parts))
+    (unless (string-empty-p (plist-get block :text)) (push (plist-get block :text) parts))
+    (mapc (lambda (item)
+            (pcase (plist-get item :type)
+              ("diff"
+               (push (format "File %s\nBefore\n%s\nAfter\n%s"
+                             (goblins--safe (plist-get item :path))
+                             (or (plist-get item :oldText) "") (or (plist-get item :newText) ""))
+                     parts))
+              ("content"
+               (when-let* ((text (plist-get (plist-get item :content) :text)))
+                 (unless (member text parts) (push text parts))))))
+          (plist-get detail :content))
+    (when-let* ((text (if (stringp output) output (and (listp output) (plist-get output :formatted_output)))))
+      (unless (member text parts) (push text parts)))
+    (string-join (nreverse parts) "\n\n")))
+
+(defun goblins-acp-view--fragment (block)
+  (let* ((id (plist-get block :id))
+         (thought (equal (plist-get block :kind) "thought"))
+         (body (goblins-acp-view--tool-text block))
+         (start (point)))
+    (save-restriction
+      (narrow-to-region (point-min) start)
+      (agent-shell-ui-update-fragment
+       (agent-shell-ui-make-fragment-model
+        :block-id id
+        :label-left
+        (if thought "Thought"
+          (string-join (delq nil (list (goblins-acp-comint--tool-label block)
+                                       (goblins--safe (or (plist-get block :title) "Tool")))) " "))
+        :body (propertize (if (string-empty-p body)
+                              (if (eq t (plist-get block :truncated)) "Loading…" "No output")
+                            body)
+                          'goblins-view-body id))
+       :expanded (member id goblins-acp-view--expanded)
+       :create-new t :navigation 'always :no-undo t)
+      (goto-char (point-max)))
+    (when-let* ((pos (text-property-any start (point) 'goblins-view-body id)))
+      (puthash id (copy-marker pos) goblins-acp--blocks))))
+
+(defun goblins-acp-view--draw-row (row)
+  (pcase row
+    (`(history ,_)
+     (goblins-acp-comint--button "Earlier messages" (lambda (_) (goblins-acp-load-history)))
+     (insert "\n\n"))
+    (`(older ,id ,before)
+     (goblins-acp-comint--button "Earlier blocks" (lambda (_) (goblins-acp--older-blocks id before)))
+     (insert "\n\n"))
+    (`(activity ,id ,summary ,open ,cursor)
+     (goblins-acp-comint--button
+      (concat (if open "▼ " "▶ ") (goblins--safe (or (plist-get summary :assessment) "Activity")))
+      (lambda (_) (goblins-acp--toggle-activity id)))
+     (when cursor
+       (insert " ")
+       (goblins-acp-comint--button
+        "Earlier activity" (lambda (_) (goblins-acp--activity id (gethash id goblins-acp--activities) cursor))))
+     (insert "\n\n"))
+    (`(badge ,_ ,speaker ,steered) (goblins-acp-comint--badge speaker steered))
+    (`(block ,block ,active)
+     (let ((text (plist-get block :text)) (id (plist-get block :id)))
+       (pcase (plist-get block :kind)
+         ((or "thought" "tool") (goblins-acp-view--fragment block))
+         ("user"
+          (insert (propertize text 'goblins-acp-comint-prompt t 'line-prefix "  " 'wrap-prefix "  ") "\n\n"))
+         ("assistant"
+          (goblins-acp-comint--markdown text (not active))
+          (insert "\n\n"))
+         (_ (insert text "\n\n")))
+       (when (and (eq t (plist-get block :truncated))
+                  (not (gethash id goblins-acp--blocks)))
+         (goblins-acp-comint--button "Show full text" (lambda (_) (goblins-acp--fetch id)))
+         (insert "\n\n"))))))
+
+(defun goblins-acp-view--transcript ()
+  ;; Retain unchanged leading rows and their fold state. Usually only the
+  ;; final Markdown block changes while the agent is writing.
+  (let ((rows (goblins-acp-view--rows)) (old goblins-acp-view--rows) keep)
+    (while (and old rows (equal (caar old) (car rows)))
+      (push (pop old) keep)
+      (pop rows))
+    (when (or old rows)
+      (let ((start (if old (marker-position (cdar old)) (marker-position goblins-acp-comint--panel))))
+        (maphash (lambda (id pos)
+                   (when (>= pos start) (remhash id goblins-acp--blocks)))
+                 goblins-acp--blocks)
+        (goblins-acp-comint--output
+         (lambda ()
+           (dolist (row rows)
+             (push (cons row (point-marker)) keep)
+             (goblins-acp-view--draw-row row)))
+         start)
+        (setq goblins-acp-view--rows (nreverse keep))))))
+
+;;; Decisions and controls
+
+(defvar-local goblins-acp-view--answers nil "Pending form ID to draft answers.")
+
+(defun goblins-acp-view--choice (prompt choices)
+  "Choose by label, preserving distinct IDs even for duplicate labels."
+  (let ((items (cl-loop for choice across choices for i from 1
+                        collect (cons (format "%d. %s" i (goblins--safe (plist-get choice :label)))
+                                      (plist-get choice :id)))))
+    (unless items (user-error "No choices available"))
+    (cdr (assoc (completing-read prompt items nil t) items))))
+
+(defun goblins-acp-view--field (name spec answers)
+  (let* ((prompt (format "%s: " (goblins--safe (or (plist-get spec :title) name))))
+         (old (gethash name answers (plist-get spec :default)))
+         (type (plist-get spec :type))
+         (options (or (plist-get spec :oneOf) (plist-get spec :enum))))
+    (puthash
+     name
+     (pcase type
+       ("boolean" (if (y-or-n-p prompt) t :false))
+       ((or "integer" "number")
+        (let ((value (read-number prompt old)))
+          (when (and (equal type "integer") (not (integerp value))) (user-error "Expected an integer"))
+          value))
+       ("string"
+        (if options
+            (goblins-acp-view--choice
+             prompt (vconcat (mapcar (lambda (option)
+                                       (if (stringp option) (list :label option :id option)
+                                         (list :label (or (plist-get option :title) (plist-get option :const))
+                                               :id (plist-get option :const))))
+                                     options)))
+          (read-string prompt old)))
+       ("array"
+        (let* ((items (plist-get spec :items))
+               (options (or (plist-get items :anyOf) (plist-get items :enum))))
+          (unless options (user-error "No supported options for this field"))
+          (vconcat
+           (cl-loop for option across options
+                    for value = (if (stringp option) option (plist-get option :const))
+                    for label = (if (stringp option) option (or (plist-get option :title) value))
+                    when (y-or-n-p (concat prompt (goblins--safe label) "? ")) collect value))))
+       (_ (user-error "Unsupported field type")))
+     answers)
+    (setq goblins-acp-view--panel nil)
+    (goblins-acp-view--schedule)))
+
+(defun goblins-acp-view--form (id schema)
+  (let ((answers (or (gethash id goblins-acp-view--answers)
+                     (puthash id (make-hash-table :test #'equal) goblins-acp-view--answers)))
+        (required (plist-get schema :required)))
+    (cl-loop for (key spec) on (plist-get schema :properties) by #'cddr do
+             (let ((name (substring (symbol-name key) 1)) (field spec))
+               (insert "  ")
+               (goblins-acp-comint--button
+                (concat (goblins--safe (or (plist-get field :title) name))
+                        (if (seq-contains-p required name #'equal) " *" ""))
+                (lambda (_) (goblins-acp-view--field name field answers)))
+               (when-let* ((value (gethash name answers)))
+                 (insert " " (goblins--safe (json-serialize value))))
+               (when-let* ((help (plist-get field :description)))
+                 (insert "  " (goblins--safe help)))
+               (insert "\n")))
+    (dolist (action '("accept" "decline" "cancel"))
+      (let ((choice action))
+        (insert "  ")
+        (goblins-acp-comint--button
+         (if (equal choice "accept") "Submit" (capitalize choice))
+         (lambda (_)
+           (let ((params (list :id id :action choice)))
+             (when (equal choice "accept")
+               (mapc (lambda (name)
+                       (unless (gethash name answers) (user-error "Answer %s first" (goblins--safe name))))
+                     required)
+               (setq params (plist-put params :content answers)))
+             (goblins-acp-view--send "respond" params nil))))))))
+
+(defun goblins-acp-view--panel-extra ()
+  (when-let* ((err (or goblins-acp--error (plist-get goblins-acp--state :error))))
+    (insert (propertize (concat "  " (goblins--safe err) "\n\n") 'face 'warning)))
+  (when goblins-acp--seq
+    (when (equal goblins-acp-view--status "paused")
+      (goblins-acp-comint--button "Continue" (lambda (_) (goblins-acp-view--send "continue" nil nil)))
+      (insert "\n\n"))
+    (mapc
+     (lambda (item)
+       (let* ((id (plist-get item :id)) (form (plist-get item :form))
+              (key (plist-get item :block))
+              (detail (gethash key goblins-acp--details)))
+         (insert "  " (propertize (goblins--safe (plist-get item :title)) 'face 'warning) "\n")
+         (when key
+           (cond
+            ((consp detail) (insert "  " (goblins-acp-view--tool-text detail) "\n"))
+            (detail (insert "  Loading details…\n"))
+            (t (goblins-acp-comint--button "Retry details" (lambda (_) (goblins-acp--fetch key)))
+               (insert "\n"))))
+         (cond
+          ((and key (not (consp detail))) nil)
+          (form (goblins-acp-view--form id (plist-get form :schema)))
+          (t
+           (mapc (lambda (option)
+                   (insert "  ")
+                   (goblins-acp-comint--button
+                    (goblins--safe (plist-get option :label))
+                    (lambda (_)
+                      (goblins-acp-view--send
+                       "answer" (list :id id :option (plist-get option :id)) nil))))
+                 (plist-get item :options))))
+         (insert "\n\n")))
+     (plist-get goblins-acp--state :pending))))
+
+(defun goblins-acp-view-configure ()
+  "Choose a setting and one of the values advertised by the agent."
+  (interactive)
+  (let* ((controls (plist-get goblins-acp--state :controls))
+         (id (goblins-acp-view--choice "Setting: " controls))
+         (control (goblins-acp--find id controls))
+         (value (goblins-acp-view--choice
+                 (format "Value (currently %s): " (goblins--safe (plist-get control :value)))
+                 (plist-get control :options))))
+    (goblins-acp-view--send "configure" (list :id id :value value) nil)))
+
+(defun goblins-acp-view--render ()
+  (goblins-acp-view--transcript)
+  (goblins-acp-view--restore)
+  (let ((pending (plist-get goblins-acp--state :pending)))
+    (unless (or goblins-acp--seq (equal goblins-acp-view--status "Disconnected"))
+      (setq goblins-acp-view--status "Connecting"))
+    (when goblins-acp--seq
+      (setq goblins-acp-view--status (plist-get goblins-acp--state :status))
+      (maphash (lambda (id _)
+                 (unless (goblins-acp--find id pending) (remhash id goblins-acp-view--answers)))
+               goblins-acp-view--answers)
+      (unless (eq goblins-acp--state (car goblins-acp-view--panel))
+        (mapc (lambda (item)
+                (when-let* ((id (plist-get item :block))
+                            ((not (gethash id goblins-acp--details))))
+                  (goblins-acp--fetch id)))
+              pending)))
+    (let ((panel (list goblins-acp--state goblins-acp--error goblins-acp-view--status (and goblins-acp--seq t)
+                       (mapcar (lambda (item) (gethash (plist-get item :block) goblins-acp--details))
+                               pending))))
+      (unless (equal panel goblins-acp-view--panel)
+        (if goblins-acp--seq
+            (goblins-acp-comint--state goblins-acp--state)
+          (setq goblins-acp-comint--working nil goblins-acp-comint--queue nil
+                goblins-acp-comint--commands nil)
+          (goblins-acp-comint--panel))
+        (setq goblins-acp-view--panel panel))))
+  (force-mode-line-update))
+
+(defun goblins-acp-view--schedule ()
+  (unless (or goblins-acp--timer goblins-acp-view--closing)
+    (setq goblins-acp--timer
+          (run-at-time
+           goblins-acp-render-interval nil
+           (lambda (buffer)
+             (when (buffer-live-p buffer)
+               (with-current-buffer buffer
+                 (setq goblins-acp--timer nil)
+                 (if (goblins-acp-comint--hold-p)
+                     (goblins-acp-view--schedule)
+                   (goblins-acp-view--render)))))
+           (current-buffer)))))
+
+(define-derived-mode goblins-acp-view-mode goblins-acp-comint-mode "Goblin ACP"
+  "Edit and navigate an independent live ACP conversation."
+  (goblins-acp-model-init)
+  (setq-local goblins-acp-model-request-function #'goblins-acp-view--request
+              goblins-acp-model-folded-function #'goblins-acp-view--folded-p
+              goblins-acp-model-schedule-function #'goblins-acp-view--schedule
+              goblins-acp-view--answers (make-hash-table :test #'equal)
+              goblins-acp-comint--send #'goblins-acp-view--send
+              goblins-acp-comint--panel-extra #'goblins-acp-view--panel-extra
+              header-line-format '("  Goblins   /   ACP      " (:eval (goblins--safe goblins-acp-view--status))))
+  (add-hook 'post-command-hook #'goblins-acp-view--visibility nil t)
+  (add-hook 'kill-buffer-hook #'goblins-acp-view--close nil t)
+  (add-hook 'change-major-mode-hook #'goblins-acp-view--close nil t)
+  (goblins-acp-view--render))
+
+(defun goblins-acp-view--connect (command)
+  (let ((default-directory (expand-file-name "~/")))
+    (setq goblins-acp-view--client
+          (goblins-acp-client-open
+           command
+           :on-ready (goblins-acp-view--callback (lambda (_) (goblins-acp-view--snapshot)))
+           :on-events (goblins-acp-view--callback #'goblins-acp-model-events)
+           :on-close (goblins-acp-view--callback #'goblins-acp-view--disconnected))
+          goblins--bridge (goblins-acp-client-process goblins-acp-view--client))))
+
+(defun goblins-acp-view-open (session name cwd &optional display hidden)
+  "Open SESSION named NAME in an independent viewer for CWD."
+  (let* ((key (list goblins--directory goblins--instance session))
+         (command (append (list goblins-executable) (goblins--daemon-arguments (car key))
+                          (list "attach" session "--instance" (nth 1 key))))
+         (buffer (generate-new-buffer (format "*Goblin: %s*" name))))
+    (condition-case err
+        (progn
+          (with-current-buffer buffer
+            (goblins-acp-view-mode)
+            (setq-local default-directory cwd goblins--session-key key goblins--directory (car key))
+            (goblins-acp-view--connect command))
+          (puthash key buffer goblins--terminal-buffers)
+          (unless hidden
+            (funcall (or display #'goblins--display-new-agent) buffer)
+            (goblins--note-selected (cons (car key) session)))
+          (goblins--render-status-buffers)
+          buffer)
+      (error (kill-buffer buffer) (signal (car err) (cdr err))))))
+
+(defun goblins-acp-view (source id)
+  "Open an unattached ACP session ID from SOURCE with the independent viewer."
+  (interactive
+   (let* ((source (goblins--default-source))
+          (sessions (cl-remove-if-not
+                     (lambda (s) (equal (plist-get s :protocol) "acp"))
+                     (goblins--running-sessions (buffer-local-value 'goblins--snapshot source)))))
+     (unless sessions (user-error "No running ACP goblins"))
+     (list source (cdr (goblins--read-goblin "ACP viewer: " source sessions)))))
+  (when (with-current-buffer source (goblins--terminal-buffer id))
+    (user-error "This session already has a viewer"))
+  (let ((goblins-acp-use-comint t))
+    (goblins-open-session source id)))
+
+(provide 'goblins-acp-view)
+;;; goblins-acp-view.el ends here

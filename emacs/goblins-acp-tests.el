@@ -186,6 +186,142 @@ else:
             (should (string-match-p diagnostic (car closed))))
         (goblins-acp-client-close client)))))
 
+(require 'goblins-acp-view)
+
+(defmacro goblins-acp-test--live (script &rest body)
+  "Run BODY in a live comint buffer connected to a scripted viewer PTY."
+  (declare (indent 1))
+  `(save-window-excursion
+     (let ((buffer (generate-new-buffer "*live viewer test*"))
+           (goblins-acp-render-interval 0.01))
+       (unwind-protect
+           (progn
+             (switch-to-buffer buffer)
+             (goblins-acp-view-mode)
+             (goblins-acp-view--connect
+              (goblins-acp-test--relay
+               (concat "def receive(method):
+    request = json.loads(input())
+    assert request['method'] == method, request
+    return request
+def accept(request, returned=[]):
+    send(id=request['id'], result=dict(returned=returned))
+def events(seq, *changes):
+    send(method='events', params=dict(seq=seq, changes=changes))
+def snapshot(seq, turns=[], cursor=None):
+    req = receive('attach')
+    send(id=req['id'], result=dict(seq=seq, state=state, turns=turns, cursor=cursor))
+state = dict(status='idle', commands=[], controls=[], pending=[], queue=[], subagents=[], usage=None, error=None)
+send(method='ready', params=dict(version=1))
+" ,script)))
+             ,@body)
+         (when (buffer-live-p buffer) (kill-buffer buffer))))))
+
+(ert-deftest goblins-acp-view-stream-history-and-resync ()
+  (goblins-acp-test--live
+      "snapshot(1, cursor='older')
+req = receive('submit')
+assert req['params']['text'] == 'Hello'
+accept(req)
+def block(id, kind, text):
+    return dict(id=id, kind=kind, text=text, revision=1, truncated=False)
+turn = dict(id='t', kind='human', active=True, blocks=[block('u', 'user', 'Hello'), block('a', 'assistant', 'Hé')])
+events(2, dict(type='turn', turn=turn))
+req = receive('history')
+assert req['params']['cursor'] == 'older'
+events(3, dict(type='append', turnId='t', id='a', field='text', offset=3, revision=2, text='llo!'))
+events(3, dict(type='remove', id='t'))
+prior = dict(id='p', kind='human', active=False, blocks=[block('prev','user','Before')])
+send(id=req['id'], result=dict(cursor=None, turns=[prior, turn]))
+req = receive('submit')
+send(id=req['id'], error=dict(code=-32003, message='Refused'))
+events(5, dict(type='remove', id='t'))
+snapshot(5, [prior])
+input()"
+    (goblins-acp-test--until (lambda () (equal goblins-acp-view--status "idle")))
+    (insert "Hello")
+    (execute-kbd-macro (kbd "RET"))
+    (insert "next")
+    (goblins-acp-test--until (lambda () (string-search "Hé" (buffer-string))))
+    (goblins-acp-load-history)
+    (goblins-acp-test--until (lambda () (string-search "Héllo!" (buffer-string))))
+    (should (string-search "Before" (buffer-string)))
+    (should (equal (goblins-acp-comint--draft) "next"))
+    (execute-kbd-macro (kbd "RET"))
+    (insert "more")
+    (goblins-acp-test--until (lambda () (and (equal goblins-acp--seq 5)
+                                           (not (string-search "Héllo!" (buffer-string))))))
+    (should (equal (goblins-acp-comint--draft) "next\n\nmore"))
+    (should (string-search "Refused" (buffer-string)))))
+
+(ert-deftest goblins-acp-view-queue-and-loss ()
+  (goblins-acp-test--live
+      "state.update(status='working', queue=[dict(id='q', text='queued')])
+snapshot(0)
+req = receive('remove')
+assert req['params']['id']=='q'
+state.update(queue=[])
+events(1, dict(type='state', state=state))
+accept(req, ['queued'])
+req = receive('steer')
+assert req['params']['text'] == 'draft\\n\\nqueued'
+send(method='disconnected', params=dict(reason='connection_lost'))"
+    (goblins-acp-test--until (lambda () goblins-acp-comint--queue))
+    (insert "draft")
+    (search-backward "Edit")
+    (execute-kbd-macro (kbd "RET"))
+    (goblins-acp-test--until (lambda () (equal (goblins-acp-comint--draft) "draft\n\nqueued")))
+    (execute-kbd-macro (kbd "M-RET"))
+    (goblins-acp-test--until (lambda () (string-search "outcome unknown" (buffer-string))))
+    (should (equal (goblins-acp-comint--draft) "draft\n\nqueued"))
+    (should-error (goblins-acp-comint-submit) :type 'user-error)))
+
+(ert-deftest goblins-acp-view-open-tool-and-answer ()
+  (goblins-acp-test--live
+      "tool = dict(id='b', kind='tool', title='Read sample', category='read', revision=2, text='', truncated=True)
+turn = dict(id='t', kind='human', active=True, blocks=[tool])
+snapshot(0, [turn])
+req = receive('block')
+assert req['params']==dict(id='b', follow=True)
+tool.update(text='Full content', truncated=False)
+send(id=req['id'], result=dict(id='b', revision=2, offset=0, data=json.dumps(tool), next=None))
+state.update(pending=[dict(id='p', title='Allow?', options=[dict(id='no', label='Deny')])])
+events(1, dict(type='state', state=state))
+req = receive('answer')
+assert req['params']==dict(id='p', option='no')
+accept(req)
+schema = dict(type='object', properties=dict(note=dict(type='string', title='Note')), required=['note'])
+state.update(pending=[dict(id='x', title='Your note', options=[], form=dict(blocking=True, schema=schema))])
+events(2, dict(type='state', state=state))
+req = receive('respond')
+assert req['params']==dict(id='x', action='accept', content=dict(note='sample'))
+accept(req)
+state.update(pending=[])
+events(3, dict(type='state', state=state))
+input()"
+    (goblins-acp-test--until (lambda () (string-search "Read sample" (buffer-string))))
+    (insert "unsent")
+    (search-backward "Read sample")
+    (execute-kbd-macro (kbd "RET"))
+    (goblins-acp-test--until (lambda () (string-search "Full content" (buffer-string))))
+    (goto-char (point-max))
+    (should-not (invisible-p (search-backward "Full content")))
+    (search-forward "Deny")
+    (backward-char)
+    (execute-kbd-macro (kbd "RET"))
+    (goblins-acp-test--until (lambda () (string-search "Your note" (buffer-string))))
+    (goto-char (point-max))
+    (search-backward "Note")
+    (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "sample")))
+      (push-button))
+    (goblins-acp-test--until (lambda () (string-search "\"sample\"" (buffer-string))))
+    (goto-char (point-max))
+    (search-backward "Submit")
+    (push-button)
+    (goblins-acp-test--until (lambda () (not (string-search "Your note" (buffer-string)))))
+    (should (equal goblins-acp--seq 3))
+    (should (equal (goblins-acp-comint--draft) "unsent"))))
+
 (defun goblins-acp-test--draw ()
   "Bring the chat up to date, with what agent-shell answers later."
   (let ((end (+ (float-time) 0.02)))

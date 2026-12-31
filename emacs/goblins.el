@@ -2829,6 +2829,12 @@ reason, and after a clean exit one that is still running was detached."
                                           (not (goblins--finished-p record))))
                              (goblins--kill-detached buffer))))))
 
+(defcustom goblins-acp-use-comint nil
+  "Use the experimental comint viewer for new ACP attachments."
+  :type 'boolean :group 'goblins)
+
+(autoload 'goblins-acp-view "goblins-acp-view" nil t)
+(autoload 'goblins-acp-view-open "goblins-acp-view")
 (autoload 'goblins-acp-demo "goblins-acp-demo" nil t)
 (autoload 'goblins-acp-open "goblins-acp")
 
@@ -2838,7 +2844,7 @@ SNAPSHOT requests Ghostel snapshot support for a terminal."
   (cond
    ((equal (goblins--configuration-field configs :protocols name) "acp")
     (condition-case nil
-        (require 'goblins-acp)
+        (require (if goblins-acp-use-comint 'goblins-acp-view 'goblins-acp))
       (file-missing (user-error "Install shell-maker and agent-shell to view ACP goblins"))))
    (snapshot (goblins--require-ghostel t))
    (t (goblins--require-ghostel))))
@@ -2846,7 +2852,9 @@ SNAPSHOT requests Ghostel snapshot support for a terminal."
 (defun goblins--open-agent (record &rest arguments)
   "Use the viewer advertised by a launch or session RECORD with ARGUMENTS."
   (if (equal (plist-get record :protocol) "acp")
-      (apply #'goblins-acp-open (goblins--session-integration record) arguments)
+      (if goblins-acp-use-comint
+          (apply #'goblins-acp-view-open arguments)
+        (apply #'goblins-acp-open (goblins--session-integration record) arguments))
     (apply #'goblins--open-terminal arguments)))
 
 (defun goblins--open-terminal (session agent-name cwd &optional display hidden)

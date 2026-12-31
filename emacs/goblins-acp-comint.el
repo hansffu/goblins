@@ -103,6 +103,24 @@ because Emacs uses their identity to recognize redo history."
         (forward-line 1))
       (goto-char (point-max)))))
 
+(defun goblins-acp-comint--tool-label (block)
+  (let* ((status (pcase (plist-get block :status)
+                   ((or "running" "working") "in_progress")
+                   ((and value (or "pending" "in_progress" "completed" "failed")) value)
+                   (_ nil)))
+         (label (funcall agent-shell-status-kind-label-function status (plist-get block :category))))
+    ;; The upstream formatter uses font-lock-face.  No font-lock pass runs
+    ;; over the transcript in this mode.
+    (when label
+      (setq label (copy-sequence label))
+      (let ((i 0))
+        (while (< i (length label))
+          (let ((end (next-single-property-change i 'font-lock-face label (length label))))
+            (when-let* ((face (get-text-property i 'font-lock-face label)))
+              (put-text-property i end 'face face label))
+            (setq i end)))))
+    label))
+
 (defvar-keymap goblins-acp-comint--button-map
   :parent button-map
   "<mouse-1>" #'push-button

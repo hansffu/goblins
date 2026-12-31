@@ -38,18 +38,7 @@
 (defun goblins-acp-demo--tool (block &optional body)
   (let* ((id (plist-get block :id))
          (kind (plist-get block :category))
-         (status (plist-get block :status))
-         (label (funcall agent-shell-status-kind-label-function status kind)))
-    ;; The upstream formatter uses font-lock-face.  No font-lock pass runs
-    ;; over the transcript in this mode.
-    (when label
-      (setq label (copy-sequence label))
-      (let ((i 0))
-        (while (< i (length label))
-          (let ((end (next-single-property-change i 'font-lock-face label (length label))))
-            (when-let* ((face (get-text-property i 'font-lock-face label)))
-              (put-text-property i end 'face face label))
-            (setq i end)))))
+         (label (goblins-acp-comint--tool-label block)))
     (goblins-acp-comint--output
      (lambda ()
        (save-restriction

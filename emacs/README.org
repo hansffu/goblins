@@ -225,7 +225,21 @@ directly; there is no need to download another copy of Magit.
 
 * Try the experimental ACP viewer
 
-With =agent-shell= installed, run =M-x goblins-acp-demo= from a project buffer. Each invocation opens a fresh comint buffer with a local mock relay. Replies and tool results are scripted. Nothing runs in a sandbox, and your normal ACP chats keep using the existing viewer.
+The independent viewer uses comint for editing and public agent-shell components for labels, Markdown and folding. Install =agent-shell= as for regular ACP chats. The existing viewer remains the default.
+
+** Live chat
+
+Run =M-x goblins-acp-view= and choose a running ACP goblin. Detach its existing viewer first with =M-x goblins-detach=. Killing the new buffer detaches the viewer and leaves the goblin running. To use the independent viewer on subsequent launches and attachments, set =goblins-acp-use-comint= to =t=. Set it back to =nil= to go back to the original viewer on the next attachment.
+
+Use the same draft, history, steering and queue keys as in the local demo below. Open a folded tool or thought with =RET= or a click. Use =Earlier messages= for older history. Choose permissions using the offered buttons. For questions, select a field to edit it in the minibuffer, then press =Submit=. An asterisk marks a required field. Use =M-x goblins-acp-view-configure= to change a setting advertised by the agent.
+
+When a submission is refused, the viewer restores the text before newer draft edits. If the connection drops while a submission is pending, check the conversation and queue in a fresh attachment before resending. The detached buffer keeps the draft for copying.
+
+This viewer is experimental. It shows tool inputs and file changes as text, loads history on demand and does not provide the original viewer’s TRAMP image previews. The [[file:design/CHAT.org][initial comparison]] records the design experiments.
+
+** Local demo
+
+Run =M-x goblins-acp-demo= from a project buffer. Each invocation opens a fresh comint buffer with a local mock relay. Replies and tool results are scripted. Nothing runs in a sandbox, and your normal ACP chats keep using the existing viewer.
 
 In Evil normal state, =gk= jumps to the previous prompt and =gj= to the next, ending at the current draft. Each submitted turn counts once, including multiline prompts.
 
@@ -238,7 +252,7 @@ Submit =/question= to try the same buttons as Edit and Remove while the demo sta
 
 ** Standalone viewer client
 
-The experimental =goblins-acp-client= library speaks the [[file:../docs/VIEWER.org][viewer protocol]] over a fresh PTY. It works without agent-shell. The demo still uses its local mock and the existing viewer still owns its connection.
+The experimental =goblins-acp-client= library speaks the [[file:../docs/VIEWER.org][viewer protocol]] over a fresh PTY. It works without agent-shell. The live comint viewer uses this library. The demo uses its own local mock.
 
 Pass the attach command for a session with no other viewer to =goblins-acp-client-open=. Use the session ID and daemon instance from discovery. The relay sends =ready= before it can accept requests.
 
