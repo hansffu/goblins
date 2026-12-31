@@ -151,6 +151,13 @@
              (unless (gethash id goblins-acp--details) (goblins-acp--fetch id)))))))
      goblins-acp--blocks)))
 
+(defun goblins-acp-view--full (block)
+  (let ((detail (gethash (goblins-acp--id block) goblins-acp--details)))
+    (if (consp detail) detail block)))
+
+(defun goblins-acp-view--action-p (block)
+  (member (plist-get block :kind) '("thought" "tool" "subagent")))
+
 (defun goblins-acp-view--rows ()
   "Describe immutable display rows in transcript order."
   (let (rows)
@@ -167,18 +174,21 @@
                (mapc #'turn (cdr group)))
              (when-let* ((before (plist-get item :before)))
                (push (list 'older id before) rows))
-             (mapc
-              (lambda (block)
-                (let* ((key (plist-get block :id))
-                       (detail (gethash key goblins-acp--details))
-                       (full (if (consp detail) detail block))
-                       (kind (plist-get full :kind))
-                       (speaker (if (equal kind "user") 'user 'agent)))
-                  (unless (and (eq speaker role) (eq speaker 'agent))
-                    (push (list 'badge id speaker (and role (eq speaker 'user))) rows)
-                    (setq role speaker))
-                  (push (list 'block full active) rows)))
-              (plist-get item :blocks)))))
+             (let ((blocks (append (plist-get item :blocks) nil)))
+               (while blocks
+                 (let* ((block (pop blocks))
+                        (speaker (if (equal (plist-get block :kind) "user") 'user 'agent)))
+                   (unless (and (eq speaker role) (eq speaker 'agent))
+                     (push (list 'badge id speaker (and role (eq speaker 'user))) rows)
+                     (setq role speaker))
+                   (if (and (goblins-acp-view--action-p block)
+                            (goblins-acp-view--action-p (car blocks)))
+                       (let ((members (list (goblins-acp-view--full block))))
+                         (while (goblins-acp-view--action-p (car blocks))
+                           (push (goblins-acp-view--full (pop blocks)) members))
+                         (push (list 'group (goblins-acp--id block) (nreverse members)
+                                     (and active (null blocks))) rows))
+                     (push (list 'block (goblins-acp-view--full block) active) rows))))))))
       (mapc #'turn goblins-acp--turns))
     (nreverse rows)))
 
@@ -255,7 +265,7 @@
       (unless (member text parts) (push text parts)))
     (string-join (nreverse parts) "\n\n")))
 
-(defun goblins-acp-view--fragment (block)
+(defun goblins-acp-view--fragment (block &optional group label)
   (let* ((id (plist-get block :id))
          (kind (plist-get block :kind))
          (body (goblins-acp-view--tool-text block))
@@ -264,16 +274,18 @@
       (narrow-to-region (point-min) start)
       (agent-shell-ui-update-fragment
        (agent-shell-ui-make-fragment-model
-        :block-id id
+        :block-id id :group-id group :group-label label
         :label-left
-        (pcase kind
-          ("thought" "Thought")
-          ("subagent"
-           (concat "Subagent"
-                   (when-let* ((title (plist-get block :title))) (concat ": " (goblins--safe title)))
-                   (when-let* ((status (plist-get block :status))) (concat " · " (goblins--safe status)))))
-          (_ (string-join (delq nil (list (goblins-acp-comint--tool-label block)
-                                          (goblins--safe (or (plist-get block :title) "Tool")))) " ")))
+        (propertize
+         (pcase kind
+           ("thought" "Thought")
+           ("subagent"
+            (concat "Subagent"
+                    (when-let* ((title (plist-get block :title))) (concat ": " (goblins--safe title)))
+                    (when-let* ((status (plist-get block :status))) (concat " · " (goblins--safe status)))))
+           (_ (string-join (delq nil (list (goblins-acp-comint--tool-label block)
+                                           (goblins--safe (or (plist-get block :title) "Tool")))) " ")))
+         'goblins-action-heading group)
         :body (propertize (if (string-empty-p body)
                               (if (eq t (plist-get block :truncated)) "Loading…" "No output")
                             body)
@@ -299,8 +311,55 @@ Keep the original BLOCK intact for expansion and future stream updates."
         (substring text 0 (match-beginning 1))
       text)))
 
-(defun goblins-acp-view--draw-row (row folded-activities)
+(defconst goblins-acp-view--actions
+  '(("execute" "run" "ran" "command" "commands")
+    ("read" "read" "read" "file" "files")
+    ("edit" "edit" "edited" "file" "files")
+    ("delete" "delete" "deleted" "file" "files")
+    ("move" "move" "moved" "file" "files")
+    ("search" "run" "ran" "search" "searches")
+    ("fetch" "fetch" "fetched" "resource" "resources")
+    ("other" "run" "ran" "tool call" "tool calls"))
+  "Viewer categories with present and past verbs and singular and plural nouns.")
+
+(defun goblins-acp-view--group-label (members)
+  "Summarize consecutive actions in first-seen order.
+Agent Shell's own label formatter requires an Agent Shell session."
+  (let (thought categories)
+    (dolist (block members)
+      (let ((kind (plist-get block :category)))
+        (if (or (equal (plist-get block :kind) "thought") (equal kind "think"))
+            (setq thought t)
+          (unless (assoc kind goblins-acp-view--actions) (setq kind "other"))
+          (push block (alist-get kind categories nil nil #'equal)))))
+    (let* ((phrases
+            (cl-loop for (kind . blocks) in (nreverse categories)
+                     for (present past single plural) = (cdr (assoc kind goblins-acp-view--actions))
+                     for running = (seq-some (lambda (b) (member (plist-get b :status)
+                                                                 '("pending" "in_progress" "working" "running")))
+                                             blocks)
+                     collect (concat (if running present past) " "
+                                     (if (cdr blocks) (format "%d %s" (length blocks) plural)
+                                       (concat "a " single)))))
+           (label (string-join (if thought (cons "thought" phrases) phrases) ", ")))
+      (propertize (concat (upcase (substring label 0 1)) (substring label 1))
+                  'face 'agent-shell-secondary))))
+
+(defun goblins-acp-view--draw-row (row folded-activities groups)
   (pcase row
+    (`(group ,id ,members ,current)
+     (let* ((group (concat "actions-" id))
+            (label (goblins-acp-view--group-label members))
+            (saved (assoc (cons id current) groups))
+            (expanded (if saved (cdr saved)
+                        (if (eq agent-shell-activity-group-expand-by-default 'latest)
+                            current agent-shell-activity-group-expand-by-default))))
+       (dolist (block members)
+         (goblins-acp-view--fragment block group label))
+       (unless expanded
+         (save-excursion
+           (agent-shell-ui-set-group-collapsed-by-id
+            :namespace-id "global" :block-id group :collapsed t :no-undo t)))))
     (`(history ,_)
      (goblins-acp-comint--button "Earlier messages" (lambda (_) (goblins-acp-load-history)))
      (insert "\n\n"))
@@ -399,7 +458,7 @@ Keep the original BLOCK intact for expansion and future stream updates."
   "Identify ROW across concurrent changes to its content and status."
   (pcase row
     (`(block ,block ,_) (list 'block (goblins-acp--id block)))
-    (`(,(and kind (or 'activity 'work 'older)) ,id . ,_) (list kind id))
+    (`(,(and kind (or 'activity 'work 'older 'group)) ,id . ,_) (list kind id))
     (_ row)))
 
 (defun goblins-acp-view--anchor (old pos new-rows)
@@ -432,9 +491,14 @@ Keep the original BLOCK intact for expansion and future stream updates."
       (pop rows))
     (when (or old rows)
       (let ((start (if old (marker-position (cdar old)) (marker-position goblins-acp-comint--panel)))
-            folded-activities)
-        ;; Only the summaries about to be replaced need their folds saved.
+            folded-activities groups)
+        ;; Preserve manual toggles while the same run grows or is redrawn.
+        ;; When the agent moves on, apply the completed-group default.
         (pcase-dolist (`(,row . ,pos) old)
+          (when (eq (car row) 'group)
+            (when-let* ((child (text-property-not-all pos goblins-acp-comint--panel
+                                                      'goblins-action-heading nil)))
+              (push (cons (cons (cadr row) (nth 3 row)) (not (invisible-p child))) groups)))
           (when-let* (((eq (car row) 'activity))
                       (id (cadr row))
                       (body (text-property-any pos goblins-acp-comint--panel 'goblins-activity-body id))
@@ -449,7 +513,7 @@ Keep the original BLOCK intact for expansion and future stream updates."
              (dolist (row rows)
                (push (cons row (point-marker)) keep)
                (condition-case err
-                   (save-restriction (goblins-acp-view--draw-row row folded-activities))
+                   (save-restriction (goblins-acp-view--draw-row row folded-activities groups))
                  (error
                   ;; A broken renderer must not hide later rows or decisions.
                   (delete-region (cdar keep) end)

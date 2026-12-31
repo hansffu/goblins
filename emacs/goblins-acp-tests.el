@@ -682,7 +682,7 @@ input()"
       (should (equal text "before\n\n@/tmp/goblins-chat-ZaB2eFg4iJk6.png\nmore after"))
       (goblins-acp-comint--output
        (lambda ()
-         (goblins-acp-view--draw-row (list 'block (list :kind "user" :text text) nil) nil)))
+         (goblins-acp-view--draw-row (list 'block (list :kind "user" :text text) nil) nil nil)))
       (goto-char (point-min))
       (search-forward "@")
       (should (get-text-property (point) 'read-only))
@@ -1906,6 +1906,66 @@ input()"
     (goblins-acp-test--state :status "paused")
     (execute-kbd-macro (kbd "C-c C-r"))
     (should (equal (plist-get (car sent) :method) "continue"))))
+
+(ert-deftest goblins-acp-view-group-descriptions ()
+  (let ((command '(:kind "tool" :category "execute" :status "completed"))
+        (read '(:kind "tool" :category "read"))
+        (search '(:kind "tool" :category "search" :status "completed")))
+    (should (equal (goblins-acp-view--group-label (list command read read))
+                   "Ran a command, read 2 files"))
+    (should (equal (goblins-acp-view--group-label
+                    (append (make-list 6 command)
+                            (list search '(:kind "tool" :category "execute" :status "in_progress"))))
+                   "Run 7 commands, ran a search"))
+    (should (equal (goblins-acp-view--group-label
+                    (list command '(:kind "thought") '(:kind "tool" :category "think") read))
+                   "Thought, ran a command, read a file"))))
+
+(ert-deftest goblins-acp-view-action-groups ()
+  (goblins-acp-test--viewer
+    (let ((agent-shell-activity-group-expand-by-default 'latest))
+      (cl-labels ((tool (id)
+                    (goblins-acp-test--change
+                     (list :type "block" :turnId "t2"
+                           :block (list :id id :kind "tool" :title id :category "other"
+                                        :text "" :truncated t :revision 1))))
+                  (visible (text)
+                    (save-excursion
+                      (goto-char (point-min))
+                      (search-forward text)
+                      (not (invisible-p (1- (point))))))
+                  (toggle (text)
+                    (goto-char (point-min))
+                    (search-forward text)
+                    (backward-char)
+                    (execute-kbd-macro (kbd "RET"))))
+        (dotimes (n 8) (tool (format "Wait-%d" n)))
+        (should (visible "Wait-7"))
+        (goblins-acp-test--change
+         '(:type "block" :turnId "t2" :block (:id "message" :kind "assistant" :text "Next guess" :revision 1)))
+        (should (visible "Ran 8 tool calls"))
+        (should-not (visible "Wait-7"))
+        (should (visible "Next guess"))
+        (dotimes (n 4) (tool (format "Guess-%d" n)))
+        (should (visible "Guess-3"))
+        (should (visible "Ran 4 tool calls"))
+        (toggle "Ran 8 tool calls")
+        (should (visible "Wait-0"))
+        (toggle "Wait-0")
+        (should (equal (plist-get (car sent) :params) '(:id "Wait-0" :follow t)))
+        (goblins-acp-test--answer
+         2 (list :id "Wait-0" :revision 1 :offset 0 :next nil
+                 :data (json-serialize '(:id "Wait-0" :revision 1 :kind "tool" :title "Wait-0"
+                                         :text "Loaded result" :truncated :false))))
+        (should (visible "Loaded result"))
+        (toggle "Ran 8 tool calls")
+        (should-not (visible "Loaded result"))
+        (should (equal (plist-get (car sent) :method) "collapse"))
+        (should (visible "Guess-3"))
+        (toggle "Ran 4 tool calls")
+        (tool "Guess-4")
+        (should-not (visible "Guess-4"))
+        (should (visible "Ran 5 tool calls"))))))
 
 (provide 'goblins-acp-tests)
 ;;; goblins-acp-tests.el ends here
