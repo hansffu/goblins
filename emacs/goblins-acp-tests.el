@@ -1864,5 +1864,22 @@ input()"
     (should (invisible-p (search-forward "Found two issues")))
     (should (zerop (goblins-acp-test--shown "Show full text")))))
 
+(ert-deftest goblins-acp-view-bad-row-preserves-panel ()
+  (goblins-acp-test--viewer
+    (insert "draft")
+    (cl-letf (((symbol-function 'goblins-acp-comint--markdown)
+               (lambda (&rest _) (insert "partial") (error "Broken renderer"))))
+      (goblins-acp-test--change
+       '(:type "block" :turnId "t2" :block (:id "b3" :kind "assistant" :text "new" :revision 2))
+       '(:type "block" :turnId "t2" :block (:id "b4" :kind "tool" :revision 1 :text ""
+                                            :title "Inspect" :detail (:rawOutput (:formatted_output 7)))))
+      (goblins-acp-test--state :pending [(:id "p" :title "Proceed?" :options [(:id "no" :label "Deny")])])
+      (should (zerop (goblins-acp-test--shown "partial")))
+      (should (= 1 (goblins-acp-test--shown "Unable to display")))
+      (should (= 1 (goblins-acp-test--shown "Inspect")))
+      (should (equal "draft" (goblins-acp-comint--draft)))
+      (goblins-acp-test--press "Deny")
+      (should (equal (plist-get (car sent) :params) '(:id "p" :option "no"))))))
+
 (provide 'goblins-acp-tests)
 ;;; goblins-acp-tests.el ends here

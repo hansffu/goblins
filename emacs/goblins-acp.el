@@ -250,7 +250,8 @@
                (when-let* ((text (plist-get (plist-get item :content) :text)))
                  (unless (member text parts) (push text parts))))))
           (plist-get detail :content))
-    (when-let* ((text (if (stringp output) output (and (listp output) (plist-get output :formatted_output)))))
+    (when-let* ((value (if (stringp output) output (and (listp output) (plist-get output :formatted_output))))
+                (text (if (stringp value) value (json-serialize value))))
       (unless (member text parts) (push text parts)))
     (string-join (nreverse parts) "\n\n")))
 
@@ -444,9 +445,17 @@ Keep the original BLOCK intact for expansion and future stream updates."
                  goblins-acp--blocks)
         (goblins-acp-comint--output
          (lambda ()
-           (dolist (row rows)
-             (push (cons row (point-marker)) keep)
-             (goblins-acp-view--draw-row row folded-activities)))
+           (let ((end (copy-marker (point) t)))
+             (dolist (row rows)
+               (push (cons row (point-marker)) keep)
+               (condition-case err
+                   (save-restriction (goblins-acp-view--draw-row row folded-activities))
+                 (error
+                  ;; A broken renderer must not hide later rows or decisions.
+                  (delete-region (cdar keep) end)
+                  (goto-char (cdar keep))
+                  (insert (propertize "  Unable to display this row" 'face 'warning
+                                      'help-echo (error-message-string err)) "\n\n"))))))
          start
          ;; Earlier rows may grow after point has moved to a later prompt.
          (lambda (pos) (goblins-acp-view--anchor old pos (lambda () keep))))
