@@ -1881,5 +1881,12 @@ input()"
       (goblins-acp-test--press "Deny")
       (should (equal (plist-get (car sent) :params) '(:id "p" :option "no"))))))
 
+(ert-deftest goblins-acp-view-continue-paused-queue ()
+  (goblins-acp-test--viewer
+    (should-error (goblins-acp-continue) :type 'user-error)
+    (goblins-acp-test--state :status "paused")
+    (execute-kbd-macro (kbd "C-c C-r"))
+    (should (equal (plist-get (car sent) :method) "continue"))))
+
 (provide 'goblins-acp-tests)
 ;;; goblins-acp-tests.el ends here

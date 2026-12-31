@@ -609,6 +609,13 @@ Keep the original BLOCK intact for expansion and future stream updates."
                           '("idle" "completed" "failed" "cancelled" "stopped" "unknown")))
                 (append (plist-get goblins-acp--state :subagents) nil)))
 
+(defun goblins-acp-continue ()
+  "Resume the paused queue after a failed turn."
+  (interactive)
+  (unless (equal goblins-acp-view--status "paused")
+    (user-error "The queue is not paused"))
+  (goblins-acp-view--send "continue" nil nil))
+
 (defun goblins-acp-view--panel-extra ()
   (when-let* ((err (or goblins-acp--error (plist-get goblins-acp--state :error))))
     (insert (propertize (concat "  " (goblins--safe err) "\n\n") 'face 'warning)))
@@ -622,7 +629,7 @@ Keep the original BLOCK intact for expansion and future stream updates."
                   (concat " · " (goblins--safe description)) "")
               "\n\n"))
     (when (equal goblins-acp-view--status "paused")
-      (goblins-acp-comint--button "Continue" (lambda (_) (goblins-acp-view--send "continue" nil nil)) 'continue)
+      (goblins-acp-comint--button "Continue" (lambda (_) (goblins-acp-continue)) 'continue)
       (insert "\n\n"))
     (mapc
      (lambda (item)
@@ -755,6 +762,7 @@ Keep the original BLOCK intact for expansion and future stream updates."
   "C-c C-v" (goblins-acp-view--configure-category "model")
   "C-c C-t" (goblins-acp-view--configure-category "thought_level")
   "C-c C-m" (goblins-acp-view--configure-category "mode")
+  "C-c C-r" #'goblins-acp-continue
   "C-c C-l" #'goblins-acp-load-history
   "C-c C-f" #'goblins-acp-insert-file
   "C-c C-a" #'goblins-acp-attach-file

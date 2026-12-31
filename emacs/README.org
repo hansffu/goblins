@@ -231,7 +231,7 @@ Run, Resume and Attach open ACP goblins in the Goblins viewer. It uses comint fo
 
 Run =M-x goblins-acp-view= and choose a running ACP goblin. Detach its existing viewer first with =M-x goblins-detach=. Killing the buffer detaches the viewer and leaves the goblin running.
 
-Press =RET= to submit a draft. While a reply streams, =RET= queues another prompt. Use =Edit= to return a queued entry to the draft or =Remove= to discard it. Use =M-RET= to steer with the queue and draft, or =C-c C-c= to interrupt and recover the queue.
+Press =RET= to submit a draft. While a reply streams, =RET= queues another prompt. Use =Edit= to return a queued entry to the draft or =Remove= to discard it. Use =M-RET= to steer with the queue and draft, or =C-c C-c= to interrupt and recover the queue. If a failed turn pauses the queue, press =C-c C-r= or click =Continue=.
 
 Use =M-p= and =M-n= for this buffer's input history. In Evil normal state, =gk= and =gj= visit previous and next prompts, counting each multiline prompt once. Use =TAB= to complete a slash command or file reference in the draft. Otherwise =TAB= and =S-TAB= visit actions and folded sections.
 
