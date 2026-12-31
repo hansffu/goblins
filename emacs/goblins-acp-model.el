@@ -131,6 +131,7 @@
 
 (defun goblins-acp--fetch (id)
   "Follow ID with at most one outstanding request, even on a slow link."
+  (unless goblins-acp--seq (user-error "Wait for a connected viewer"))
   (if-let* ((pending (gethash id goblins-acp--fetches)))
       (setf (goblins-acp--fetch-dirty pending) t)
     (unless (gethash id goblins-acp--details)
@@ -308,6 +309,7 @@
 
 (defun goblins-acp--toggle-activity (id)
   "Show or hide the background turns that activity ID summarizes."
+  (unless goblins-acp--seq (user-error "Wait for a connected viewer"))
   (if-let* ((group (gethash id goblins-acp--activities)))
       (progn (mapc #'goblins-acp--forget (cdr group)) (goblins-acp--collapse id))
     (goblins-acp--activity id (puthash id (list nil) goblins-acp--activities)))

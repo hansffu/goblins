@@ -45,7 +45,7 @@ because Emacs uses their identity to recognize redo history."
          (cl-incf (cddddr (car tail)) delta)))
       (setq tail (cdr tail)))))
 
-(defun goblins-acp-comint--output (draw &optional replace-from)
+(defun goblins-acp-comint--output (draw &optional replace-from restore-row)
   "Run DRAW before the queue, replacing a streaming block from REPLACE-FROM."
   (let* ((input (goblins-acp-comint--input))
          (old (marker-position input))
@@ -54,7 +54,9 @@ because Emacs uses their identity to recognize redo history."
          ;; block, keep absolute positions instead of collapsing to its start.
          (anchor (lambda (pos &optional cursor)
                    (if (and replace-from (<= replace-from pos) (< pos goblins-acp-comint--panel))
-                       pos (copy-marker pos (and cursor (>= pos goblins-acp-comint--panel))))))
+                       (if restore-row (funcall restore-row pos) pos)
+                     (copy-marker pos (and cursor (>= pos goblins-acp-comint--panel))))))
+         (resolve (lambda (pos) (min (if (functionp pos) (funcall pos) pos) (point-max))))
          (here (funcall anchor (point) t))
          (selection (and (mark t) (funcall anchor (mark t) t)))
          (windows (mapcar (lambda (w)
@@ -75,11 +77,11 @@ because Emacs uses their identity to recognize redo history."
       (when undo-in-region
         (goblins-acp-comint--move-undo pending-undo-list (- input old))))
     (when selection
-      (set-marker (mark-marker) (min selection (point-max))))
+      (set-marker (mark-marker) (funcall resolve selection)))
     (pcase-dolist (`(,window ,start ,pos) windows)
-      (set-window-point window (min pos (point-max)))
-      (set-window-start window (min start (point-max)) t))
-    (goto-char (if offset (+ input offset) (min here (point-max))))))
+      (set-window-point window (funcall resolve pos))
+      (set-window-start window (funcall resolve start) t))
+    (goto-char (if offset (+ input offset) (funcall resolve here)))))
 
 (defun goblins-acp-comint--badge (role &optional steered)
   (insert (funcall agent-shell-chat-label-function
@@ -94,6 +96,13 @@ because Emacs uses their identity to recognize redo history."
     (save-restriction
       (narrow-to-region start (point))
       (agent-shell-markdown-replace-markup :render-images nil :complete complete)
+      ;; A path supplied by the goblin does not name a local file.
+      (goto-char (point-min))
+      (while-let ((link (text-property-search-forward 'agent-shell-markdown-url)))
+        (unless (string-match-p "\\`\\(?:https?://\\|www\\.\\|mailto:\\)" (prop-match-value link))
+          (remove-list-of-text-properties
+           (prop-match-beginning link) (prop-match-end link)
+           '(keymap cursor-sensor-functions help-echo pointer agent-shell-markdown-url browse-url-data))))
       (goto-char (point-min))
       (while (< (point) (point-max))
         (unless (get-text-property (point) 'line-prefix)
@@ -127,11 +136,11 @@ because Emacs uses their identity to recognize redo history."
   "TAB" #'goblins-acp-comint-next
   "<backtab>" #'goblins-acp-comint-previous)
 
-(defun goblins-acp-comint--button (label action)
+(defun goblins-acp-comint--button (label action &optional id)
   (insert-text-button
    (concat " " label " ") 'face '(:box (:line-width -1))
    'keymap goblins-acp-comint--button-map
-   'action action))
+   'action action 'goblins-action id))
 
 (defvar-local goblins-acp-comint--indent nil)
 
@@ -144,6 +153,20 @@ because Emacs uses their identity to recognize redo history."
                            (propertize " " 'cursor t))))))
 
 (defun goblins-acp-comint--panel ()
+  ;; A redraw must not turn RET on a pending decision into draft submission.
+  (let ((action (get-text-property (point) 'goblins-action)))
+    (goblins-acp-comint--draw-panel)
+    (when action
+      (goto-char goblins-acp-comint--panel)
+      (if-let* ((match (text-property-search-forward 'goblins-action action #'equal)))
+          (goto-char (prop-match-beginning match))
+        ;; Queue editing returns to the draft.  A withdrawn decision
+        ;; leaves point on the prompt label, where RET cannot submit.
+        (goto-char (if (eq (car-safe action) 'queue)
+                       (point-max)
+                     (1- (goblins-acp-comint--input))))))))
+
+(defun goblins-acp-comint--draw-panel ()
   (goblins-acp-comint--output
    (lambda ()
      (let ((start (point)) (input (goblins-acp-comint--input)))
@@ -159,7 +182,8 @@ because Emacs uses their identity to recognize redo history."
              (let ((edit (equal label "Edit")))
                (insert " ")
                (goblins-acp-comint--button
-                label (lambda (_) (funcall goblins-acp-comint--send "remove" (list :id id) edit)))))
+                label (lambda (_) (funcall goblins-acp-comint--send "remove" (list :id id) edit))
+                (list 'queue id label))))
            (insert "\n\n")))
        (goblins-acp-comint--badge 'user)
        (let ((prompt (if goblins-acp-comint--working "⋯ ❯ " "  ❯ ")))

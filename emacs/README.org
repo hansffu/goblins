@@ -231,11 +231,11 @@ The independent viewer uses comint for editing and public agent-shell components
 
 Run =M-x goblins-acp-view= and choose a running ACP goblin. Detach its existing viewer first with =M-x goblins-detach=. Killing the new buffer detaches the viewer and leaves the goblin running. To use the independent viewer on subsequent launches and attachments, set =goblins-acp-use-comint= to =t=. Set it back to =nil= to go back to the original viewer on the next attachment.
 
-Use the same draft, history, steering and queue keys as in the local demo below. Open a folded tool or thought with =RET= or a click. Use =Earlier messages= for older history. Choose permissions using the offered buttons. For questions, select a field to edit it in the minibuffer, then press =Submit=. An asterisk marks a required field. Use =M-x goblins-acp-view-configure= to change a setting advertised by the agent.
+Use the same draft, history, steering and queue keys as in the local demo below. Open a folded tool or thought with =RET= or a click. Use =Earlier messages= or =C-c C-l= for older history. The usual =C-c g= prefix is available except for terminal image paste. Choose permissions using the offered buttons. For questions, select a field to edit it in the minibuffer, then press =Submit=. An asterisk marks a required field. Use =M-x goblins-acp-view-configure= to change a setting advertised by the agent.
 
 When a submission is refused, the viewer restores the text before newer draft edits. If the connection drops while a submission is pending, check the conversation and queue in a fresh attachment before resending. The detached buffer keeps the draft for copying.
 
-This viewer is experimental. It shows tool inputs and file changes as text, loads history on demand and does not provide the original viewer’s TRAMP image previews. The [[file:design/CHAT.org][initial comparison]] records the design experiments.
+This viewer is experimental. It shows tool inputs and file changes as text, loads history on demand and leaves file links inactive and does not provide the original viewer’s TRAMP image previews. The [[file:design/CHAT.org][initial comparison]] records the design experiments.
 
 ** Local demo
 
