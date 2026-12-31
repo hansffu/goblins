@@ -32,7 +32,9 @@
        (lambda (path)
          (if-let* ((link (or (car (member path goblins-acp-comint--thumbnails))
                              (and goblins-acp-comint--upload-preview
-                                  (funcall goblins-acp-comint--upload-preview path)))))
+                                  ;; Keep the replacement bounds across TRAMP and Markdown.
+                                  (save-match-data
+                                    (funcall goblins-acp-comint--upload-preview path))))))
              (if queue-id
                  (propertize link 'goblins-action (list 'thumbnail queue-id path))
                link)

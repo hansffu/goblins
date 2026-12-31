@@ -701,6 +701,32 @@ input()"
         (goblins-acp-links-close)
         (should-not goblins-acp-links--cache)))))
 
+(ert-deftest goblins-acp-view-reattach-image-keeps-the-whole-reference ()
+  (with-temp-buffer
+    (goblins-acp-view-mode)
+    (setq-local goblins--session-key '("/state" "instance" "viewer"))
+    (let* ((goblins--pins (make-hash-table :test #'equal))
+           (path "@/tmp/goblins-chat-hSZVWkVLJBl3.png")
+           (text (concat "Look here\n" path "\nthen text"))
+           (goblins-acp--turns
+            (list (list :kind "human" :id "t"
+                        :blocks (list (list :kind "user" :id "u" :text text)
+                                      '(:kind "assistant" :id "a" :text "Done"))))))
+      (cl-letf (((symbol-function 'image-supported-file-p) (lambda (_) t))
+                ((symbol-function 'goblins-acp-links--preview)
+                 (lambda (&rest _)
+                   ;; TRAMP and Markdown both match strings during a preview.
+                   (string-match "x+" (concat "/" (make-string 95 ?x)))
+                   '(display "preview"))))
+        (goblins-acp-view--transcript))
+      (goto-char (point-min))
+      (search-forward "Look here\n")
+      (should (looking-at (regexp-quote (concat path "\nthen text"))))
+      (should (equal (button-label (button-at (point))) path))
+      (should (equal (get-text-property (point) 'display) "preview"))
+      (search-forward "Done")
+      (should (= 2 (goblins-acp-test--shown "Me"))))))
+
 (ert-deftest goblins-acp-view-image-fallback-and-history ()
   (with-temp-buffer
     (goblins-acp-view-mode)
