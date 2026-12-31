@@ -544,10 +544,11 @@ For a shorter example with a code sample and a table of guesses, try `/game`.")
              (reply (goblins-acp-demo--relay-reply relay))
              (offset (cl-incf (goblins-acp-demo--relay-offset relay) 12))
              (done (>= offset (length reply))))
-        ;; Collect chunks but keep buffer positions stable until the mouse
-        ;; is released or Evil finishes reading a motion (e.g. ciw or dd).
+        ;; Evil leaves operator state before applying the edit.  Keep its
+        ;; range stable through any preview, just as for a held mouse click.
         (unless (and (eq buffer (window-buffer))
-                     (or (eq (bound-and-true-p evil-state) 'operator)
+                     (or (and this-command
+                              (eq this-command (bound-and-true-p evil-this-operator)))
                          (eq track-mouse 'drag-tracking)
                          (memq this-command '(mouse-drag-region evil-mouse-drag-region))))
           (goblins-acp-demo--reply (substring reply 0 (min offset (length reply))) done)
