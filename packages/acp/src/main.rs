@@ -56,8 +56,8 @@ enum Input {
 }
 
 struct Steering {
-    viewer: u64,
-    id: Value,
+    requester: Option<(u64, Value)>,
+    queued: usize,
     text: String,
     completion: Option<Value>,
     interrupt: Option<(u64, Value)>,
@@ -944,7 +944,23 @@ impl Client {
                     "tool_call" | "tool_call_update" => {
                         let key = history::tool_key(u);
                         self.history
-                            .update("tool", tool_text, Some(u.clone()), Some(key))
+                            .update("tool", tool_text, Some(u.clone()), Some(key));
+                        // Send early enough for the next model step. A message
+                        // queued while the tool runs can still catch its result.
+                        if u["sessionId"] == self.session
+                            && (kind == "tool_call"
+                                || matches!(u["status"].as_str(), Some("completed" | "failed")))
+                            && self.ready
+                            && self.background.is_none()
+                            && self.state.status == "working"
+                            && !self.cancelling
+                            && self.steer_supported
+                            && self.steering.is_none()
+                            // Slash commands need the adapter's session/prompt parser.
+                            && self.state.queue.first().is_some_and(|q| !q.text.trim_start().starts_with('/'))
+                        {
+                            self.steer(self.queued_text(""), None)?;
+                        }
                     }
                     "plan" => self.history.update(
                         "plan",
@@ -974,18 +990,48 @@ impl Client {
         Ok(())
     }
 
+    fn queued_text(&self, draft: &str) -> String {
+        let mut parts: Vec<_> = self.state.queue.iter().map(|q| q.text.as_str()).collect();
+        if !draft.trim().is_empty() {
+            parts.push(draft);
+        }
+        parts.join("\n\n")
+    }
+
+    fn steer(&mut self, text: String, requester: Option<(u64, Value)>) -> Result<()> {
+        self.call(
+            "steer",
+            "_session/steering",
+            json!({"sessionId":self.session,"prompt":[{"type":"text","text":text}],"_meta":{"steering":{"idleBehavior":"promptRequired"}}}),
+        )?;
+        self.steering = Some(Steering {
+            requester,
+            queued: self.state.queue.len(),
+            completion: None,
+            interrupt: None,
+            text,
+        });
+        Ok(())
+    }
+
     fn steered(&mut self, error: Option<String>) -> Result<()> {
         if let Some(s) = self.steering.take() {
-            if let Some(e) = error {
-                if self.connected(s.viewer) {
-                    self.refuse(s.id, -32003, &e)
-                }
-            } else {
-                self.take_queue();
+            if error.is_none() {
+                // Submissions can append while automatic steering is in flight.
+                self.state.queue.drain(..s.queued);
+                self.changed = true;
                 self.history.promote()?;
-                self.history.update("user", &s.text, None, None);
-                if self.connected(s.viewer) {
-                    self.accept(s.id, vec![])
+                // A tool result patches its original block, so consecutive
+                // steers can be adjacent. Keep each accepted message distinct.
+                let key = self.history.id("steer");
+                self.history.update("user", &s.text, None, Some(key));
+            }
+            if let Some((viewer, id)) = s.requester
+                && self.connected(viewer)
+            {
+                match error {
+                    Some(e) => self.refuse(id, -32003, &e),
+                    None => self.accept(id, vec![]),
                 }
             }
             if let Some((viewer, id)) = s.interrupt {
@@ -1076,11 +1122,10 @@ impl Client {
         ) {
             reject!(-32004, "positive page limit required")
         }
-        if self.steering.is_some()
-            && matches!(
-                req,
-                Request::Submit { .. } | Request::Remove { .. } | Request::Steer { .. }
-            )
+        if let Some(s) = &self.steering
+            && (matches!(req, Request::Remove { .. } | Request::Steer { .. })
+                || (s.requester.is_some() || s.interrupt.is_some())
+                    && matches!(req, Request::Submit { .. }))
         {
             reject!(-32003, "steering acknowledgement pending")
         }
@@ -1165,31 +1210,15 @@ impl Client {
                 if self.cancelling || self.state.status == "paused" {
                     reject!(-32003, "turn is stopping or paused")
                 }
-                let mut parts: Vec<_> = self.state.queue.iter().map(|q| q.text.as_str()).collect();
-                if !text.trim().is_empty() {
-                    parts.push(&text)
-                }
-                if parts.is_empty() {
+                let text = self.queued_text(&text);
+                if text.is_empty() {
                     reject!(-32602, "empty prompt")
                 }
-                let text = parts.join("\n\n");
                 if self.history.active() {
                     if !self.steer_supported {
                         reject!(-32003, "adapter does not support steering")
                     }
-                    self.call(
-                        "steer",
-                        "_session/steering",
-                        json!({"sessionId":self.session,"prompt":[{"type":"text","text":text}],"_meta":{"steering":{"idleBehavior":"promptRequired"}}}),
-                    )?;
-                    self.steering = Some(Steering {
-                        viewer: n,
-                        completion: None,
-                        interrupt: None,
-                        id: rid,
-                        text,
-                    });
-                    return Ok(());
+                    return self.steer(text, Some((n, rid)));
                 }
                 if self.config.is_some() {
                     reject!(-32003, "configuration pending")

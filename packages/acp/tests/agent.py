@@ -99,6 +99,11 @@ for line in sys.stdin:
                     option["currentValue"] = params["value"]
             send(id=rid, result=dict(configOptions=controls))
         # The viewer signals that it has inspected the running tool and queued a prompt.
+        if running and prompt == "approved tool":
+            update("tool_call_update", toolCallId="t", status="completed")
+            if params["configId"] == "effort":
+                finish()
+                running = None
         if prompt == "background":
             update("tool_call_update", toolCallId="bg", status="completed")
             for part in ("The ", "tests ", "all ", "passed."):
@@ -223,7 +228,7 @@ for line in sys.stdin:
             text("🌲")
             update("tool_call", toolCallId="live", title="Live", status="in_progress")
             continue
-        if prompt == "approve":
+        if prompt in ("approve", "approved tool"):
             send(id="permission", method="session/request_permission",
                  params=dict(sessionId=session, toolCall=dict(toolCallId="t", title="Read", kind="read"),
                              options=[dict(optionId="no", name="Deny", kind="reject_once"),
@@ -259,6 +264,11 @@ for _ in range(400):
         running = None
     elif method == "_session/steering":
         value = params["prompt"][0]["text"]
+        if value == "too late":
+            finish()
+            running = None
+            send(id=rid, result=dict(outcome="promptRequired"))
+            continue
         if value.endswith("wait for cancel"):
             continue
         if value.endswith("race"):
@@ -271,6 +281,8 @@ for _ in range(400):
             continue
         assert params["_meta"]["steering"]["idleBehavior"] == "promptRequired"
         send(id=rid, result=dict(outcome="injected"))
+        if value == "at start":
+            continue
         if prompt == "stream":
             update("tool_call_update", toolCallId="live", status="completed", rawOutput="done")
         text(value)
@@ -285,6 +297,8 @@ for _ in range(400):
             update("usage_update", used=2, size=100, cost=dict(amount=0, currency="USD"))
             continue
         finish("cancelled")
+        if prompt == "approved tool":
+            send(id="steer", result=dict(outcome="injected"))
         if prompt == "cancel steering":
             send(id="steer", result=dict(outcome="failed"))
         running = None
@@ -343,6 +357,8 @@ for _ in range(400):
         assert request["result"] == {}
         finish()
         running = None
+    elif rid == "permission" and prompt == "approved tool":
+        update("tool_call", toolCallId="t", title="Read", status="in_progress")
     elif rid == "permission":
         text(request["result"]["outcome"].get("optionId", "cancelled"))
         finish()
