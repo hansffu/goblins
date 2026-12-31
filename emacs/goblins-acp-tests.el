@@ -1861,7 +1861,9 @@ input()"
     (goto-char (point-min))
     (search-forward "Subagent: Verifier · completed")
     (search-forward "Subagent: Checker · failed")
-    (should (invisible-p (search-forward "Found two issues")))
+    (search-forward "Found two issues")
+    (should (invisible-p (match-beginning 0)))
+    (should (invisible-p (1- (match-end 0))))
     (should (zerop (goblins-acp-test--shown "Show full text")))))
 
 (ert-deftest goblins-acp-view-bad-row-preserves-panel ()
