@@ -256,7 +256,7 @@
 
 (defun goblins-acp-view--fragment (block)
   (let* ((id (plist-get block :id))
-         (thought (equal (plist-get block :kind) "thought"))
+         (kind (plist-get block :kind))
          (body (goblins-acp-view--tool-text block))
          (start (point)))
     (save-restriction
@@ -265,9 +265,14 @@
        (agent-shell-ui-make-fragment-model
         :block-id id
         :label-left
-        (if thought "Thought"
-          (string-join (delq nil (list (goblins-acp-comint--tool-label block)
-                                       (goblins--safe (or (plist-get block :title) "Tool")))) " "))
+        (pcase kind
+          ("thought" "Thought")
+          ("subagent"
+           (concat "Subagent"
+                   (when-let* ((title (plist-get block :title))) (concat ": " (goblins--safe title)))
+                   (when-let* ((status (plist-get block :status))) (concat " · " (goblins--safe status)))))
+          (_ (string-join (delq nil (list (goblins-acp-comint--tool-label block)
+                                          (goblins--safe (or (plist-get block :title) "Tool")))) " ")))
         :body (propertize (if (string-empty-p body)
                               (if (eq t (plist-get block :truncated)) "Loading…" "No output")
                             body)
@@ -335,7 +340,7 @@ Keep the original BLOCK intact for expansion and future stream updates."
     (`(block ,block ,active)
      (let ((text (plist-get block :text)) (id (plist-get block :id)))
        (pcase (plist-get block :kind)
-         ((or "thought" "tool") (goblins-acp-view--fragment block))
+         ((or "thought" "tool" "subagent") (goblins-acp-view--fragment block))
          ("user"
           (insert (propertize (goblins-acp-comint--with-thumbnails text)
                               'goblins-acp-comint-prompt t 'line-prefix "  " 'wrap-prefix "  ")

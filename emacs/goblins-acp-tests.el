@@ -1850,5 +1850,19 @@ input()"
     (goblins-acp-test--press "Decline")
     (should (equal (plist-get (car sent) :params) '(:id "q" :action "decline")))))
 
+(ert-deftest goblins-acp-view-completed-subagents ()
+  (goblins-acp-test--viewer
+    (goblins-acp-test--change
+     '(:type "turn" :turn (:id "t3" :kind "human" :active :false
+                           :blocks [(:id "s1" :kind "subagent" :title "Verifier" :status "completed"
+                                     :text "" :revision 2 :truncated t)
+                                    (:id "s2" :kind "subagent" :title "Checker" :status "failed"
+                                     :text "Found two issues" :revision 3 :truncated t)])))
+    (goto-char (point-min))
+    (search-forward "Subagent: Verifier · completed")
+    (search-forward "Subagent: Checker · failed")
+    (should (invisible-p (search-forward "Found two issues")))
+    (should (zerop (goblins-acp-test--shown "Show full text")))))
+
 (provide 'goblins-acp-tests)
 ;;; goblins-acp-tests.el ends here
