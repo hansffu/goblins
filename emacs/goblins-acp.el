@@ -772,13 +772,16 @@ Keep the original BLOCK intact for expansion and future stream updates."
   (goblins-acp-view--render))
 
 (defun goblins-acp-view--connect (command)
-  ;; Markdown previews require an existing TRAMP connection on first draw.
-  (goblins-acp-links-connect)
   (let ((default-directory (expand-file-name "~/")))
     (setq goblins-acp-view--client
           (goblins-acp-client-open
            command
-           :on-ready (goblins-acp-view--callback (lambda (_) (goblins-acp-view--snapshot)))
+           :on-ready (goblins-acp-view--callback
+                      (lambda (_)
+                        ;; Exec needs a running sandbox.  Wait for the relay,
+                        ;; then connect before requesting the first snapshot.
+                        (goblins-acp-links-connect)
+                        (goblins-acp-view--snapshot)))
            :on-events (goblins-acp-view--callback #'goblins-acp-model-events)
            :on-close (goblins-acp-view--callback #'goblins-acp-view--disconnected))
           goblins--bridge (goblins-acp-client-process goblins-acp-view--client))))
