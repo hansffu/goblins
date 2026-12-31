@@ -949,6 +949,11 @@ input()"
       (should (equal goblins-acp-view--status "Disconnected"))
       (should (equal goblins-acp--error "connection_lost")))))
 
+(ert-deftest goblins-acp-view-structured-tool-output ()
+  (should (equal (goblins-acp-view--tool-text
+                  '(:text "" :detail (:rawOutput (:formatted_output ["blåbær"]))))
+                 "[\"blåbær\"]")))
+
 (ert-deftest goblins-acp-view-pinned-markdown-links ()
   (with-temp-buffer
     (goblins-acp-view-mode)

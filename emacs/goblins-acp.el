@@ -251,7 +251,7 @@
                  (unless (member text parts) (push text parts))))))
           (plist-get detail :content))
     (when-let* ((value (if (stringp output) output (and (listp output) (plist-get output :formatted_output))))
-                (text (if (stringp value) value (json-serialize value))))
+                (text (if (stringp value) value (decode-coding-string (json-serialize value) 'utf-8))))
       (unless (member text parts) (push text parts)))
     (string-join (nreverse parts) "\n\n")))
 
