@@ -450,6 +450,8 @@ RET on a vanished action must never submit an unfinished draft."
   (interactive)
   (cond ((button-at (point)) (push-button))
         ((goblins-acp-comint--copy-cell))
+        ((eq (key-binding (kbd "RET")) #'agent-shell-ui-toggle-fragment)
+         (call-interactively #'agent-shell-ui-toggle-fragment))
         ((>= (point) (goblins-acp-comint--input)) (goblins-acp-comint-submit))
         (t (goto-char (point-max)))))
 
@@ -495,11 +497,10 @@ RET on a vanished action must never submit an unfinished draft."
   "<remap> <comint-stop-subjob>" #'ignore)
 
 (with-eval-after-load 'evil
-  ;; Evil Collection binds physical Return separately in comint.  Route it
-  ;; through RET so the button and fragment maps under point still win.
+  ;; Physical Return must be a command even if Evil intercepts the cell map.
   (evil-define-key* '(normal insert) goblins-acp-comint-mode-map
     (kbd "RET") #'goblins-acp-comint-return
-    (kbd "<return>") (kbd "RET"))
+    (kbd "<return>") #'goblins-acp-comint-return)
   (evil-define-key* 'normal goblins-acp-comint-mode-map
     (kbd "g k") #'goblins-acp-comint-previous-prompt
     (kbd "g j") #'goblins-acp-comint-next-prompt
