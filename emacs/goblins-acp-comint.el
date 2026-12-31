@@ -10,6 +10,7 @@
 (require 'agent-shell)
 (require 'agent-shell-ui)
 (require 'agent-shell-chat-mode)
+(require 'agent-shell-list-edit)
 (require 'agent-shell-markdown)
 
 (defvar-local goblins-acp-comint--pipe nil)
@@ -356,10 +357,34 @@ RET on a vanished action must never submit an unfinished draft."
         ((>= (point) (goblins-acp-comint--input)) (goblins-acp-comint-submit))
         (t (goto-char (point-max)))))
 
+(defun goblins-acp-comint--continue-list ()
+  "Continue a typed list in the draft, excluding the prompt and transcript."
+  (let ((start (goblins-acp-comint--input)))
+    (when (and (> (point) start) (eq (char-before) ?\n))
+      (save-restriction
+        (narrow-to-region start (point-max))
+        (if (fboundp 'agent-shell-list-edit-continue-item)
+            (agent-shell-list-edit-continue-item)
+          ;; Older Agent Shell inserts the newline itself.
+          (let ((post-self-insert-hook nil))
+            (delete-char -1)
+            (agent-shell-list-edit-newline)))))
+    (goblins-acp-comint--empty-line nil (point) nil)))
+
+(defun goblins-acp-comint--typed-newline ()
+  (when (eq last-command-event ?\n)
+    (goblins-acp-comint--continue-list)))
+
+(defun goblins-acp-comint--open-below ()
+  ;; Evil's `o' inserts a literal newline without post-self-insert-hook.
+  (when (eq this-command 'evil-open-below)
+    (goblins-acp-comint--continue-list)))
+
 (defvar-keymap goblins-acp-comint-mode-map
   "RET" #'goblins-acp-comint-return
   "M-RET" #'goblins-acp-comint-steer
   "C-j" #'newline
+  "S-<return>" #'newline
   "C-c C-c" #'goblins-acp-comint-interrupt
   "TAB" #'goblins-acp-comint-next
   "<backtab>" #'goblins-acp-comint-previous
@@ -420,6 +445,8 @@ RET on a vanished action must never submit an unfinished draft."
                            :filter #'ignore :sentinel #'ignore))
   (add-hook 'kill-buffer-hook #'goblins-acp-comint--stop-spinner nil t)
   (add-hook 'change-major-mode-hook #'goblins-acp-comint--stop-spinner nil t)
+  (add-hook 'post-self-insert-hook #'goblins-acp-comint--typed-newline nil t)
+  (add-hook 'evil-insert-state-entry-hook #'goblins-acp-comint--open-below nil t)
   (add-hook 'after-change-functions #'goblins-acp-comint--empty-line nil t)
   (add-hook 'change-major-mode-hook
             (lambda () (delete-process goblins-acp-comint--pipe)) nil t))
