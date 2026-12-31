@@ -311,63 +311,118 @@
     (unless items (user-error "No choices available"))
     (or (cdr (assoc (completing-read prompt items nil t) items)) (user-error "No choice selected"))))
 
-(defun goblins-acp-view--field (name spec answers)
+(defun goblins-acp-view--options (spec)
+  "Return the choices of a single or multiple selection field."
+  (pcase (plist-get spec :type)
+    ("string" (or (plist-get spec :oneOf) (plist-get spec :enum)))
+    ("array" (let ((items (plist-get spec :items)))
+               (or (plist-get items :anyOf) (plist-get items :enum))))))
+
+(defun goblins-acp-view--option-value (option)
+  (if (stringp option) option (plist-get option :const)))
+
+(defun goblins-acp-view--initial-answers (schema)
+  "Seed defaults once, including the first radio option when unspecified."
+  (let ((table (make-hash-table :test #'equal)))
+    (cl-loop for (key spec) on (plist-get schema :properties) by #'cddr
+             for name = (substring (symbol-name key) 1)
+             for value = (or (plist-get spec :default)
+                             (pcase (plist-get spec :type)
+                               ("string" (goblins-acp-view--option-value
+                                          (seq-first (goblins-acp-view--options spec))))
+                               ("boolean" (and (seq-contains-p (plist-get schema :required) name #'equal)
+                                               :false))))
+             when value do (puthash name value table))
+    table))
+
+(defun goblins-acp-view--field (name spec answers &optional option required)
+  "Update NAME in ANSWERS, using OPTION for a radio button or checkbox."
   (let* ((prompt (format "%s: " (goblins--safe (or (plist-get spec :title) name))))
-         (old (gethash name answers (plist-get spec :default)))
+         (old (gethash name answers))
          (type (plist-get spec :type))
-         (options (or (plist-get spec :oneOf) (plist-get spec :enum))))
-    (puthash
-     name
-     (pcase type
-       ("boolean" (if (y-or-n-p prompt) t :false))
-       ((or "integer" "number")
-        (let ((value (read-number prompt old)))
-          (when (and (equal type "integer") (not (integerp value))) (user-error "Expected an integer"))
-          value))
-       ("string"
-        (if options
-            (goblins-acp-view--choice
-             prompt (vconcat (mapcar (lambda (option)
-                                       (if (stringp option) (list :label option :id option)
-                                         (list :label (or (plist-get option :title) (plist-get option :const))
-                                               :id (plist-get option :const))))
-                                     options)))
-          (read-string prompt old)))
-       ("array"
-        (let* ((items (plist-get spec :items))
-               (options (or (plist-get items :anyOf) (plist-get items :enum))))
-          (unless options (user-error "No supported options for this field"))
-          (vconcat
-           (cl-loop for option across options
-                    for value = (if (stringp option) option (plist-get option :const))
-                    for label = (if (stringp option) option (or (plist-get option :title) value))
-                    when (y-or-n-p (concat prompt (goblins--safe label) "? ")) collect value))))
-       (_ (user-error "Unsupported field type")))
-     answers)
+         (value
+          (pcase type
+            ("boolean" (if (eq old t)
+                           (and (or required (plist-member spec :default)) :false)
+                         t))
+            ((or "integer" "number")
+             (let ((number (read-number prompt old)))
+               (when (and (equal type "integer") (not (integerp number)))
+                 (user-error "Expected an integer"))
+               number))
+            ("string"
+             (cond ((not (goblins-acp-view--options spec))
+                    (let ((text (read-string prompt old)))
+                      (unless (string-empty-p text) text)))
+                   ((not option) (user-error "No choice selected"))
+                   ((not (equal option old)) option)))
+            ("array"
+             (let* ((items (append old nil))
+                    (next (if (member option items)
+                              (remove option items)
+                            (append items (list option)))))
+               (when next (vconcat next))))
+            (_ (user-error "Unsupported field type")))))
+    (when (and required old (not value))
+      (user-error "%s is required" (goblins--safe (or (plist-get spec :title) name))))
+    (if value (puthash name value answers) (remhash name answers))
     (setq goblins-acp-view--panel nil)
     (goblins-acp-view--schedule)))
 
+(defun goblins-acp-view--form-field (id name spec answers required)
+  (let* ((title (goblins--safe (or (plist-get spec :title) name)))
+         (help (plist-get spec :description))
+         (type (plist-get spec :type))
+         (multi (equal type "array"))
+         (options (goblins-acp-view--options spec))
+         (value (gethash name answers)))
+    (cl-labels
+        ((control (label &optional option)
+           (insert-text-button
+            label 'face 'default 'keymap goblins-acp-comint--button-map
+            'goblins-action (list 'field id name option)
+            'action (lambda (_) (goblins-acp-view--field name spec answers option required))))
+         (hint (text)
+           (when text
+             (insert "          " (propertize (goblins--safe text) 'face 'shadow) "\n"))))
+      (insert "    ")
+      (cond
+       ((length> options 0)
+        (insert (propertize title 'face 'bold) "\n")
+        (hint help)
+        (insert "\n")
+        (mapc
+         (lambda (item)
+           (let* ((key (goblins-acp-view--option-value item))
+                  (label (or (and (listp item) (plist-get item :title)) key))
+                  (mark (if multi
+                            (if (seq-contains-p value key #'equal) "[x]" "[ ]")
+                          (if (equal value key) "(*)" "( )"))))
+             (insert "      ")
+             (control (concat mark " " (goblins--safe label)) key)
+             (insert "\n")
+             (when (listp item) (hint (plist-get item :description)))))
+         options))
+       (t
+        (cond ((equal type "boolean") (control (concat (if (eq value t) "[x] " "[ ] ") title)))
+              ((or multi options (not (member type '("string" "number" "integer"))))
+               (insert title " (unsupported)"))
+              (t
+               (control (concat title ": "
+                                (if value (goblins--safe (decode-coding-string (json-serialize value) 'utf-8))
+                                  "(empty)")))))
+        (insert "\n")
+        (hint help)))
+      (insert "\n"))))
+
 (defun goblins-acp-view--form (id schema)
   (let ((answers (or (gethash id goblins-acp-view--answers)
-                     (let ((table (make-hash-table :test #'equal)))
-                       (cl-loop for (key spec) on (plist-get schema :properties) by #'cddr
-                                when (plist-get spec :default)
-                                do (puthash (substring (symbol-name key) 1) (plist-get spec :default) table))
-                       (puthash id table goblins-acp-view--answers))))
+                     (puthash id (goblins-acp-view--initial-answers schema) goblins-acp-view--answers)))
         (required (plist-get schema :required)))
-    (cl-loop for (key spec) on (plist-get schema :properties) by #'cddr do
-             (let ((name (substring (symbol-name key) 1)) (field spec))
-               (insert "  ")
-               (goblins-acp-comint--button
-                (concat (goblins--safe (or (plist-get field :title) name))
-                        (if (seq-contains-p required name #'equal) " *" ""))
-                (lambda (_) (goblins-acp-view--field name field answers))
-                (list 'field id name))
-               (when-let* ((value (gethash name answers)))
-                 (insert " " (goblins--safe (decode-coding-string (json-serialize value) 'utf-8))))
-               (when-let* ((help (plist-get field :description)))
-                 (insert "  " (goblins--safe help)))
-               (insert "\n")))
+    (cl-loop for (key spec) on (plist-get schema :properties) by #'cddr
+             for name = (substring (symbol-name key) 1)
+             do (goblins-acp-view--form-field id name spec answers (seq-contains-p required name #'equal)))
+    (insert "  ")
     (dolist (action '("accept" "decline" "cancel"))
       (let ((choice action))
         (insert "  ")
@@ -395,7 +450,9 @@
        (let* ((id (plist-get item :id)) (form (plist-get item :form))
               (key (plist-get item :block))
               (detail (gethash key goblins-acp--details)))
-         (insert "  " (propertize (goblins--safe (plist-get item :title)) 'face 'warning) "\n")
+         (if form
+             (insert "╭─\n\n    " (propertize (goblins--safe (plist-get item :title)) 'face 'bold) "\n\n")
+           (insert "  " (propertize (goblins--safe (plist-get item :title)) 'face 'warning) "\n"))
          (when key
            (cond
             ((consp detail) (insert "  " (goblins-acp-view--tool-text detail) "\n"))
@@ -415,6 +472,7 @@
                        "answer" (list :id id :option (plist-get option :id)) nil))
                     (list 'answer id (plist-get option :id))))
                  (plist-get item :options))))
+         (when form (insert "\n\n╰─"))
          (insert "\n\n")))
      (plist-get goblins-acp--state :pending))))
 

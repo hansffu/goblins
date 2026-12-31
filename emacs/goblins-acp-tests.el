@@ -328,6 +328,57 @@ input()"
     (should-not (get-text-property (point) 'keymap))
     (should-not (get-text-property (point) 'agent-shell-markdown-url))))
 
+(ert-deftest goblins-acp-view-inline-question ()
+  (goblins-acp-test--live
+      "fields = dict(
+    twist=dict(type='string', title='What twist?', oneOf=[
+        dict(const='you', title='You pick'), dict(const='me', title='I pick', description='You guess')]),
+    color=dict(type='string', enum=['red','blue'], default='blue'),
+    extras=dict(type='array', items=dict(anyOf=[dict(const='a', title='Map'),dict(const='b', title='Lamp')])),
+    certain=dict(type='boolean', title='Certain'),
+    notify=dict(type='boolean', title='Notify'),
+    note=dict(type='string', title='Additional answer or note'))
+schema = dict(type='object', properties=fields, required=['twist','notify'])
+state.update(pending=[dict(id='q', title='Round three', options=[], form=dict(blocking=True, schema=schema))])
+snapshot(0)
+req = receive('respond')
+assert req['params']==dict(id='q', action='accept', content=dict(twist='me', extras=['b'], certain=True, notify=False))
+accept(req)
+state.update(pending=[])
+events(1, dict(type='state', state=state))
+input()"
+    (goblins-acp-test--until (lambda () (string-search "Round three" (buffer-string))))
+    (insert "unsent draft")
+    (goto-char (point-min))
+    (mapc #'search-forward '("Round three" "What twist?" "(*) You pick" "( ) I pick" "You guess"
+                             "(*) blue" "[ ] Map" "[ ] Lamp" "[ ] Certain" "[ ] Notify"
+                             "Additional answer or note: (empty)"))
+    (search-backward "(*) You pick")
+    (should-error (push-button) :type 'user-error)
+    (execute-kbd-macro (kbd "TAB"))
+    (should (looking-at (regexp-quote "( ) I pick")))
+    (execute-kbd-macro (kbd "RET"))
+    (goblins-acp-test--until (lambda () (looking-at (regexp-quote "(*) I pick"))))
+    (should (string-search "( ) You pick" (buffer-string)))
+    (cl-labels ((toggle (before after)
+                  (goto-char (point-min))
+                  (search-forward before)
+                  (backward-char)
+                  (push-button)
+                  (goblins-acp-test--until (lambda () (looking-at (regexp-quote after))))))
+      (toggle "(*) blue" "( ) blue")
+      (toggle "[ ] Map" "[x] Map")
+      (toggle "[ ] Lamp" "[x] Lamp")
+      (should (string-search "[x] Map" (buffer-string)))
+      (toggle "[x] Map" "[ ] Map")
+      (toggle "[ ] Certain" "[x] Certain"))
+    (search-forward "Submit")
+    (backward-char)
+    (execute-kbd-macro (kbd "RET"))
+    (goblins-acp-test--until (lambda () (not (string-search "Round three" (buffer-string)))))
+    (should (equal goblins-acp--seq 1))
+    (should (equal (goblins-acp-comint--draft) "unsent draft"))))
+
 (ert-deftest goblins-acp-view-empty-choice-preserves-answer ()
   (let ((answers (make-hash-table :test #'equal)))
     (puthash "color" "red" answers)
