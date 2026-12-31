@@ -7,4 +7,3 @@ A proposal is not a decision. Nothing here overrides an ADR in [[file:../adr/][a
 | Proposal                                         | Idea                                                                                         |
 |--------------------------------------------------+----------------------------------------------------------------------------------------------|
 | [[file:UNSANDBOXED-GOBLINS.org][UNSANDBOXED-GOBLINS.org]] | Goblins that run on the host without a sandbox but keep raids, messaging, skills and attach |
-| [[file:CHAT.org][CHAT.org]] | Emacs chat experience, visual comparisons and acceptance criteria for an independent viewer |

@@ -4,13 +4,13 @@
 
 A plain Emacs buffer can use agent-shell's own chat badges, Markdown and folding controls. In both viewers the experiment invoked the command bound to =RET= on the activity group twice. The first invocation revealed the nested command and the second hid it again. This part of the experience survives without a shell-maker buffer. Loading the chat label library still loads shell-maker as a dependency.
 
-The reason to change the viewer is ownership of conversation state. In [[file:../../emacs/goblins-acp.el][the current viewer]], =goblins-acp--enter= swaps eight fields in and out of agent-shell whenever drawing switches turns. A new upstream field could silently change grouping. Open questions can outlive a turn, so the viewer also saves and reinstates forms when agent-shell finishes a prompt.
+The reason to change the viewer is ownership of conversation state. In [[file:../goblins-acp.el][the current viewer]], =goblins-acp--enter= swaps eight fields in and out of agent-shell whenever drawing switches turns. A new upstream field could silently change grouping. Open questions can outlive a turn, so the viewer also saves and reinstates forms when agent-shell finishes a prompt.
 
-The proposed boundary is that the [[file:../VIEWER.org][viewer protocol]] supplies turns, blocks, queue, pending requests and confirmed settings. Emacs owns the draft, local form edits, folds, markers and window positions. Pass documented inputs to public components. Never manufacture an agent-shell session, read or mutate its state, call private functions, use private variables, or depend on undocumented properties or cache layouts.
+The proposed boundary is that the [[file:../../docs/VIEWER.org][viewer protocol]] supplies turns, blocks, queue, pending requests and confirmed settings. Emacs owns the draft, local form edits, folds, markers and window positions. Pass documented inputs to public components. Never manufacture an agent-shell session, read or mutate its state, call private functions, use private variables, or depend on undocumented properties or cache layouts.
 
 * Visual evidence
 
-These are graphical Emacs 31.1 captures under Xvfb at 1040 × 740 with Modus Operandi, DejaVu Sans Mono 12 and agent-shell 1.1.12. The baseline is Goblins e6e2c3b. A disposable Emacs experiment used the mock relay from [[file:../../emacs/goblins-acp-tests.el][the viewer tests]] and the attach exchange in [[file:../../packages/acp/schema/example.jsonl][example.jsonl]]. It changed the sample prompt, applied block and state updates and saved the resulting turns, queue, question fixture and draft for the independent buffer. No live agent was involved. The sample reply describes fictional checks.
+These are graphical Emacs 31.1 captures under Xvfb at 1040 × 740 with Modus Operandi, DejaVu Sans Mono 12 and agent-shell 1.1.12. The baseline is Goblins e6e2c3b. A disposable Emacs experiment used the mock relay from [[file:../goblins-acp-tests.el][the viewer tests]] and the attach exchange in [[file:../../packages/acp/schema/example.jsonl][example.jsonl]]. It changed the sample prompt, applied block and state updates and saved the resulting turns, queue, question fixture and draft for the independent buffer. No live agent was involved. The sample reply describes fictional checks.
 
 | Scene | Current viewer | Independent buffer | What to compare |
 |-------+----------------+--------------------+-----------------|
@@ -21,13 +21,13 @@ These are graphical Emacs 31.1 captures under Xvfb at 1040 × 740 with Modus Ope
 
 The prototype used =agent-shell-chat-label-function=, =agent-shell-markdown-replace-markup=, =agent-shell-ui-mode=, =agent-shell-ui-make-fragment-model= and =agent-shell-ui-update-fragment=. It placed the badges itself. The folding control came from agent-shell, but the prototype supplied the literal summary “Run a command”, the status glyph and the label “Command”. The tool title “Run tests” came from the block.
 
-The header, prompt indicator, queue, approval and form were visual stand-ins. The approval used the same sample wording. The form drew its fields from =goblins-acp-test--form= in the [[file:../../emacs/goblins-acp-tests.el][viewer tests]]. No answer or queue operation was sent from the prototype.
+The header, prompt indicator, queue, approval and form were visual stand-ins. The approval used the same sample wording. The form drew its fields from =goblins-acp-test--form= in the [[file:../goblins-acp-tests.el][viewer tests]]. No answer or queue operation was sent from the prototype.
 
 The pictures agree on the position of the messages and draft. The mode line, activity indicator, some colors, box edges and button widths differ. The last list line still has a literal dash in both captures of the unfinished reply. Check the final Markdown pass separately. The screenshots start at the conversation or at the same list item above the form, so they say nothing about startup or automatic scrolling.
 
 * Acceptance inventory
 
-Use the [[file:../guides/ACP.org][current chat guide]] for user-facing behavior and the existing viewer tests for regression cases. Each row below is a check for a future implementation. Only the visual comparisons and group toggle above have been exercised in the independent buffer.
+Use the [[file:../../docs/guides/ACP.org][current chat guide]] for user-facing behavior and the existing viewer tests for regression cases. Each row below is a check for a future implementation. Only the visual comparisons and group toggle above have been exercised in the independent buffer.
 
 ** Read and navigate
 
