@@ -105,8 +105,8 @@
     (goblins--forget-terminal)
     ;; A clean EOF can mean either detach or natural completion.  Let the
     ;; pinned daemon distinguish them.  Never discard work on relay loss.
-    (unless (and reason (or goblins-acp-view--outbox goblins-acp-view--returned
-                            (not (string-empty-p (goblins-acp-comint--draft)))))
+    (unless (or (rassq 'refused goblins-acp-view--outbox) goblins-acp-view--returned
+                (and reason (not (string-empty-p (goblins-acp-comint--draft)))))
       (goblins--terminal-exited (current-buffer) (if reason "lost\n" "finished\n")))))
 
 (defun goblins-acp-view--close ()
