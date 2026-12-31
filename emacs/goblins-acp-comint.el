@@ -45,6 +45,15 @@ because Emacs uses their identity to recognize redo history."
          (cl-incf (cddddr (car tail)) delta)))
       (setq tail (cdr tail)))))
 
+(defun goblins-acp-comint--action-position (action)
+  "Find ACTION after a redraw, falling back to the protected prompt.
+RET on a vanished action must never submit an unfinished draft."
+  (save-excursion
+    (goto-char goblins-acp-comint--panel)
+    (if-let* ((match (text-property-search-forward 'goblins-action action #'equal)))
+        (prop-match-beginning match)
+      (1- (goblins-acp-comint--input)))))
+
 (defun goblins-acp-comint--output (draw &optional replace-from restore-row)
   "Run DRAW before the queue, replacing a streaming block from REPLACE-FROM."
   (let* ((input (goblins-acp-comint--input))
@@ -53,9 +62,13 @@ because Emacs uses their identity to recognize redo history."
          ;; Markers track edits above the reader.  Inside a replaced
          ;; block, keep absolute positions instead of collapsing to its start.
          (anchor (lambda (pos &optional cursor)
-                   (if (and replace-from (<= replace-from pos) (< pos goblins-acp-comint--panel))
-                       (if restore-row (funcall restore-row pos) pos)
-                     (copy-marker pos (and cursor (>= pos goblins-acp-comint--panel))))))
+                   (cond
+                    ((and replace-from (<= replace-from pos) (< pos goblins-acp-comint--panel))
+                     (if restore-row (funcall restore-row pos) pos))
+                    ((and cursor (not replace-from) (get-text-property pos 'goblins-action))
+                     (let ((action (get-text-property pos 'goblins-action)))
+                       (lambda () (goblins-acp-comint--action-position action))))
+                    (t (copy-marker pos (and cursor (>= pos goblins-acp-comint--panel)))))))
          (resolve (lambda (pos) (min (if (functionp pos) (funcall pos) pos) (point-max))))
          (here (funcall anchor (point) t))
          (selection (and (mark t) (funcall anchor (mark t) t)))
@@ -153,20 +166,6 @@ because Emacs uses their identity to recognize redo history."
                            (propertize " " 'cursor t))))))
 
 (defun goblins-acp-comint--panel ()
-  ;; A redraw must not turn RET on a pending decision into draft submission.
-  (let ((action (get-text-property (point) 'goblins-action)))
-    (goblins-acp-comint--draw-panel)
-    (when action
-      (goto-char goblins-acp-comint--panel)
-      (if-let* ((match (text-property-search-forward 'goblins-action action #'equal)))
-          (goto-char (prop-match-beginning match))
-        ;; Queue editing returns to the draft.  A withdrawn decision
-        ;; leaves point on the prompt label, where RET cannot submit.
-        (goto-char (if (eq (car-safe action) 'queue)
-                       (point-max)
-                     (1- (goblins-acp-comint--input))))))))
-
-(defun goblins-acp-comint--draw-panel ()
   (goblins-acp-comint--output
    (lambda ()
      (let ((start (point)) (input (goblins-acp-comint--input)))
@@ -182,7 +181,9 @@ because Emacs uses their identity to recognize redo history."
              (let ((edit (equal label "Edit")))
                (insert " ")
                (goblins-acp-comint--button
-                label (lambda (_) (funcall goblins-acp-comint--send "remove" (list :id id) edit))
+                label (lambda (_)
+                        (funcall goblins-acp-comint--send "remove" (list :id id) edit)
+                        (goto-char (point-max)))
                 (list 'queue id label))))
            (insert "\n\n")))
        (goblins-acp-comint--badge 'user)

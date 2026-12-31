@@ -364,6 +364,14 @@ input()"
           (plist-put (copy-sequence goblins-acp--state) :queue [(:id "q" :text "pending")]))
     (goblins-acp-view--render)
     (should (equal (button-label (button-at (point))) " Deny "))
+    (let ((chat (current-buffer)))
+      (save-selected-window
+        (select-window (split-window-below))
+        (switch-to-buffer (get-buffer-create "*scratch*"))
+        (with-current-buffer chat
+          (setq goblins-acp--state (plist-put (copy-sequence goblins-acp--state) :queue []))
+          (goblins-acp-view--render))))
+    (should (equal (button-label (button-at (point))) " Deny "))
     (execute-kbd-macro (kbd "RET"))
     (goblins-acp-test--until (lambda () (string-search "Your note" (buffer-string))))
     (goto-char (point-max))
@@ -1409,6 +1417,17 @@ input()"))
     (should (equal (goblins-acp-comint--draft) "/check\nhello"))
     (goto-char (point-min))
     (should-error (delete-char 1) :type 'text-read-only)))
+
+(ert-deftest goblins-acp-demo-vanished-action-does-not-submit ()
+  (goblins-acp-test--demo
+    (insert "unfinished draft")
+    (setq goblins-acp-comint--queue '((:id "q" :text "pending")))
+    (goblins-acp-comint--panel)
+    (search-backward "Edit")
+    (setq goblins-acp-comint--queue nil)
+    (goblins-acp-comint--panel)
+    (execute-kbd-macro (kbd "RET"))
+    (should (equal (goblins-acp-comint--draft) "unfinished draft"))))
 
 (ert-deftest goblins-acp-demo-queue-buttons-and-interrupt ()
   (goblins-acp-test--demo
