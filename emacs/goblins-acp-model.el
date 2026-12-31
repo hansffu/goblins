@@ -113,6 +113,16 @@
            (setq goblins-acp--paging nil)
            (goblins-acp--report err)))))))
 
+(defun goblins-acp-activity-label (summary)
+  "Describe the message count and participants in SUMMARY."
+  (let ((count (plist-get summary :count))
+        (participants (plist-get summary :participants)))
+    (string-join
+     (delq nil (list (when count (format "%d message%s" count (if (= count 1) "" "s")))
+                     (when (length> participants 0)
+                       (mapconcat #'goblins--safe participants ", "))))
+     " · ")))
+
 (defun goblins-acp--activity (id token &optional cursor)
   (funcall goblins-acp-model-request-function
    "activity" (append (list :id id :limit (min 100 (max 1 goblins-acp-page-size)))

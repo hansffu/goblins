@@ -140,7 +140,8 @@
                   (active (eq (plist-get item :active) t))
                   role)
              (when (equal (plist-get item :kind) "activity")
-               (push (list 'activity id (plist-get item :summary) (and group t) (car group)) rows)
+               (push (list 'activity id (plist-get item :summary) active) rows)
+               (push (list 'work id (and group t) (car group)) rows)
                (mapc #'turn (cdr group)))
              (when-let* ((before (plist-get item :before)))
                (push (list 'older id before) rows))
@@ -214,9 +215,27 @@
     (`(older ,id ,before)
      (goblins-acp-comint--button "Earlier blocks" (lambda (_) (goblins-acp--older-blocks id before)))
      (insert "\n\n"))
-    (`(activity ,id ,summary ,open ,cursor)
+    (`(activity ,id ,summary ,active)
+     (let* ((text (plist-get summary :assessment))
+            (body (cond ((not (string-empty-p text))
+                         (with-temp-buffer
+                           (goblins-acp-comint--markdown text (not active))
+                           (buffer-string)))
+                        (active "Working…")
+                        (t "No result"))))
+       (save-restriction
+         (narrow-to-region (point-min) (point))
+         (agent-shell-ui-update-fragment
+          (agent-shell-ui-make-fragment-model
+           :block-id id
+           :label-left (propertize "Background activity" 'face 'agent-shell-section-heading)
+           :label-right (goblins-acp-activity-label summary)
+           :body body)
+          :expanded t :create-new t :navigation 'always :no-undo t)
+         (goto-char (point-max)))))
+    (`(work ,id ,open ,cursor)
      (goblins-acp-comint--button
-      (concat (if open "▼ " "▶ ") (goblins--safe (or (plist-get summary :assessment) "Activity")))
+      (if open "Hide the work" "Show the work")
       (lambda (_) (goblins-acp--toggle-activity id)))
      (when cursor
        (insert " ")

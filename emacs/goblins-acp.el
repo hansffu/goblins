@@ -621,7 +621,6 @@ from both sides of POSITION, by moving their window past what is added."
   "Draw the summary of the background turns that TURN stands for in REGION."
   (let* ((id (goblins-acp--id turn))
          (summary (plist-get turn :summary))
-         (count (plist-get summary :count))
          (group (gethash id goblins-acp--activities))
          (shown (list summary (goblins-acp--active-p turn) (and group t) (car group))))
     (unless (equal shown (goblins-acp--region-shown region))
@@ -632,12 +631,7 @@ from both sides of POSITION, by moving their window past what is added."
          (agent-shell--update-fragment
           :state agent-shell--state :block-id "summary" :expanded t
           :label-left (propertize "Background activity" 'font-lock-face 'agent-shell-section-heading)
-          :label-right (string-join
-                        (delq nil (list (when count (format "%d message%s" count (if (= count 1) "" "s")))
-                                        (when (length> (plist-get summary :participants) 0)
-                                          (mapconcat #'goblins--safe
-                                                     (plist-get summary :participants) ", "))))
-                        " · ")
+          :label-right (goblins-acp-activity-label summary)
           :body (cond ((not (string-empty-p (plist-get summary :assessment)))
                        (plist-get summary :assessment))
                       ((goblins-acp--active-p turn) "Working…")

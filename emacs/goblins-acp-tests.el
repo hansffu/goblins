@@ -279,6 +279,36 @@ send(method='disconnected', params=dict(reason='connection_lost'))"
     (should (equal (goblins-acp-comint--draft) "draft\n\nqueued"))
     (should-error (goblins-acp-comint-submit) :type 'user-error)))
 
+(ert-deftest goblins-acp-view-background-table ()
+  (goblins-acp-test--live
+      "summary = dict(count=2, participants=['riddler'], assessment='# We won!\\n\\n| Guess | Number | Response |\\n|---:|---:|---|\\n| 10 | **541** | Correct! |')
+snapshot(1, [dict(id='a', kind='activity', active=False, summary=summary, blocks=[])])
+req = receive('activity')
+assert req['params']['id']=='a'
+block = dict(id='b', kind='assistant', revision=1, text='Earlier guess', truncated=False)
+turn = dict(id='child', kind='background', parent='a', active=False, blocks=[block])
+send(id=req['id'], result=dict(turns=[turn], cursor=None))
+input()"
+    (goblins-acp-test--until (lambda () (string-search "Show the work" (buffer-string))))
+    (goto-char (point-min))
+    (mapc #'search-forward '("Background activity" "2 messages · riddler" "We won!" "Guess"))
+    (should (search-forward "541"))
+    (should-not (string-search "**541**" (buffer-string)))
+    (should-not (string-search "|---:|---:|---|" (buffer-string)))
+    (should-not (string-search "\\u000a" (buffer-string)))
+    (should-not (invisible-p (1- (point))))
+    (search-backward "Background activity")
+    (execute-kbd-macro (kbd "RET"))
+    (should (invisible-p (save-excursion (search-forward "541"))))
+    (execute-kbd-macro (kbd "RET"))
+    (should-not (invisible-p (search-forward "541")))
+    (search-forward "Show the work")
+    (backward-char)
+    (execute-kbd-macro (kbd "RET"))
+    (goblins-acp-test--until (lambda () (string-search "Earlier guess" (buffer-string))))
+    (goto-char (point-min))
+    (mapc #'search-forward '("541" "Hide the work" "Earlier guess"))))
+
 (ert-deftest goblins-acp-view-inert-file-links ()
   (with-temp-buffer
     (goblins-acp-view-mode)
