@@ -37,52 +37,64 @@ Agent settings, MCP configuration, skills and writable configuration directories
 
 * Work in Emacs
 
-Install [[https://github.com/xenodium/agent-shell][agent-shell]] alongside the [[file:../../emacs/README.org][Goblins Emacs client]]. The chat is an ordinary agent-shell buffer, so its look, keys and settings are agent-shell's, including the Evil keys from =evil-collection=. Only what is behind it differs: the agent runs in the goblin, and agent-shell's own chats are unaffected. For a checkout demo, run =just emacs-daemon= inside =nix develop=, start the separate server with =M-x goblins-start-server= and pick =codex-acp= in =M-x goblins-run=. It has the same launch choices as the native =codex= demo. Exiting that demo Emacs also stops its temporary daemon. Use a persistent server for switching computers.
+Install [[https://github.com/xenodium/agent-shell][agent-shell]] alongside the [[file:../../emacs/README.org][Goblins Emacs client]]. Goblins opens each chat in =goblins-acp-view-mode=, with a comint draft and Agent Shell components for Markdown, folding, lists and diffs. If you previously customized Goblins chats through =agent-shell-mode-hook=, move those settings to =goblins-acp-view-mode-hook=. Standalone Agent Shell sessions keep their own settings.
+
+For a checkout demo, run =just emacs-daemon= inside =nix develop=, start the separate server with =M-x goblins-start-server= and pick =codex-acp= in =M-x goblins-run=. It has the same launch choices as the native =codex= demo. Exiting that demo Emacs also stops its temporary daemon. Use a persistent server for switching computers.
 
 The first attachment waits for the daemon to learn the agent's session ID. If that report fails, the client keeps the chat running and retries in the background, spacing attempts up to ten seconds apart.
 
 On a persistent server, run =M-x goblins-run= to start a chat. Close its buffer to detach. From the other computer, connect to the same daemon using [[file:../../emacs/README.org][goblins-endpoints]] and select the running goblin with =M-x goblins-switch=. Only one viewer may attach. If the previous viewer is still there, explicitly detach it first. Pending approvals and questions also appear in Needs you.
 
-These keys act on the goblin or are added by Goblins. The rest are agent-shell's.
+You can also use =M-x goblins-acp-view= to select an unattached ACP session. The header shows the goblin name, raid and role when available. Click the model, reasoning effort or mode to change it.
 
 | Key or button | Action |
 |---------------+--------|
 | =RET= | Submit now, or queue while working. After success the client sends the queue as one prompt with blank lines between entries, ahead of inbox reminders. |
+| =C-j=, =S-RET= | Insert a newline. Continue a numbered or bulleted list, or end it on an empty item. |
+| =M-p=, =M-n= | Recall earlier or later input from this buffer. |
+| Evil =gk=, =gj= | Visit previous and next prompts in normal state. |
 | =M-RET= | While working, steer with the queue followed by your draft. A queue alone suffices. A rejection keeps both. |
 | Edit or Remove | Take one entry out of the queue shown above the prompt. Editing appends it to your local draft. |
 | =C-c C-c= | Interrupt and return queued entries to the draft in order. |
 | Continue, =C-c C-r= | Continue after a failed turn paused the queue. |
-| =C-c C-v=, =C-c C-t=, =C-c RET=, =C-c C-s= | Change the model, thought level, mode or any other setting. Busy agents may defer changes until the next prompt. |
-| =TAB=, =S-TAB= | Move between items, including the fields of a question. =RET= on one expands, collapses, picks or presses it. |
+| =C-c C-v=, =C-c C-t=, =C-c C-m=, =C-c C-s= | Change the model, thought level, mode or any other setting. Busy agents may defer changes until the next prompt. |
+| =TAB=, =S-TAB= | Complete a slash command or an =@= path with =TAB= in the draft. Otherwise move between actions, including question fields. =RET= on one expands, collapses, picks or presses it. |
 | Show the work | Expand a background activity summary. |
-| Earlier blocks in this turn | Load the preceding part of an unusually long turn. |
+| Earlier blocks | Load the preceding part of an unusually long turn. |
 | =C-c C-l= | Fetch older history manually. |
-| =C-c C-f= | Open a sandbox file explicitly through Goblins TRAMP. A file link in the chat opens the same way. |
+| =C-c C-f= | Insert a file reference in the draft. |
+| =C-c C-a= | Upload a private copy of a file to the goblin. |
+| =C-c g v=, =M-x yank-media= | Paste a clipboard image at point and continue typing below it. |
 | =C-c g= | The [[file:../../emacs/README.org][Goblins commands]] for this goblin. |
-| =M-x agent-shell-reload= | Read the chat again from the goblin, which keeps running. |
 
-Tool output, long thoughts and subagent work load when you open them and stop updating when you close them. File and image links always use the chat's pinned =/goblins:= TRAMP connection, including shared project files and private paths such as =/tmp/chart.svg=. Relative paths start in the goblin's working directory. By default, opening a chat starts or reuses a TRAMP shell before the first render and keeps it open while attached. Agent-shell versions with TRAMP image support can then preview images inline using their own settings and cache. Set =goblins-acp-auto-connect-tramp= to =nil= to skip this step. If the connection is slow, press =C-g= to cancel the connection attempt and continue opening the chat. If the connection fails, the chat still opens. Press =RET= on the label to open the file. The viewer does not fetch web images or run external diagram renderers. As in every agent-shell buffer, Emacs downloads the agent's logo for the header once, and a file you mention with =@= is completed from the goblin's directory as Emacs sees it. Goblins sends only the file's name, and the agent reads its own copy.
+Consecutive tool calls, thoughts and subagent updates share a heading such as “Ran a command, read 2 files”. Press =RET= or click to expand the group, then open an individual item to inspect its details. With =agent-shell-activity-group-expand-by-default= set to =latest=, the current group opens while the agent works and folds when it moves on. Set it to =t= to start groups open or =nil= to start them closed. Single actions have their own fold. Use =View diff= to inspect a file edit. Press =RET= on a table cell to copy its contents.
 
-Commands that act on a project's agent-shell, such as =agent-shell-send-region=, can pick a goblin's chat. =agent-shell-restart= is refused, because Goblins owns the agent. Input history is kept by agent-shell on the computer running Emacs, but no transcript is written there.
+Use =goblins-acp-send-file= or =goblins-acp-send-region= from a source buffer. File references point to the original path. Explicit uploads and clipboard images go to private files named like =/tmp/goblins-chat-ZaB2eFg4iJk6.png= in the goblin. Removing a reference leaves the upload in place until the goblin stops. See [[file:../../emacs/README.org::*Files and clipboard images][Files and clipboard images]] for selecting a target chat and sending multiple files.
 
-Only accepted entries travel with the chat. Explicit detach from either computer discards an unsent draft. If Emacs detects a broken connection, it keeps the draft in the disconnected buffer for copying, even with =goblins-kill-buffer-on-detach= enabled. If the connection closes before an acknowledgement, inspect the queue and transcript on reattachment before resubmitting. Approval buttons offer the agent's choices even when the relevant activity is collapsed. A button sends only that choice, so denying a request leaves the turn and queue alone. =C-c C-c=, or Evil's =n=, interrupts instead. =agent-shell-permission-responder-function= does not apply to a goblin's chat.
+File links in replies open through the chat's pinned =/goblins:= TRAMP connection. Relative paths start in the goblin's working directory. Once the relay is ready, Emacs opens or reuses the connection before requesting the first snapshot. If the connection fails or you cancel it with =C-g=, the chat still opens. Set =goblins-acp-auto-connect-tramp= to =nil= to skip the connection attempt.
+
+Graphical Emacs previews supported images inline. Click to open the full image. Set =goblins-acp-image-max-height= to change the 20-line limit or =nil= to use the renderer's default. Web images remain links. Detaching or closing the chat removes its local preview cache.
+
+Only accepted entries travel with the chat. Explicit detach normally discards an unsent draft. If Emacs detects a broken connection, it keeps the draft in the disconnected buffer for copying, even with =goblins-kill-buffer-on-detach= enabled. A clean relay exit can look like a deliberate detach. If the connection closes before an acknowledgement, inspect the queue and transcript on reattachment before resubmitting.
+
+Use the approval buttons even when the related activity is collapsed. Denying a request leaves the turn and queue alone. If details fail to load, click =Retry details= or choose an explicit rejection if offered. Use =C-c C-c= to interrupt the turn.
 
 A direct human message counts as a human turn. Consecutive inbox and background turns share one summary showing the latest completed assessment. Message counts and participants depend on the evidence the agent provides and may be unavailable. Expand the summary for the agent's own work. Mailbox bodies stay in messaging. Steering promotes the active turn and shows subsequent work live.
 
-Customize =goblins-acp-initial-turns= (10), =goblins-acp-page-size= (20) and =goblins-acp-auto-load-history= (t) for history loading. Page sizes count human turns. Set =goblins-acp-max-loaded-turns= (nil by default) to evict off-screen history from Emacs. This leaves the client cache intact. =goblins-acp-render-interval= controls batching in seconds (0.05 by default).
+Scroll near the top to load older messages automatically. Customize =goblins-acp-initial-turns= (10), =goblins-acp-page-size= (20) and =goblins-acp-auto-load-history= (t) for history loading. Page sizes count human turns. Set =goblins-acp-max-loaded-turns= (nil by default) to evict off-screen history from Emacs. This leaves the client cache intact. =goblins-acp-render-interval= controls batching in seconds (0.05 by default).
 
 * Answer the agent's questions
 
-Claude, Codex and the MCP servers they use can ask you a question in the chat: a form with options to pick from, several at once if the question allows it, and fields for text, numbers and yes or no. It is agent-shell's own form. Press =RET= on an option or field to change it and on Submit to send your answer. A form that arrives while you are typing or reading leaves your cursor alone. What you entered stays while the chat goes on around the form, and if the goblin refuses the answer you can correct it and send it again.
+Claude, Codex and their MCP servers can ask questions inline. Press =RET= or click to select a radio button, toggle a checkbox or edit a field. Single-choice fields start with the default or the first option. Select an optional choice again to clear it. Press =Submit= to send your answers. If the goblin refuses the answer, you can correct it and try again.
 
-- Decline tells the agent that you will not answer, and it carries on. In agent-shell's own chats Decline can also interrupt the turn. Here it does not. To stop the turn, interrupt it with =C-c C-c=, which withdraws its questions.
+- =Decline= lets the agent carry on without your answer. =Cancel= dismisses the question and the agent may stop what it was doing. To interrupt the turn and withdraw its questions, press =C-c C-c=.
 - An open question stays when you detach, and you can answer it from another computer. A half-completed form does not travel. A stopped goblin loses its open questions.
 - The goblin shows that it needs input while it waits for an answer. An approval that is also open shows as waiting for approval instead.
 - Codex can ask some questions without waiting. It keeps working, your prompts and its inbox keep flowing, and the question stays open after the turn. The goblin then only shows that it needs input once it is otherwise idle.
 - The agent can withdraw a question, for example when it times out. The form then disappears.
 - =bypassPermissions= only approves permission requests. Questions still reach you.
 
-Forms need an agent-shell from October 2026 or later. With an older one, the chat shows the question's text and a Decline button. Requests to open a web page, such as an MCP server's sign-in, are not supported.
+Requests to open a web page, such as an MCP server's sign-in, are not supported.
 
 * Command line and recovery
 
