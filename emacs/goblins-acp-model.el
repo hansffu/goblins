@@ -11,6 +11,11 @@
   "Number of human turns to request at attachment." :type 'natnum)
 (defcustom goblins-acp-page-size 20
   "Number of human turns to request per older page." :type 'natnum)
+(defcustom goblins-acp-auto-load-history t
+  "Request older turns when scrolling near the top." :type 'boolean)
+(defcustom goblins-acp-max-loaded-turns nil
+  "Target number of human turns to retain.  Never evict visible turns."
+  :type '(choice (const nil) natnum))
 (defcustom goblins-acp-render-interval 0.05
   "Seconds to batch changes before updating the display." :type 'number)
 
@@ -218,6 +223,24 @@
     (goblins-acp--collapse id)
     (mapc (lambda (block) (goblins-acp--collapse (goblins-acp--id block)))
           (plist-get turn :blocks))))
+
+(defun goblins-acp-model-evict (turn-start)
+  "Drop the oldest turns above `goblins-acp-max-loaded-turns'.
+Call at the prompt.  TURN-START maps a turn ID to its displayed position."
+  (when-let* ((limit goblins-acp-max-loaded-turns)
+              ((not goblins-acp--paging))
+              (windows (get-buffer-window-list nil nil t))
+              (seen (apply #'min (mapcar #'window-start windows))))
+    (let ((count (cl-count "human" goblins-acp--turns
+                           :key (lambda (turn) (plist-get turn :kind)) :test #'equal)))
+      (while (and (> count (max 1 limit))
+                  (when-let* ((next (cadr goblins-acp--turns))
+                              (pos (funcall turn-start (goblins-acp--id next))))
+                    (<= pos seen)))
+        (let ((turn (pop goblins-acp--turns)))
+          (when (equal "human" (plist-get turn :kind)) (cl-decf count))
+          (goblins-acp--forget turn)
+          (setq goblins-acp--cursor (goblins-acp--id (car goblins-acp--turns))))))))
 
 (defun goblins-acp--turn (id)
   (or (goblins-acp--find id goblins-acp--turns)

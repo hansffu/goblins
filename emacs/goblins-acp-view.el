@@ -271,6 +271,61 @@
          (goblins-acp-comint--button "Show full text" (lambda (_) (goblins-acp--fetch id)))
          (insert "\n\n"))))))
 
+(defun goblins-acp-view--scroll (window start)
+  "Request history within three lines of the first displayed turn."
+  (when (and goblins-acp--seq (not goblins-acp-view--closing)
+             (process-live-p goblins--bridge))
+    (let ((header (caar goblins-acp-view--rows))
+          (first (cdadr goblins-acp-view--rows)))
+      (cond
+       ((and goblins-acp-auto-load-history first (eq (car header) 'history)
+             (equal (cadr header) goblins-acp--cursor)
+             ;; Do not immediately reload history just evicted at the prompt.
+             (or (not goblins-acp-max-loaded-turns)
+                 (< (window-point window) goblins-acp-comint--panel))
+             (<= (save-excursion (goto-char start) (forward-line -3) (point)) first))
+        (goblins-acp-load-history))
+       (goblins-acp-max-loaded-turns (goblins-acp-view--schedule))))))
+
+(defun goblins-acp-view--evict ()
+  "Release off-screen turns when all readers have returned to the draft."
+  (when (and goblins-acp-max-loaded-turns goblins-acp--seq
+             (>= (point) (goblins-acp-comint--input))
+             (cl-every (lambda (w) (>= (window-point w) (goblins-acp-comint--input)))
+                       (get-buffer-window-list nil nil t)))
+    (let ((starts (make-hash-table :test #'equal)))
+      ;; Older-block controls can precede the first badge of a turn.
+      (pcase-dolist (`((,kind ,id . ,_) . ,pos) goblins-acp-view--rows)
+        (when (and (memq kind '(badge activity older)) (not (gethash id starts)))
+          (puthash id pos starts)))
+      (when (gethash (goblins-acp--id (car goblins-acp--turns)) starts)
+        (let ((before goblins-acp--turns))
+          (goblins-acp-model-evict (lambda (id) (gethash id starts)))
+          ;; Eviction ends detail subscriptions. Reload those tools folded.
+          (unless (eq before goblins-acp--turns)
+            (setq goblins-acp-view--expanded
+                  (cl-remove-if-not (lambda (id) (gethash id goblins-acp--details))
+                                    goblins-acp-view--expanded))))))))
+
+(defun goblins-acp-view--anchor (old pos new-rows)
+  "Resolve POS from OLD rows once NEW-ROWS has been drawn."
+  (let* ((entry (cl-loop with previous for item in old while (<= (cdr item) pos)
+                         do (setq previous item) finally return previous))
+         ;; The paging button itself is replaced.  Anchor its two lines
+         ;; relative to the old first turn instead.
+         (header (and (eq (caar entry) 'history) (cadr old)))
+         (anchor (or header entry))
+         (offset (and anchor (- pos (cdr anchor)))))
+    (lambda ()
+      (if-let* ((row (and anchor (assoc (car anchor) (funcall new-rows)))))
+          (if header
+              (save-excursion
+                (goto-char (cdr row))
+                (forward-line (if (= offset -1) -1 -2))
+                (point))
+            (+ (cdr row) offset))
+        pos))))
+
 (defun goblins-acp-view--transcript ()
   ;; Retain unchanged leading rows and their fold state. Usually only the
   ;; final Markdown block changes while the agent is writing.
@@ -298,15 +353,8 @@
              (goblins-acp-view--draw-row row folded-activities)))
          start
          ;; Keep the reader on the same row when history is prepended.
-         (when (eq (caaar old) 'history)
-           (lambda (pos)
-             (let* ((entry (cl-loop with previous for item in old while (<= (cdr item) pos)
-                                    do (setq previous item) finally return previous))
-                    (offset (and entry (- pos (cdr entry)))))
-               (lambda ()
-                 (if-let* ((row (and entry (assoc (car entry) keep))))
-                     (+ (cdr row) offset)
-                   pos))))))
+         (when (or (eq (caaar old) 'history) (eq (caar rows) 'history))
+           (lambda (pos) (goblins-acp-view--anchor old pos (lambda () keep)))))
         (setq goblins-acp-view--rows (nreverse keep))))))
 
 ;;; Decisions and controls
@@ -501,6 +549,7 @@
     (goblins-acp-view--send "configure" (list :id id :value value) nil)))
 
 (defun goblins-acp-view--render ()
+  (goblins-acp-view--evict)
   (goblins-acp-view--transcript)
   (goblins-acp-view--restore)
   (let ((pending (plist-get goblins-acp--state :pending)))
@@ -572,6 +621,7 @@
               goblins-acp-comint--send #'goblins-acp-view--send
               goblins-acp-comint--panel-extra #'goblins-acp-view--panel-extra
               header-line-format '("  Goblins   /   ACP      " (:eval (goblins--safe goblins-acp-view--status))))
+  (add-hook 'window-scroll-functions #'goblins-acp-view--scroll nil t)
   (add-hook 'after-change-functions #'goblins-acp-context--after-edit nil t)
   (add-hook 'post-command-hook #'goblins-acp-view--visibility nil t)
   (add-hook 'kill-buffer-hook #'goblins-acp-view--close nil t)

@@ -38,16 +38,11 @@
 ;; Newer versions offer to restore earlier chats when one starts.
 (defvar agent-shell--restoring-sessions)
 
-(defcustom goblins-acp-auto-load-history t
-  "Request older turns when scrolling near the top." :type 'boolean)
 (defcustom goblins-acp-auto-connect-tramp t
   "Open a TRAMP connection when loading a Goblins chat in agent-shell.
 Keep it open while attached so agent-shell can preview remote images
 on the first render.  Set to nil to leave connection setup to file visits."
   :type 'boolean)
-(defcustom goblins-acp-max-loaded-turns nil
-  "Target number of human turns to retain.  Never evict visible turns."
-  :type '(choice (const nil) natnum))
 (defvar-local goblins-acp--partial "")
 (defvar-local goblins-acp--serial 0)
 (defvar-local goblins-acp--requests nil)
@@ -1276,24 +1271,11 @@ Unlike in agent-shell's own chats, declining lets the turn go on."
     (setq goblins-acp--unacknowledged nil)))
 
 (defun goblins-acp--evict ()
-  "Drop the oldest turns above `goblins-acp-max-loaded-turns'.
-Only while the reader is at the prompt, and never a turn they can see."
-  (when-let* ((limit goblins-acp-max-loaded-turns)
-              ((not goblins-acp--paging))
-              (windows (get-buffer-window-list nil nil t))
-              ((goblins-acp--at-prompt-p))
-              (seen (apply #'min (mapcar #'window-start windows))))
-    (let ((count (cl-count "human" goblins-acp--turns
-                           :key (lambda (turn) (plist-get turn :kind)) :test #'equal)))
-      (while (and (> count (max 1 limit))
-                  (when-let* ((next (cl-find (goblins-acp--id (cadr goblins-acp--turns))
-                                             goblins-acp--regions
-                                             :key #'goblins-acp--region-id :test #'equal)))
-                    (<= (goblins-acp--region-start next) seen)))
-        (let ((turn (pop goblins-acp--turns)))
-          (when (equal "human" (plist-get turn :kind)) (cl-decf count))
-          (goblins-acp--forget turn)
-          (setq goblins-acp--cursor (goblins-acp--id (car goblins-acp--turns))))))))
+  (when (and goblins-acp-max-loaded-turns (goblins-acp--at-prompt-p))
+    (goblins-acp-model-evict
+     (lambda (id)
+       (when-let* ((region (cl-find id goblins-acp--regions :key #'goblins-acp--region-id :test #'equal)))
+         (goblins-acp--region-start region))))))
 
 (defun goblins-acp--render ()
   "Bring agent-shell up to date with the chat."

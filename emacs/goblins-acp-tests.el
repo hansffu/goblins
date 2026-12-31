@@ -218,6 +218,67 @@ send(method='ready', params=dict(version=1))
              ,@body)
          (when (buffer-live-p buffer) (kill-buffer buffer))))))
 
+(ert-deftest goblins-acp-view-scroll-loads-history-without-moving-reader ()
+  (goblins-acp-test--live
+      "def turn(i):
+    block = dict(id='b'+str(i), kind='user', text='Question '+str(i), revision=1, truncated=False)
+    return dict(id=str(i), kind='human', active=False, blocks=[block])
+snapshot(1, [turn(i) for i in range(20,30)], '20')
+req = receive('history')
+assert req['params']==dict(cursor='20',limit=3)
+send(id=req['id'],result=dict(cursor='17',turns=[turn(i) for i in range(17,20)]))
+req = receive('history')
+assert req['params']['cursor']=='17'
+send(id=req['id'],result=dict(cursor=None,turns=[turn(16)]))
+input()"
+    (let ((goblins-acp-page-size 3)
+          (goblins-acp-auto-load-history nil))
+      (goblins-acp-test--until (lambda () (string-search "Question 20" (buffer-string))))
+      (insert "draft")
+      (goto-char (point-min))
+      (search-forward "Question 20")
+      (set-window-start nil (pos-bol))
+      (let ((scroll (lambda () (run-hook-with-args 'window-scroll-functions
+                                                   (selected-window) (window-start)))))
+        (funcall scroll)
+        (should-not goblins-acp--paging)
+        (setq goblins-acp-auto-load-history t)
+        (funcall scroll)
+        (funcall scroll)
+        (goblins-acp-test--until (lambda () (string-search "Question 17" (buffer-string))))
+        (should (looking-back "Question 20" (pos-bol)))
+        (should (= (window-start) (pos-bol)))
+        (should (equal "draft" (goblins-acp-comint--draft)))
+        (setq goblins-acp-auto-load-history nil)
+        (execute-kbd-macro (kbd "C-c C-l"))
+        (goblins-acp-test--until (lambda () (string-search "Question 16" (buffer-string))))
+        (should (looking-back "Question 20" (pos-bol)))
+        (should-not (string-search "Earlier messages" (buffer-string)))))))
+
+(ert-deftest goblins-acp-view-evict-only-offscreen-history ()
+  (goblins-acp-test--live
+      "def turn(id):
+    block = dict(id='b'+id, kind='user', text=id, revision=1, truncated=False)
+    return dict(id=id, kind='human', active=False, blocks=[block])
+snapshot(1, [turn('old question'), turn('new question')])
+req = receive('history')
+assert req['params']['cursor']=='new question'
+send(id=req['id'],result=dict(cursor=None,turns=[turn('old question')]))
+input()"
+    (let ((goblins-acp-max-loaded-turns 1))
+      (goblins-acp-test--until (lambda () (string-search "new question" (buffer-string))))
+      (goto-char (point-max))
+      (set-window-start nil (point-min))
+      (goblins-acp-view--render)
+      (should (string-search "old question" (buffer-string)))
+      (set-window-start nil (save-excursion (search-backward "new question") (pos-bol)))
+      (goblins-acp-view--render)
+      (should-not (string-search "old question" (buffer-string)))
+      (should (save-excursion (goto-char (window-start)) (looking-at "new question")))
+      (goto-char (point-min))
+      (goblins-acp-load-history)
+      (goblins-acp-test--until (lambda () (string-search "old question" (buffer-string)))))))
+
 (ert-deftest goblins-acp-view-stream-history-and-resync ()
   (goblins-acp-test--live
       "snapshot(1, cursor='older')
