@@ -320,8 +320,8 @@ input()"
   (with-temp-buffer
     (goblins-acp-view-mode)
     (setq goblins-acp--seq 1)
-    (insert "before after")
-    (backward-word)
+    (insert "before\nafter")
+    (search-backward "\n")
     (goblins-acp-test--with-upload
       (cl-letf (((symbol-function 'goblins-acp-context--preview) (lambda (&rest _) "thumbnail")))
         (goblins-acp-context--yank 'image/png "pixels")))
@@ -329,7 +329,7 @@ input()"
     (insert "more ")
     (should-not (button-at (1- (point))))
     (let ((text (goblins-acp-comint--draft)))
-      (should (equal text "before @/tmp/goblins-chat-ZaB2eFg4iJk6.png more after"))
+      (should (equal text "before\n\n@/tmp/goblins-chat-ZaB2eFg4iJk6.png\nmore after"))
       (goblins-acp-comint--output
        (lambda ()
          (goblins-acp-view--draw-row (list 'block (list :kind "user" :text text) nil) nil)))
@@ -345,7 +345,7 @@ input()"
         "snapshot(0)
 req = receive('submit')
 text = req['params']['text']
-assert text=='look @/tmp/goblins-chat-ZaB2eFg4iJk6.png here', text
+assert text=='look\\n\\n@/tmp/goblins-chat-ZaB2eFg4iJk6.png\\nhere', text
 send(id=req['id'], error=dict(code=-32003, message='Refused'))
 input()"
       (setq default-directory (file-name-as-directory root))
@@ -368,7 +368,7 @@ input()"
           (cl-letf (((symbol-function 'find-file-other-window) (lambda (file) (setq opened file))))
             (push-button))
           (should (equal opened "/goblins:viewer:/tmp/goblins-chat-ZaB2eFg4iJk6.png"))
-          (should (equal (concat "look @" (file-local-name opened) " here") (goblins-acp-comint--draft)))
+          (should (equal (concat "look\n\n@" (file-local-name opened) "\nhere") (goblins-acp-comint--draft)))
           (should (equal (gethash opened uploads) data))
           (should-not (directory-files root nil directory-files-no-dot-files-regexp)))))))
 

@@ -243,7 +243,7 @@ Use =C-c C-f= or =M-x goblins-acp-insert-file= to choose a file in the live chat
 
 Use =C-c C-a= (=goblins-acp-attach-file=) to upload a private copy of a file, such as a PDF. Use =M-x yank-media= or =C-c g v= in the chat to paste an image. Both upload immediately, before submission. The goblin runs =mktemp= in its private =/tmp= and the draft references a name such as =@/tmp/goblins-chat-ZaB2eFg4iJk6.png=. Only the extension is retained. Removing the attachment from the draft or detaching leaves the upload intact until the goblin stops.
 
-Pasting inserts the image at point in the draft and leaves the cursor after it, ready to type. Graphical Emacs keeps uploaded images visible as thumbnails in the draft, the queue and your sent messages in this buffer. Click a thumbnail to open the full image in another window. After reattaching, earlier uploads appear as paths. While the agent works, the prompt spinner follows =agent-shell-prompt-busy-frames=.
+Pasting puts the image on its own line at point in the draft and leaves the cursor on the line below, ready to type. Graphical Emacs keeps uploaded images visible as thumbnails in the draft, the queue and your sent messages in this buffer. Click a thumbnail to open the full image in another window. After reattaching, earlier uploads appear as paths. While the agent works, the prompt spinner follows =agent-shell-prompt-busy-frames=.
 
 From another buffer these commands add to the draft and leave submission to you.
 

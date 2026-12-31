@@ -182,11 +182,10 @@
     (if (not paste)
         (goblins-acp-context--insert (current-buffer) link)
       (when (< (point) (goblins-acp-comint--input)) (goto-char (point-max)))
-      (unless (or (= (point) (goblins-acp-comint--input))
-                  (memq (char-before) '(?\s ?\t ?\n)))
-        (insert " "))
+      (unless (or (= (point) (goblins-acp-comint--input)) (bolp))
+        (insert "\n\n"))
       (insert link)
-      (if (eq (char-after) ?\s) (forward-char) (insert " ")))))
+      (if (eq (char-after) ?\n) (forward-char) (insert "\n")))))
 
 (defun goblins-acp-context--yank (type data)
   "Save clipboard DATA of MIME TYPE in the goblin and insert a reference."
