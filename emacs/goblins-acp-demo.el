@@ -4,6 +4,7 @@
 ;; may load shell-maker, but this buffer has no shell or agent-shell session.
 
 (require 'comint)
+(require 'face-remap)
 (require 'text-property-search)
 (require 'goblins-acp-generated)
 (require 'agent-shell)
@@ -128,7 +129,8 @@ because Emacs uses their identity to recognize redo history."
 
 (defun goblins-acp-demo--button (label action)
   (insert-text-button
-   (concat " " label " ") 'face '(:box t) 'keymap goblins-acp-demo--button-map
+   (concat " " label " ") 'face '(:box (:line-width -1))
+   'keymap goblins-acp-demo--button-map
    'action action))
 
 (defvar-local goblins-acp-demo--indent nil)
@@ -603,6 +605,10 @@ For a shorter example with a code sample and a table of guesses, try `/game`.")
   ;; Comint fontification would erase the badges and Markdown faces.
   (setq-local font-lock-defaults nil)
   (font-lock-mode -1)
+  ;; Draw borders inside the line so scrolling past a badge keeps the
+  ;; prompt at the same height as scrolling past ordinary text.
+  (dolist (face '(agent-shell-chat-me-label agent-shell-chat-agent-label))
+    (face-remap-add-relative face :box '(:line-width -1)))
   (agent-shell-ui-mode 1)
   (visual-line-mode 1)
   (electric-indent-local-mode -1)
