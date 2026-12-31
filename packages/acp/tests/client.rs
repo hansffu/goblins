@@ -456,6 +456,67 @@ fn daemon(dir: &TempDir) -> Daemon {
     }
 }
 
+fn queue_before_tool(s: &Session, messages: &[&str]) -> Viewer {
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("approved tool");
+    let asked = v.until(|s| s["state"]["pending"][0].is_object());
+    for message in messages {
+        v.submit(message);
+    }
+    assert_eq!(
+        v.snapshot()["state"]["queue"].as_array().unwrap().len(),
+        messages.len()
+    );
+    v.ok(
+        "answer",
+        json!({"id":asked["state"]["pending"][0]["id"],"option":"yes"}),
+    );
+    v
+}
+
+#[test]
+fn queued_messages_join_the_turn_at_the_next_tool_call() {
+    let s = Session::start(&[]);
+    let mut v = queue_before_tool(&s, &["first", "second"]);
+    let done = v.idle();
+    assert_eq!(done["turns"].as_array().unwrap().len(), 1);
+    let calls = s.calls();
+    let inputs: Vec<_> = calls
+        .iter()
+        .filter(|c| c["params"]["prompt"].is_array())
+        .collect();
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(inputs[1]["method"], "_session/steering");
+    assert_eq!(inputs[1]["params"]["prompt"][0]["text"], "first\n\nsecond");
+    assert!(
+        done["turns"][0]["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["kind"] == "user" && b["text"] == "first\n\nsecond")
+    );
+}
+
+#[test]
+fn late_automatic_steering_falls_back_once() {
+    let s = Session::start(&[]);
+    let mut v = queue_before_tool(&s, &["too late"]);
+    let done = v.idle();
+    assert_eq!(done["turns"].as_array().unwrap().len(), 2);
+    assert_eq!(done["turns"][1]["blocks"][0]["text"], "too late");
+}
+
+#[test]
+fn interrupt_returns_only_input_added_after_automatic_steering() {
+    let s = Session::start(&[]);
+    let mut v = queue_before_tool(&s, &["wait for cancel"]);
+    v.until(|s| s["turns"][0]["blocks"][2]["status"] == "in_progress");
+    v.submit("later");
+    assert_eq!(v.ok("interrupt", json!({}))["returned"], json!(["later"]));
+    v.idle();
+}
+
 #[test]
 fn completion_overtaking_steering_cannot_submit_twice() {
     let s = Session::start(&[]);
