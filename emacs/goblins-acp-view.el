@@ -99,7 +99,13 @@
         (cond ((rassq 'refused goblins-acp-view--outbox)
                "Submission outcome unknown. Check the chat before resending.")
               (reason (goblins--safe reason))))
-  (when goblins--session-key (goblins--forget-terminal)))
+  (when goblins--session-key
+    (goblins--forget-terminal)
+    ;; A clean EOF can mean either detach or natural completion.  Let the
+    ;; pinned daemon distinguish them.  Never discard work on relay loss.
+    (unless (and reason (or goblins-acp-view--outbox goblins-acp-view--returned
+                            (not (string-empty-p (goblins-acp-comint--draft)))))
+      (goblins--terminal-exited (current-buffer) (if reason "lost\n" "finished\n")))))
 
 (defun goblins-acp-view--close ()
   (setq goblins-acp-view--closing t)
