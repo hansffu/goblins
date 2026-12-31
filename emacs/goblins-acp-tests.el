@@ -1829,5 +1829,26 @@ input()"
     (goblins-acp-test--answer 2 '(:returned ["edit me"]))
     (should (equal (goblins-acp-comint--draft) "draft\n\nedit me"))))
 
+(ert-deftest goblins-acp-view-failed-details-still-allow-rejection ()
+  (goblins-acp-test--viewer
+    (goblins-acp-test--state
+     :pending [(:id "p" :block "b" :title "Proceed?"
+                :options [(:id "yes" :label "Allow" :kind "allow_once")
+                          (:id "no" :label "Deny" :kind "reject_once")
+                          (:id "other" :label "Unknown" :kind "reject_custom")])
+               (:id "q" :block "c" :title "Choose" :options []
+                :form (:blocking t :schema (:type "object" :properties nil)))])
+    (dolist (id '(2 3))
+      (goblins-acp-test--receive `(:id ,id :error (:code -32603 :message "Unavailable"))))
+    (goblins-acp-view--render)
+    (should (= 2 (goblins-acp-test--shown "Retry details")))
+    (dolist (label '("Allow" "Unknown" "Submit"))
+      (should (zerop (goblins-acp-test--shown label))))
+    (should (= 1 (goblins-acp-test--shown "Cancel")))
+    (goblins-acp-test--press "Deny")
+    (should (equal (plist-get (car sent) :params) '(:id "p" :option "no")))
+    (goblins-acp-test--press "Decline")
+    (should (equal (plist-get (car sent) :params) '(:id "q" :action "decline")))))
+
 (provide 'goblins-acp-tests)
 ;;; goblins-acp-tests.el ends here

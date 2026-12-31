@@ -563,15 +563,15 @@ Keep the original BLOCK intact for expansion and future stream updates."
         (hint help)))
       (insert "\n"))))
 
-(defun goblins-acp-view--form (id schema)
+(defun goblins-acp-view--form (id schema &optional blocked)
   (let ((answers (or (gethash id goblins-acp-view--answers)
                      (puthash id (goblins-acp-view--initial-answers schema) goblins-acp-view--answers)))
         (required (plist-get schema :required)))
-    (cl-loop for (key spec) on (plist-get schema :properties) by #'cddr
+    (cl-loop for (key spec) on (unless blocked (plist-get schema :properties)) by #'cddr
              for name = (substring (symbol-name key) 1)
              do (goblins-acp-view--form-field id name spec answers (seq-contains-p required name #'equal)))
     (insert "  ")
-    (dolist (action '("accept" "decline" "cancel"))
+    (dolist (action (if blocked '("decline" "cancel") '("accept" "decline" "cancel")))
       (let ((choice action))
         (insert "  ")
         (goblins-acp-comint--button
@@ -614,7 +614,8 @@ Keep the original BLOCK intact for expansion and future stream updates."
      (lambda (item)
        (let* ((id (plist-get item :id)) (form (plist-get item :form))
               (key (plist-get item :block))
-              (detail (gethash key goblins-acp--details)))
+              (detail (gethash key goblins-acp--details))
+              (blocked (and key (not (consp detail)))))
          (if form
              (insert "╭─\n\n    " (propertize (goblins--safe (plist-get item :title)) 'face 'bold) "\n\n")
            (insert "  " (propertize (goblins--safe (plist-get item :title)) 'face 'warning) "\n"))
@@ -624,19 +625,20 @@ Keep the original BLOCK intact for expansion and future stream updates."
             (detail (insert "  Loading details…\n"))
             (t (goblins-acp-comint--button "Retry details" (lambda (_) (goblins-acp--fetch key)) (list 'retry id))
                (insert "\n"))))
-         (cond
-          ((and key (not (consp detail))) nil)
-          (form (goblins-acp-view--form id (plist-get form :schema)))
-          (t
+         (if form
+             (goblins-acp-view--form id (plist-get form :schema) blocked)
+           ;; Never infer rejection from a label or an unfamiliar kind.
            (mapc (lambda (option)
-                   (insert "  ")
-                   (goblins-acp-comint--button
-                    (goblins--safe (plist-get option :label))
-                    (lambda (_)
-                      (goblins-acp-view--send
-                       "answer" (list :id id :option (plist-get option :id)) nil))
-                    (list 'answer id (plist-get option :id))))
-                 (plist-get item :options))))
+                   (when (or (not blocked)
+                             (member (plist-get option :kind) '("reject_once" "reject_always")))
+                     (insert "  ")
+                     (goblins-acp-comint--button
+                      (goblins--safe (plist-get option :label))
+                      (lambda (_)
+                        (goblins-acp-view--send
+                         "answer" (list :id id :option (plist-get option :id)) nil))
+                      (list 'answer id (plist-get option :id)))))
+                 (plist-get item :options)))
          (when form (insert "\n\n╰─"))
          (insert "\n\n")))
      (plist-get goblins-acp--state :pending))))
