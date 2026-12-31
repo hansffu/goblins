@@ -83,7 +83,7 @@ paths = ["packages/daemon/src/exec.rs", "packages/daemon/src/controller/exec.rs"
 
 [features.remote]
 description = "Goblins on another machine: the --host option and the ssh hop"
-python = ["test_remote", "test_acp.AcpWorkflow.test_transfer_queue_and_replay"]
+python = ["test_remote", "test_acp.AcpWorkflow.test_transfer_queue_and_replay", "test_acp.AcpWorkflow.test_emacs_opens_remote_chat_and_submits"]
 checks = ["rust"]
 paths = ["packages/daemon/src/remote.rs", "tests/fake-ssh"]
 

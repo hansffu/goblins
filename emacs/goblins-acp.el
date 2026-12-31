@@ -891,6 +891,7 @@ Agent Shell's own label formatter requires an Agent Shell session."
     (setq goblins-acp-view--client
           (goblins-acp-client-open
            command
+           :snapshot (and goblins--directory (goblins--daemon-destination goblins--directory))
            :on-ready (goblins-acp-view--callback
                       (lambda (client)
                         ;; Exec needs a running sandbox.  Wait for the relay,

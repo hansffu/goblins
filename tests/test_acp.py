@@ -84,6 +84,12 @@ class AcpWorkflow(unittest.TestCase):
         return session
 
     def test_emacs_opens_the_live_chat_and_submits(self):
+        self.check_emacs_chat(remote=False)
+
+    def test_emacs_opens_remote_chat_and_submits(self):
+        self.check_emacs_chat(remote=True)
+
+    def check_emacs_chat(self, *, remote):
         from test_emacs import EMACS, EMACS_INIT
 
         d = self.d
@@ -94,6 +100,11 @@ class AcpWorkflow(unittest.TestCase):
           (setq goblins-executable (getenv "TEST_APP")
                 goblins--directory (getenv "TEST_STATE")
                 goblins--instance (getenv "TEST_INSTANCE"))
+          (when (equal (getenv "TEST_REMOTE") "1")
+            (setq goblins-endpoints
+                  (list (list "remote" :host "fake" :state-dir goblins--directory
+                              :program goblins-executable))
+                  goblins--directory (goblins--endpoint-key (car goblins-endpoints))))
           (let* ((record (json-parse-string (getenv "TEST_SESSION") :object-type 'plist))
                  (buffer (goblins--open-agent record (plist-get record :id)
                                               (plist-get record :agent_name)
@@ -120,6 +131,8 @@ class AcpWorkflow(unittest.TestCase):
         result = subprocess.run([EMACS, "--init-directory=" + d.temp.name, "--batch", "-Q",
                                  "-l", EMACS_INIT, "--eval", program],
                                 env={**os.environ, "HOME": d.temp.name, "TEST_APP": str(d.app),
+                                     "TEST_REMOTE": "1" if remote else "0",
+                                     "GOBLINS_SSH": str(Path(__file__).resolve().with_name("fake-ssh")),
                                      "TEST_STATE": str(d.state), "TEST_INSTANCE": d.rpc.init["instance"],
                                      "TEST_SESSION": json.dumps(d.get(session))},
                                 text=True, capture_output=True, timeout=45)
