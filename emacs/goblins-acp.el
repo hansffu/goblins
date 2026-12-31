@@ -1544,26 +1544,5 @@ the relay's final disconnected notification."
                      (goblins-acp--finish event reason))))))))
     (set-process-sentinel (get-buffer-process errors) #'ignore)))
 
-(defun goblins-acp-open (integration session name cwd &optional display hidden)
-  "Attach to SESSION named NAME at CWD using DISPLAY unless HIDDEN.
-INTEGRATION, such as \"claude\" or nil, picks the agent's look."
-  (let* ((key (list goblins--directory goblins--instance session))
-         (command (append (list goblins-executable) (goblins--daemon-arguments (car key))
-                          (list "attach" session "--instance" (nth 1 key))))
-         (buffer (goblins-acp--buffer integration session name cwd)))
-    (condition-case err
-        (progn
-          (with-current-buffer buffer
-            (setq-local goblins--session-key key goblins--directory (car key))
-            (let ((default-directory (expand-file-name "~/")))
-              (goblins-acp--connect command)))
-          (puthash key buffer goblins--terminal-buffers)
-          (unless hidden
-            (funcall (or display #'goblins--display-new-agent) buffer)
-            (goblins--note-selected (cons (car key) session)))
-          (goblins--render-status-buffers)
-          buffer)
-      (error (kill-buffer buffer) (signal (car err) (cdr err))))))
-
 (provide 'goblins-acp)
 ;;; goblins-acp.el ends here

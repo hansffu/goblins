@@ -223,13 +223,13 @@ dependencies, run a package manager, or alter your Emacs configuration.
 Nix-managed Emacs packages can be used
 directly; there is no need to download another copy of Magit.
 
-* Try the experimental ACP viewer
+* ACP viewer
 
-The independent viewer uses comint for editing and public agent-shell components for labels, Markdown and folding. Install =agent-shell= as for regular ACP chats. The existing viewer remains the default.
+Run, Resume and Attach open ACP goblins in the Goblins viewer. It uses comint for editing and public =agent-shell= components for labels, Markdown and folding. Install =agent-shell= to use it. Standalone Agent Shell sessions and terminal goblins are unchanged.
 
 ** Live chat
 
-Run =M-x goblins-acp-view= and choose a running ACP goblin. Detach its existing viewer first with =M-x goblins-detach=. Killing the new buffer detaches the viewer and leaves the goblin running. To use the independent viewer on subsequent launches and attachments, set =goblins-acp-use-comint= to =t=. Set it back to =nil= to go back to the original viewer on the next attachment.
+Run =M-x goblins-acp-view= and choose a running ACP goblin. Detach its existing viewer first with =M-x goblins-detach=. Killing the buffer detaches the viewer and leaves the goblin running.
 
 Use the same draft, history, steering and queue keys as in the local demo below. Open a folded tool or thought with =RET= or a click. The usual =C-c g= prefix is available. Choose permissions using the offered buttons. For questions, use =TAB= and =S-TAB= to visit the options. Click or press =RET= to select a radio button, toggle a checkbox or edit a text or number field in the minibuffer. Single-choice fields start on their default or the first option. Select an optional choice again to clear it. Press =Submit= to send your answers. Use =M-x goblins-acp-view-configure= to change a setting advertised by the agent.
 
@@ -237,7 +237,7 @@ On attachment the viewer requests the latest 10 human turns (=goblins-acp-initia
 
 When a submission is refused, the viewer restores the text before newer draft edits. If the connection drops while a submission is pending, check the conversation and queue in a fresh attachment before resending. On connection loss the buffer keeps the draft for copying. A confirmed detach closes the buffer by default, following =goblins-kill-buffer-on-detach=.
 
-This viewer is experimental. It shows tool inputs and file changes as text and loads history on demand. File links in agent replies open through the attached goblin’s pinned TRAMP connection. Relative paths start in the goblin’s working directory. Agent Shell Markdown previews supported sandbox images inline in graphical Emacs. It uses a private temporary cache that the viewer removes on detach or buffer close. Click or press =RET= to open the file. Other files and unavailable previews stay clickable. Online images appear as links and open only on request. Set =goblins-acp-auto-connect-tramp= to =nil= to preview only over an existing connection. The [[file:design/CHAT.org][initial comparison]] records the design experiments.
+The viewer shows tool inputs and file changes as text and loads history on demand. File links in agent replies open through the attached goblin’s pinned TRAMP connection. Relative paths start in the goblin’s working directory. Agent Shell Markdown previews supported sandbox images inline in graphical Emacs. It uses a private temporary cache that the viewer removes on detach or buffer close. Click or press =RET= to open the file. Other files and unavailable previews stay clickable. Online images appear as links and open only on request. Set =goblins-acp-auto-connect-tramp= to =nil= to preview only over an existing connection. The [[file:design/CHAT.org][initial comparison]] records the design experiments.
 
 ** Files and clipboard images
 

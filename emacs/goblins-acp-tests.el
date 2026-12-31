@@ -1010,6 +1010,13 @@ SENT has the requests, newest first, and FRAMES the exchange."
     (should (eq (goblins--open-agent '(:protocol "terminal")) 'terminal))
     (should (eq (goblins--open-agent nil) 'terminal))))
 
+(ert-deftest goblins-acp-launches-use-the-comint-viewer ()
+  (cl-letf (((symbol-function 'goblins-acp-view-open) #'list))
+    (dolist (agent '("codex" "claude"))
+      (should (equal (goblins--open-agent (list :protocol "acp" :integration agent)
+                                          "s" "name" "/project/" nil t)
+                     '("s" "name" "/project/" nil t))))))
+
 (ert-deftest goblins-acp-is-an-agent-shell-without-side-effects ()
   (let ((map (copy-keymap agent-shell-mode-map))
         (queries (default-value 'kill-buffer-query-functions)))

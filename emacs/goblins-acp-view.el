@@ -687,6 +687,10 @@
           buffer)
       (error (kill-buffer buffer) (signal (car err) (cdr err))))))
 
+(defun goblins-acp-open (_integration session name cwd &optional display hidden)
+  "Attach the ACP viewer for either agent, preserving the original call signature."
+  (goblins-acp-view-open session name cwd display hidden))
+
 (defun goblins-acp-view (source id)
   "Open an unattached ACP session ID from SOURCE with the independent viewer."
   (interactive
@@ -698,8 +702,7 @@
      (list source (cdr (goblins--read-goblin "ACP viewer: " source sessions)))))
   (when (with-current-buffer source (goblins--terminal-buffer id))
     (user-error "This session already has a viewer"))
-  (let ((goblins-acp-use-comint t))
-    (goblins-open-session source id)))
+  (goblins-open-session source id))
 
 (provide 'goblins-acp-view)
 ;;; goblins-acp-view.el ends here
