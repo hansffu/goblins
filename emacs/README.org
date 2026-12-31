@@ -236,6 +236,30 @@ Submit =/question= to try the same buttons as Edit and Remove while the demo sta
 3. Press =RET= again to queue a prompt. Edit returns an entry to your draft and Remove discards it. While you hold the left mouse button, the reply stops moving and catches up after you release it. On completion the demo sends queued entries together. Use =M-RET= to steer with the queue and draft, or =C-c C-c= to interrupt and recover the queue. Try =/reject= to see a refused submission.
 4. Use =TAB= and =S-TAB= to visit activity and queue actions. Open the activity group and then the command with =RET= or the mouse to load the mock result. Kill the buffer to stop the demo.
 
+** Standalone viewer client
+
+The experimental =goblins-acp-client= library speaks the [[file:../docs/VIEWER.org][viewer protocol]] over a fresh PTY. It works without agent-shell. The demo still uses its local mock and the existing viewer still owns its connection.
+
+Pass the attach command for a session with no other viewer to =goblins-acp-client-open=. Use the session ID and daemon instance from discovery. The relay sends =ready= before it can accept requests.
+
+#+begin_src emacs-lisp
+(require 'goblins-acp-client)
+(setq my-viewer
+      (goblins-acp-client-open
+       (list goblins-executable "attach" session "--instance" instance)
+       :on-ready (lambda (client)
+                   (goblins-acp-client-attach
+                    client :version 1 :limit 10
+                    :on-success (lambda (snapshot)
+                                  (message "Attached at sequence %s" (plist-get snapshot :seq)))))
+       :on-events (lambda (events) (message "Received sequence %s" (plist-get events :seq)))
+       :on-close (lambda (reason) (message "%s" (or reason "Detached")))))
+#+end_src
+
+Call =(goblins-acp-client-close my-viewer)= to detach. Each generated method takes named arguments and optional =:on-success= and =:on-error= callbacks. Supply =:false= for a false boolean and omit optional parameters with =nil=. A pending call that loses its connection receives an error plist with =:disconnected t=. Check a fresh snapshot before repeating a submission. The caller owns event sequencing and snapshot recovery.
+
+After updating the viewer contract, load =goblins-acp-client-generate.el= and run =M-x goblins-acp-client-generate= in the checkout. This reads =packages/acp/schema/viewer.openrpc.json= and writes =emacs/goblins-acp-client-generated.el=. The methods use the existing record readers in =goblins-acp-generated.el=. The Emacs suite checks for stale bindings.
+
 * Workspace
 
 =M-x goblins-workspace= opens a sidebar listing the running goblins, grouped by raid and then by project directory, and selects it; in the workspace it opens a menu for moving around (see [[*Moving around][Moving around]]).  Stopped and failed goblins are hidden (the status buffer still lists them; set =goblins-sidebar-show-finished= to show them, one dimmed line each).

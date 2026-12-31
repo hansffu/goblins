@@ -15,6 +15,177 @@
   (with-timeout (5 (ert-fail (list "Timed out" predicate (buffer-string))))
     (while (not (funcall predicate)) (accept-process-output nil 0.01))))
 
+(require 'goblins-acp-client)
+(require 'goblins-acp-client-generate)
+
+(ert-deftest goblins-acp-client-bindings-match-openrpc ()
+  (let* ((file (file-truename (locate-library "goblins-acp-client-generated.el")))
+         (schema (expand-file-name "../packages/acp/schema/viewer.openrpc.json"
+                                   (file-name-directory file))))
+    (with-temp-buffer
+      (insert-file-contents file)
+      (should (equal (buffer-string) (goblins-acp-client-generate-source schema))))))
+
+(defun goblins-acp-test--relay (script)
+  (list "python3" "-u" "-c"
+        (concat "import json, os, sys, tty
+assert os.isatty(0) and os.environ['GOBLINS_NEW_TERMINAL'] == '1'
+tty.setraw(0)
+print('mock diagnostic', file=sys.stderr)
+def send(**fields):
+    print(json.dumps(dict(jsonrpc='2.0', **fields)))
+" script)))
+
+(ert-deftest goblins-acp-client-example-over-pty ()
+  (let* ((example (string-join (goblins-acp-test--exchange) "\n"))
+         (command (append (goblins-acp-test--relay
+                           "for line in sys.argv[1].splitlines():
+    frame = json.loads(line)
+    if 'method' in frame and 'id' in frame:
+        assert json.loads(input()) == frame
+    else:
+        print(line)")
+                          (list example)))
+         seen closed reason client)
+    (unwind-protect
+        (progn
+          (setq client
+                (goblins-acp-client-open
+                 command
+                 :on-ready
+                 (lambda (connection)
+                   (goblins-acp-client-attach
+                    connection :version 1 :limit 10
+                    :on-success
+                    (lambda (snapshot)
+                      (push (plist-get snapshot :seq) seen)
+                      (goblins-acp-client-history
+                       connection :cursor (plist-get snapshot :cursor) :limit 20
+                       :on-success (lambda (page) (push (length (plist-get page :turns)) seen)))
+                      (goblins-acp-client-block
+                       connection :id "b3" :follow t
+                       :on-success (lambda (chunk)
+                                     (push (plist-get (json-parse-string (plist-get chunk :data)
+                                                                        :object-type 'plist)
+                                                      :text) seen))))))
+                 :on-events
+                 (lambda (events)
+                   (push (plist-get events :seq) seen)
+                   (when (= (plist-get events :seq) 9)
+                     (goblins-acp-client-respond
+                      client :id "p4" :action "accept" :content '(:way "left")
+                      :on-success (lambda (accepted) (push (plist-get accepted :returned) seen)))))
+                 :on-close (lambda (error) (setq closed t reason error))))
+          (should-error (goblins-acp-client-attach client :version 1 :limit 10) :type 'user-error)
+          (goblins-acp-test--until (lambda () closed))
+          (should-not reason)
+          (should (equal (reverse seen) '(7 8 1 "Héllo!" 9 [] 10)))
+          (should-not (buffer-live-p (goblins-acp-client-input client)))
+          (should-not (buffer-live-p (goblins-acp-client-stderr client))))
+      (when client (goblins-acp-client-close client)))))
+
+(ert-deftest goblins-acp-client-out-of-order-and-loss ()
+  (let ((command (goblins-acp-test--relay
+                  "send(method='ready', params=dict(version=1))
+attach = json.loads(input())
+send(id=attach['id'], result=dict(seq=0, state={}, turns=[], cursor=None))
+block, stop, submit = [json.loads(input()) for _ in range(3)]
+assert block['params'] == dict(id='a', follow=False)
+assert stop['method'] == 'interrupt' and stop['params'] == {}
+assert submit['params']['text'] == 'héllo\\nworld'
+send(id=stop['id'], result=dict(returned=['restore']))
+send(id=block['id'], error=dict(code=-32002, message='gone'))
+send(method='disconnected', params=dict(reason='connection_lost'))
+input()"))
+        client results reasons)
+    (unwind-protect
+        (progn
+          (setq client
+                (goblins-acp-client-open
+                 command
+                 :on-ready (lambda (c) (goblins-acp-client-attach c :version 1 :limit 0))
+                 :on-close (lambda (reason) (push reason reasons))))
+          (goblins-acp-test--until (lambda () (eq 'attached (goblins-acp-client-phase client))))
+          (should-error (goblins-acp-client-submit client))
+          (should-error (goblins-acp-client-block client :id "a" :offset -1))
+          (should-error (goblins-acp-client-submit client :text (make-string 530000 ?é))
+                        :type 'user-error)
+          (goblins-acp-client-block client :id "a" :follow :false
+                                    :on-error (lambda (err) (push (plist-get err :code) results)))
+          (goblins-acp-client-interrupt client
+                                        :on-success (lambda (ok) (push (plist-get ok :returned) results)))
+          (goblins-acp-client-submit client :text "héllo\nworld"
+                                     :on-error (lambda (err) (push (plist-get err :disconnected) results)))
+          (goblins-acp-test--until (lambda () reasons))
+          (goblins-acp-client-close client)
+          (should (equal reasons '("connection_lost")))
+          (should (equal results '(t -32002 ["restore"])))
+          (should-not (process-live-p (goblins-acp-client-process client))))
+      (when client (goblins-acp-client-close client)))))
+
+(ert-deftest goblins-acp-client-split-unicode-and-coalesced-frames ()
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (let* (seen
+           (client (goblins-acp-client--create
+                    :input (current-buffer) :phase 'attached
+                    :on-events (lambda (events) (push events seen))))
+           (first (encode-coding-string
+                   (json-serialize '(:jsonrpc "2.0" :method "events"
+                                     :params (:seq 8 :changes [(:type "append" :text "é")])))
+                   'utf-8-unix))
+           (split (1+ (cl-position #xc3 first))))
+      (goblins-acp-client--filter client (substring first 0 split))
+      (should-not seen)
+      (goblins-acp-client--filter
+       client (concat (substring first split) "\n"
+                      "{\"jsonrpc\":\"2.0\",\"method\":\"events\",\"params\":{\"seq\":9,\"changes\":[]}}\n"))
+      (should (equal (mapcar (lambda (e) (plist-get e :seq)) seen) '(9 8)))
+      (should (equal (plist-get (aref (plist-get (cadr seen) :changes) 0) :text) "é")))))
+
+(ert-deftest goblins-acp-client-close-is-local ()
+  (let ((command (goblins-acp-test--relay
+                  "send(method='ready', params=dict(version=1))
+attach = json.loads(input())
+send(id=attach['id'], result=dict(seq=0, state={}, turns=[], cursor=None))
+request = json.loads(input())
+if request['method'] == 'submit':
+    input()
+else:
+    send(id=request['id'], result=dict(returned=['ok']))"))
+        (attach (lambda (c) (goblins-acp-client-attach c :version 1 :limit 0)))
+        first second failed returned)
+    (unwind-protect
+        (progn
+          (setq first (goblins-acp-client-open command :on-ready attach)
+                second (goblins-acp-client-open command :on-ready attach))
+          (goblins-acp-test--until (lambda () (and (eq 'attached (goblins-acp-client-phase first))
+                                                  (eq 'attached (goblins-acp-client-phase second)))))
+          (goblins-acp-client-submit first :text "pending" :on-error (lambda (err) (push err failed)))
+          (goblins-acp-client-interrupt second :on-success (lambda (ok) (setq returned ok)))
+          (goblins-acp-client-close first)
+          (goblins-acp-test--until (lambda () returned))
+          (should (equal (plist-get returned :returned) ["ok"]))
+          (should (= (length failed) 1))
+          (should (plist-get (car failed) :disconnected)))
+      (when first (goblins-acp-client-close first))
+      (when second (goblins-acp-client-close second)))))
+
+(ert-deftest goblins-acp-client-rejects-bad-relays ()
+  (pcase-dolist (`(,script ,diagnostic)
+                 '(("send(method='ready', params=dict(version=2))" "handshake")
+                   ("os.write(1, b'{\"text\":\"partial\\xc3')" "Truncated")
+                   ("sys.exit(1)" "mock diagnostic")))
+    (let* (closed
+           (client (goblins-acp-client-open
+                    (goblins-acp-test--relay script) :on-ready #'ignore
+                    :on-close (lambda (reason) (push reason closed)))))
+      (unwind-protect
+          (progn
+            (goblins-acp-test--until (lambda () closed))
+            (should (string-match-p diagnostic (car closed))))
+        (goblins-acp-client-close client)))))
+
 (defun goblins-acp-test--draw ()
   "Bring the chat up to date, with what agent-shell answers later."
   (let ((end (+ (float-time) 0.02)))
