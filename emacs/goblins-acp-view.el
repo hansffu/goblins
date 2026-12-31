@@ -278,6 +278,21 @@
     (when-let* ((pos (text-property-any start (point) 'goblins-view-body id)))
       (puthash id (copy-marker pos) goblins-acp--blocks))))
 
+(defun goblins-acp-view--reply-text (block)
+  "Stop a shortened Markdown table preview at the last complete row.
+Keep the original BLOCK intact for expansion and future stream updates."
+  (let ((text (plist-get block :text)))
+    (if (and (eq t (plist-get block :truncated))
+             (not (string-suffix-p "\n" text))
+             (string-match
+              (rx line-start (* blank) (? "|") (* blank) (? ":") (+ "-") (? ":") (* blank)
+                  "|" (* (any " \t:|-")) "\n"
+                  (* (* (not (any "|\n"))) "|" (* nonl) "\n")
+                  (group (* (not (any "|\n"))) "|" (* nonl)) string-end)
+              text))
+        (substring text 0 (match-beginning 1))
+      text)))
+
 (defun goblins-acp-view--draw-row (row folded-activities)
   (pcase row
     (`(history ,_)
@@ -326,7 +341,7 @@
                               'goblins-acp-comint-prompt t 'line-prefix "  " 'wrap-prefix "  ")
                   "\n\n"))
          ("assistant"
-          (goblins-acp-comint--markdown text (not active))
+          (goblins-acp-comint--markdown (goblins-acp-view--reply-text block) (not active))
           (insert "\n\n"))
          (_ (insert text "\n\n")))
        (when (and (eq t (plist-get block :truncated))

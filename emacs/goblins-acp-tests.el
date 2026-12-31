@@ -324,6 +324,30 @@ input()"
         (should-not goblins-acp-comint--cell-overlays)
         (should (equal (goblins-acp-comint--draft) "draft"))))))
 
+(ert-deftest goblins-acp-view-reattach-table-stops-at-complete-row ()
+  (goblins-acp-test--live
+      "md='| Participant | Team | Points |\\n|---|---|---|\\n| Krug | Forest | 14 |\\n| Snickerdoodle | Terry | This sentence is cut ha'
+block=dict(id='a',kind='assistant',revision=1,text=md,truncated=True)
+snapshot(1,[dict(id='t',kind='human',active=False,blocks=[block])])
+req=receive('block')
+assert req['params']==dict(id='a',follow=True)
+block.update(text=md+'lfway through |',truncated=False)
+send(id=req['id'],result=dict(id='a',revision=1,offset=0,data=json.dumps(block),next=None))
+input()"
+    (goblins-acp-test--until (lambda () (string-search "Show full text" (buffer-string))))
+    (goto-char (point-min))
+    (search-forward "Krug")
+    (should (goblins-acp-comint--cell))
+    (should-not (string-search "Snickerdoodle" (buffer-string)))
+    (search-forward "Show full text")
+    (backward-char)
+    (execute-kbd-macro (kbd "RET"))
+    (goblins-acp-test--until (lambda () (string-search "Snickerdoodle" (buffer-string))))
+    (goto-char (point-min))
+    (search-forward "Snickerdoodle")
+    (should (goblins-acp-comint--cell))
+    (should-not (string-search "Show full text" (buffer-string)))))
+
 (ert-deftest goblins-acp-view-table-resize-keeps-draft-and-links ()
   (goblins-acp-test--live
       "md='| File | Notes |\\n|---|---|\\n| [Read](/src/a.txt) | '+('words '*20)+' |'
