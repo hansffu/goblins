@@ -1,0 +1,67 @@
+#+title: How much of agent-shell can a Goblins chat keep?
+
+These notes document the initial experiment against Goblins e6e2c3b. See the [[file:../README.org::*ACP viewer][Emacs guide]] for the shipped viewer.
+
+* What the experiment established
+
+A plain Emacs buffer can use agent-shell's own chat badges, Markdown and folding controls. In both viewers the experiment invoked the command bound to =RET= on the activity group twice. The first invocation revealed the nested command and the second hid it again. This part of the experience survives without a shell-maker buffer. Loading the chat label library still loads shell-maker as a dependency.
+
+The reason to change the viewer is ownership of conversation state. In the original viewer, =goblins-acp--enter= swaps eight fields in and out of agent-shell whenever drawing switches turns. A new upstream field could silently change grouping. Open questions can outlive a turn, so the viewer also saves and reinstates forms when agent-shell finishes a prompt.
+
+The proposed boundary is that the [[file:../../docs/VIEWER.org][viewer protocol]] supplies turns, blocks, queue, pending requests and confirmed settings. Emacs owns the draft, local form edits, folds, markers and window positions. Pass documented inputs to public components. Never manufacture an agent-shell session, read or mutate its state, call private functions, use private variables, or depend on undocumented properties or cache layouts.
+
+* Visual comparison
+
+We compared the original viewer and an independent buffer in graphical Emacs 31.1 with agent-shell 1.1.12. A mock relay replayed the [[file:../../packages/acp/schema/example.jsonl][sample exchange]]. The comparison covered queued input, an expanded command group, an approval and a question.
+
+Messages and the draft lined up in both buffers. The independent buffer reused Agent Shell’s badges, Markdown and folding controls. The header, prompt indicator, queue, approval and form were visual mockups. The comparison did not test submitting answers, editing the queue, startup or automatic scrolling.
+
+* Acceptance inventory
+
+Use the [[file:../../docs/guides/ACP.org][current chat guide]] for user-facing behavior and the existing viewer tests for regression cases. Each row below is a check for a future implementation. Only the visual comparisons and group toggle above have been exercised in the independent buffer.
+
+** Read and navigate
+
+| Surface | Reuse to investigate | What a user must be able to do |
+|---------+----------------------+--------------------------------|
+| Transcript | Chat labels, faces and UI text updates | Distinguish user, agent and steered messages. Stream, replace and finish a reply without duplicated text. Update an older turn in place during a newer one. |
+| Activity labels | Investigate =agent-shell-status-kind-label-function= with status and kind strings | Update the tool icon and kind as work progresses. Reflect counts, thoughts and changes of tense in the group summary. |
+| Activity | UI groups, fragments and fragment keymap | Open with RET or click, collapse, reopen and fold a whole group. Keep the reader's folds during updates. Fetch long thoughts and tool output on demand and stop following hidden work. |
+| Background work | Public fragments with Goblins block IDs | Expand a summary, follow a subagent, see plan progress and promote a background activity without duplicating it. |
+| Paging | Goblins turn and block cursors | Load older history by scrolling or C-c C-l. Load earlier blocks within a turn. Keep visible content through eviction and recover missing data on reload. |
+| Item navigation | Fragment movement plus Markdown table and block commands | Use TAB and backtab in both directions across prompts, links, code, table cells, tools, buttons and form fields. Skip hidden items and preserve list editing at the prompt. |
+| Copy and quote | Markdown reconstruction and source commands | Copy a block, table cell, link, last reply or selection as Markdown. Quote a region into the existing draft and return to the source position. |
+| Scrolling | Emacs window positions and Goblins markers | Follow the tail when appropriate. Read history in a second window without jumps while output arrives, a form opens or history is prepended. Keep the queue visible above the prompt. |
+| Files and images | Public Markdown hooks plus pinned TRAMP handling | Use RET on a link or C-c C-f to visit the goblin's file and line. Preview sandbox images when enabled. Keep code examples inert and avoid automatic web fetches and external diagram rendering. |
+
+** Compose and control
+
+| Surface | Reuse to investigate | What a user must be able to do |
+|---------+----------------------+--------------------------------|
+| Persistent prompt | Compare shell-maker with comint | Edit multiline text during output. Undo only draft edits. Search local input history. Keep transcript text read-only and leave no local transcript file. |
+| Completion | Emacs completion and list editing | Complete advertised slash commands and remove withdrawn ones. Complete @ paths against the pinned directory and send only the name. Preserve pasted text and list indentation. |
+| Submission | Viewer requests and acknowledgements | RET submits once when idle and queues while working. M-RET steers with queued entries followed by the draft, including an empty draft. Rejection preserves both. |
+| Queue | Goblins IDs and Emacs buttons | Edit one entry into the draft, remove one, interrupt with C-c C-c and recover returned entries in order. Resume a paused queue with Continue or C-c C-r. |
+| Header | Upstream faces and usage formatters where compatible | See agent, project, status, usage and pending input. Change model, thought level, mode or other setting with C-c C-v, C-c C-t, C-c RET or C-c C-s. Display confirmed values while a change is deferred. |
+| Approvals | Emacs buttons and upstream faces | Review a diff and visit its pinned file. Answer while the tool is folded. Preserve unfamiliar choices and send the exact option ID. Deny leaves the queue and turn alone. A refused answer remains actionable. |
+| Questions | Independent form controls or a public upstream renderer | Use RET to edit each supported field type. Preserve a cleared default, partial answers and point through redraw and retry. Submit, decline without interrupting, handle withdrawal and keep nonblocking questions across turn completion. |
+| Recovery | Viewer snapshot and resynchronization | Attach during work, reload without restarting, recover sequence gaps and incorrect byte offsets. Preserve unacknowledged input on connection loss. Explicit detach discards drafts. Reattach elsewhere with accepted queue and open questions but no partial form edits. |
+
+** Work across buffers
+
+- Compare normal and insert state with Evil enabled and disabled. Check =y=, =n=, =!= and =v= on the latest permission, ordinary editing without a permission, and the navigation and =g= sequences in =goblins-acp-evil-keys-are-those-of-agent-shell=. In particular, =n= interrupts while the Deny button answers only the request.
+- Check =C-c g=, session switching, reload and refusal to restart an agent owned by Goblins. Send a region or file from the project with multiple chats open. Verify ordinary agent-shell buffers keep their own commands, history and settings.
+- Compare the viewport, separate prompt composition, history search, diff windows and return-to-source behavior. Record any command names, project discovery, mode hooks or personal keybindings that cannot carry over before proposing replacements.
+- Repeat with custom labels, a dark theme, a narrow split and terminal Emacs. Verify mouse and keyboard access, wrapping and text-only button affordances.
+
+* What would settle the shell-maker choice?
+
+Run the same draft, history, queue and reconnect scenarios with both prompt implementations. Compare which existing commands and user settings work unchanged and which would need replacements. In particular, test prompt range detection, interaction navigation and marking output on replayed and steered messages. Keeping shell-maker alone does not provide agent-shell's session-aware commands.
+
+Three public interfaces would make independent rendering easier.
+
+- The viewer already uses =agent-shell-ui-post-expand-fragment-at-point-hook=. It runs when a fragment body opens and provides no documented block ID. To follow only visible work, investigate notifications that identify the affected blocks on expansion, collapse and group toggles.
+- In agent-shell 1.1.12, =agent-shell-activity-group-descriptive-label= and =agent-shell-make-tool-call-label= require session state. A summary function accepting tool and thought data directly would let the viewer reuse upstream wording as a group changes.
+- Standalone permission and question renderers could take data and callbacks while Goblins controls when requests expire.
+
+Keep the current viewer available while these gaps remain open.

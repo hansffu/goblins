@@ -2829,6 +2829,17 @@ reason, and after a clean exit one that is still running was detached."
                                           (not (goblins--finished-p record))))
                              (goblins--kill-detached buffer))))))
 
+(autoload 'goblins-acp-attach-file "goblins-acp-context" nil t)
+(autoload 'goblins-acp-send-file "goblins-acp-context" nil t)
+(autoload 'goblins-acp-send-file-to "goblins-acp-context" nil t)
+(autoload 'goblins-acp-insert-file "goblins-acp-context" nil t)
+(autoload 'goblins-acp-send-current-file "goblins-acp-context" nil t)
+(autoload 'goblins-acp-send-other-file "goblins-acp-context" nil t)
+(autoload 'goblins-acp-send-region "goblins-acp-context" nil t)
+(autoload 'goblins-acp-send-region-to "goblins-acp-context" nil t)
+(autoload 'goblins-acp-send-clipboard-image "goblins-acp-context" nil t)
+(autoload 'goblins-acp-view "goblins-acp" nil t)
+(autoload 'goblins-acp-view-open "goblins-acp")
 (autoload 'goblins-acp-open "goblins-acp")
 
 (defun goblins--require-viewer (configs name &optional snapshot)
@@ -2838,7 +2849,7 @@ SNAPSHOT requests Ghostel snapshot support for a terminal."
    ((equal (goblins--configuration-field configs :protocols name) "acp")
     (condition-case nil
         (require 'goblins-acp)
-      (file-missing (user-error "Install shell-maker and agent-shell to view ACP goblins"))))
+      (file-missing (user-error "Install agent-shell to view ACP goblins"))))
    (snapshot (goblins--require-ghostel t))
    (t (goblins--require-ghostel))))
 
