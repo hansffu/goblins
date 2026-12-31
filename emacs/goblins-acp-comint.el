@@ -19,6 +19,17 @@
 (defvar-local goblins-acp-comint--send nil "Function accepting METHOD, PARAMS and RESTORE.")
 (defvar-local goblins-acp-comint--panel-extra nil "Optional function drawing pending decisions.")
 (defvar-local goblins-acp-comint--commands nil)
+(defvar-local goblins-acp-comint--thumbnails nil
+  "Clickable image references uploaded in this buffer.")
+
+(defun goblins-acp-comint--with-thumbnails (text)
+  "Restore local previews in echoed user TEXT without fetching remote files."
+  (if goblins-acp-comint--thumbnails
+      (replace-regexp-in-string
+       "@/tmp/goblins-chat-[[:alnum:]]+\\.[[:alnum:]+-]+"
+       (lambda (path) (or (car (member path goblins-acp-comint--thumbnails)) path))
+       text t t)
+    text))
 
 (defun goblins-acp-comint--input ()
   (process-mark goblins-acp-comint--pipe))
@@ -213,7 +224,8 @@ RET on a vanished action must never submit an unfinished draft."
                 (label "  Queued ")
                 (indent (make-string (string-width label) ?\s)))
            (insert (propertize label 'face 'agent-shell-section-heading)
-                   (propertize (plist-get item :text) 'line-prefix indent 'wrap-prefix indent))
+                   (propertize (goblins-acp-comint--with-thumbnails (plist-get item :text))
+                               'line-prefix indent 'wrap-prefix indent))
            (dolist (label '("Edit" "Remove"))
              (let ((edit (equal label "Edit")))
                (insert " ")

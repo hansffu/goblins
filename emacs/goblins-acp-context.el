@@ -173,13 +173,24 @@
       (user-error "Unexpected attachment path from the goblin"))
     (concat "/goblins:" host ":" path)))
 
-(defun goblins-acp-context--attach (data extension)
-  (let ((file (goblins-acp-context--upload data extension)))
-    (goblins-acp-context--insert (current-buffer) (goblins-acp-context--link file data))))
+(defun goblins-acp-context--attach (data extension &optional paste)
+  "Upload DATA with EXTENSION.  For clipboard PASTE insert at point."
+  (let* ((file (goblins-acp-context--upload data extension))
+         (link (goblins-acp-context--link file data)))
+    (when (get-text-property 0 'display link)
+      (push link goblins-acp-comint--thumbnails))
+    (if (not paste)
+        (goblins-acp-context--insert (current-buffer) link)
+      (when (< (point) (goblins-acp-comint--input)) (goto-char (point-max)))
+      (unless (or (= (point) (goblins-acp-comint--input))
+                  (memq (char-before) '(?\s ?\t ?\n)))
+        (insert " "))
+      (insert link)
+      (if (eq (char-after) ?\s) (forward-char) (insert " ")))))
 
 (defun goblins-acp-context--yank (type data)
   "Save clipboard DATA of MIME TYPE in the goblin and insert a reference."
-  (goblins-acp-context--attach data (goblins--image-extension type)))
+  (goblins-acp-context--attach data (goblins--image-extension type) t))
 
 (defun goblins-acp-attach-file (file &optional pick)
   "Upload a private copy of FILE to a live goblin.  With prefix PICK, choose it."

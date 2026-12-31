@@ -91,7 +91,7 @@
           (when goblins-acp-view--returned
             (goto-char (point-max))
             (unless (string-empty-p (goblins-acp-comint--draft)) (insert "\n\n"))
-            (insert (string-join goblins-acp-view--returned "\n\n"))
+            (insert (goblins-acp-comint--with-thumbnails (string-join goblins-acp-view--returned "\n\n")))
             (setq goblins-acp-view--returned nil)))
         (when end (goto-char (point-max)))))))
 
@@ -259,7 +259,9 @@
        (pcase (plist-get block :kind)
          ((or "thought" "tool") (goblins-acp-view--fragment block))
          ("user"
-          (insert (propertize text 'goblins-acp-comint-prompt t 'line-prefix "  " 'wrap-prefix "  ") "\n\n"))
+          (insert (propertize (goblins-acp-comint--with-thumbnails text)
+                              'goblins-acp-comint-prompt t 'line-prefix "  " 'wrap-prefix "  ")
+                  "\n\n"))
          ("assistant"
           (goblins-acp-comint--markdown text (not active))
           (insert "\n\n"))
