@@ -11,6 +11,7 @@
 (defvar-local goblins-acp-view--client nil)
 (defvar-local goblins-acp-view--rows nil "Rendered rows paired with start markers.")
 (defvar-local goblins-acp-view--panel nil)
+(defvar-local goblins-acp-view--attached nil)
 (defvar-local goblins-acp-view--unread-page nil
   "Keep history loaded from the draft until the reader visits it or submits.")
 (defvar-local goblins-acp-view--expanded nil)
@@ -571,6 +572,19 @@
                  (plist-get control :options))))
     (goblins-acp-view--send "configure" (list :id id :value value) nil)))
 
+(defun goblins-acp-view--layout (window)
+  "Fit previews to WINDOW and show recent replies above the draft."
+  (with-selected-window window
+    (when goblins-acp-links--cache (agent-shell-markdown-rerender-images))
+    ;; Leave readers in history and on question buttons where they are.
+    (when (>= (point) (goblins-acp-comint--input))
+      ;; Include draft lines below the cursor when they fit.
+      (save-excursion
+        (goto-char (point-max))
+        (recenter -1))
+      (when (< (point) (window-start))
+        (recenter 0)))))
+
 (defun goblins-acp-view--render ()
   (goblins-acp-view--evict)
   (goblins-acp-view--transcript)
@@ -604,6 +618,9 @@
                 goblins-acp-comint--commands nil)
           (goblins-acp-comint--panel))
         (setq goblins-acp-view--panel panel))))
+  (when (and goblins-acp--seq (not goblins-acp-view--attached))
+    (setq goblins-acp-view--attached t)
+    (mapc #'goblins-acp-view--layout (get-buffer-window-list nil nil t)))
   (force-mode-line-update))
 
 (defun goblins-acp-view--schedule ()
@@ -650,6 +667,7 @@
               goblins-acp-comint--send #'goblins-acp-view--send
               goblins-acp-comint--panel-extra #'goblins-acp-view--panel-extra
               header-line-format '("  Goblins   /   ACP      " (:eval (goblins--safe goblins-acp-view--status))))
+  (add-hook 'window-size-change-functions #'goblins-acp-view--layout nil t)
   (add-hook 'window-scroll-functions #'goblins-acp-view--scroll nil t)
   (add-hook 'after-change-functions #'goblins-acp-context--after-edit nil t)
   (add-hook 'post-command-hook #'goblins-acp-view--visibility nil t)

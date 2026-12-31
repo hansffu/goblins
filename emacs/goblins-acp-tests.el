@@ -218,6 +218,32 @@ send(method='ready', params=dict(version=1))
              ,@body)
          (when (buffer-live-p buffer) (kill-buffer buffer))))))
 
+(ert-deftest goblins-acp-view-attach-and-resize-show-recent-replies ()
+  (goblins-acp-test--live
+      "block = dict(id='a', kind='assistant', text='line\\n'*100, revision=1, truncated=False)
+snapshot(1, [dict(id='t', kind='human', active=False, blocks=[block])])
+input()"
+    (goblins-acp-test--until (lambda () (string-search "line" (buffer-string))))
+    (should (= (point) (point-max)))
+    (should (< (point-min) (window-start) goblins-acp-comint--panel))
+    (insert "first\nlast")
+    (backward-char 5)
+    (let ((cursor (point))
+          (other (split-window-below)))
+      (run-hook-with-args 'window-size-change-functions (selected-window))
+      (let ((small (window-start)))
+        (delete-window other)
+        (run-hook-with-args 'window-size-change-functions (selected-window))
+        (should (< (window-start) small))
+        (should (= cursor (point))))
+      (goto-char (point-min))
+      (forward-line 5)
+      (set-window-start nil (point))
+      (forward-line 2)
+      (let ((top (window-start)))
+        (run-hook-with-args 'window-size-change-functions (selected-window))
+        (should (= top (window-start)))))))
+
 (ert-deftest goblins-acp-view-scroll-loads-history-without-moving-reader ()
   (goblins-acp-test--live
       "def turn(i):
