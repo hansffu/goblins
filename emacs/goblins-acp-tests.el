@@ -291,6 +291,39 @@ input()"
           (when small (undo-only 1))
           (should (equal (goblins-acp-comint--draft) "draft")))))))
 
+(ert-deftest goblins-acp-view-diff-opens-pinned-file ()
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (goblins-acp-view-mode)
+      (setq-local goblins--session-key '("/state" "instance" "viewer")
+                  goblins-acp-view--expanded '("edit"))
+      (let ((goblins--pins (make-hash-table :test #'equal))
+            (goblins-acp--turns
+             '((:id "t" :kind "human"
+                :blocks [(:id "edit" :kind "tool" :title "Edit settings" :text ""
+                          :detail (:content [(:type "diff" :path "/src/editor.el"
+                                              :oldText "old\nkeep\n" :newText "new\nkeep\n")]))]))))
+        (goblins-acp-view--transcript)
+        (goto-char (point-min))
+        (search-forward "View diff")
+        (backward-char)
+        (should (button-at (point)))
+        (save-excursion
+          (search-forward "-old")
+          (should (eq (get-text-property (1- (point)) 'face) 'diff-removed))
+          (search-forward "+new")
+          (should (eq (get-text-property (1- (point)) 'face) 'diff-added)))
+        (let ((expected (concat (goblins-acp--host) "/src/editor.el")))
+          (execute-kbd-macro (kbd "RET"))
+          (with-current-buffer (window-buffer)
+            (should (derived-mode-p 'agent-shell-diff-mode))
+            (unwind-protect
+                (cl-letf (((symbol-function 'find-file)
+                           (lambda (file) (throw 'visited file))))
+                  (should (equal (catch 'visited (agent-shell-diff-open-file)) expected)))
+              (agent-shell-diff-kill-buffer (current-buffer)))))))))
+
 (ert-deftest goblins-acp-view-attach-and-resize-show-recent-replies ()
   (goblins-acp-test--live
       "block = dict(id='a', kind='assistant', text='line\\n'*100, revision=1, truncated=False)

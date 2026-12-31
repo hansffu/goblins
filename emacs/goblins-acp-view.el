@@ -2,6 +2,8 @@
 
 (require 'goblins-acp-model)
 (require 'goblins-acp-client)
+(require 'agent-shell-diff)
+(require 'diff)
 (require 'goblins-acp-comint)
 (require 'goblins-acp-context)
 (require 'goblins-acp-links)
@@ -179,6 +181,59 @@
       (mapc #'turn goblins-acp--turns))
     (nreverse rows)))
 
+(defun goblins-acp-view--hunks (old new)
+  "Render unified hunks from OLD and NEW without reading the target file."
+  (let* ((default-directory temporary-file-directory)
+         (coding-system-for-write 'utf-8-unix)
+         (coding-system-for-read 'utf-8-unix)
+         (file (let ((inhibit-message t)) (make-temp-file "goblins-diff-" nil nil new))))
+    (unwind-protect
+        (with-temp-buffer
+          (insert old)
+          (pcase (call-process-region (point-min) (point-max) diff-command t t nil "-U3" "-" file)
+            (0 "No changes")
+            (1
+             (goto-char (point-min))
+             (unless (looking-at "--- ") (error "No text hunks"))
+             (forward-line 2)
+             (delete-region (point-min) (point))
+             (while (not (eobp))
+               (when-let* ((face (pcase (char-after)
+                                   (?+ 'diff-added) (?- 'diff-removed) (?@ 'diff-hunk-header))))
+                 (put-text-property (point) (line-end-position) 'face face))
+               (forward-line 1))
+             (string-trim-right (buffer-string) "\n"))
+            (_ (error "Cannot generate diff"))))
+      (delete-file file))))
+
+(defun goblins-acp-view--diff (item)
+  "Show ITEM inline and offer the Agent Shell diff viewer on demand."
+  (let* ((path (plist-get item :path))
+         (old (or (plist-get item :oldText) ""))
+         (new (or (plist-get item :newText) ""))
+         (label (goblins--safe path))
+         (button
+          (make-text-button
+           " View diff " nil 'face '(:box (:line-width -1))
+           'keymap goblins-acp-comint--button-map
+           'action
+           (lambda (_)
+             (let* ((file (when (and goblins--session-key (stringp path)
+                                     (not (string-match-p "[[:cntrl:]]" path)))
+                            (concat (goblins-acp--host) (car (goblins-acp--link-target path)))))
+                    (default-directory temporary-file-directory)
+                    (buffer (agent-shell-diff
+                             :diffs (list (list (cons :file file) (cons :old old) (cons :new new))))))
+               ;; Decisions belong to the live permission buttons in chat.
+               (with-current-buffer buffer
+                 (setq header-line-format
+                       (list "  " (string-replace "%" "%%" label)
+                             "    RET open file    C-x k close"))))))))
+    (concat (propertize label 'face 'diff-file-header) "  " button "\n"
+            (condition-case nil
+                (goblins-acp-view--hunks old new)
+              (error (format "Before\n%s\nAfter\n%s" old new))))))
+
 (defun goblins-acp-view--tool-text (block)
   "Show inert inputs, result text and file changes without opening files."
   (let* ((detail (plist-get block :detail))
@@ -189,11 +244,7 @@
     (unless (string-empty-p (plist-get block :text)) (push (plist-get block :text) parts))
     (mapc (lambda (item)
             (pcase (plist-get item :type)
-              ("diff"
-               (push (format "File %s\nBefore\n%s\nAfter\n%s"
-                             (goblins--safe (plist-get item :path))
-                             (or (plist-get item :oldText) "") (or (plist-get item :newText) ""))
-                     parts))
+              ("diff" (push (goblins-acp-view--diff item) parts))
               ("content"
                (when-let* ((text (plist-get (plist-get item :content) :text)))
                  (unless (member text parts) (push text parts))))))
