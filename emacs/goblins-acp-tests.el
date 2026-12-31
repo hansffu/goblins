@@ -379,12 +379,35 @@ input()"
     (should (equal goblins-acp--seq 1))
     (should (equal (goblins-acp-comint--draft) "unsent draft"))))
 
+(ert-deftest goblins-acp-view-long-question-keeps-window-start ()
+  (goblins-acp-test--live
+      "fields = {'question_'+str(i): dict(type='string', title='Question '+str(i), enum=['First','Second','Third']) for i in range(12)}
+fields.update(branch=dict(type='string', title='Which branch?'), unavailable=dict(type='string', enum=[]))
+schema = dict(type='object', properties=fields, required=['branch'])
+state.update(pending=[dict(id='q', title='Options', options=[], form=dict(blocking=True, schema=schema))])
+snapshot(0)
+input()"
+    (goblins-acp-test--until (lambda () (string-search "Question 10" (buffer-string))))
+    (search-backward "unavailable (unsupported)")
+    (search-backward "Question 8")
+    (let ((start (line-beginning-position)))
+      (set-window-start nil start)
+      (search-forward "Second")
+      (backward-char)
+      (push-button)
+      (goblins-acp-test--until (lambda () (looking-at (regexp-quote "(*) Second"))))
+      (should (= start (window-start))))
+    (search-forward "Submit")
+    (backward-char)
+    (should (string-search "Which branch?" (error-message-string (should-error (push-button) :type 'user-error))))))
+
 (ert-deftest goblins-acp-view-empty-choice-preserves-answer ()
   (let ((answers (make-hash-table :test #'equal)))
     (puthash "color" "red" answers)
-    (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "")))
-      (should-error (goblins-acp-view--field "color" '(:type "string" :enum ["red" "blue"]) answers)
-                    :type 'user-error))
+    ;; Re-selecting the active required radio option cannot clear it.
+    (should-error (goblins-acp-view--field "color" '(:type "string" :enum ["red" "blue"])
+                                           answers "red" t)
+                  :type 'user-error)
     (should (equal (gethash "color" answers) "red"))))
 
 (ert-deftest goblins-acp-view-resync-open-tool ()

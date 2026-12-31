@@ -68,6 +68,10 @@ RET on a vanished action must never submit an unfinished draft."
                     ((and cursor (not replace-from) (get-text-property pos 'goblins-action))
                      (let ((action (get-text-property pos 'goblins-action)))
                        (lambda () (goblins-acp-comint--action-position action))))
+                    ;; Keep the top of a long form in place across toggles.
+                    ((and (not cursor) (not replace-from)
+                          (<= goblins-acp-comint--panel pos) (< pos old))
+                     (lambda () (min pos (1- input))))
                     (t (copy-marker pos (and cursor (>= pos goblins-acp-comint--panel)))))))
          (resolve (lambda (pos) (min (if (functionp pos) (funcall pos) pos) (point-max))))
          (here (funcall anchor (point) t))
