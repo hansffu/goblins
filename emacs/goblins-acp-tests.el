@@ -1,6 +1,7 @@
 ;;; goblins-acp-tests.el --- Agent chat tests -*- lexical-binding: t; no-byte-compile: t; -*-
 
 (require 'ert)
+(require 'ert-x)
 (require 'goblins-acp)
 
 (defun goblins-acp-test--exchange ()
@@ -257,6 +258,103 @@ input()"
     (should (equal (goblins-acp-comint--draft) "next\n\nmore"))
     (should (string-search "Refused" (buffer-string)))))
 
+(ert-deftest goblins-acp-view-yank-media-and-open ()
+  (ert-with-temp-file root :directory t
+    (goblins-acp-test--live
+        "snapshot(0)
+req = receive('submit')
+text = req['params']['text']
+assert text.startswith('look\\n\\n@.agent-shell/screenshots/clipboard-') and text.endswith('.png'), text
+send(id=req['id'], error=dict(code=-32003, message='Refused'))
+input()"
+      (setq default-directory (file-name-as-directory root))
+      (goblins-acp-test--until (lambda () goblins-acp--seq))
+      (insert "look")
+      (let ((data (unibyte-string 137 80 78 71 13 10 26 10 0 255))
+            opened)
+        (cl-letf (((symbol-function 'image-type-available-p) (lambda (type) (eq type 'png)))
+                  ((symbol-function 'gui-get-selection)
+                   (lambda (_selection target &rest _)
+                     (pcase target ('TARGETS [image/png]) ('image/png data)))))
+          (yank-media))
+        (should (looking-at "\n\n@"))
+        (goblins-acp-comint-submit)
+        (goblins-acp-test--until (lambda () (string-search "Refused" (buffer-string))))
+        (goto-char (point-max))
+        (search-backward "@")
+        (cl-letf (((symbol-function 'find-file-other-window) (lambda (file) (setq opened file))))
+          (push-button))
+        (should (file-in-directory-p opened root))
+        (should (equal (concat "look\n\n@" (file-relative-name opened root)) (goblins-acp-comint--draft)))
+        (with-temp-buffer
+          (set-buffer-multibyte nil)
+          (insert-file-contents-literally opened)
+          (should (equal (buffer-string) data)))))))
+
+(ert-deftest goblins-acp-view-send-file-and-region ()
+  (ert-with-temp-file root :directory t
+    (goblins-acp-test--live
+        "snapshot(0)
+input()"
+      (goblins-acp-test--until (lambda () goblins-acp--seq))
+      (setq default-directory (file-name-as-directory root))
+      (let ((chat (current-buffer))
+            (file (expand-file-name "sample text.el"))
+            (goblins-display-agent-function #'switch-to-buffer))
+        (insert "Check")
+        (with-temp-file file (insert "private\nsecond\nthird\n"))
+        (with-temp-buffer
+          (setq buffer-file-name file)
+          (insert-file-contents file)
+          (save-window-excursion
+            (switch-to-buffer (current-buffer))
+            (goblins-acp-send-file))
+          (should (equal (with-current-buffer chat (goblins-acp-comint--draft))
+                         "Check\n\n@\"sample text.el\""))
+          (goto-char (point-min))
+          (forward-line 1)
+          (push-mark (point-max) t t)
+          (let ((transient-mark-mode t))
+            (save-window-excursion
+              (switch-to-buffer (current-buffer))
+              (goblins-acp-send-file))))
+        (should (string-suffix-p "sample text.el:2-3\n\nsecond\nthird\n" (goblins-acp-comint--draft)))
+        (should-not (string-search "private" (goblins-acp-comint--draft)))
+        (goto-char (point-max))
+        (insert "@sample text.el")
+        (let ((start (- (point) (length "@sample text.el"))))
+          (goto-char (+ 2 start))
+          (let ((completion (goblins-acp-context-complete)))
+            (goto-char (point-max))
+            (funcall (plist-get (nthcdr 3 completion) :exit-function) "sample text.el" 'finished))
+          (should (button-at start))
+          (should (string-suffix-p "@\"sample text.el\"" (goblins-acp-comint--draft))))))))
+
+(ert-deftest goblins-acp-view-send-dired-files-to ()
+  (ert-with-temp-file root :directory t
+    (goblins-acp-test--live
+        "snapshot(0)
+input()"
+      (goblins-acp-test--until (lambda () goblins-acp--seq))
+      (setq default-directory (file-name-as-directory root))
+      (let ((chat (current-buffer))
+            (goblins-display-agent-function #'switch-to-buffer))
+        (dolist (name '("a" "b" "c")) (with-temp-file (expand-file-name name) (insert "private")))
+        (let ((dired (dired-noselect root)))
+          (unwind-protect
+              (save-window-excursion
+                (switch-to-buffer dired)
+                (dired-goto-file (expand-file-name "a" root))
+                (dired-mark 2)
+                (cl-letf (((symbol-function 'completing-read)
+                           (lambda (_prompt candidates &rest _)
+                             (should (member (buffer-name chat) candidates))
+                             (buffer-name chat))))
+                  (goblins-acp-send-file-to))
+                (should (eq (current-buffer) chat))
+                (should (equal (string-trim (goblins-acp-comint--draft)) "@a\n\n@b")))
+            (kill-buffer dired)))))))
+
 (ert-deftest goblins-acp-view-detach-closes-only-confirmed-attachments ()
   (dolist (case '((t nil (:state "running") "draft" t)
                   (nil nil (:state "running") "" nil)
@@ -505,7 +603,8 @@ input()"
     (search-forward "Deny")
     (backward-char)
     (should (eq (key-binding (kbd "C-c g i")) #'goblins-info))
-    (should-not (key-binding (kbd "C-c g v")))
+    (should-not (eq (key-binding (kbd "C-c g v")) #'goblins-paste-image))
+    (should (eq (key-binding (kbd "C-c g v")) #'goblins-acp-send-clipboard-image))
     ;; The same approval survives a queue update while point is on Deny.
     (setq goblins-acp--state
           (plist-put (copy-sequence goblins-acp--state) :queue [(:id "q" :text "pending")]))

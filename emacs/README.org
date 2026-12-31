@@ -231,11 +231,24 @@ The independent viewer uses comint for editing and public agent-shell components
 
 Run =M-x goblins-acp-view= and choose a running ACP goblin. Detach its existing viewer first with =M-x goblins-detach=. Killing the new buffer detaches the viewer and leaves the goblin running. To use the independent viewer on subsequent launches and attachments, set =goblins-acp-use-comint= to =t=. Set it back to =nil= to go back to the original viewer on the next attachment.
 
-Use the same draft, history, steering and queue keys as in the local demo below. Open a folded tool or thought with =RET= or a click. Use =Earlier messages= or =C-c C-l= for older history. The usual =C-c g= prefix is available except for terminal image paste. Choose permissions using the offered buttons. For questions, use =TAB= and =S-TAB= to visit the options. Click or press =RET= to select a radio button, toggle a checkbox or edit a text or number field in the minibuffer. Single-choice fields start on their default or the first option. Select an optional choice again to clear it. Press =Submit= to send your answers. Use =M-x goblins-acp-view-configure= to change a setting advertised by the agent.
+Use the same draft, history, steering and queue keys as in the local demo below. Open a folded tool or thought with =RET= or a click. Use =Earlier messages= or =C-c C-l= for older history. The usual =C-c g= prefix is available. Choose permissions using the offered buttons. For questions, use =TAB= and =S-TAB= to visit the options. Click or press =RET= to select a radio button, toggle a checkbox or edit a text or number field in the minibuffer. Single-choice fields start on their default or the first option. Select an optional choice again to clear it. Press =Submit= to send your answers. Use =M-x goblins-acp-view-configure= to change a setting advertised by the agent.
 
-When a submission is refused, the viewer restores the text before newer draft edits. If the connection drops while a submission is pending, check the conversation and queue in a fresh attachment before resending. The detached buffer keeps the draft for copying.
+When a submission is refused, the viewer restores the text before newer draft edits. If the connection drops while a submission is pending, check the conversation and queue in a fresh attachment before resending. On connection loss the buffer keeps the draft for copying. A confirmed detach closes the buffer by default, following =goblins-kill-buffer-on-detach=.
 
-This viewer is experimental. It shows tool inputs and file changes as text, loads history on demand and leaves file links inactive and does not provide the original viewer’s TRAMP image previews. The [[file:design/CHAT.org][initial comparison]] records the design experiments.
+This viewer is experimental. It shows tool inputs and file changes as text and loads history on demand. File links in agent replies remain inactive, including remote image links. The [[file:design/CHAT.org][initial comparison]] records the design experiments.
+
+** Files and clipboard images
+
+Use =C-c C-f= or =M-x goblins-acp-insert-file= to choose a file in the live chat. You can also complete an =@= path with =TAB=. File references are clickable. A whole file sends only its name, so choose a path the goblin can read with its existing grants.
+
+Use =M-x yank-media= or =C-c g v= in the chat to paste an image. Emacs saves it in =.agent-shell/screenshots/= under the chat’s working directory. Graphical Emacs shows a thumbnail in the draft. Click it to open the full image in another window. The file stays on disk after you remove its reference or close the chat.
+
+From another buffer these commands add to the draft and leave submission to you.
+
+- =goblins-acp-send-file= inserts the visited file or the files marked or selected in Dired. An active region in a visited file sends the selected text with its line range. With a prefix argument or =goblins-acp-send-other-file=, choose a file instead.
+- =goblins-acp-send-region= inserts selected text, including from a buffer without a file.
+- =goblins-acp-send-file-to= and =goblins-acp-send-region-to= let you choose a chat explicitly. Use a prefix with =goblins-acp-send-clipboard-image= to choose where to paste.
+- Use =M-x xref-go-back= to return to the source buffer.
 
 ** Local demo
 

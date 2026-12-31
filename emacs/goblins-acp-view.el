@@ -3,6 +3,7 @@
 (require 'goblins-acp-model)
 (require 'goblins-acp-client)
 (require 'goblins-acp-comint)
+(require 'goblins-acp-context)
 (require 'goblins-views)
 (require 'goblins-terminal)
 
@@ -60,7 +61,8 @@
   "Dispatch a draft or queue action without waiting in the command loop."
   (setq goblins-acp--error nil)
   (let* ((text (plist-get params :text))
-         (entry (and text (cons text nil))))
+         ;; Keep clickable attachments locally through a refused submission.
+         (entry (and text (cons (buffer-substring (goblins-acp-comint--input) (point-max)) nil))))
     (goblins-acp-view--request
      method params
      (lambda (result)
@@ -545,14 +547,22 @@
 
 (defvar-keymap goblins-acp-view-mode-map
   "C-c g" (let ((commands (copy-keymap goblins-goblin-mode-command-map)))
-            (keymap-unset commands "v")
+            (keymap-set commands "v" #'goblins-acp-send-clipboard-image)
             commands)
-  "C-c C-l" #'goblins-acp-load-history)
+  "C-c C-l" #'goblins-acp-load-history
+  "C-c C-f" #'goblins-acp-insert-file
+  "<remap> <agent-shell-send-file>" #'goblins-acp-send-file
+  "<remap> <agent-shell-insert-file>" #'goblins-acp-insert-file
+  "<remap> <agent-shell-send-other-file>" #'goblins-acp-send-other-file
+  "<remap> <agent-shell-send-file-to>" #'goblins-acp-send-file-to
+  "<remap> <agent-shell-send-clipboard-image>" #'goblins-acp-send-clipboard-image)
 
 (define-derived-mode goblins-acp-view-mode goblins-acp-comint-mode "Goblin ACP"
   "Edit and navigate an independent live ACP conversation."
   (goblins-acp-model-init)
-  (setq-local goblins-acp-model-request-function #'goblins-acp-view--request
+  (yank-media-handler "image/.*" #'goblins-acp-context--yank)
+  (setq-local completion-at-point-functions '(goblins-acp-context-complete)
+              goblins-acp-model-request-function #'goblins-acp-view--request
               goblins-acp-model-folded-function #'goblins-acp-view--folded-p
               goblins-acp-model-schedule-function #'goblins-acp-view--schedule
               goblins-acp-view--answers (make-hash-table :test #'equal)

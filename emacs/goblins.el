@@ -2833,6 +2833,14 @@ reason, and after a clean exit one that is still running was detached."
   "Use the experimental comint viewer for new ACP attachments."
   :type 'boolean :group 'goblins)
 
+(autoload 'goblins-acp-send-file "goblins-acp-context" nil t)
+(autoload 'goblins-acp-send-file-to "goblins-acp-context" nil t)
+(autoload 'goblins-acp-insert-file "goblins-acp-context" nil t)
+(autoload 'goblins-acp-send-current-file "goblins-acp-context" nil t)
+(autoload 'goblins-acp-send-other-file "goblins-acp-context" nil t)
+(autoload 'goblins-acp-send-region "goblins-acp-context" nil t)
+(autoload 'goblins-acp-send-region-to "goblins-acp-context" nil t)
+(autoload 'goblins-acp-send-clipboard-image "goblins-acp-context" nil t)
 (autoload 'goblins-acp-view "goblins-acp-view" nil t)
 (autoload 'goblins-acp-view-open "goblins-acp-view")
 (autoload 'goblins-acp-demo "goblins-acp-demo" nil t)
