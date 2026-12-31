@@ -355,10 +355,101 @@ RET on a vanished action must never submit an unfinished draft."
         (goto-char (prop-match-beginning match))
       (goto-char (goblins-acp-comint--input)))))
 
+(defvar-local goblins-acp-comint--cell-overlays nil)
+
+(defun goblins-acp-comint--cell-line ()
+  "Return the cell spans on this physical line, excluding styled borders."
+  (let ((end (line-end-position)) left cells)
+    (save-excursion
+      (beginning-of-line)
+      (while (re-search-forward "[│|]" end t)
+        ;; A literal pipe in the text is not a column boundary.
+        (when (eq (get-text-property (1- (point)) 'face) 'agent-shell-markdown-table-border)
+          (when (and left (< left (1- (point))))
+            (push (cons left (1- (point))) cells))
+          (setq left (point)))))
+    (nreverse cells)))
+
+(defun goblins-acp-comint--cell ()
+  "Return one span per wrapped line of the cell under point."
+  (when (and (< (point) goblins-acp-comint--panel)
+             (get-text-property (point) 'agent-shell-markdown-table-source)
+             (not (invisible-p (point))))
+    (save-excursion
+      (save-match-data
+        (when-let* ((column (cl-position-if
+                             (lambda (span) (and (<= (car span) (point)) (< (point) (cdr span))))
+                             (goblins-acp-comint--cell-line))))
+          ;; Only the first physical line of a row has cell starts.
+          (cl-flet ((first-line-p ()
+                      (text-property-any (line-beginning-position) (line-end-position)
+                                         'agent-shell-markdown-table-cell-start t)))
+            (while (and (not (first-line-p)) (zerop (forward-line -1))
+                        (get-text-property (point) 'agent-shell-markdown-table-source)))
+            (when (first-line-p)
+              (cl-loop for span = (nth column (goblins-acp-comint--cell-line))
+                       while span collect span
+                       while (and (zerop (forward-line 1)) (not (first-line-p))
+                                  (get-text-property (point) 'agent-shell-markdown-table-source))))))))))
+
+(defun goblins-acp-comint--highlight-cell ()
+  "Follow point with a window-local highlight across the complete cell."
+  (unless (cl-some (lambda (overlay)
+                     (and (overlay-buffer overlay)
+                          (eq (overlay-get overlay 'window) (selected-window))
+                          (<= (overlay-start overlay) (point))
+                          (< (point) (overlay-end overlay))))
+                   goblins-acp-comint--cell-overlays)
+    (mapc #'delete-overlay goblins-acp-comint--cell-overlays)
+    (setq goblins-acp-comint--cell-overlays nil)
+    (dolist (span (goblins-acp-comint--cell))
+      (let ((overlay (make-overlay (car span) (cdr span))))
+        (overlay-put overlay 'face (if (facep 'agent-shell-markdown-table-active-cell)
+                                       'agent-shell-markdown-table-active-cell 'highlight))
+        (overlay-put overlay 'window (selected-window))
+        (overlay-put overlay 'evaporate t)
+        (push overlay goblins-acp-comint--cell-overlays)))
+    (when (and goblins-acp-comint--cell-overlays (not (button-at (point))))
+      (message "Press RET to copy cell"))))
+
+(defun goblins-acp-comint--cell-anchor ()
+  "Remember the logical cell across a table reflow, even with duplicate text."
+  (when-let* ((spans (goblins-acp-comint--cell))
+              ((not (equal (get-text-property (point) 'agent-shell-markdown-table-width)
+                           (window-body-width nil t)))))
+    (let ((start (copy-marker (previous-single-property-change
+                               (1+ (point)) 'agent-shell-markdown-table-source nil (point-min))))
+          (count 0))
+      (save-excursion
+        (goto-char start)
+        (while (and (<= (point) (caar spans))
+                    (text-property-search-forward 'agent-shell-markdown-table-cell-start t t))
+          (cl-incf count)))
+      (lambda ()
+        (goto-char start)
+        (dotimes (_ count)
+          (text-property-search-forward 'agent-shell-markdown-table-cell-start t t))
+        (when (> count 0) (backward-char))
+        (goblins-acp-comint--highlight-cell)))))
+
+(defun goblins-acp-comint--copy-cell ()
+  "Copy the rendered cell, including on older Agent Shell releases."
+  (when-let* ((spans (goblins-acp-comint--cell)))
+    (if (fboundp 'agent-shell-markdown-copy-table-cell-at-point)
+        (agent-shell-markdown-copy-table-cell-at-point)
+      (kill-new (string-join
+                 (cl-loop for (start . end) in spans
+                          for text = (string-trim (buffer-substring-no-properties start end))
+                          unless (string-empty-p text) collect text)
+                 " "))
+      (message "Table cell copied"))
+    t))
+
 (defun goblins-acp-comint-return ()
-  "Activate at point or submit from the prompt."
+  "Activate a button, copy a table cell or submit from the prompt."
   (interactive)
   (cond ((button-at (point)) (push-button))
+        ((goblins-acp-comint--copy-cell))
         ((>= (point) (goblins-acp-comint--input)) (goblins-acp-comint-submit))
         (t (goto-char (point-max)))))
 
@@ -450,6 +541,7 @@ RET on a vanished action must never submit an unfinished draft."
                            :filter #'ignore :sentinel #'ignore))
   (add-hook 'kill-buffer-hook #'goblins-acp-comint--stop-spinner nil t)
   (add-hook 'change-major-mode-hook #'goblins-acp-comint--stop-spinner nil t)
+  (add-hook 'post-command-hook #'goblins-acp-comint--highlight-cell nil t)
   (add-hook 'post-self-insert-hook #'goblins-acp-comint--typed-newline nil t)
   (add-hook 'evil-insert-state-entry-hook #'goblins-acp-comint--open-below nil t)
   (add-hook 'after-change-functions #'goblins-acp-comint--empty-line nil t)

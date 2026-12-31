@@ -641,7 +641,9 @@
 (defun goblins-acp-view--layout (window)
   "Fit previews to WINDOW and show recent replies above the draft."
   (with-selected-window window
-    (goblins-acp-links-resize-tables)
+    (let ((restore-cell (goblins-acp-comint--cell-anchor)))
+      (goblins-acp-links-resize-tables)
+      (when restore-cell (funcall restore-cell)))
     (when goblins-acp-links--cache (agent-shell-markdown-rerender-images))
     ;; Leave readers in history and on question buttons where they are.
     (when (>= (point) (goblins-acp-comint--input))
