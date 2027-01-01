@@ -24,6 +24,11 @@ use std::{
 };
 use viewer::{Change, Request, State};
 
+const RESPONSE_GUIDANCE: &str = "Format responses using Markdown where appropriate. \
+    Use fenced code blocks with language identifiers, Markdown links for files worth opening, \
+    and Markdown image syntax for images worth previewing. Use absolute sandbox paths or \
+    paths relative to the working directory.";
+
 #[derive(Parser)]
 enum Cli {
     Relay,
@@ -660,6 +665,10 @@ impl Client {
                 ensure!(result["protocolVersion"] == 1, "unsupported ACP version");
                 self.steer_supported =
                     result.pointer("/_meta/steering/supported") == Some(&Value::Bool(true));
+                let system_prompt =
+                    result["agentCapabilities"]["sessionCapabilities"]["systemPrompt"]
+                        .is_object()
+                        .then(|| acp::SystemPrompt::new(vec![RESPONSE_GUIDANCE.into()]));
                 let cwd = std::env::current_dir()?;
                 if self.replay {
                     ensure!(
@@ -669,10 +678,15 @@ impl Client {
                     self.call(
                         "open",
                         "session/load",
-                        acp::LoadSessionRequest::new(self.session.clone(), cwd),
+                        acp::LoadSessionRequest::new(self.session.clone(), cwd)
+                            .system_prompt(system_prompt),
                     )?;
                 } else {
-                    self.call("open", "session/new", acp::NewSessionRequest::new(cwd))?
+                    self.call(
+                        "open",
+                        "session/new",
+                        acp::NewSessionRequest::new(cwd).system_prompt(system_prompt),
+                    )?
                 }
             }
             "open" => {

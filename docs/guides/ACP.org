@@ -79,6 +79,8 @@ When a subagent finishes, its heading returns to its original place in the conve
 
 Use =goblins-acp-send-file= or =goblins-acp-send-region= from a source buffer. File references point to the original path. Explicit uploads and clipboard images go to private files named like =/tmp/goblins-chat-ZaB2eFg4iJk6.png= in the goblin. Removing a reference leaves the upload in place until the goblin stops. See [[file:../../emacs/README.org::*Files and clipboard images][Files and clipboard images]] for selecting a target chat and sending multiple files.
 
+When an adapter advertises =sessionCapabilities.systemPrompt=, Goblins appends Markdown guidance to its instructions on session creation and resume. It asks for language labels on fenced code blocks, Markdown links to files and Markdown image syntax for previews, using absolute sandbox paths or paths relative to the working directory.
+
 File links in replies open through the chat's pinned =/goblins:= TRAMP connection. Relative paths start in the goblin's working directory. Once the relay is ready, Emacs opens or reuses the connection before requesting the first snapshot. If the connection fails or you cancel it with =C-g=, the chat still opens. Set =goblins-acp-auto-connect-tramp= to =nil= to skip the connection attempt.
 
 Graphical Emacs previews supported images inline. Click to open the full image. Set =goblins-acp-image-max-height= to change the 20-line limit or =nil= to use the renderer's default. Web images remain links. Detaching or closing the chat removes its local preview cache.
