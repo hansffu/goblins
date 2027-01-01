@@ -91,6 +91,10 @@ A direct human message counts as a human turn. Consecutive inbox and background 
 
 Scroll near the top to load older messages automatically. Customize =goblins-acp-initial-turns= (10), =goblins-acp-page-size= (20) and =goblins-acp-auto-load-history= (t) for history loading. Page sizes count human turns. Set =goblins-acp-max-loaded-turns= (nil by default) to evict off-screen history from Emacs. This leaves the client cache intact. =goblins-acp-render-interval= controls batching in seconds (0.05 by default).
 
+** Try the WebKit chart
+
+In a fresh ACP session built from this checkout, ask the agent to use the =webkit-demo= repository skill. When the turn finishes, click =Show chart= or press =RET= on it in graphical Emacs with WebKit xwidgets. The viewer fetches the bundled page from the headless client and displays it in the reply. Use =Page= if the native dropdown opens in the wrong position. Hiding the chart or detaching discards the interactive selection. Reattach to the running goblin and open the chart again at its original position. The [[file:../VIEWER.org::*Block retrieval][viewer protocol]] describes the trigger and page verification.
+
 * Answer the agent's questions
 
 Claude, Codex and their MCP servers can ask questions inline. Press =RET= or click to select a radio button, toggle a checkbox or edit a field. Single-choice fields start with the default or the first option. Select an optional choice again to clear it. Press =Submit= to send your answers. If the goblin refuses the answer, you can correct it and try again.

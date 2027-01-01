@@ -1373,3 +1373,32 @@ fn late_terminal_output_stays_on_the_original_tool_across_turns() {
     );
     assert!(finished.get("elapsed").is_none());
 }
+
+#[test]
+fn webkit_demo_is_an_on_demand_block_after_reattach() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    // The test adapter echoes the prompt. Only the assistant copy becomes a demo.
+    v.submit("[[goblins:webkit-demo]]");
+    let snap = v.idle();
+    let blocks = &snap["turns"][0]["blocks"];
+    assert_eq!(blocks[0]["kind"], "user");
+    assert_eq!(blocks[0]["text"], "[[goblins:webkit-demo]]");
+    let preview = &blocks[1];
+    assert_eq!(preview["kind"], "webkitDemo");
+    assert_eq!(preview["truncated"], true);
+    assert!(preview.get("detail").is_none());
+    v.detach();
+    let mut v = s.connect();
+    assert_eq!(&v.snapshot()["turns"][0]["blocks"][1], preview);
+    let chunk = v.ok("block", json!({"id": preview["id"], "follow":true}));
+    let block: Value = serde_json::from_str(chunk["data"].as_str().unwrap()).unwrap();
+    assert_eq!(block["revision"], preview["revision"]);
+    assert_eq!(
+        block["detail"]["html"],
+        include_str!("../src/webkit-demo.html")
+    );
+    v.submit("[[goblins:webkit-demo]] in prose");
+    assert_eq!(v.idle()["turns"][1]["blocks"][1]["kind"], "assistant");
+}

@@ -9,6 +9,7 @@
 (require 'goblins-acp-links)
 (require 'goblins-acp-header)
 (require 'goblins-acp-work)
+(require 'goblins-acp-webkit-demo)
 (require 'goblins-views)
 (require 'goblins-terminal)
 
@@ -122,6 +123,7 @@
       (goblins--terminal-exited (current-buffer) (if reason "lost\n" "finished\n")))))
 
 (defun goblins-acp-view--close ()
+  (goblins-acp-webkit-demo-prune t)
   (goblins-acp-links-close)
   (setq goblins-acp-view--closing t)
   (when goblins-acp-work--clock (cancel-timer goblins-acp-work--clock))
@@ -160,7 +162,12 @@
 
 (defun goblins-acp-view--full (block)
   (let ((detail (gethash (goblins-acp--id block) goblins-acp--details)))
-    (if (consp detail) detail block)))
+    (if (and (consp detail)
+             (or (not (equal (plist-get block :kind) "webkitDemo"))
+                 (and (assoc (goblins-acp--id block) goblins-acp-webkit-demo--widgets)
+                      (equal (plist-get detail :kind) "webkitDemo"))))
+        detail
+      block)))
 
 (defun goblins-acp-view--action-p (block)
   (member (plist-get block :kind) '("thought" "tool")))
@@ -430,11 +437,13 @@ Agent Shell's own label formatter requires an Agent Shell session."
           (insert (propertize (goblins-acp-comint--with-thumbnails text)
                               'goblins-acp-comint-prompt t 'line-prefix "  " 'wrap-prefix "  ")
                   "\n\n"))
+         ("webkitDemo" (goblins-acp-webkit-demo-draw block))
          ("assistant"
           (goblins-acp-comint--markdown (goblins-acp-view--reply-text block) (not active))
           (insert "\n\n"))
          (_ (insert text "\n\n")))
        (when (and (eq t (plist-get block :truncated))
+                  (not (equal (plist-get block :kind) "webkitDemo"))
                   (not (gethash id goblins-acp--blocks)))
          (goblins-acp-comint--button "Show full text" (lambda (_) (goblins-acp--fetch id)))
          (insert "\n\n"))))))
@@ -796,6 +805,7 @@ Agent Shell's own label formatter requires an Agent Shell session."
   (goblins-acp-view--evict)
   (goblins-acp-work--sync)
   (goblins-acp-view--transcript)
+  (goblins-acp-webkit-demo-prune)
   (when goblins-acp-links--cache (agent-shell-markdown-rerender-images))
   (goblins-acp-view--restore)
   (let ((pending (plist-get goblins-acp--state :pending)))

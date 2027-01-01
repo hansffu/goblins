@@ -300,6 +300,27 @@ impl History {
         Ok(())
     }
     pub fn end(&mut self, success: bool) -> Result<()> {
+        // Wait for a complete reply: a marker can span updates or be followed by
+        // ordinary prose. Only serve the page compiled into this client.
+        if success
+            && let Some(t) = self.current.as_mut()
+            && t.kind == "human"
+            && let Some((index, b)) = t.blocks.iter_mut().enumerate().next_back()
+            && b.kind == "assistant"
+            && b.text.trim() == "[[goblins:webkit-demo]]"
+        {
+            b.kind = "webkitDemo".into();
+            b.text = "Interactive test duration chart (sample data)".into();
+            b.detail = Some(serde_json::json!({"html": include_str!("webkit-demo.html")}));
+            b.revision += 1;
+            self.dirty.insert(index);
+            if self.follows.contains(&b.id) {
+                self.changes.push(Change::Invalidate {
+                    id: b.id.clone(),
+                    revision: b.revision,
+                });
+            }
+        }
         self.flush()?;
         if let Some(mut t) = self.current.take() {
             t.active = false;

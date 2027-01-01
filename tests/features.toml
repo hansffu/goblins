@@ -151,7 +151,7 @@ paths = ["libs/runtime/src/history.rs", "packages/daemon/src/history.rs", "packa
 description = "Viewer contracts, sandbox ACP client, packaged agent launchers and Emacs chat"
 python = ["test_acp", "test_viewer_contract", "test_api_contract"]
 checks = ["rust", "nix", "emacs"]
-paths = ["packages/acp/*", "emacs/goblins-acp*.el", "nix/builders/mk-acp.nix", "nix/builders/mk-codex.nix", "nix/builders/mk-claude.nix", "nix/demo-goblins/*"]
+paths = ["packages/acp/*", "emacs/goblins-acp*.el", ".agents/skills/webkit-demo/*", ".claude/skills/webkit-demo", "nix/builders/mk-acp.nix", "nix/builders/mk-codex.nix", "nix/builders/mk-claude.nix", "nix/demo-goblins/*"]
 
 [features.codex]
 description = "Codex configuration, native adapter and operation notices"

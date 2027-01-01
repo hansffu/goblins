@@ -72,6 +72,8 @@ A goblin with =onAttach= has no terminal of its own: each attachment runs its cl
 
 Session parameters named =session= accept a session ID or the agent name of a live goblin unless stated otherwise.
 
+ACP attachments carry a separate [[file:VIEWER.org::*Block retrieval][viewer protocol]]. Its =block= request also retrieves the bundled HTML for experimental =webkitDemo= blocks.
+
 * Initialization (both endpoints)
 
 Machine-readable contracts for the host, sandbox, attachment, supervisor, scope/member and guardian protocols live in =libs/api/schema/=. This document records their behavior, transport, ordering and ownership semantics. =just api-playground= launches the local OpenRPC Playground at =http://127.0.0.1:8765/=, with a selector for all six protocols. The viewer bundles shared references, labels notifications and lists fixed-ID completion replies; it does not add an HTTP bridge to the Unix-socket RPC transport. Generated types supplement the existing transport, policy and lifecycle checks.
