@@ -513,6 +513,11 @@ fn passed(fd: RawFd) -> io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
+fn force_exit_after_timeout(code: i32) -> ! {
+    thread::sleep(STOP);
+    unsafe { libc::_exit(code) }
+}
+
 /// Run the goblin that the configuration file describes, and exit as it did.
 /// Call this before the process has a second thread.
 pub fn run(config: &str, jail: bool) -> Result<i32, Error> {
@@ -556,7 +561,11 @@ pub fn run(config: &str, jail: bool) -> Result<i32, Error> {
     let (stopped, stop) = oneshot::channel();
     thread::spawn(move || {
         let _ = lifetime.read(&mut [0]);
-        let _ = stopped.send(());
+        // A synchronous step in boot can keep select! from polling stop.
+        // Bound that wait from supervisor EOF, even before the VM starts.
+        if stopped.send(()).is_ok() {
+            force_exit_after_timeout(1);
+        }
     });
     tokio::runtime::Runtime::new()?.block_on(async {
         let runtime = vm::runtime(home, config.nested_virtualization)?;
@@ -573,10 +582,7 @@ pub fn run(config: &str, jail: bool) -> Result<i32, Error> {
         }
         // BoxLite and Tokio also stop things when they are dropped and when the
         // process exits.
-        thread::spawn(move || {
-            thread::sleep(STOP);
-            unsafe { libc::_exit(code) }
-        });
+        thread::spawn(move || force_exit_after_timeout(code));
         let _ = runtime.shutdown(Some(1)).await;
         Ok(code)
     })
