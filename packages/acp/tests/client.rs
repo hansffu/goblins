@@ -255,6 +255,37 @@ fn permission_is_session_owned_and_bypass_uses_kind() {
 }
 
 #[test]
+fn markdown_guidance_requires_session_support() {
+    for flags in [&[][..], &["--resume", "scripted-acp"][..]] {
+        for supported in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            if supported {
+                std::fs::File::create(dir.path().join("supports-system-prompt")).unwrap();
+            }
+            let session = Session::in_dir(flags, dir);
+            session.connect().snapshot();
+            let calls = session.calls();
+            let method = if flags.is_empty() {
+                "session/new"
+            } else {
+                "session/load"
+            };
+            let params = &calls.iter().find(|c| c["method"] == method).unwrap()["params"];
+            if supported {
+                let prompt = &params["systemPrompt"];
+                assert_eq!(prompt["mode"], "append");
+                assert_eq!(prompt["content"][0]["type"], "text");
+                let text = prompt["content"][0]["text"].as_str().unwrap();
+                assert!(text.contains("Markdown links"));
+                assert!(text.contains("Markdown image syntax"));
+            } else {
+                assert!(params.get("systemPrompt").is_none());
+            }
+        }
+    }
+}
+
+#[test]
 fn replay_paging_large_tools_and_utf8() {
     let s = Session::start(&[
         "--resume",

@@ -56,7 +56,10 @@ for line in sys.stdin:
         with open(log, "a", encoding="utf-8") as out:
             out.write(line)
     if method == "initialize":
-        send(id=rid, result=dict(protocolVersion=1, agentCapabilities=dict(loadSession=True),
+        capabilities = dict(loadSession=True)
+        if os.path.exists("supports-system-prompt"):
+            capabilities["sessionCapabilities"] = dict(systemPrompt={})
+        send(id=rid, result=dict(protocolVersion=1, agentCapabilities=capabilities,
                                  _meta=dict(steering=dict(supported=True))))
     elif method in ("session/new", "session/load"):
         if method == "session/load":
