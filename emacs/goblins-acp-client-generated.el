@@ -67,6 +67,12 @@
   (goblins-acp-client--request client "interrupt" #'goblins-acp-read-accepted
     on-success on-error))
 
+(cl-defun goblins-acp-client-stop (client &key id on-success on-error)
+  "Send stop to CLIENT and return its request ID."
+  (goblins-acp-client--request client "stop" #'goblins-acp-read-accepted
+    on-success on-error
+    (goblins-acp-client--param :id id 'string)))
+
 (cl-defun goblins-acp-client-continue (client &key on-success on-error)
   "Send continue to CLIENT and return its request ID."
   (goblins-acp-client--request client "continue" #'goblins-acp-read-accepted

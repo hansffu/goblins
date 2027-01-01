@@ -51,6 +51,8 @@ pub struct State {
     pub commands: Vec<Command>,
     pub usage: Option<serde_json::Value>,
     pub subagents: Vec<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tasks: Option<Vec<serde_json::Value>>,
     pub error: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -204,6 +206,9 @@ pub enum Request {
         text: String,
     },
     Interrupt {},
+    Stop {
+        id: String,
+    },
     Continue {},
     Remove {
         id: String,

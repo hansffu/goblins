@@ -167,6 +167,12 @@
             "type": "object"
           }
         },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
         "error": {
           "anyOf": [
             {

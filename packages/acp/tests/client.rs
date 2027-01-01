@@ -1252,3 +1252,79 @@ fn a_non_blocking_question_holds_nothing() {
     assert_eq!(done["turns"][1]["blocks"][0]["text"], "direct");
     assert!(asked(&done));
 }
+
+#[test]
+fn work_tracks_child_messages_and_only_terminals_that_outlive_the_call() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    let caps = &s.calls()[0]["params"]["clientCapabilities"];
+    assert_eq!(caps["_meta"], json!({"terminal_output_delta":true}));
+    v.submit("work");
+    let live = v.until(|s| s["state"]["tasks"][1].is_object());
+    let children = &live["state"]["subagents"];
+    let review = &children[0];
+    assert_eq!(review["cwd"], "/project");
+    assert_eq!(review["cancel"], true);
+    let parts = review["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 5);
+    let early = v.ok("block", json!({"id":parts[1]["id"]}));
+    let early: Value = serde_json::from_str(early["data"].as_str().unwrap()).unwrap();
+    assert_eq!(early["text"], "More");
+    assert_eq!(parts[2]["end"], 8);
+    assert_eq!(parts[4]["start"], 8);
+    let message = v.ok("block", json!({"id":parts[0]["id"]}));
+    let body: Value = serde_json::from_str(message["data"].as_str().unwrap()).unwrap();
+    assert_eq!(body["text"], "Check this");
+    assert_eq!(parts[3]["role"], "tool");
+    assert_eq!(
+        v.rpc("stop", json!({"id":"research"}))["error"]["code"],
+        -32003
+    );
+    assert_eq!(
+        v.rpc("stop", json!({"id":"scripted-acp"}))["error"]["code"],
+        -32003
+    );
+    v.ok("stop", json!({"id":"review"}));
+    let done = v.idle();
+    assert_eq!(done["state"]["subagents"][0]["stopReason"], "cancelled");
+    assert_eq!(done["state"]["subagents"][1]["status"], "running");
+    assert_eq!(done["state"]["tasks"], json!([]));
+    let blocks = done["turns"][0]["blocks"].as_array().unwrap();
+    let fg = blocks.iter().find(|b| b["title"] == "Run").unwrap();
+    assert_eq!(fg["kind"], "tool");
+    assert_eq!(fg["text"], "new");
+    for (task, status) in live["state"]["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(["failed", "finished"])
+    {
+        let block = blocks.iter().find(|b| b["id"] == task["id"]).unwrap();
+        assert_eq!(block["kind"], "task");
+        assert!(block["title"].as_str().unwrap().starts_with("Build "));
+        assert_eq!(block["text"], "new tail");
+        assert_eq!(block["status"], status);
+    }
+}
+
+#[test]
+fn task_terminal_survives_parent_turn_and_keeps_its_original_block() {
+    let s = Session::claude();
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("launch command");
+    let launched = v.idle();
+    let task = &launched["state"]["tasks"][0];
+    let initial = &launched["turns"][0]["blocks"][2];
+    assert_eq!(initial["id"], task["id"]);
+    assert_eq!(initial["kind"], "task");
+    assert_eq!(initial["text"], "");
+    v.submit("command ended");
+    let done = v.idle();
+    assert_eq!(done["state"]["tasks"], json!([]));
+    let finished = &done["turns"][0]["blocks"][2];
+    assert_eq!(finished["id"], task["id"]);
+    assert_eq!(finished["status"], "done");
+    assert_eq!(finished["text"], "ok");
+}
