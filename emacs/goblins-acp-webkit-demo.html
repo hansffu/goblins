@@ -1,16 +1,35 @@
 <!doctype html>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src 'self' about:; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
 <title>Test duration</title>
 <style>
+body { margin: 0; background: #1c2029; color: #e1e6ef; color-scheme: dark; font: 14px monospace }
+iframe { width: 100%; height: 370px; display: block; border: 0 }
+#controls { display: flex; align-items: center; gap: 6px; height: 42px; padding: 0 8px }
+#controls button { font: inherit; padding: 5px 8px; cursor: pointer; background: #292f3b;
+                   border: 1px solid #535f73; border-radius: 5px }
+#controls button[aria-pressed=true] { border-color: #72d9fc; color: #72d9fc }
+output { margin-left: auto; font-size: 12px; color: #86dcad }
+@media (max-width: 540px) { #controls, output { font-size: 11px } }
+</style>
+<div id="controls">
+  <button>Direct</button><button>Iframe</button><button>Relay</button>
+  <output></output>
+</div>
+<main></main>
+<template id="page">
+<style>
 * { box-sizing: border-box }
-body { margin: 0; padding: 16px 20px; background: #1c2029; color: #e1e6ef;
+body { margin: 0; color-scheme: dark }
+article { padding: 16px 20px; background: #1c2029; color: #e1e6ef;
        font: 14px monospace; border: 1px solid #424958; height: 370px; color-scheme: dark }
 header, nav, footer { display: flex; align-items: center; gap: 14px; height: 34px }
 header { justify-content: space-between }
+#scrub { width: min(28vw, 230px) }
+@media (max-width: 650px) { small { display: none } }
 strong { font-size: 17px }
 small { color: #a6afc2 }
-button, summary { font: inherit; cursor: pointer; background: #292f3b;
+nav button, select, summary { font: inherit; cursor: pointer; background: #292f3b;
                           border: 1px solid #535f73; border-radius: 5px; padding: 5px 9px }
 button:hover, summary:hover { border-color: #7adcf5 }
 nav { margin: 6px 0 }
@@ -25,117 +44,189 @@ svg { display: block; width: 100%; height: 215px; cursor: crosshair; touch-actio
 text { font: 12px monospace; fill: #a6afc2 }
 footer { font-size: 13px; white-space: nowrap }
 @media (max-width: 540px) {
-  body { padding: 12px 6px; font-size: 12px }
+  article { padding: 12px 6px; font-size: 12px }
   nav, footer { gap: 5px }
   footer { font-size: 11px; flex-wrap: wrap }
   strong { font-size: 14px }
 }
 </style>
-<header><strong>Test duration</strong><small>Sample data · seconds</small></header>
+<article>
+<header><strong>Test duration</strong><small>Sample data · seconds</small>
+  <label>Run <input id="scrub" type="range" min="101" max="130" value="124" aria-label="Scrub runs"></label>
+</header>
 <nav>
   <details><summary>Suites</summary><div id="menu"></div></details>
-  <!-- Keep the menu inside WebKit. Native select popups can drift outside the xwidget. -->
+  <select aria-label="Native range">
+    <option value="30">Native: 30</option>
+    <option value="15">Native: 15</option>
+    <option value="10">Native: 10</option>
+  </select>
   <details id="range">
-    <summary>Last 30 runs</summary>
+    <summary>Page: 30</summary>
     <div>
-      <button value="30">Last 30 runs</button>
-      <button value="15">Last 15 runs</button>
-      <button value="10">Last 10 runs</button>
+      <button value="30">Page: 30</button>
+      <button value="15">Page: 15</button>
+      <button value="10">Page: 10</button>
     </div>
   </details>
   <button>Reset</button>
 </nav>
 <svg aria-label="Test durations by run"></svg>
 <footer></footer>
+</article>
+</template>
 <script>
-const suites = [
-  {name: 'Rust', color: '#ffae55', base: 22},
-  {name: 'Emacs', color: '#63dfeb', base: 8},
-  {name: 'Python', color: '#c594ff', base: 14}
-];
-const chart = document.querySelector('svg');
-const range = document.querySelector('#range');
-let count = 30;
-const footer = document.querySelector('footer');
-let selected = 124;
-for (const suite of suites) {
-  const label = document.createElement('label');
-  label.style.color = suite.color;
-  const box = document.createElement('input');
-  box.type = 'checkbox';
-  box.checked = box.defaultChecked = suite.name !== 'Python';
-  box.onchange = () => draw();
-  suite.box = box;
-  label.append(box, ' ' + suite.name);
-  document.querySelector('#menu').append(label);
-}
-function duration(suite, run) {
-  if (run === 124) return suite.name === 'Rust' ? 36 : suite.base;
-  return Math.round(suite.base * (1 + .10 * Math.sin(run * 1.4 + suite.base) + .05 * Math.cos(run * 2.6)));
-}
-function draw(run = selected) {
-  const w = chart.clientWidth - 50;
-  const first = 131 - count;
-  const x = n => 32 + w * (n - first) / (130 - first);
-  const y = s => 186 - s * 4.3;
-  let svg = '';
-  for (let s = 0; s <= 40; s += 10) {
-    svg += '<path stroke="#3c4556" d="M32 '+y(s)+'h'+w+'"/>';
-    svg += '<text x="4" y="'+(y(s)+4)+'">'+s+'</text>';
-  }
-  const runs = Array.from({length: count}, (_, i) => first + i);
-  for (const n of runs) {
-    if ((130-n) % (w < 450 ? 5 : 3) === 0)
-      svg += '<text text-anchor="middle" x="'+x(n)+'" y="207">'+n+'</text>';
-  }
-  svg += '<path stroke="#adb8cd" stroke-dasharray="4 4" d="M'+x(run)+' 10V186"/>';
-  footer.textContent = 'Run #' + run;
+function startChart() {
+  const native = document.querySelector('select');
+  const suites = [
+    {name: 'Rust', color: '#ffae55', base: 22},
+    {name: 'Emacs', color: '#63dfeb', base: 8},
+    {name: 'Python', color: '#c594ff', base: 14}
+  ];
+  const chart = document.querySelector('svg');
+  const range = document.querySelector('#range');
+  let count = 30;
+  const footer = document.querySelector('footer');
+  let selected = 124;
   for (const suite of suites) {
-    if (!suite.box.checked) continue;
-    const points = runs.map(n => x(n)+','+y(duration(suite,n))).join(' ');
-    const s = duration(suite, run);
-    svg += '<polyline fill="none" stroke-width="3" stroke="'+suite.color+'" points="'+points+'"/>';
-    svg += '<circle r="5" stroke="white" fill="'+suite.color+'" cx="'+x(run)+'" cy="'+y(s)+'"/>';
-    const value = document.createElement('span');
-    value.style.color = suite.color;
-    value.textContent = suite.name + ' ' + s + 's';
-    footer.append(value);
+    const label = document.createElement('label');
+    label.style.color = suite.color;
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.checked = box.defaultChecked = suite.name !== 'Python';
+    box.onchange = () => draw();
+    suite.box = box;
+    label.append(box, ' ' + suite.name);
+    document.querySelector('#menu').append(label);
   }
-  chart.innerHTML = svg;
-  if (!footer.children.length) footer.textContent = 'Select a suite to plot';
-}
-function at(event) {
-  const fraction = (event.clientX - chart.getBoundingClientRect().left - 32) / (chart.clientWidth - 50);
-  return 130 - Math.round((1 - Math.min(1, Math.max(0, fraction))) * (count - 1));
-}
-chart.onpointermove = event => draw(at(event));
-chart.onpointerleave = () => draw();
-chart.onclick = event => { selected = at(event); draw(); };
-function setRange(button) {
-  count = Number(button.value);
-  range.querySelector('summary').textContent = button.textContent;
-  range.open = false;
-  selected = Math.max(selected, 131 - count);
+  function duration(suite, run) {
+    if (run === 124) return suite.name === 'Rust' ? 36 : suite.base;
+    return Math.round(suite.base * (1 + .10 * Math.sin(run * 1.4 + suite.base) + .05 * Math.cos(run * 2.6)));
+  }
+  function draw(run = selected) {
+    const w = chart.clientWidth - 50;
+    const first = 131 - count;
+    const x = n => 32 + w * (n - first) / (130 - first);
+    const y = s => 186 - s * 4.3;
+    let svg = '';
+    for (let s = 0; s <= 40; s += 10) {
+      svg += '<path stroke="#3c4556" d="M32 '+y(s)+'h'+w+'"/>';
+      svg += '<text x="4" y="'+(y(s)+4)+'">'+s+'</text>';
+    }
+    const runs = Array.from({length: count}, (_, i) => first + i);
+    for (const n of runs) {
+      if ((130-n) % (w < 450 ? 5 : 3) === 0)
+        svg += '<text text-anchor="middle" x="'+x(n)+'" y="207">'+n+'</text>';
+    }
+    svg += '<path stroke="#adb8cd" stroke-dasharray="4 4" d="M'+x(run)+' 10V186"/>';
+    footer.textContent = 'Run #' + run;
+    for (const suite of suites) {
+      if (!suite.box.checked) continue;
+      const points = runs.map(n => x(n)+','+y(duration(suite,n))).join(' ');
+      const s = duration(suite, run);
+      svg += '<polyline fill="none" stroke-width="3" stroke="'+suite.color+'" points="'+points+'"/>';
+      svg += '<circle r="5" stroke="white" fill="'+suite.color+'" cx="'+x(run)+'" cy="'+y(s)+'"/>';
+      const value = document.createElement('span');
+      value.style.color = suite.color;
+      value.textContent = suite.name + ' ' + s + 's';
+      footer.append(value);
+    }
+    chart.innerHTML = svg;
+    if (!footer.children.length) footer.textContent = 'Select a suite to plot';
+  }
+  function at(event) {
+    const fraction = (event.clientX - chart.getBoundingClientRect().left - 32) / (chart.clientWidth - 50);
+    return 130 - Math.round((1 - Math.min(1, Math.max(0, fraction))) * (count - 1));
+  }
+  chart.onpointermove = event => draw(at(event));
+  chart.onpointerleave = () => draw();
+  const scrub = document.querySelector('#scrub');
+  function pin(run) {
+    selected = Math.min(130, Math.max(131 - count, run));
+    scrub.value = selected;
+    draw();
+    report();
+  }
+  chart.onclick = event => pin(at(event));
+  scrub.oninput = () => pin(scrub.valueAsNumber);
+  function report() {
+    const data = {run: selected, count};
+    if (parent === window) showSelection(data);
+    else parent.postMessage(data, '*');
+  }
+  function setRange(value) {
+    count = Number(value);
+    native.value = value;
+    range.querySelector('summary').textContent = 'Page: ' + count;
+    range.open = false;
+    scrub.min = 131 - count;
+    pin(selected);
+  }
+  native.onchange = () => setRange(native.value);
+  for (const button of range.querySelectorAll('button')) {
+    button.onclick = () => setRange(button.value);
+  }
+  document.onclick = event => {
+    for (const menu of document.querySelectorAll('details')) {
+      if (!menu.contains(event.target)) menu.open = false;
+    }
+  };
+  document.onkeydown = event => {
+    if (event.key === 'Escape') {
+      for (const menu of document.querySelectorAll('details')) menu.open = false;
+    }
+  };
+  document.querySelector('nav > button').onclick = () => {
+    selected = 124;
+    for (const suite of suites) suite.box.checked = suite.box.defaultChecked;
+    setRange('30');
+  };
+  window.onresize = () => draw();
   draw();
+  report();
 }
-for (const button of range.querySelectorAll('button')) {
-  button.onclick = () => setRange(button);
+
+// Sandboxed srcdoc frames have opaque origins. Only pass sample run numbers.
+function showSelection({run, count}) {
+  if (Number.isInteger(run) && run >= 101 && run <= 130 && [10, 15, 30].includes(count))
+    document.querySelector('output').textContent = 'Run #' + run + ' · ' + count + ' runs';
 }
-document.onclick = event => {
-  for (const menu of document.querySelectorAll('details')) {
-    if (!menu.contains(event.target)) menu.open = false;
+function relay() {
+  const child = document.querySelector('iframe');
+  window.onmessage = event => {
+    if (event.source === child.contentWindow) parent.postMessage(event.data, '*');
+  };
+}
+function frame(html) {
+  const iframe = document.createElement('iframe');
+  iframe.sandbox = 'allow-scripts';
+  iframe.srcdoc = html;
+  return iframe;
+}
+const page = document.querySelector('#page');
+const main = document.querySelector('main');
+const buttons = document.querySelectorAll('#controls button');
+function switchMode(depth) {
+  buttons.forEach((button, i) => button.setAttribute('aria-pressed', i === depth));
+  document.querySelector('output').textContent = 'Loading…';
+  window.onmessage = window.onresize = document.onclick = document.onkeydown = null;
+  main.replaceChildren();
+  if (!depth) {
+    main.append(page.content.cloneNode(true));
+    startChart();
+    return;
   }
-};
-document.onkeydown = event => {
-  if (event.key === 'Escape') {
-    for (const menu of document.querySelectorAll('details')) menu.open = false;
-  }
-};
-document.querySelector('nav > button').onclick = () => {
-  selected = 124;
-  for (const suite of suites) suite.box.checked = suite.box.defaultChecked;
-  setRange(range.querySelector('button'));
-};
-window.onresize = () => draw();
-draw();
+  const script = code => '<script>' + code + '<\/script>';
+  const chart = '<!doctype html>' + page.innerHTML + script('(' + startChart.toString() + ')()');
+  const inner = frame(chart);
+  const outer = depth === 1 ? inner : frame('<!doctype html><style>body{margin:0}' +
+    'iframe{display:block;border:0;width:100%;height:370px}</style>' +
+    inner.outerHTML + script('(' + relay.toString() + ')()'));
+  window.onmessage = event => {
+    if (event.source === outer.contentWindow) showSelection(event.data);
+  };
+  main.append(outer);
+}
+buttons.forEach((button, depth) => button.onclick = () => switchMode(depth));
+switchMode(0);
 </script>

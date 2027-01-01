@@ -24,7 +24,7 @@
              (eq (window-buffer window) (current-buffer)))
     (let ((width (goblins-acp-webkit-demo--width window)))
       (unless (= width (aref (xwidget-info goblins-acp-webkit-demo--widget) 2))
-        (xwidget-resize goblins-acp-webkit-demo--widget width 370)))))
+        (xwidget-resize goblins-acp-webkit-demo--widget width 412)))))
 
 (defun goblins-acp-webkit-demo ()
   "Toggle a local interactive WebKit chart above the ACP draft."
@@ -43,7 +43,7 @@
         (setq goblins-acp-webkit-demo--widget nil))
     ;; Only load the bundled page.  Never interpret chat text as HTML.
     (let ((widget (make-xwidget 'webkit "Test duration"
-                                (goblins-acp-webkit-demo--width (selected-window)) 370)))
+                                (goblins-acp-webkit-demo--width (selected-window)) 412)))
       (unless widget (user-error "Could not create WebKit widget"))
       (set-xwidget-query-on-exit-flag widget nil)
       (xwidget-webkit-load-html widget goblins-acp-webkit-demo--html)
