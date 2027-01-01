@@ -253,7 +253,9 @@ With `right', split below instead when the agent window is under 100 columns."
 (defun goblins-acp-work--quit ()
   (interactive)
   (if (eq (goblins--window-key (selected-window)) 'work)
-      (goblins--close-work)
+      (progn
+        (goblins--close-work)
+        (select-window (goblins--agent-window)))
     (quit-window t)))
 
 (define-derived-mode goblins-acp-work-mode special-mode "Goblins Work"
