@@ -393,6 +393,30 @@ Without one it becomes the window on the left.  ALIST is the action alist."
       (when-let* ((new (split-window-no-error window nil 'left)))
         (window--display-buffer buffer new 'window alist)))))
 
+(defun goblins--work-window ()
+  (cl-find 'work (goblins--main-windows) :key #'goblins--window-key))
+
+(defun goblins--close-work ()
+  (when-let* ((window (goblins--work-window)))
+    (let ((buffer (window-buffer window)))
+      (delete-window window)
+      (kill-buffer buffer))))
+
+(defun goblins--show-work (buffer placement)
+  "Display BUFFER in a dedicated split of the agent, leaving files alone."
+  (let* ((agent (goblins--agent-window))
+         (window-combination-limit t)
+         (window (or (goblins--work-window)
+                     (and (eq placement 'right) (>= (window-width agent) 100)
+                          (split-window-no-error agent nil 'right))
+                     (split-window-no-error agent nil 'below)
+                     (user-error "No room for a work window"))))
+    (set-window-dedicated-p window nil)
+    (set-window-buffer window buffer)
+    (set-window-parameter window 'goblins-key 'work)
+    (set-window-dedicated-p window t)
+    (select-window window)))
+
 (defun goblins--split-agent-window (agent)
   "Split a window off AGENT for the other buffers and return it, or nil.
 Right of the agent when AGENT is at least `split-width-threshold' wide, else
@@ -400,7 +424,9 @@ below it when at least `split-height-threshold' high, else below it if it
 fits at all.  In a frame too small for two windows, nil."
   ;; Always a new combination, never a sibling in one with other windows.
   (let ((window-combination-limit t))
-    (cond ((window-splittable-p agent t) (split-window agent nil 'right))
+    (cond ((goblins--work-window)
+           (split-window-no-error (window-parent agent) nil 'right))
+          ((window-splittable-p agent t) (split-window agent nil 'right))
           ((window-splittable-p agent) (split-window agent nil 'below))
           (t (goblins--split-below agent)))))
 
@@ -535,6 +561,7 @@ without a window."
 the agent window.  With the buffer AGENT, that shows for the `agent' entry.
 The windows of the goblin shown so far are closed, see
 `goblins--remember-buffers'."
+  (goblins--close-work)
   (let ((wanted (goblins--wanted-buffers goblin agent)))
     ;; One main window always stays: the agent's, if there is one.
     (dolist (window (remq (goblins--agent-window) (window-list nil 'no-minibuf)))
