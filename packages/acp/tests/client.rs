@@ -272,6 +272,9 @@ fn replay_paging_large_tools_and_utf8() {
     assert_eq!(start["turns"].as_array().unwrap().len(), 1);
     assert_eq!(start["turns"][0]["blocks"][0]["text"], "earlier");
     assert_eq!(start["turns"][0]["blocks"][1]["text"], "replayed");
+    let child = &start["state"]["subagents"][0];
+    assert_eq!(child["status"], "idle");
+    assert!(child["elapsed"].is_null());
     assert_eq!(start["state"]["controls"][0]["value"], "test-model");
     assert_eq!(start["state"]["controls"][1]["value"], "high");
     v.submit("Hé\n🌲");

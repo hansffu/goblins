@@ -978,6 +978,10 @@ impl Client {
             } else if u.get("state") == Some(&Value::Null) {
                 child_state(child, "unknown", now());
             }
+            // Replayed transitions measure load time, not the original run.
+            if self.replay {
+                child["elapsed"] = Value::Null;
+            }
             if let Some(caps) = u.get("capabilities") {
                 child["cancel"] = json!(caps["cancel"].is_object());
             }

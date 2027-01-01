@@ -64,6 +64,8 @@ for line in sys.stdin:
             for part in ("ear", "lier"):
                 update("user_message_chunk", messageId="u1", content=dict(type="text", text=part))
             text("replayed")
+            update("subagent_update", sessionId="past", title="Past work", state=dict(state="running"))
+            update("subagent_update", sessionId="past", state=dict(state="idle", stopReason="end_turn"))
         if os.path.exists("ask-early"):
             with open("ask-early", encoding="utf-8") as early:
                 ask("ask", delivery=early.read() or None)
