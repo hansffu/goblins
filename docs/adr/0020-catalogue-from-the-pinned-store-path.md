@@ -11,14 +11,15 @@ A package request names an attribute of the catalogue, which the runtime manifes
 ## Decision
 
 - The runtime manifest gets an optional entry `nixpkgs`, the store path of the nixpkgs source tree that `flake` serves. `packages/daemon/wrapper.nix` and the test fixtures set it beside `flake`. Manifests without it stay valid.
-- When `nixpkgs` is present and names an entry directly under `/nix/store`, the supervisor imports it instead of evaluating the flake: `nix eval --impure --option restrict-eval true -I nixpkgs=<path> --expr '(import <nixpkgs> { system = "x86_64-linux"; config = {}; overlays = []; }).<name>'`, and builds `<name>^<output>` of the same expression. This took 0.29 s instead of 2.9 s and selected the same output paths.
+- When `nixpkgs` is present and names an entry directly under `/nix/store`, the supervisor imports it instead of evaluating the flake: `nix eval --option nix-path '' --impure --option restrict-eval true -I nixpkgs=<path> --expr '(import <nixpkgs> { system = "x86_64-linux"; config = {}; overlays = []; }).<name>'`, and builds `<name>^<output>` of the same expression. This took 0.29 s instead of 2.9 s and selected the same output paths.
 - Only the explicit entry selects this form. The location of `flake` is never inspected: a store-backed flake can offer `legacyPackages` without being an importable nixpkgs, and without the entry the flake form is used exactly as before.
 - The package name is validated before any command is built, as before. A missing attribute is reported with the flake form's wording.
 
 ## Isolation
 
-Flake evaluation is pure. The direct import needs `--impure` for `<nixpkgs>`, so isolation comes from three things together instead:
+Flake evaluation is pure. The direct import needs `--impure` for `<nixpkgs>`, so isolation comes from four things together instead:
 
+- Clearing `nix-path` leaves only the pinned `-I` entry. Otherwise restricted evaluation can fetch a channel from the host search path while resolving the allowed paths.
 - `restrict-eval` hides every path outside `-I` and makes `builtins.getEnv` return the empty string, so `NIXPKGS_ALLOW_UNFREE` and `$HOME` do not reach nixpkgs. Without it, plain `--impure` would let `NIXPKGS_ALLOW_UNFREE=1` allow unfree packages.
 - `config = {}` keeps `~/.config/nixpkgs/config.nix` out.
 - `overlays = []` keeps user overlays and `<nixpkgs-overlays>` out.

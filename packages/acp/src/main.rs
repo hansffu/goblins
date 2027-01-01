@@ -133,11 +133,47 @@ struct Client {
     history: History,
     /// The agent's request ID of each pending item.
     requests: HashMap<String, Value>,
+    // A message can stream before its endpoints arrive. Both sessions
+    // may subsequently name the same body under different local IDs.
+    messages: HashMap<(String, String), String>,
     tools: tools::Tools,
     reporter: Option<mpsc::Sender<AgentState>>,
     reported: Option<AgentState>,
     head: Value,
     reminders: Vec<Instant>,
+}
+
+fn child_active(status: &str) -> bool {
+    matches!(
+        status,
+        "running" | "working" | "requires_action" | "in_progress" | "pending"
+    )
+}
+
+fn child_state(child: &mut Value, status: &str, at: u64) {
+    let old = child["status"].as_str().unwrap_or("unknown");
+    if old == status {
+        return;
+    }
+    let was_active = child_active(old);
+    if !child_active(status) {
+        child["stopping"] = json!(false);
+        if was_active {
+            child["elapsed"] = json!(at.saturating_sub(child["started"].as_u64().unwrap_or(at)));
+        }
+    } else if !was_active {
+        child["started"] = json!(at);
+        child["elapsed"] = Value::Null;
+    }
+    child["stopReason"] = Value::Null;
+    child["status"] = json!(status);
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default()
+        .as_secs()
 }
 
 fn main() -> Result<()> {
@@ -199,6 +235,7 @@ fn main() -> Result<()> {
         changed: true,
         history: History::new()?,
         requests: HashMap::new(),
+        messages: HashMap::new(),
         tools: Default::default(),
         reporter: None,
         reported: None,
@@ -237,6 +274,10 @@ impl Client {
                 .read_text_file(true)
                 .write_text_file(true))
             .terminal(true)
+            .meta(serde_json::Map::from_iter([(
+                "terminal_output_delta".into(),
+                json!(true),
+            )]))
             .subagents(acp::SubagentCapabilities::new())
             .elicitation(
                 acp::ElicitationCapabilities::new().form(acp::ElicitationFormCapabilities::new()),
@@ -506,13 +547,16 @@ impl Client {
         }
         let key = self.history.id("p");
         self.requests.insert(key.clone(), id.clone());
-        let block = p["toolCallId"].is_string().then(|| {
-            let tool = json!({"toolCallId":p["toolCallId"]});
-            self.scoped_tool(&p["sessionId"], &tool)
-        });
+        let block = p["toolCallId"]
+            .is_string()
+            .then(|| {
+                let tool = json!({"toolCallId":p["toolCallId"]});
+                self.scoped_tool(&p["sessionId"], &tool)
+            })
+            .and_then(|tool| self.permission_block(&tool));
         self.state.pending.push(viewer::Pending {
             id: key,
-            block: block.and_then(|tool| self.history.permission_block(&tool)),
+            block,
             title: p["message"].as_str().unwrap().into(),
             options: vec![],
             form: Some(viewer::Form {
@@ -565,9 +609,10 @@ impl Client {
                     let key = self.history.id("p");
                     self.requests.insert(key.clone(), id.clone());
                     let tool = self.scoped_tool(&p["sessionId"], &p["toolCall"]);
+                    let block = self.permission_block(&tool);
                     self.state.pending.push(viewer::Pending {
                         id: key,
-                        block: self.history.permission_block(&tool),
+                        block,
                         title: tool["title"]
                             .as_str()
                             .unwrap_or("Permission requested")
@@ -730,6 +775,12 @@ impl Client {
         Ok(())
     }
 
+    fn permission_block(&mut self, tool: &Value) -> Option<String> {
+        let id = self.history.permission_block(tool)?;
+        self.child_part(&tool["sessionId"], &history::tool_key(tool), "tool", 0);
+        Some(id)
+    }
+
     fn scoped_tool(&self, session: &Value, tool: &Value) -> Value {
         let mut scoped = tool.clone();
         scoped["sessionId"] = session.clone();
@@ -748,6 +799,99 @@ impl Client {
         scoped
     }
 
+    // Only references travel with state. Bodies use the same paged block
+    // subscription as foreground tools, including after the parent turn ends.
+    fn child_part(&mut self, session: &Value, key: &str, role: &str, added: usize) {
+        let Some(block) = self.history.keyed(key) else {
+            return;
+        };
+        if let Some(child) = self
+            .state
+            .subagents
+            .iter_mut()
+            .find(|c| c["sessionId"] == *session)
+        {
+            let parts = child["parts"].as_array_mut().unwrap();
+            if parts.last().is_some_and(|part| part["id"] == block.id) {
+                return;
+            }
+            // A streamed answer can resume after a tool or a follow-up.
+            // Preserve display order without copying the answer into state.
+            let mut part = json!({"id":block.id,"role":role});
+            if let Some(previous) = parts.iter_mut().rev().find(|p| p["id"] == block.id) {
+                if matches!(role, "tool" | "plan") {
+                    return;
+                }
+                let start = block.text[..block.text.len() - added].chars().count();
+                previous["end"] = json!(start);
+                part["start"] = json!(start);
+            }
+            parts.push(part);
+            self.changed = true;
+        }
+    }
+
+    fn session_message(&mut self, session: &Value, u: &Value) -> Result<()> {
+        let (Some(source), Some(mid)) = (session.as_str(), u["messageId"].as_str()) else {
+            return Ok(());
+        };
+        let key = (source.to_owned(), mid.to_owned());
+        let links: Vec<_> = ["sender", "recipient"]
+            .into_iter()
+            .filter_map(|side| {
+                Some((
+                    u[format!("{side}SessionId")].as_str()?.to_owned(),
+                    u[format!("{side}MessageId")].as_str()?.to_owned(),
+                ))
+            })
+            .collect();
+        let id = self
+            .messages
+            .get(&key)
+            .or_else(|| links.iter().find_map(|k| self.messages.get(k)))
+            .cloned()
+            .unwrap_or_else(|| self.history.id("m"));
+        self.messages.insert(key, id.clone());
+        for link in links {
+            self.messages.entry(link).or_insert_with(|| id.clone());
+        }
+        let chunk = u["sessionUpdate"] == "session_message_chunk";
+        let text = if chunk {
+            u["content"]["text"].as_str().unwrap_or_default().to_owned()
+        } else {
+            u["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| c["text"].as_str())
+                .collect()
+        };
+        self.history
+            .message(&id, &text, chunk, u.get("content").is_some())?;
+        for child in &mut self.state.subagents {
+            let sid = &child["sessionId"];
+            let endpoint =
+                sid == session || sid == &u["senderSessionId"] || sid == &u["recipientSessionId"];
+            let parts = child["parts"].as_array_mut().unwrap();
+            let part = if let Some(i) = parts.iter().position(|p| p["id"] == id) {
+                &mut parts[i]
+            } else if endpoint {
+                parts.push(json!({"role":"message","id":id}));
+                self.changed = true;
+                parts.last_mut().unwrap()
+            } else {
+                continue;
+            };
+            for field in ["senderSessionId", "recipientSessionId"] {
+                if let Some(value) = u.get(field) {
+                    part[field] = value.clone();
+                    self.changed = true;
+                }
+            }
+        }
+        Ok(())
+    }
+
     // Both adapters announce a child on its parent, then send the child's
     // own messages on a separate session. Only root updates own chat controls.
     fn session_update(&mut self, session: &Value, u: &Value) -> Result<()> {
@@ -763,7 +907,15 @@ impl Client {
             return Ok(());
         }
         if matches!(kind, "tool_call" | "tool_call_update") {
-            return self.update(&self.scoped_tool(session, u));
+            let tool = self.scoped_tool(session, u);
+            self.update(&tool)?;
+            if !root {
+                self.child_part(session, &history::tool_key(&tool), "tool", 0);
+            }
+            return Ok(());
+        }
+        if matches!(kind, "session_message" | "session_message_chunk") {
+            return self.session_message(session, u);
         }
         if kind == "subagent_update" || (!root && kind == "state_update") {
             let id = if kind == "subagent_update" {
@@ -781,12 +933,12 @@ impl Client {
             let child = if let Some(index) = children.iter().position(|c| c["sessionId"] == *id) {
                 &mut children[index]
             } else {
-                children.push(json!({"sessionId":id,"parentSessionId":session,"title":name,"status":"unknown"}));
+                children.push(json!({"sessionId":id,"parentSessionId":session,"title":name,"status":"unknown","started":now(),"parts":[]}));
                 children.last_mut().unwrap()
             };
-            for field in ["title", "description"] {
-                if u[field].is_string() {
-                    child[field] = u[field].clone()
+            for field in ["title", "description", "cwd"] {
+                if let Some(value) = u.get(field) {
+                    child[field] = value.clone()
                 }
             }
             if let Some(status) = u["state"]["state"]
@@ -794,16 +946,41 @@ impl Client {
                 .or_else(|| u["state"].as_str())
                 .or_else(|| u["status"].as_str())
             {
-                child["status"] = json!(status);
+                child_state(child, status, now());
+            } else if u.get("state") == Some(&Value::Null) {
+                child_state(child, "unknown", now());
             }
-            let record = child.clone();
+            // Replayed transitions measure load time, not the original run.
+            if self.replay {
+                child["elapsed"] = Value::Null;
+            }
+            if let Some(caps) = u.get("capabilities") {
+                child["cancel"] = json!(caps["cancel"].is_object());
+            }
+            if let Some(reason) = u["state"]["stopReason"]
+                .as_str()
+                .or_else(|| u["stopReason"].as_str())
+            {
+                child["stopReason"] = json!(reason);
+            }
+            let mut record = child.clone();
+            record.as_object_mut().unwrap().remove("parts");
             self.changed = true;
             let key = format!("child:{id}");
-            if self.history.patch_previous(&key, "", &record)? != history::Patch::Patched
-                && (self.history.active() || self.replay)
-            {
+            if self.history.patch_previous(&key, "", &record)? != history::Patch::Patched {
                 self.ensure_turn()?;
-                self.history.update("subagent", "", Some(record), Some(key));
+                self.history
+                    .update("subagent", "", Some(record), Some(key.clone()));
+                let block = self.history.keyed(&key).unwrap();
+                let child = self
+                    .state
+                    .subagents
+                    .iter_mut()
+                    .find(|c| c["sessionId"] == *id)
+                    .unwrap();
+                if child["id"].is_null() {
+                    child["id"] = json!(block.id);
+                }
             }
             return Ok(());
         }
@@ -826,6 +1003,7 @@ impl Client {
                 .unwrap()
                 .clone();
             let mut record = child;
+            record.as_object_mut().unwrap().remove("parts");
             let role = match kind {
                 "agent_thought_chunk" => "thought",
                 "user_message_chunk" => "prompt",
@@ -847,12 +1025,18 @@ impl Client {
             if kind == "plan" {
                 record["entries"] = u["entries"].clone();
                 self.history
-                    .update("subagent", &plan_text(u), Some(record), Some(key));
+                    .update("subagent", &plan_text(u), Some(record), Some(key.clone()));
             } else {
                 let text = u["content"]["text"].as_str().unwrap_or_default().to_owned();
                 self.history
-                    .child_text(key, text, record, u["messageId"].as_str())?;
+                    .child_text(key.clone(), text, record, u["messageId"].as_str())?;
             }
+            self.child_part(
+                session,
+                &key,
+                role,
+                u["content"]["text"].as_str().unwrap_or_default().len(),
+            );
         }
         Ok(())
     }
@@ -1230,6 +1414,21 @@ impl Client {
                 self.state.error = None;
                 self.prompt(text, true)?;
             }
+            Request::Stop { id } => {
+                let Some(child) = self.state.subagents.iter_mut().find(|c| {
+                    c["sessionId"] == id
+                        && c["cancel"] == true
+                        && c["stopping"] != true
+                        && c["status"].as_str().is_some_and(child_active)
+                }) else {
+                    reject!(-32003, "subagent cannot be stopped")
+                };
+                child["stopping"] = json!(true);
+                self.changed = true;
+                self.send(
+                    json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":id}}),
+                )?;
+            }
             Request::Interrupt {} => {
                 if self.history.active() && !self.cancelling {
                     if let Some(bg) = &mut self.background {
@@ -1346,4 +1545,19 @@ fn background_quiet_period_keeps_open_tools_and_resets_on_completion() -> Result
     assert!(!bg.quiet(completed + Duration::from_millis(2999), &history));
     assert!(bg.quiet(completed + Duration::from_secs(3), &history));
     Ok(())
+}
+
+#[test]
+fn child_approval_preserves_run_time_and_lost_activity_clears_stop() {
+    let mut child = json!({"status":"running","started":10});
+    child_state(&mut child, "requires_action", 15);
+    child_state(&mut child, "running", 25);
+    assert_eq!(child["started"], 10);
+    child["stopping"] = json!(true);
+    child_state(&mut child, "unknown", 30);
+    assert_eq!(child["stopping"], false);
+    child_state(&mut child, "running", 35);
+    child_state(&mut child, "idle", 42);
+    child_state(&mut child, "idle", 50);
+    assert_eq!(child["elapsed"], 7);
 }

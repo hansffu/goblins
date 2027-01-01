@@ -272,6 +272,9 @@ fn replay_paging_large_tools_and_utf8() {
     assert_eq!(start["turns"].as_array().unwrap().len(), 1);
     assert_eq!(start["turns"][0]["blocks"][0]["text"], "earlier");
     assert_eq!(start["turns"][0]["blocks"][1]["text"], "replayed");
+    let child = &start["state"]["subagents"][0];
+    assert_eq!(child["status"], "idle");
+    assert!(child["elapsed"].is_null());
     assert_eq!(start["state"]["controls"][0]["value"], "test-model");
     assert_eq!(start["state"]["controls"][1]["value"], "high");
     v.submit("Hé\n🌲");
@@ -912,6 +915,7 @@ fn subagent_sessions_keep_separate_text_controls_and_tool_ids() {
         v.submit("delegate");
         let pending = v.until(|s| s["state"]["pending"][0].is_object());
         let decision = &pending["state"]["pending"][0];
+        assert_eq!(decision["title"], "Checker: Read");
         assert_eq!(decision["block"], pending["turns"][0]["blocks"][4]["id"]);
         v.ok("answer", json!({"id":decision["id"],"option":"yes"}));
         let done = v.idle();
@@ -1251,4 +1255,121 @@ fn a_non_blocking_question_holds_nothing() {
     let done = v.until(|s| s["turns"][1]["active"] == false);
     assert_eq!(done["turns"][1]["blocks"][0]["text"], "direct");
     assert!(asked(&done));
+}
+
+#[test]
+fn child_messages_and_cancellation_leave_commands_in_the_transcript() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    let caps = &s.calls()[0]["params"]["clientCapabilities"];
+    assert_eq!(caps["_meta"], json!({"terminal_output_delta":true}));
+    v.submit("work");
+    let live = v.until(|s| {
+        s["turns"][0]["blocks"]
+            .as_array()
+            .is_some_and(|blocks| blocks.iter().any(|b| b["text"] == "Continuing"))
+    });
+    assert!(live["state"].get("tasks").is_none());
+    let commands: Vec<_> = live["turns"][0]["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b["title"] == "Run")
+        .collect();
+    assert_eq!(commands.len(), 3);
+    assert!(commands.iter().all(|b| b["kind"] == "tool"));
+    let children = &live["state"]["subagents"];
+    let review = &children[0];
+    assert_eq!(review["cwd"], "/project");
+    assert_eq!(review["cancel"], true);
+    let parts = review["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 5);
+    let early = v.ok("block", json!({"id":parts[1]["id"]}));
+    let early: Value = serde_json::from_str(early["data"].as_str().unwrap()).unwrap();
+    assert_eq!(early["text"], "More");
+    assert_eq!(parts[2]["end"], 8);
+    assert_eq!(parts[4]["start"], 8);
+    let message = v.ok("block", json!({"id":parts[0]["id"]}));
+    let body: Value = serde_json::from_str(message["data"].as_str().unwrap()).unwrap();
+    assert_eq!(body["text"], "Check this");
+    assert_eq!(parts[3]["role"], "tool");
+    assert_eq!(
+        v.rpc("stop", json!({"id":"research"}))["error"]["code"],
+        -32003
+    );
+    assert_eq!(
+        v.rpc("stop", json!({"id":"scripted-acp"}))["error"]["code"],
+        -32003
+    );
+    v.ok("stop", json!({"id":"review"}));
+    let done = v.idle();
+    assert_eq!(done["state"]["subagents"][0]["stopReason"], "cancelled");
+    assert_eq!(done["state"]["subagents"][1]["status"], "running");
+    assert!(done["state"].get("tasks").is_none());
+    let blocks = done["turns"][0]["blocks"].as_array().unwrap();
+    for title in ["first", "second"] {
+        let parallel = blocks.iter().find(|b| b["title"] == title).unwrap();
+        assert_eq!(parallel["kind"], "tool");
+    }
+    for (command, description, text, exit) in [
+        (commands[0], "Build foreground", "new", json!(0)),
+        (commands[1], "Build background", "new tail", json!(1)),
+        (commands[2], "Build ongoing", "new tail", Value::Null),
+    ] {
+        let block = blocks.iter().find(|b| b["id"] == command["id"]).unwrap();
+        assert_eq!(block["kind"], "tool");
+        assert_eq!(block["text"], text);
+        let result = v.ok("block", json!({"id":block["id"]}));
+        let full: Value = serde_json::from_str(result["data"].as_str().unwrap()).unwrap();
+        assert_eq!(full["detail"]["rawInput"]["description"], description);
+        assert_eq!(
+            full["detail"]["_meta"]["terminal_exit"],
+            json!({"exit_code":exit})
+        );
+    }
+}
+
+#[test]
+fn streamed_file_reads_without_terminals_stay_foreground_tools() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("read files");
+    let done = v.idle();
+    assert!(done["state"].get("tasks").is_none());
+    let reads: Vec<_> = done["turns"][0]["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b["category"] == "read")
+        .map(|b| (b["kind"].as_str().unwrap(), b["text"].as_str().unwrap()))
+        .collect();
+    assert_eq!(reads, [("tool", "ticka"), ("tool", "tickb")]);
+}
+
+#[test]
+fn late_terminal_output_stays_on_the_original_tool_across_turns() {
+    let s = Session::claude();
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("launch command");
+    let launched = v.idle();
+    assert!(launched["state"].get("tasks").is_none());
+    let initial = &launched["turns"][0]["blocks"][2];
+    assert!(initial["id"].is_string());
+    assert_eq!(initial["kind"], "tool");
+    assert_eq!(initial["text"], "Command running in background with ID: 12");
+    v.submit("command ended");
+    let done = v.idle();
+    assert!(done["state"].get("tasks").is_none());
+    let finished = &done["turns"][0]["blocks"][2];
+    assert_eq!(finished["id"], initial["id"]);
+    assert_eq!(finished["kind"], "tool");
+    assert_eq!(finished["status"], "completed");
+    assert_eq!(
+        finished["text"],
+        "Command running in background with ID: 12ok"
+    );
+    assert!(finished.get("elapsed").is_none());
 }

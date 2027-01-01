@@ -84,7 +84,11 @@ pub fn installable(source: &Source<'_>, name: &str, output: Option<&str>, comman
         Source::Store(path) => {
             // --impure is needed for <nixpkgs>; restrict-eval hides every path
             // outside -I and makes builtins.getEnv return "".
+            // -I prepends to the search path. Restricted evaluation resolves
+            // every entry, so an ambient flake can fetch a channel even
+            // though the manifest already supplied nixpkgs.
             command
+                .args(["--option", "nix-path", ""])
                 .args(["--impure", "--option", "restrict-eval", "true", "-I"])
                 .arg(format!("nixpkgs={}", path.display()));
             match output {
@@ -274,6 +278,12 @@ mod tests {
             build.windows(2).any(|w| w == ["restrict-eval", "true"]),
             "{build:?}"
         );
+        for args in [&eval, &build] {
+            assert!(
+                args.windows(3).any(|w| w == ["--option", "nix-path", ""]),
+                "ambient search paths must be cleared: {args:?}"
+            );
+        }
         assert_eq!(build.last().unwrap(), "openssl^bin");
         assert_eq!(build[build.len() - 2], IMPORT);
     }

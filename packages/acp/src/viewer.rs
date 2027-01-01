@@ -204,6 +204,9 @@ pub enum Request {
         text: String,
     },
     Interrupt {},
+    Stop {
+        id: String,
+    },
     Continue {},
     Remove {
         id: String,

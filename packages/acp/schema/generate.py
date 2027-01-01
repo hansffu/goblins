@@ -39,6 +39,7 @@ methods = {
     "submit": ("text:string", "Accepted"),
     "steer": ("text:string", "Accepted"),
     "interrupt": ("", "Accepted"),
+    "stop": ("id:string", "Accepted"),
     "continue": ("", "Accepted"),
     "remove": ("id:string", "Accepted"),
     "answer": ("id:string option:string", "Accepted"),

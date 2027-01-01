@@ -318,6 +318,13 @@ RET on a vanished action must never submit an unfinished draft."
           (?/ (list (point) end goblins-acp-comint--commands))
           (?@ (when (< (point) end) (list (1+ (point)) end #'completion-file-name-table))))))))
 
+(defun goblins-acp-comint--visible-button (move)
+  "Skip links inside folded headings when moving with MOVE."
+  (let ((button (funcall move (point))))
+    (while (and button (invisible-p (button-start button)))
+      (setq button (funcall move (button-start button))))
+    button))
+
 (defun goblins-acp-comint-next ()
   "Complete input or visit the next activity or queue action."
   (interactive)
@@ -325,7 +332,7 @@ RET on a vanished action must never submit an unfinished draft."
            (>= (point) (goblins-acp-comint--input)) (goblins-acp-comint--complete))
       (completion-at-point)
     (when (>= (point) (goblins-acp-comint--input)) (goto-char (point-min)))
-    (let ((button (next-button (point)))
+    (let ((button (goblins-acp-comint--visible-button #'next-button))
           (block (agent-shell-ui-forward-block)))
       (cond ((and button (or (not block) (< (button-start button) block)))
              (goto-char (button-start button)))
@@ -334,7 +341,7 @@ RET on a vanished action must never submit an unfinished draft."
 (defun goblins-acp-comint-previous ()
   "Visit the previous queue action or activity."
   (interactive)
-  (let ((button (previous-button (point)))
+  (let ((button (goblins-acp-comint--visible-button #'previous-button))
         (block (agent-shell-ui-backward-block)))
     (cond ((and button (or (not block) (> (button-start button) block)))
            (goto-char (button-start button)))

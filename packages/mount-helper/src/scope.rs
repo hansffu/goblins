@@ -97,10 +97,10 @@ pub fn run() -> io::Result<i32> {
             // Held for the keeper's lifetime.
             std::mem::forget(alive_w);
         }
-        fs::write(
-            "/run/goblins-scope/ready",
-            unsafe { libc::getpid() }.to_string(),
-        )?;
+        // The supervisor reads the PID as soon as ready exists.
+        let pending = "/run/goblins-scope/ready.tmp";
+        fs::write(pending, unsafe { libc::getpid() }.to_string())?;
+        fs::rename(pending, "/run/goblins-scope/ready")?;
         loop {
             unsafe {
                 libc::pause();

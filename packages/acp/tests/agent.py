@@ -9,9 +9,9 @@ def send(**fields):
     print(json.dumps(dict(jsonrpc="2.0", **fields), ensure_ascii=False), flush=True)
 
 
-def update(kind, *, source=None, **fields):
+def update(session_update, *, source=None, **fields):
     send(method="session/update", params=dict(
-        sessionId=source or session, update=dict(sessionUpdate=kind, **fields)))
+        sessionId=source or session, update=dict(sessionUpdate=session_update, **fields)))
 
 
 def text(value, kind="agent_message_chunk"):
@@ -64,6 +64,8 @@ for line in sys.stdin:
             for part in ("ear", "lier"):
                 update("user_message_chunk", messageId="u1", content=dict(type="text", text=part))
             text("replayed")
+            update("subagent_update", sessionId="past", title="Past work", state=dict(state="running"))
+            update("subagent_update", sessionId="past", state=dict(state="idle", stopReason="end_turn"))
         if os.path.exists("ask-early"):
             with open("ask-early", encoding="utf-8") as early:
                 ask("ask", delivery=early.read() or None)
@@ -155,6 +157,63 @@ for line in sys.stdin:
             send(id="child-approval", method="session/request_permission",
                  params=dict(sessionId="child", toolCall=dict(toolCallId="shared", title="Read"),
                              options=[dict(optionId="yes", name="Allow", kind="allow_once")]))
+            continue
+        if prompt == "read files":
+            for key in ("a", "b"):
+                update("tool_call", title="Read file 'ticker'", toolCallId=key,
+                       kind="read", status="in_progress")
+                update("tool_call_update", toolCallId=key, _meta=dict(
+                    terminal_output_delta=dict(terminal_id=key, data="tick")))
+                update("tool_call_update", toolCallId=key, status="completed",
+                       rawOutput=dict(exit_code=0), _meta=dict(
+                           terminal_output_delta=dict(terminal_id=key, data=key)))
+            text("Finished reading")
+        if prompt == "launch command":
+            update("tool_call", toolCallId="late-task", title="Run tests", status="in_progress",
+                   _meta=dict(terminal_info=dict(terminal_id="late-task")))
+            update("tool_call_update", toolCallId="late-task", _meta=dict(
+                terminal_output_delta=dict(data="Command running in background with ID: 12")))
+            update("tool_call_update", toolCallId="late-task", status="completed")
+        if prompt == "command ended":
+            update("tool_call_update", toolCallId="late-task", _meta=dict(terminal_output_delta=dict(data="ok")))
+            update("tool_call_update", toolCallId="late-task", _meta=dict(terminal_exit=dict(exit_code=0)))
+        if prompt == "work":
+            for name in ("review", "research"):
+                update("subagent_update", sessionId=name, title=name.title(), cwd="/project",
+                       state=dict(state="running"), capabilities=dict(cancel={}) if name == "review" else {})
+            update("subagent_update", sessionId="research", capabilities=dict(cancel={}))
+            update("subagent_update", sessionId="research", capabilities=dict(cancel=None))
+            update("session_message_chunk", messageId="send", content=dict(type="text", text="partial"))
+            update("session_message", messageId="send", senderSessionId=session,
+                   recipientSessionId="review", content=[dict(type="text", text="Check")])
+            update("session_message", source="review", messageId="receive", senderSessionId=session,
+                   senderMessageId="send", recipientSessionId="review")
+            update("session_message_chunk", source="review", messageId="receive",
+                   content=dict(type="text", text=" this"))
+            update("session_message_chunk", source="review", messageId="follow", content=dict(type="text", text="More"))
+            update("session_message", source="review", messageId="follow", senderSessionId=session,
+                   recipientSessionId="review")
+            update("agent_message_chunk", source="review", content=dict(type="text", text="Checking"))
+            update("tool_call", source="review", title="Read file", toolCallId="reader", status="completed")
+            update("agent_message_chunk", source="review", content=dict(type="text", text=" done"))
+            for key in ("first", "second"):
+                update("tool_call", title=key, toolCallId=key, status="pending",
+                       _meta=dict(terminal_info=dict(terminal_id=key)))
+            for key in ("first", "second"):
+                update("tool_call_update", toolCallId=key, status="completed",
+                       _meta=dict(terminal_exit=dict(exit_code=0)))
+            for key in ("foreground", "background", "ongoing"):
+                update("tool_call", title="Run", toolCallId=key, status="in_progress",
+                       rawInput=dict(description="Build " + key, command="make test"),
+                       _meta=dict(terminal_info=dict(terminal_id=key)))
+                update("tool_call_update", toolCallId=key, _meta=dict(terminal_output_delta=dict(data="old")))
+                update("tool_call_update", toolCallId=key, _meta=dict(terminal_output=dict(data="new")))
+                if key == "foreground":
+                    update("tool_call_update", toolCallId=key, status="completed",
+                           _meta=dict(terminal_exit=dict(exit_code=0)))
+                if key == "background":
+                    update("tool_call_update", toolCallId=key, status="completed", rawOutput="running in background")
+            text("Continuing")
             continue
         if prompt == "watch":
             update("tool_call", toolCallId="watch", title="Watcher", status="in_progress")
@@ -292,6 +351,15 @@ for _ in range(400):
             finish()
         running = None
     elif method == "session/cancel":
+        if prompt == "work":
+            assert params == dict(sessionId="review")
+            update("state_update", source="review", state="idle", stopReason="cancelled")
+            for key, code in (("background", 1), ("ongoing", None)):
+                update("tool_call_update", toolCallId=key, _meta=dict(terminal_output_delta=dict(data=" tail")))
+                update("tool_call_update", toolCallId=key, _meta=dict(terminal_exit=dict(exit_code=code)))
+            finish()
+            running = None
+            continue
         if prompt == "paused background":
             update("tool_call_update", toolCallId="bg", status="failed")
             update("usage_update", used=2, size=100, cost=dict(amount=0, currency="USD"))

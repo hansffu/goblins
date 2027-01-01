@@ -855,7 +855,7 @@ Publication aims for 900 KiB of serialized snapshot data, port mappings included
 | =name=                                        | Configuration key                                                        |
 | =configuration=                               | Runtime manifest path                                                    |
 | =description=                                 | Configuration description                                                |
-| =protocol=                                    | Attachment protocol, =terminal= (default) or =acp=. Also present on =SandboxSession= and =sessions.status=. For ACP, wait for the relay’s =ready= notification before writing to the PTY. See [[file:guides/ACP.org][ACP]]. |
+| =protocol=                                    | Attachment protocol, =terminal= (default) or =acp=. Also present on =SandboxSession= and =sessions.status=. For ACP, wait for the relay’s =ready= notification before writing to the PTY. The separate [[file:VIEWER.org][viewer protocol]] describes subagent records and the =stop= request for a child session. See [[file:guides/ACP.org][ACP]]. |
 | =integration=                                 | The configuration's agent integration, such as =claude= or =codex=, or null: null until the goblin's sandbox has started, and for a configuration without one. Readers accept an absent field, from an older daemon, as null |
 | =state=                                       | =starting=, =running=, =stopping=, =stopped= or =failed=                 |
 | =agent_state=                                 | =unknown=, =idle=, =working=, =waiting-input= or =waiting-approval=      |

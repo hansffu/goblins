@@ -1948,6 +1948,7 @@ running; with a prefix argument STOP, they are stopped too."
   "Leave the Goblins workspace, remembering the selected goblin's buffers."
   (interactive)
   (goblins--remember-buffers)
+  (goblins--close-work)
   (dolist (window (window-list nil 'no-minibuf))
     (set-window-parameter window 'goblins-workspace nil)
     (when (goblins--window-key window)

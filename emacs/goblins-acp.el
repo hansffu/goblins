@@ -8,6 +8,7 @@
 (require 'goblins-acp-context)
 (require 'goblins-acp-links)
 (require 'goblins-acp-header)
+(require 'goblins-acp-work)
 (require 'goblins-views)
 (require 'goblins-terminal)
 
@@ -123,12 +124,15 @@
 (defun goblins-acp-view--close ()
   (goblins-acp-links-close)
   (setq goblins-acp-view--closing t)
+  (when goblins-acp-work--clock (cancel-timer goblins-acp-work--clock))
+  (when (buffer-live-p goblins-acp-work--buffer) (kill-buffer goblins-acp-work--buffer))
   (when goblins-acp--timer (cancel-timer goblins-acp--timer))
   (when goblins-acp-view--client (goblins-acp-client-close goblins-acp-view--client))
   (when goblins--session-key (goblins--forget-terminal)))
 
 (defun goblins-acp-view--folded-p (id)
-  (and (gethash id goblins-acp--blocks)
+  (and (not (member id goblins-acp-work--followed))
+       (gethash id goblins-acp--blocks)
        (not (member id goblins-acp-view--expanded))
        (not (cl-find id (plist-get goblins-acp--state :pending)
                      :key (lambda (item) (plist-get item :block)) :test #'equal))))
@@ -138,29 +142,38 @@
   (when goblins-acp--seq
     (when (< (point) goblins-acp-comint--panel)
       (setq goblins-acp-view--unread-page nil))
-    (maphash
-     (lambda (id pos)
-       (when-let* ((at (marker-position pos)))
-         (let ((open (member id goblins-acp-view--expanded)))
-           (cond
-            ((and open (invisible-p at))
-             (setq goblins-acp-view--expanded (delete id goblins-acp-view--expanded))
-             (when (goblins-acp-view--folded-p id) (goblins-acp--collapse id)))
-            ((and (not open) (not (invisible-p at)))
-             (push id goblins-acp-view--expanded)
-             (unless (gethash id goblins-acp--details) (goblins-acp--fetch id)))))))
-     goblins-acp--blocks)))
+    (let (changed)
+      (maphash
+       (lambda (id pos)
+         (when-let* ((at (marker-position pos)))
+           (let ((open (member id goblins-acp-view--expanded)))
+             (cond
+              ((and open (invisible-p at))
+               (setq changed t goblins-acp-view--expanded (delete id goblins-acp-view--expanded))
+               (when (goblins-acp-view--folded-p id) (goblins-acp--collapse id)))
+              ((and (not open) (not (invisible-p at)))
+               (setq changed t)
+               (push id goblins-acp-view--expanded)
+               (unless (gethash id goblins-acp--details) (goblins-acp--fetch id)))))))
+       goblins-acp--blocks)
+      (when changed (goblins-acp-work--sync)))))
 
 (defun goblins-acp-view--full (block)
   (let ((detail (gethash (goblins-acp--id block) goblins-acp--details)))
     (if (consp detail) detail block)))
 
 (defun goblins-acp-view--action-p (block)
-  (member (plist-get block :kind) '("thought" "tool" "subagent")))
+  (member (plist-get block :kind) '("thought" "tool")))
 
 (defun goblins-acp-view--rows ()
   "Describe immutable display rows in transcript order."
-  (let (rows)
+  (let ((hidden (make-hash-table :test #'equal))
+        (children (plist-get goblins-acp--state :subagents))
+        rows)
+    (mapc (lambda (child)
+            (mapc (lambda (part) (puthash (goblins-acp--id part) t hidden)) (plist-get child :parts))
+            (puthash (goblins-acp--id child) (goblins-acp-work--running-p child) hidden))
+          children)
     (when goblins-acp--cursor (push (list 'history goblins-acp--cursor) rows))
     (cl-labels
         ((turn (item)
@@ -174,7 +187,8 @@
                (mapc #'turn (cdr group)))
              (when-let* ((before (plist-get item :before)))
                (push (list 'older id before) rows))
-             (let ((blocks (append (plist-get item :blocks) nil)))
+             (let ((blocks (cl-remove-if (lambda (b) (gethash (goblins-acp--id b) hidden))
+                                         (append (plist-get item :blocks) nil))))
                (while blocks
                  (let* ((block (pop blocks))
                         (speaker (if (equal (plist-get block :kind) "user") 'user 'agent)))
@@ -188,7 +202,13 @@
                            (push (goblins-acp-view--full (pop blocks)) members))
                          (push (list 'group (goblins-acp--id block) (nreverse members)
                                      (and active (null blocks))) rows))
-                     (push (list 'block (goblins-acp-view--full block) active) rows))))))))
+                     (let* ((id (goblins-acp--id block))
+                            (child (goblins-acp--find id children))
+                            (full (goblins-acp-view--full block)))
+                       (when child
+                         (setq full (append (list :work child :summary (goblins-acp-work--conversation child nil))
+                                            full)))
+                       (push (list 'block full active) rows)))))))))
       (mapc #'turn goblins-acp--turns))
     (nreverse rows)))
 
@@ -229,17 +249,18 @@
            'keymap goblins-acp-comint--button-map
            'action
            (lambda (_)
-             (let* ((file (when (and goblins--session-key (stringp path)
-                                     (not (string-match-p "[[:cntrl:]]" path)))
-                            (concat (goblins-acp--host) (car (goblins-acp--link-target path)))))
-                    (default-directory temporary-file-directory)
-                    (buffer (agent-shell-diff
-                             :diffs (list (list (cons :file file) (cons :old old) (cons :new new))))))
-               ;; Decisions belong to the live permission buttons in chat.
-               (with-current-buffer buffer
-                 (setq header-line-format
-                       (list "  " (string-replace "%" "%%" label)
-                             "    RET open file    C-x k close"))))))))
+             (with-current-buffer (or goblins-acp-work--parent (current-buffer))
+               (let* ((file (when (and goblins--session-key (stringp path)
+                                       (not (string-match-p "[[:cntrl:]]" path)))
+                              (concat (goblins-acp--host) (car (goblins-acp--link-target path)))))
+                      (default-directory temporary-file-directory)
+                      (buffer (agent-shell-diff
+                               :diffs (list (list (cons :file file) (cons :old old) (cons :new new))))))
+                 ;; Decisions belong to the live permission buttons in chat.
+                 (with-current-buffer buffer
+                   (setq header-line-format
+                         (list "  " (string-replace "%" "%%" label)
+                               "    RET open file    C-x k close")))))))))
     (concat (propertize label 'face 'diff-file-header) "  " button "\n"
             (condition-case nil
                 (goblins-acp-view--hunks old new)
@@ -268,7 +289,8 @@
 (defun goblins-acp-view--fragment (block &optional group label)
   (let* ((id (plist-get block :id))
          (kind (plist-get block :kind))
-         (body (goblins-acp-view--tool-text block))
+         (work (plist-get block :work))
+         (body (if work (goblins-acp-work--summary block) (goblins-acp-view--tool-text block)))
          (start (point)))
     (save-restriction
       (narrow-to-region (point-min) start)
@@ -277,14 +299,15 @@
         :block-id id :group-id group :group-label label
         :label-left
         (propertize
-         (pcase kind
-           ("thought" "Thought")
-           ("subagent"
-            (concat "Subagent"
-                    (when-let* ((title (plist-get block :title))) (concat ": " (goblins--safe title)))
-                    (when-let* ((status (plist-get block :status))) (concat " · " (goblins--safe status)))))
-           (_ (string-join (delq nil (list (goblins-acp-comint--tool-label block)
-                                           (goblins--safe (or (plist-get block :title) "Tool")))) " ")))
+         (if work (goblins-acp-work--heading work)
+           (pcase kind
+             ("thought" "Thought")
+             ("subagent"
+              (concat "Subagent"
+                      (when-let* ((title (plist-get block :title))) (concat ": " (goblins--safe title)))
+                      (when-let* ((status (plist-get block :status))) (concat " · " (goblins--safe status)))))
+             (_ (string-join (delq nil (list (goblins-acp-comint--tool-label block)
+                                             (goblins--safe (or (plist-get block :title) "Tool")))) " "))))
          'goblins-action-heading id)
         :body (propertize (if (string-empty-p body)
                               (if (eq t (plist-get block :truncated)) "Loading…" "No output")
@@ -694,12 +717,6 @@ Agent Shell's own label formatter requires an Agent Shell session."
              (goblins-acp-view--send "respond" params nil)))
          (list 'respond id choice))))))
 
-(defun goblins-acp-view--subagents ()
-  (cl-remove-if (lambda (child)
-                  (member (plist-get child :status)
-                          '("idle" "completed" "failed" "cancelled" "stopped" "unknown")))
-                (append (plist-get goblins-acp--state :subagents) nil)))
-
 (defun goblins-acp-continue ()
   "Resume the paused queue after a failed turn."
   (interactive)
@@ -711,14 +728,7 @@ Agent Shell's own label formatter requires an Agent Shell session."
   (when-let* ((err (or goblins-acp--error (plist-get goblins-acp--state :error))))
     (insert (propertize (concat "  " (goblins--safe err) "\n\n") 'face 'warning)))
   (when goblins-acp--seq
-    (dolist (child (goblins-acp-view--subagents))
-      (insert (propertize "  Subagent  " 'face 'agent-shell-section-heading)
-              (goblins--safe (or (plist-get child :title) (plist-get child :name)
-                                 (plist-get child :sessionId)))
-              "  " (propertize (goblins--safe (plist-get child :status)) 'face 'agent-shell-secondary)
-              (if-let* ((description (plist-get child :description)))
-                  (concat " · " (goblins--safe description)) "")
-              "\n\n"))
+    (goblins-acp-work--panel)
     (when (equal goblins-acp-view--status "paused")
       (goblins-acp-comint--button "Continue" (lambda (_) (goblins-acp-continue)) 'continue)
       (insert "\n\n"))
@@ -784,6 +794,7 @@ Agent Shell's own label formatter requires an Agent Shell session."
 
 (defun goblins-acp-view--render ()
   (goblins-acp-view--evict)
+  (goblins-acp-work--sync)
   (goblins-acp-view--transcript)
   (when goblins-acp-links--cache (agent-shell-markdown-rerender-images))
   (goblins-acp-view--restore)
@@ -801,7 +812,11 @@ Agent Shell's own label formatter requires an Agent Shell session."
                             ((not (gethash id goblins-acp--details))))
                   (goblins-acp--fetch id)))
               pending)))
-    (let ((panel (list pending (goblins-acp-view--subagents)
+    (goblins-acp-work--start-clock)
+    ;; Child transcript updates belong to the work buffer. Replacing the
+    ;; decision panel on each new part would displace a reader's selection.
+    (let ((panel (list pending (mapcar (lambda (item) (plist-put (copy-sequence item) :parts nil))
+                                       (goblins-acp-work--running))
                        (plist-get goblins-acp--state :queue)
                        (plist-get goblins-acp--state :commands)
                        (plist-get goblins-acp--state :error)
@@ -879,6 +894,8 @@ Agent Shell's own label formatter requires an Agent Shell session."
               header-line-format (unless (memq agent-shell-header-style '(nil none))
                                    '(:eval (goblins-acp-header goblins-acp-view--status))))
   (add-hook 'window-size-change-functions #'goblins-acp-view--layout nil t)
+  (add-hook 'window-size-change-functions #'goblins-acp-work--refit nil t)
+  (add-hook 'window-buffer-change-functions #'goblins-acp-work--refit nil t)
   (add-hook 'window-scroll-functions #'goblins-acp-view--scroll nil t)
   (add-hook 'after-change-functions #'goblins-acp-context--after-edit nil t)
   (add-hook 'post-command-hook #'goblins-acp-view--visibility nil t)

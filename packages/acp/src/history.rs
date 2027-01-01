@@ -38,15 +38,23 @@ fn patch(b: &mut Block, text: &str, detail: Option<Value>) {
         if let Some(category) = d["kind"].as_str() {
             b.category = Some(category.chars().take(64).collect())
         }
-        if b.kind == "subagent" && !d["entries"].is_array() {
+        let meta = &d["_meta"];
+        // A terminal exit can carry a cancellation notice after unrelated
+        // progress metadata. Keep the output and store the notice in detail.
+        let streamed = b.detail.as_ref().is_some_and(|old| {
+            old["_meta"]["terminal_output"].is_object()
+                || old["_meta"]["terminal_output_delta"].is_object()
+        });
+        let preserve_output = !b.text.is_empty()
+            && (meta["terminal_exit"].is_object() || (streamed && d["rawOutput"].is_string()));
+        if let Some(output) = meta["terminal_output"]["data"].as_str() {
+            b.text = output.into();
+        } else if b.kind == "subagent" && !d["entries"].is_array() {
             b.text.push_str(text)
-        } else if !text.is_empty() {
+        } else if !text.is_empty() && !preserve_output {
             b.text = text.into()
         }
-        if let Some(delta) = d
-            .pointer("/_meta/terminal_output_delta/data")
-            .and_then(Value::as_str)
-        {
+        if let Some(delta) = meta["terminal_output_delta"]["data"].as_str() {
             b.text.push_str(delta);
         }
         if let (Some(Value::Object(old)), Some(new)) = (&mut b.detail, d.as_object()) {
@@ -319,6 +327,50 @@ impl History {
         self.child_messages.clear();
         Ok(())
     }
+    pub fn message(&mut self, id: &str, text: &str, chunk: bool, has_content: bool) -> Result<()> {
+        let previous: Option<String> = self
+            .db
+            .query_row("SELECT body FROM blocks WHERE id=?", [id], |r| r.get(0))
+            .optional()?;
+        let mut block: Block = if let Some(body) = previous {
+            serde_json::from_str(&body)?
+        } else {
+            Block {
+                id: id.into(),
+                kind: "message".into(),
+                revision: 0,
+                text: String::new(),
+                truncated: false,
+                title: None,
+                status: None,
+                category: None,
+                detail: None,
+            }
+        };
+        if !has_content && block.revision > 0 {
+            return Ok(());
+        }
+        if !chunk {
+            block.text.clear();
+        }
+        patch(&mut block, text, None);
+        self.db.execute(
+            "INSERT OR REPLACE INTO blocks VALUES(?,?)",
+            params![id, serde_json::to_string(&block)?],
+        )?;
+        if self.follows.contains(id) {
+            self.changes.push(Change::Invalidate {
+                id: id.into(),
+                revision: block.revision,
+            });
+        }
+        Ok(())
+    }
+
+    pub fn keyed(&self, key: &str) -> Option<&Block> {
+        self.current.as_ref()?.blocks.get(*self.tools.get(key)?)
+    }
+
     pub fn permission_block(&mut self, tool: &Value) -> Option<String> {
         self.current.as_ref()?;
         tool.get("toolCallId")?;
@@ -539,4 +591,38 @@ impl History {
             next: (end < body.len()).then_some(end as u64),
         })
     }
+}
+
+#[test]
+fn cancelled_tool_keeps_output_across_progress_updates() -> Result<()> {
+    use serde_json::json;
+
+    let mut history = History::new()?;
+    history.begin(true)?;
+    let mut update =
+        |text, detail| history.update("tool", text, Some(detail), Some("build".into()));
+    update(
+        "",
+        json!({"status":"in_progress", "_meta":{"terminal_info":{"terminal_id":"build"}}}),
+    );
+    update(
+        "",
+        json!({"_meta":{"terminal_output_delta":{"data":"compile error"}}}),
+    );
+    update("", json!({"_meta":{"claudeCode":{"progress":true}}}));
+    update(
+        "Cancelled",
+        json!({
+            "status":"failed", "content":[{"content":{"type":"text","text":"Cancelled"}}],
+            "_meta":{"terminal_exit":{"exit_code":null}}
+        }),
+    );
+    let block = history.keyed("build").unwrap();
+    assert_eq!(block.text, "compile error");
+    assert_eq!(block.status.as_deref(), Some("failed"));
+    assert_eq!(
+        block.detail.as_ref().unwrap()["content"][0]["content"]["text"],
+        "Cancelled"
+    );
+    Ok(())
 }
