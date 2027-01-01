@@ -9,9 +9,9 @@ def send(**fields):
     print(json.dumps(dict(jsonrpc="2.0", **fields), ensure_ascii=False), flush=True)
 
 
-def update(kind, *, source=None, **fields):
+def update(session_update, *, source=None, **fields):
     send(method="session/update", params=dict(
-        sessionId=source or session, update=dict(sessionUpdate=kind, **fields)))
+        sessionId=source or session, update=dict(sessionUpdate=session_update, **fields)))
 
 
 def text(value, kind="agent_message_chunk"):
