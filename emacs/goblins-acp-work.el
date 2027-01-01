@@ -8,10 +8,12 @@
   "Show explicit Open and Stop buttons beside running work."
   :group 'goblins-acp :type 'boolean)
 (defcustom goblins-acp-work-placement 'below
-  "Where to split the workspace's agent window for a work buffer."
+  "Where to split the workspace's agent window for a work buffer.
+With `right', split below instead when the agent window is under 100 columns."
   :group 'goblins-acp :type '(choice (const below) (const right)))
 
 (defvar-local goblins-acp-work--expanded nil)
+(defvar-local goblins-acp-work--width nil "Width used for the visible running rows.")
 (defvar-local goblins-acp-work--buffer nil)
 (defvar-local goblins-acp-work--item nil)
 (defvar-local goblins-acp-work--followed nil)
@@ -71,13 +73,18 @@
                                   (max 0 (- (floor (float-time)) start)))))))
     (format "%d:%02d" (/ seconds 60) (% seconds 60))))
 
+(defun goblins-acp-work--width ()
+  "Fit the shared text to the narrowest window displaying this chat."
+  (when-let* ((windows (get-buffer-window-list nil nil t)))
+    (apply #'min (mapcar #'window-body-width windows))))
+
 (defun goblins-acp-work--row (item)
   (let* ((start (point)) (id (goblins-acp--id item))
          (label (goblins-acp-work--label item))
          (stopping (eq t (plist-get item :stopping)))
          (suffix (if stopping "  Stopping…" ""))
-         (width (max 12 (- (window-body-width (get-buffer-window))
-                           (if goblins-acp-show-work-buttons 38 24))))
+         (width (max 1 (- (or goblins-acp-work--width 80)
+                          (if goblins-acp-show-work-buttons 38 24))))
          (title (truncate-string-to-width (goblins-acp-work--title item)
                                           (max 1 (- width (string-width suffix))) nil nil "…"))
          (open (lambda (_) (goblins-acp-work--open item)))
@@ -110,8 +117,30 @@
        'keymap goblins-acp-comint--button-map 'face 'agent-shell-section-heading)
       (insert "\n"))
     (when goblins-acp-work--expanded
+      (setq goblins-acp-work--width (goblins-acp-work--width))
       (mapc #'goblins-acp-work--row items))
     (insert "\n")))
+
+(defun goblins-acp-work--refit (window)
+  "Resize only the work rows, leaving decisions and queued text intact."
+  (with-current-buffer (window-buffer window)
+    (when-let* (goblins-acp--seq
+                goblins-acp-work--expanded
+                (width (goblins-acp-work--width))
+                ((not (equal width goblins-acp-work--width)))
+                (start (text-property-not-all goblins-acp-comint--panel (goblins-acp-comint--input)
+                                              'goblins-work nil)))
+      (setq goblins-acp-work--width width)
+      (goblins-acp-comint--output
+       (lambda ()
+         (save-excursion
+           (goto-char start)
+           ;; The model may already contain a newer, unrendered batch.
+           (while-let ((item (get-text-property (point) 'goblins-work)))
+             (delete-region (point) (line-beginning-position 2))
+             (goblins-acp-work--row item))
+           (add-text-properties start (point)
+                                '(read-only t field output front-sticky (read-only) rear-nonsticky t))))))))
 
 (defun goblins-acp-work--name (id)
   (if-let* ((child (cl-find id (plist-get goblins-acp--state :subagents)

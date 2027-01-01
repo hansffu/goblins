@@ -814,7 +814,10 @@ Agent Shell's own label formatter requires an Agent Shell session."
                   (goblins-acp--fetch id)))
               pending)))
     (goblins-acp-work--start-clock)
-    (let ((panel (list pending (goblins-acp-work--running)
+    ;; Child transcript updates belong to the work buffer. Replacing the
+    ;; decision panel on each new part would displace a reader's selection.
+    (let ((panel (list pending (mapcar (lambda (item) (plist-put (copy-sequence item) :parts nil))
+                                       (goblins-acp-work--running))
                        (plist-get goblins-acp--state :queue)
                        (plist-get goblins-acp--state :commands)
                        (plist-get goblins-acp--state :error)
@@ -892,6 +895,8 @@ Agent Shell's own label formatter requires an Agent Shell session."
               header-line-format (unless (memq agent-shell-header-style '(nil none))
                                    '(:eval (goblins-acp-header goblins-acp-view--status))))
   (add-hook 'window-size-change-functions #'goblins-acp-view--layout nil t)
+  (add-hook 'window-size-change-functions #'goblins-acp-work--refit nil t)
+  (add-hook 'window-buffer-change-functions #'goblins-acp-work--refit nil t)
   (add-hook 'window-scroll-functions #'goblins-acp-view--scroll nil t)
   (add-hook 'after-change-functions #'goblins-acp-context--after-edit nil t)
   (add-hook 'post-command-hook #'goblins-acp-view--visibility nil t)
