@@ -18,8 +18,20 @@
              (eq (window-buffer window) (current-buffer)))
     (let ((width (goblins-acp-webkit-demo--width window)))
       (pcase-dolist (`(,_ . ,widget) goblins-acp-webkit-demo--widgets)
-        (when (and widget (/= width (aref (xwidget-info widget) 2)))
+        (when (and widget (not (xwidget-get widget 'callback))
+                   (/= width (aref (xwidget-info widget) 2)))
           (xwidget-resize widget width 412))))))
+
+(defun goblins-acp-webkit-demo--loaded (widget event)
+  "Fit the chart to its window once WebKit has finished loading."
+  (when (and (eq event 'load-changed)
+             (equal (nth 3 last-input-event) "load-finished")
+             (xwidget-live-p widget))
+    (xwidget-put widget 'callback nil)
+    (when-let* ((buffer (xwidget-buffer widget))
+                (window (get-buffer-window buffer t)))
+      (with-current-buffer buffer
+        (goblins-acp-webkit-demo--resize window)))))
 
 (defun goblins-acp-webkit-demo-prune (&optional all)
   "Release browsers on collapse, eviction or snapshot replacement."
@@ -31,12 +43,16 @@
 (defun goblins-acp-webkit-demo--browser (id html)
   (or (cdr (assoc id goblins-acp-webkit-demo--widgets))
       (let* ((window (or (get-buffer-window nil t) (selected-window)))
-             (widget (make-xwidget 'webkit "Test duration"
-                                   (goblins-acp-webkit-demo--width window) 412)))
+             ;; Start a pixel short so the first fit changes the GTK allocation
+             ;; even when the Emacs window has stayed the same size.
+             (width (max 1 (1- (goblins-acp-webkit-demo--width window))))
+             (widget (make-xwidget 'webkit "Test duration" width 412)))
         (unless widget (error "Could not create WebKit widget"))
         (set-xwidget-query-on-exit-flag widget nil)
+        (xwidget-put widget 'callback #'goblins-acp-webkit-demo--loaded)
         (xwidget-webkit-load-html widget html)
         (setf (alist-get id goblins-acp-webkit-demo--widgets nil nil #'equal) widget)
+        (add-hook 'window-buffer-change-functions #'goblins-acp-webkit-demo--resize nil t)
         (add-hook 'window-size-change-functions #'goblins-acp-webkit-demo--resize nil t)
         widget)))
 
