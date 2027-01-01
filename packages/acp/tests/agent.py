@@ -158,6 +158,16 @@ for line in sys.stdin:
                  params=dict(sessionId="child", toolCall=dict(toolCallId="shared", title="Read"),
                              options=[dict(optionId="yes", name="Allow", kind="allow_once")]))
             continue
+        if prompt == "read files":
+            for key in ("a", "b"):
+                update("tool_call", title="Read file 'ticker'", toolCallId=key,
+                       kind="read", status="in_progress")
+                update("tool_call_update", toolCallId=key, _meta=dict(
+                    terminal_output_delta=dict(terminal_id=key, data="tick")))
+                update("tool_call_update", toolCallId=key, status="completed",
+                       rawOutput=dict(exit_code=0), _meta=dict(
+                           terminal_output_delta=dict(terminal_id=key, data=key)))
+            text("Finished reading")
         if prompt == "launch command":
             update("tool_call", toolCallId="late-task", title="Run tests", status="in_progress",
                    _meta=dict(terminal_info=dict(terminal_id="late-task")))

@@ -1317,6 +1317,24 @@ fn work_tracks_child_messages_and_only_terminals_that_outlive_the_call() {
 }
 
 #[test]
+fn streamed_file_reads_without_terminals_stay_foreground_tools() {
+    let s = Session::start(&[]);
+    let mut v = s.connect();
+    v.snapshot();
+    v.submit("read files");
+    let done = v.idle();
+    assert!(done["state"]["tasks"][0].is_null());
+    let reads: Vec<_> = done["turns"][0]["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b["category"] == "read")
+        .map(|b| (b["kind"].as_str().unwrap(), b["text"].as_str().unwrap()))
+        .collect();
+    assert_eq!(reads, [("tool", "ticka"), ("tool", "tickb")]);
+}
+
+#[test]
 fn task_terminal_survives_parent_turn_and_keeps_its_original_block() {
     let s = Session::claude();
     let mut v = s.connect();

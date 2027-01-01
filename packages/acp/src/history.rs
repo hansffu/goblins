@@ -45,11 +45,13 @@ fn patch(b: &mut Block, text: &str, detail: Option<Value>) {
         }
         let meta = &d["_meta"];
         let old = b.detail.as_ref().unwrap_or(&Value::Null);
-        let terminal = old["terminal"] == true
-            || ["terminal_info", "terminal_output", "terminal_output_delta"]
-                .iter()
-                .any(|key| meta[*key].is_object());
-        if terminal {
+        // Output deltas can also carry ordinary reads and searches. Only
+        // terminal_info declares a terminal that can outlive the tool call.
+        let terminal = old["terminal"] == true || meta["terminal_info"].is_object();
+        if terminal
+            || meta["terminal_output"].is_object()
+            || meta["terminal_output_delta"].is_object()
+        {
             if let Some(output) = meta["terminal_output"]["data"].as_str() {
                 b.text = output.into();
             }
