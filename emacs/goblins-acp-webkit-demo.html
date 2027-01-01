@@ -1,0 +1,116 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Test duration</title>
+<style>
+* { box-sizing: border-box }
+body { margin: 0; padding: 16px 20px; background: #1c2029; color: #e1e6ef;
+       font: 14px monospace; border: 1px solid #424958; height: 370px; color-scheme: dark }
+header, nav, footer { display: flex; align-items: center; gap: 14px; height: 34px }
+header { justify-content: space-between }
+strong { font-size: 17px }
+small { color: #a6afc2 }
+button, select, summary { font: inherit; cursor: pointer; background: #292f3b;
+                          border: 1px solid #535f73; border-radius: 5px; padding: 5px 9px }
+button:hover, summary:hover { border-color: #7adcf5 }
+nav { margin: 6px 0 }
+details { position: relative }
+#menu { position: absolute; top: 33px; z-index: 1; background: #262e3e;
+        border: 1px solid #70cfee; border-radius: 5px; padding: 5px; width: 155px }
+label { display: block; padding: 6px; cursor: pointer }
+label:hover { background: #394459 }
+input { accent-color: #72d9fc }
+svg { display: block; width: 100%; height: 215px; cursor: crosshair; touch-action: none }
+text { font: 12px monospace; fill: #a6afc2 }
+footer { font-size: 13px; white-space: nowrap }
+@media (max-width: 540px) {
+  body { padding: 12px 6px; font-size: 12px }
+  nav, footer { gap: 5px }
+  footer { font-size: 11px; flex-wrap: wrap }
+  strong { font-size: 14px }
+}
+</style>
+<header><strong>Test duration</strong><small>Sample data · seconds</small></header>
+<nav>
+  <details><summary>Suites</summary><div id="menu"></div></details>
+  <select aria-label="Run range"><option value="30">Last 30 runs</option>
+    <option value="15">Last 15 runs</option><option value="10">Last 10 runs</option></select>
+  <button>Reset</button>
+</nav>
+<svg aria-label="Test durations by run"></svg>
+<footer></footer>
+<script>
+const suites = [
+  {name: 'Rust', color: '#ffae55', base: 22},
+  {name: 'Emacs', color: '#63dfeb', base: 8},
+  {name: 'Python', color: '#c594ff', base: 14}
+];
+const chart = document.querySelector('svg');
+const menu = document.querySelector('details');
+const range = document.querySelector('select');
+const footer = document.querySelector('footer');
+let selected = 124;
+for (const suite of suites) {
+  const label = document.createElement('label');
+  label.style.color = suite.color;
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.checked = box.defaultChecked = suite.name !== 'Python';
+  box.onchange = () => draw();
+  suite.box = box;
+  label.append(box, ' ' + suite.name);
+  document.querySelector('#menu').append(label);
+}
+function duration(suite, run) {
+  if (run === 124) return suite.name === 'Rust' ? 36 : suite.base;
+  return Math.round(suite.base * (1 + .10 * Math.sin(run * 1.4 + suite.base) + .05 * Math.cos(run * 2.6)));
+}
+function draw(run = selected) {
+  const w = chart.clientWidth - 50;
+  const first = 131 - Number(range.value);
+  const x = n => 32 + w * (n - first) / (130 - first);
+  const y = s => 186 - s * 4.3;
+  let svg = '';
+  for (let s = 0; s <= 40; s += 10) {
+    svg += '<path stroke="#3c4556" d="M32 '+y(s)+'h'+w+'"/>';
+    svg += '<text x="4" y="'+(y(s)+4)+'">'+s+'</text>';
+  }
+  const runs = Array.from({length: Number(range.value)}, (_, i) => first + i);
+  for (const n of runs) {
+    if ((130-n) % (w < 450 ? 5 : 3) === 0)
+      svg += '<text text-anchor="middle" x="'+x(n)+'" y="207">'+n+'</text>';
+  }
+  svg += '<path stroke="#adb8cd" stroke-dasharray="4 4" d="M'+x(run)+' 10V186"/>';
+  footer.textContent = 'Run #' + run;
+  for (const suite of suites) {
+    if (!suite.box.checked) continue;
+    const points = runs.map(n => x(n)+','+y(duration(suite,n))).join(' ');
+    const s = duration(suite, run);
+    svg += '<polyline fill="none" stroke-width="3" stroke="'+suite.color+'" points="'+points+'"/>';
+    svg += '<circle r="5" stroke="white" fill="'+suite.color+'" cx="'+x(run)+'" cy="'+y(s)+'"/>';
+    const value = document.createElement('span');
+    value.style.color = suite.color;
+    value.textContent = suite.name + ' ' + s + 's';
+    footer.append(value);
+  }
+  chart.innerHTML = svg;
+  if (!footer.children.length) footer.textContent = 'Select a suite to plot';
+}
+function at(event) {
+  const fraction = (event.clientX - chart.getBoundingClientRect().left - 32) / (chart.clientWidth - 50);
+  return 130 - Math.round((1 - Math.min(1, Math.max(0, fraction))) * (range.value - 1));
+}
+chart.onpointermove = event => draw(at(event));
+chart.onpointerleave = () => draw();
+chart.onclick = event => { selected = at(event); draw(); };
+range.onchange = () => { selected = Math.max(selected, 131 - range.value); draw(); };
+document.onclick = event => { if (!menu.contains(event.target)) menu.open = false; };
+document.querySelector('button').onclick = () => {
+  selected = 124;
+  range.value = '30';
+  for (const suite of suites) suite.box.checked = suite.box.defaultChecked;
+  draw();
+};
+window.onresize = () => draw();
+draw();
+</script>
