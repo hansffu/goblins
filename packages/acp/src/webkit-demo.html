@@ -26,6 +26,9 @@ article { padding: 16px 20px; background: #1c2029; color: #e1e6ef;
 header, nav, footer { display: flex; align-items: center; gap: 14px; height: 34px }
 header { justify-content: space-between }
 #scrub { width: min(28vw, 230px) }
+#entry { width: 5em; height: 28px; font: inherit; text-align: center;
+         border: 1px solid #72d9fc; border-radius: 4px; background: #282f3a; color: white }
+#entry:invalid { border-color: #ffae55 }
 @media (max-width: 650px) { small { display: none } }
 strong { font-size: 17px }
 small { color: #a6afc2 }
@@ -52,7 +55,8 @@ footer { font-size: 13px; white-space: nowrap }
 </style>
 <article>
 <header><strong>Test duration</strong><small>Sample data · seconds</small>
-  <label>Run <input id="scrub" type="range" min="101" max="130" value="124" aria-label="Scrub runs"></label>
+  <label>Run <input id="entry" type="text" inputmode="numeric" maxlength="3" pattern="10[1-9]|11[0-9]|12[0-9]|130" required hidden>
+    <input id="scrub" type="range" min="101" max="130" value="124" aria-label="Scrub runs"></label>
 </header>
 <nav>
   <details><summary>Suites</summary><div id="menu"></div></details>
@@ -147,6 +151,24 @@ function startChart() {
     draw();
     report();
   }
+  const entry = document.querySelector('#entry');
+  function edit(action) {
+    if (action === 'start') {
+      scrub.hidden = true;
+      entry.hidden = false;
+      entry.value = selected;
+      entry.focus();
+      entry.select();
+    } else {
+      if (action === 'apply' && entry.validity.valid) pin(Number(entry.value));
+      entry.hidden = true;
+      scrub.hidden = false;
+    }
+  }
+  if (parent === window) window.editDirect = edit;
+  else window.onmessage = event => {
+    if (event.source === parent) edit(event.data);
+  };
   chart.onclick = event => pin(at(event));
   scrub.oninput = () => pin(scrub.valueAsNumber);
   function report() {
@@ -186,15 +208,22 @@ function startChart() {
   report();
 }
 
-// Sandboxed srcdoc frames have opaque origins. Only pass sample run numbers.
+// Sandboxed srcdoc frames have opaque origins. Pass only edit commands and sample selections.
 function showSelection({run, count}) {
   if (Number.isInteger(run) && run >= 101 && run <= 130 && [10, 15, 30].includes(count))
     document.querySelector('output').textContent = 'Run #' + run + ' · ' + count + ' runs';
+}
+function editRun(action) {
+  buttons.forEach(button => button.disabled = action === 'start');
+  const frame = main.querySelector('iframe');
+  if (frame) frame.contentWindow.postMessage(action, '*');
+  else window.editDirect(action);
 }
 function relay() {
   const child = document.querySelector('iframe');
   window.onmessage = event => {
     if (event.source === child.contentWindow) parent.postMessage(event.data, '*');
+    else if (event.source === parent) child.contentWindow.postMessage(event.data, '*');
   };
 }
 function frame(html) {
@@ -210,6 +239,7 @@ function switchMode(depth) {
   buttons.forEach((button, i) => button.setAttribute('aria-pressed', i === depth));
   document.querySelector('output').textContent = 'Loading…';
   window.onmessage = window.onresize = document.onclick = document.onkeydown = null;
+  window.editDirect = null;
   main.replaceChildren();
   if (!depth) {
     main.append(page.content.cloneNode(true));

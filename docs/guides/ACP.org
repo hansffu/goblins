@@ -95,6 +95,8 @@ Scroll near the top to load older messages automatically. Customize =goblins-acp
 
 In a fresh ACP session built from this checkout, ask the agent to use the =webkit-demo= repository skill. When the turn finishes, click =Show chart= or press =RET= on it in graphical Emacs with WebKit xwidgets. The viewer fetches the bundled page from the headless client and displays it in the reply. Use =Page= if the native dropdown opens in the wrong position. Hiding the chart or detaching discards the interactive selection. Reattach to the running goblin and open the chart again at its original position. The [[file:../VIEWER.org::*Block retrieval][viewer protocol]] describes the trigger and page verification.
 
+Goblins loads the demo library at startup. Click =Edit run= beside =Hide chart=, type a run number in the displayed range (try =129=), and press =RET= to update the chart. Press =Escape= or =C-g= to cancel. The field takes keyboard input only while editing and leaves the chat draft intact.
+
 * Answer the agent's questions
 
 Claude, Codex and their MCP servers can ask questions inline. Press =RET= or click to select a radio button, toggle a checkbox or edit a field. Single-choice fields start with the default or the first option. Select an optional choice again to clear it. Press =Submit= to send your answers. If the goblin refuses the answer, you can correct it and try again.

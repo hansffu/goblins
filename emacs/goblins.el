@@ -3412,4 +3412,5 @@ With a prefix argument, choose the daemon: an endpoint or a state directory."
 (require 'goblins-presets)
 ;; The status buffer's overview.
 (require 'goblins-dashboard)
+(require 'goblins-acp-webkit-demo)
 ;;; goblins.el ends here
