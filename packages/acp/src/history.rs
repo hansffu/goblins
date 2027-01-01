@@ -39,16 +39,19 @@ fn patch(b: &mut Block, text: &str, detail: Option<Value>) {
             b.category = Some(category.chars().take(64).collect())
         }
         let meta = &d["_meta"];
-        // Keep a launch receipt in rawOutput from overwriting streamed output.
+        // A terminal exit can carry a cancellation notice after unrelated
+        // progress metadata. Keep the output and store the notice in detail.
         let streamed = b.detail.as_ref().is_some_and(|old| {
             old["_meta"]["terminal_output"].is_object()
                 || old["_meta"]["terminal_output_delta"].is_object()
         });
+        let preserve_output = !b.text.is_empty()
+            && (meta["terminal_exit"].is_object() || (streamed && d["rawOutput"].is_string()));
         if let Some(output) = meta["terminal_output"]["data"].as_str() {
             b.text = output.into();
         } else if b.kind == "subagent" && !d["entries"].is_array() {
             b.text.push_str(text)
-        } else if !text.is_empty() && !(streamed && d["rawOutput"].is_string()) {
+        } else if !text.is_empty() && !preserve_output {
             b.text = text.into()
         }
         if let Some(delta) = meta["terminal_output_delta"]["data"].as_str() {
@@ -588,4 +591,38 @@ impl History {
             next: (end < body.len()).then_some(end as u64),
         })
     }
+}
+
+#[test]
+fn cancelled_tool_keeps_output_across_progress_updates() -> Result<()> {
+    use serde_json::json;
+
+    let mut history = History::new()?;
+    history.begin(true)?;
+    let mut update =
+        |text, detail| history.update("tool", text, Some(detail), Some("build".into()));
+    update(
+        "",
+        json!({"status":"in_progress", "_meta":{"terminal_info":{"terminal_id":"build"}}}),
+    );
+    update(
+        "",
+        json!({"_meta":{"terminal_output_delta":{"data":"compile error"}}}),
+    );
+    update("", json!({"_meta":{"claudeCode":{"progress":true}}}));
+    update(
+        "Cancelled",
+        json!({
+            "status":"failed", "content":[{"content":{"type":"text","text":"Cancelled"}}],
+            "_meta":{"terminal_exit":{"exit_code":null}}
+        }),
+    );
+    let block = history.keyed("build").unwrap();
+    assert_eq!(block.text, "compile error");
+    assert_eq!(block.status.as_deref(), Some("failed"));
+    assert_eq!(
+        block.detail.as_ref().unwrap()["content"][0]["content"]["text"],
+        "Cancelled"
+    );
+    Ok(())
 }
