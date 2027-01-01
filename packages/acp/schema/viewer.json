@@ -167,12 +167,6 @@
             "type": "object"
           }
         },
-        "tasks": {
-          "type": "array",
-          "items": {
-            "type": "object"
-          }
-        },
         "error": {
           "anyOf": [
             {
@@ -223,11 +217,6 @@
         },
         "category": {
           "type": "string"
-        },
-        "elapsed": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 18446744073709551615
         },
         "detail": {
           "type": "object"

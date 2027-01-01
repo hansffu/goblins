@@ -249,7 +249,6 @@ fn main() -> Result<()> {
             commands: vec![],
             usage: None,
             subagents: vec![],
-            tasks: None,
             error: None,
         },
     };
@@ -757,7 +756,6 @@ impl Client {
                         Some("end_turn" | "stop_sequence")
                     );
                 let queue_empty = self.state.queue.is_empty();
-                self.promote_tasks(None);
                 self.history.end(success)?;
                 if success || self.cancelling {
                     if self.state.status != "paused" {
@@ -799,14 +797,6 @@ impl Client {
             ));
         }
         scoped
-    }
-
-    fn promote_tasks(&mut self, completed: Option<&str>) {
-        let tasks = self.history.promote_tasks(&self.session, completed);
-        if !tasks.is_empty() {
-            self.state.tasks.get_or_insert_default().extend(tasks);
-            self.changed = true;
-        }
     }
 
     // Only references travel with state. Bodies use the same paged block
@@ -918,32 +908,14 @@ impl Client {
         }
         if matches!(kind, "tool_call" | "tool_call_update") {
             let tool = self.scoped_tool(session, u);
-            let key = history::tool_key(&tool);
-            if root
-                && tool["_meta"]["terminal_exit"].is_object()
-                && let Some(tasks) = &mut self.state.tasks
-            {
-                tasks.retain(|t| t["key"] != key);
-                self.changed = true;
-            }
             self.update(&tool)?;
             if !root {
-                self.child_part(session, &key, "tool", 0);
-            } else if u["status"] == "completed" {
-                self.promote_tasks(Some(&key));
+                self.child_part(session, &history::tool_key(&tool), "tool", 0);
             }
             return Ok(());
         }
         if matches!(kind, "session_message" | "session_message_chunk") {
             return self.session_message(session, u);
-        }
-        if root
-            && matches!(
-                kind,
-                "agent_message_chunk" | "agent_message" | "agent_thought_chunk" | "plan"
-            )
-        {
-            self.promote_tasks(None);
         }
         if kind == "subagent_update" || (!root && kind == "state_update") {
             let id = if kind == "subagent_update" {

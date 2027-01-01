@@ -13,11 +13,7 @@ pub fn tool_key(tool: &Value) -> String {
 fn preview(b: &Block) -> Block {
     let end = b
         .text
-        .floor_char_boundary(if matches!(b.kind.as_str(), "tool" | "task") {
-            256
-        } else {
-            PREVIEW
-        });
+        .floor_char_boundary(if b.kind == "tool" { 256 } else { PREVIEW });
     Block {
         id: b.id.clone(),
         kind: b.kind.clone(),
@@ -27,7 +23,6 @@ fn preview(b: &Block) -> Block {
         title: b.title.clone(),
         status: b.status.clone(),
         category: b.category.clone(),
-        elapsed: b.elapsed,
         detail: None,
     }
 }
@@ -44,73 +39,20 @@ fn patch(b: &mut Block, text: &str, detail: Option<Value>) {
             b.category = Some(category.chars().take(64).collect())
         }
         let meta = &d["_meta"];
-        let old = b.detail.as_ref().unwrap_or(&Value::Null);
-        // Output deltas can also carry ordinary reads and searches. Only
-        // terminal_info declares a terminal that can outlive the tool call.
-        let terminal = old["terminal"] == true || meta["terminal_info"].is_object();
-        if terminal
-            || meta["terminal_output"].is_object()
-            || meta["terminal_output_delta"].is_object()
-        {
-            if let Some(output) = meta["terminal_output"]["data"].as_str() {
-                b.text = output.into();
-            }
-            if let Some(delta) = meta["terminal_output_delta"]["data"].as_str() {
-                b.text.push_str(delta);
-            }
+        // Keep a launch receipt in rawOutput from overwriting streamed output.
+        let streamed = b.detail.as_ref().is_some_and(|old| {
+            old["_meta"]["terminal_output"].is_object()
+                || old["_meta"]["terminal_output_delta"].is_object()
+        });
+        if let Some(output) = meta["terminal_output"]["data"].as_str() {
+            b.text = output.into();
         } else if b.kind == "subagent" && !d["entries"].is_array() {
             b.text.push_str(text)
-        } else if !text.is_empty() {
+        } else if !text.is_empty() && !(streamed && d["rawOutput"].is_string()) {
             b.text = text.into()
         }
-        let exit = meta["terminal_exit"].clone();
-        let mut d = d;
-        if terminal {
-            d["terminal"] = Value::Bool(true);
-            if old["started"].is_null() {
-                d["started"] = serde_json::json!(crate::now());
-            }
-        }
-        if exit.is_object() {
-            d["exit"] = exit.clone();
-        }
-        if d["background"] == true || b.kind == "task" {
-            // The launch acknowledgement can arrive on the terminal channel
-            // before the first snapshot of actual command output.
-            if d["background"] == true
-                && b.text.starts_with("Command running in background with ID:")
-            {
-                b.text.clear();
-            }
-            b.kind = "task".into();
-            if exit.is_object() && b.elapsed.is_none() {
-                b.elapsed = old["started"]
-                    .as_u64()
-                    .map(|start| crate::now().saturating_sub(start));
-            }
-            if let Some(title) = old["rawInput"]["description"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-            {
-                b.title = Some(title.chars().take(256).collect());
-            }
-            b.status = Some(
-                if d["background"] == true {
-                    "running"
-                } else if !exit.is_object() {
-                    old["status"].as_str().unwrap_or("running")
-                } else if !exit["signal"].is_null() {
-                    "stopped"
-                } else {
-                    match exit["exit_code"].as_i64() {
-                        Some(0) => "done",
-                        Some(_) => "failed",
-                        None => "finished",
-                    }
-                }
-                .into(),
-            );
-            d["status"] = serde_json::json!(b.status);
+        if let Some(delta) = meta["terminal_output_delta"]["data"].as_str() {
+            b.text.push_str(delta);
         }
         if let (Some(Value::Object(old)), Some(new)) = (&mut b.detail, d.as_object()) {
             old.extend(new.clone());
@@ -361,7 +303,7 @@ impl History {
             self.publish(&t)?;
             for (key, i) in &self.tools {
                 let b = &t.blocks[*i];
-                if matches!(b.kind.as_str(), "tool" | "subagent" | "task") {
+                if matches!(b.kind.as_str(), "tool" | "subagent") {
                     self.db.execute(
                         "INSERT OR REPLACE INTO block_keys VALUES(?,?,?)",
                         params![key, t.id, b.id],
@@ -399,7 +341,6 @@ impl History {
                 title: None,
                 status: None,
                 category: None,
-                elapsed: None,
                 detail: None,
             }
         };
@@ -425,31 +366,6 @@ impl History {
 
     pub fn keyed(&self, key: &str) -> Option<&Block> {
         self.current.as_ref()?.blocks.get(*self.tools.get(key)?)
-    }
-
-    // A foreground result normally includes terminal_exit. A terminal still
-    // open when the agent moves on belongs to independent background work.
-    pub fn promote_tasks(&mut self, session: &str, completed: Option<&str>) -> Vec<Value> {
-        let keys: Vec<_> = self
-            .tools
-            .keys()
-            .filter(|key| {
-                let b = self.keyed(key).unwrap();
-                let Some(d) = &b.detail else { return false };
-                b.kind == "tool"
-                    && d["sessionId"] == session
-                    && b.status.as_deref() != Some("failed")
-                    && d["terminal"] == true
-                    && d["exit"].is_null()
-                    && completed.is_none_or(|k| k == *key)
-            })
-            .cloned()
-            .collect();
-        keys.into_iter().map(|key| {
-            self.update("tool", "", Some(serde_json::json!({"background":true})), Some(key.clone()));
-            let b = self.keyed(&key).unwrap();
-            serde_json::json!({"id":b.id, "key":key, "title":b.title, "started":b.detail.as_ref().unwrap()["started"], "status":"running"})
-        }).collect()
     }
 
     pub fn permission_block(&mut self, tool: &Value) -> Option<String> {
@@ -515,7 +431,6 @@ impl History {
                 title: None,
                 status: None,
                 category: None,
-                elapsed: None,
                 truncated: false,
                 detail: None,
             });

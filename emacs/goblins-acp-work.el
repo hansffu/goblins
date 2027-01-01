@@ -1,4 +1,4 @@
-;;; goblins-acp-work.el --- Child conversations and background commands -*- lexical-binding: t; no-byte-compile: t; -*-
+;;; goblins-acp-work.el --- Subagent conversations -*- lexical-binding: t; no-byte-compile: t; -*-
 
 (require 'goblins-acp-model)
 (require 'goblins-acp-comint)
@@ -27,13 +27,9 @@ With `right', split below instead when the agent window is under 100 columns."
   (member (plist-get item :status) '("running" "working" "requires_action" "in_progress" "pending")))
 
 (defun goblins-acp-work--running ()
-  (append (seq-filter #'goblins-acp-work--running-p (plist-get goblins-acp--state :subagents))
-          (append (plist-get goblins-acp--state :tasks) nil)))
+  (seq-filter #'goblins-acp-work--running-p (plist-get goblins-acp--state :subagents)))
 
-(defun goblins-acp-work--label (item)
-  (if (or (plist-get item :sessionId) (equal (plist-get item :kind) "subagent"))
-      (propertize "Subagent" 'face 'font-lock-type-face)
-    (propertize "Task" 'face 'font-lock-function-name-face)))
+(defconst goblins-acp-work--label (propertize "Subagent" 'face 'font-lock-type-face))
 
 (defun goblins-acp-work--title (item)
   (goblins--safe (or (plist-get item :title) (plist-get item :sessionId) "Command")))
@@ -43,15 +39,13 @@ With `right', split below instead when the agent window is under 100 columns."
   (let ((item (or row (get-text-property (point) 'goblins-work))))
     (with-current-buffer (or goblins-acp-work--parent (current-buffer))
       (let* ((target (or item goblins-acp-work--item))
-             (id (plist-get target :sessionId))
              (child (goblins-acp--find (goblins-acp--id target) (goblins-acp-work--running))))
         (cond
-         ((not id) (user-error "This agent cannot stop background tasks"))
          ((not child) (user-error "This subagent has finished"))
          ((eq t (plist-get child :stopping)) (message "Already stopping"))
          ((not (eq t (plist-get child :cancel))) (user-error "This subagent cannot be stopped"))
          ((y-or-n-p (format "Stop %s? " (goblins-acp-work--title child)))
-          (goblins-acp-view--send "stop" (list :id id) nil)))))))
+          (goblins-acp-view--send "stop" (list :id (plist-get child :sessionId)) nil)))))))
 
 (defvar-keymap goblins-acp-work--map
   :parent goblins-acp-comint--button-map
@@ -62,14 +56,10 @@ With `right', split below instead when the agent window is under 100 columns."
         goblins-acp-view--panel nil)
   (goblins-acp-view--render))
 
-(defun goblins-acp-work--count (n name)
-  (when (> n 0) (format "%d %s%s" n name (if (= n 1) "" "s"))))
-
 (defun goblins-acp-work--elapsed (item)
   (when-let* ((seconds (or (plist-get item :elapsed)
                            (and (goblins-acp-work--running-p item)
-                                (when-let* ((start (or (plist-get item :started)
-                                                       (plist-get (plist-get item :detail) :started))))
+                                (when-let* ((start (plist-get item :started)))
                                   (max 0 (- (floor (float-time)) start)))))))
     (format "%d:%02d" (/ seconds 60) (% seconds 60))))
 
@@ -80,7 +70,7 @@ With `right', split below instead when the agent window is under 100 columns."
 
 (defun goblins-acp-work--row (item)
   (let* ((start (point)) (id (goblins-acp--id item))
-         (label (goblins-acp-work--label item))
+         (label goblins-acp-work--label)
          (stopping (eq t (plist-get item :stopping)))
          (suffix (if stopping "  Stopping…" ""))
          (width (max 1 (- (or goblins-acp-work--width 80)
@@ -107,12 +97,10 @@ With `right', split below instead when the agent window is under 100 columns."
 
 (defun goblins-acp-work--panel ()
   (when-let* ((items (goblins-acp-work--running)))
-    (let ((children (seq-count (lambda (it) (plist-get it :sessionId)) items)))
+    (let ((count (length items)))
       (insert-text-button
-       (concat (if goblins-acp-work--expanded "▾ " "▸ ") "Running  "
-               (string-join (delq nil (list (goblins-acp-work--count children "subagent")
-                                            (goblins-acp-work--count (- (length items) children) "task")))
-                            " · "))
+       (format "%s Running  %d subagent%s" (if goblins-acp-work--expanded "▾" "▸")
+               count (if (= count 1) "" "s"))
        'action #'goblins-acp-work--toggle 'goblins-action 'running
        'keymap goblins-acp-comint--button-map 'face 'agent-shell-section-heading)
       (insert "\n"))
@@ -211,19 +199,6 @@ With `right', split below instead when the agent window is under 100 columns."
     (concat (when-let* ((cwd (plist-get item :cwd))) (concat (goblins--safe cwd) "\n\n"))
             (if parts (string-join (nreverse parts) "\n\n") "No messages"))))
 
-(defun goblins-acp-work--body (item full)
-  (if (plist-get item :sessionId)
-      (goblins-acp-work--conversation item full)
-    (let ((block (gethash (goblins-acp--id item) goblins-acp--details)))
-      (if (not (consp block)) "Loading…"
-        (let* ((input (plist-get (plist-get block :detail) :rawInput))
-               (command (and (listp input) (plist-get input :command)))
-               (output (plist-get block :text)))
-          (concat "$ " (if (stringp command) command (goblins-acp-work--title item)) "\n\n"
-                  (if full output
-                    (let ((lines (split-string (string-trim-right output) "\n")))
-                      (concat (when (length> lines 5) "…\n") (string-join (last lines 5) "\n"))))))))))
-
 (defun goblins-acp-work--heading (work)
   (let* ((status (or (plist-get work :stopReason) (plist-get work :status)))
          (outcome (cond ((eq t (plist-get work :stopping)) "Stopping…")
@@ -237,7 +212,7 @@ With `right', split below instead when the agent window is under 100 columns."
                  ("failed" (goblins-acp-comint--tool-label '(:status "failed")))
                  ("stopped" (propertize "■" 'face 'warning))
                  ("ended" (propertize "–" 'face 'shadow)))))
-    (concat (and mark (concat mark " ")) (goblins-acp-work--label work) "  "
+    (concat (and mark (concat mark " ")) goblins-acp-work--label "  "
             (goblins-acp-work--title work) " · " outcome
             (when-let* ((time (goblins-acp-work--elapsed work))) (concat "  " time)))))
 
@@ -245,7 +220,7 @@ With `right', split below instead when the agent window is under 100 columns."
   (let ((work (plist-get block :work)))
     (concat (plist-get block :summary) "\n\n"
             (with-temp-buffer
-              (insert-text-button (if (plist-get work :sessionId) "Open conversation" "Full output")
+              (insert-text-button "Open conversation"
                                   'action (lambda (_) (goblins-acp-work--open work))
                                   'keymap goblins-acp-comint--button-map)
               (buffer-string)))))
@@ -259,7 +234,7 @@ With `right', split below instead when the agent window is under 100 columns."
     (quit-window t)))
 
 (define-derived-mode goblins-acp-work-mode special-mode "Goblins Work"
-  "Read a running or finished assignment or command."
+  "Read a running or finished subagent conversation."
   (keymap-local-set "TAB" #'forward-button)
   (keymap-local-set "<backtab>" #'backward-button)
   (keymap-local-set "q" #'goblins-acp-work--quit)
@@ -312,7 +287,7 @@ With `right', split below instead when the agent window is under 100 columns."
 
 (defun goblins-acp-work--refresh (item)
   (goblins-acp-work--header item)
-  (let ((text (goblins-acp-work--body item t)))
+  (let ((text (goblins-acp-work--conversation item t)))
     (with-current-buffer goblins-acp-work--buffer
       (unless (equal text goblins-acp-work--last)
         (let ((inhibit-read-only t) (here (point)) (follow (eobp))
@@ -332,12 +307,9 @@ With `right', split below instead when the agent window is under 100 columns."
   (when goblins-acp--seq
     (let ((children (plist-get goblins-acp--state :subagents)) wanted)
       (when goblins-acp-work--item
-        (let ((id (goblins-acp--id goblins-acp-work--item)))
-          (let ((detail (gethash id goblins-acp--details)))
-            (setq goblins-acp-work--item (or (goblins-acp--find id children)
-                                             (and (consp detail) (equal (plist-get detail :kind) "task") detail)
-                                             goblins-acp-work--item)))
-          (push id wanted)))
+        (setq goblins-acp-work--item
+              (or (goblins-acp--find (goblins-acp--id goblins-acp-work--item) children)
+                  goblins-acp-work--item)))
       (mapc (lambda (child)
               (let* ((id (goblins-acp--id child))
                      (full (equal id (goblins-acp--id goblins-acp-work--item))))

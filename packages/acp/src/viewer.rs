@@ -51,8 +51,6 @@ pub struct State {
     pub commands: Vec<Command>,
     pub usage: Option<serde_json::Value>,
     pub subagents: Vec<serde_json::Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tasks: Option<Vec<serde_json::Value>>,
     pub error: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -68,8 +66,6 @@ pub struct Block {
     pub status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub elapsed: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<serde_json::Value>,
 }

@@ -1903,24 +1903,31 @@ input()"
     (should (equal (plist-get (car sent) :params) '(:id "q" :action "decline")))))
 
 (defun goblins-acp-test--work (&optional finished outcome)
-  "Show one child and one command in the current attached test viewer."
+  "Show two subagents and a shell tool in the current attached test viewer."
   (let* ((child (list :id "c" :sessionId "checker" :parentSessionId "root"
                       :title "Review parser" :started (- (floor (float-time)) 42)
                       :status (if finished "idle" "running") :elapsed (and finished 42) :cancel t
                       :stopReason (and finished "end_turn")
                       :parts [(:id "m" :role "message" :senderSessionId "root" :recipientSessionId "checker")
                               (:id "r" :role "tool") (:id "c" :role "answer")]))
-         (task (list :id "tt" :kind "task" :title "Run unit tests" :started (- (floor (float-time)) 21)
-                     :status (if finished (or outcome "done") "running") :elapsed (and finished 21) :revision 2 :truncated t
-                     :text "one\ntwo\nthree\nfour\nfive\nsix" :detail '(:rawInput (:command "make test"))))
+         (runner (list :id "tt" :sessionId "runner" :parentSessionId "root"
+                       :title "Run unit tests" :started (- (floor (float-time)) 21)
+                       :status (if finished "idle" "running") :elapsed (and finished 21)
+                       :stopReason (and finished (or outcome "end_turn"))
+                       :parts [(:id "tt" :role "answer")]))
+         (result '(:id "tt" :kind "subagent" :title "Run unit tests" :revision 2 :truncated t
+                   :text "make test\none\ntwo\nthree\nfour\nfive\nsix"))
+         (shell (list :id "sh" :kind "tool" :category "execute" :title "Build project"
+                      :status (if finished "completed" "in_progress") :revision (if finished 2 1)
+                      :text "one\ntwo\nthree\nfour\nfive\nsix" :detail '(:rawInput (:command "make all"))))
          (answer '(:id "c" :kind "subagent" :title "Review parser" :revision 2 :text "Looks good"))
          (tool '(:id "r" :kind "tool" :title "Read parser.rs" :category "read" :status "completed" :text "fn parse()" :revision 1)))
-    (dolist (block (list task answer tool '(:id "m" :kind "message" :text "Check the parser")))
+    (dolist (block (list shell result answer tool '(:id "m" :kind "message" :text "Check the parser")))
       (puthash (goblins-acp--id block) block goblins-acp--details))
     (setq goblins-acp--turns (list (list :id "turn" :kind "human" :active :false
                                         :blocks (vector '(:id "u" :kind "user" :text "Check this change")
-                                                        answer tool task))))
-    (goblins-acp-test--state :subagents (vector child) :tasks (unless finished (vector task)))))
+                                                        answer tool result shell))))
+    (goblins-acp-test--state :subagents (vector child runner))))
 
 (ert-deftest goblins-acp-work-refits-on-display-and-resize ()
   (goblins-acp-test--viewer
@@ -1974,14 +1981,14 @@ input()"
       (goblins-acp-test--work)
       (goblins-acp-test--state :pending [(:id "approval" :title "Checker: Read" :block "r"
                                          :options [(:id "yes" :label "Allow")])])
-      (goblins-acp-test--press "Running  1 subagent · 1 task")
+      (goblins-acp-test--press "Running  2 subagents")
       (goto-char (point-min))
       (search-forward "Subagent")
       (should (eq 'font-lock-type-face (get-text-property (1- (point)) 'face)))
       (search-forward "Review parser")
       (let ((column (current-column)))
-        (search-forward "Task")
-        (should (eq 'font-lock-function-name-face (get-text-property (1- (point)) 'face)))
+        (search-forward "Subagent")
+        (should (eq 'font-lock-type-face (get-text-property (1- (point)) 'face)))
         (search-forward "Run unit tests")
         (should (= (- column (length "Review parser")) (- (current-column) (length "Run unit tests")))))
       (let ((stop (save-excursion (search-backward " Stop ") (button-at (point)))))
@@ -1996,12 +2003,12 @@ input()"
       (let ((child (copy-sequence (car (goblins-acp-work--running)))))
         (setf (plist-get child :parts)
               (vconcat (plist-get child :parts) [(:id "next" :role "tool")]))
-        (goblins-acp-test--state :subagents (vector child)))
+        (goblins-acp-test--state :subagents (vector child (cadr (goblins-acp-work--running)))))
       (should (equal (buffer-substring-no-properties (mark) (point)) "Checker: Read"))
       (goto-char (point-min))
       (should (get-text-property (text-property-not-all (point) (point-max) 'goblins-clock nil) 'display)))))
 
-(ert-deftest goblins-acp-work-finished-task-refetches-after-quit ()
+(ert-deftest goblins-acp-work-finished-subagent-refetches-after-quit ()
   (goblins-acp-test--viewer
     (goblins-acp-test--work)
     (let ((parent (current-buffer)))
@@ -2010,10 +2017,15 @@ input()"
       (with-current-buffer parent
         (goblins-acp-view--render)
         (should-not (gethash "tt" goblins-acp--details))
-        (goblins-acp-test--change
-         (list :type "state" :state (plist-put (copy-sequence goblins-acp--state) :tasks []))
-         '(:type "block" :turnId "turn" :block (:id "tt" :kind "task" :title "Run unit tests"
-                                                :revision 3 :status "done" :elapsed 28 :text "" :truncated t)))
+        (let ((children (copy-sequence (plist-get goblins-acp--state :subagents)))
+              (state (copy-sequence goblins-acp--state)))
+          (aset children 1 (copy-sequence (aref children 1)))
+          (setf (plist-get (aref children 1) :status) "idle"
+                (plist-get (aref children 1) :elapsed) 28)
+          (goblins-acp-test--change
+           (list :type "state" :state (plist-put state :subagents children))
+           '(:type "block" :turnId "turn" :block (:id "tt" :kind "subagent" :title "Run unit tests"
+                                                  :revision 3 :status "idle" :text "" :truncated t))))
         (goto-char (point-min))
         (search-forward "Run unit tests")
         (call-interactively (key-binding (kbd "RET")))
@@ -2023,9 +2035,8 @@ input()"
         (goblins-acp-test--answer
          (plist-get (car sent) :id)
          (list :id "tt" :revision 3 :offset 0 :next nil
-               :data (json-serialize '(:id "tt" :kind "task" :title "Run unit tests" :status "done"
-                                       :elapsed 28 :revision 3 :truncated :false :text "Final output"
-                                       :detail (:rawInput (:command "make test"))))))
+               :data (json-serialize '(:id "tt" :kind "subagent" :title "Run unit tests" :status "idle"
+                                       :revision 3 :truncated :false :text "Final output"))))
         (goto-char (point-min))
         (search-forward "Final output")
         (should-not (invisible-p (match-beginning 0)))))))
@@ -2034,7 +2045,8 @@ input()"
   (goblins-acp-test--viewer
     (goblins-acp-test--work 'finished)
     (should (string-search "Review parser · done  0:42" (buffer-string)))
-    (should (string-search "$ make test\n\n…\ntwo" (buffer-string)))
+    (should (string-search "make all" (buffer-string)))
+    (should (string-search "one\ntwo\nthree\nfour\nfive\nsix" (buffer-string)))
     (goblins-acp-test--work 'finished "finished")
     (should (string-search "Run unit tests · ended  0:21" (buffer-string)))
     (goblins-acp-test--work 'finished "failed")
@@ -2106,7 +2118,13 @@ input()"
   (goblins-acp-test--viewer
     (goblins-acp-test--work)
     (should-not (string-search "Review parser" (buffer-string)))
-    (goblins-acp-test--press "Running  1 subagent · 1 task")
+    (should (= 1 (goblins-acp-test--shown "Build project")))
+    (goblins-acp-test--press "Build project")
+    (goblins-acp-view--visibility)
+    (should (member "sh" goblins-acp-view--expanded))
+    (should (= 1 (goblins-acp-test--shown "make all")))
+    (should (= 1 (goblins-acp-test--shown "one\ntwo\nthree\nfour\nfive\nsix")))
+    (goblins-acp-test--press "Running  2 subagents")
     (should (= 1 (goblins-acp-test--shown "Review parser")))
     (should-not (string-search "Read parser.rs" (buffer-string)))
     (goto-char (point-min))
@@ -2126,10 +2144,13 @@ input()"
         (with-current-buffer parent
           (goblins-acp-test--work t)
           (should-not (string-search "Running  " (buffer-string)))
-          (should (string-search "Task  Run unit tests · done" (buffer-string)))
+          (should (string-search "Subagent  Run unit tests · done" (buffer-string)))
           (should (string-search "Parent → Review parser" (buffer-string)))
           (should-not (string-search "Read parser.rs" (buffer-string)))
-          (should (string-search "two\nthree\nfour\nfive\nsix" (buffer-string))))
+          (goto-char (point-min))
+          (search-forward "Build project")
+          (search-forward "two\nthree\nfour\nfive\nsix")
+          (should-not (invisible-p (match-beginning 0))))
         (should (= 3 (point)))
         (call-interactively (key-binding "q"))
         (should-not (buffer-live-p work))))))
@@ -2138,13 +2159,13 @@ input()"
   (goblins-acp-test--viewer
     (let ((goblins-acp-show-work-buttons t))
       (goblins-acp-test--work)
-      (goblins-acp-test--press "Running  1 subagent · 1 task")
+      (goblins-acp-test--press "Running  2 subagents")
       (should (= 2 (goblins-acp-test--shown " Open ")))
       (should (= 1 (goblins-acp-test--shown " Stop ")))
       (goto-char (point-min))
       (search-forward "Run unit tests")
       (should-error (call-interactively (key-binding "x")) :type 'user-error)
-      (goblins-acp-test--state :tasks [])
+      (goblins-acp-test--state :subagents (vector (car (goblins-acp-work--running))))
       (should (string-search "Review parser" (buffer-string)))
       (goblins-acp-test--press "Running  1 subagent")
       (goblins-acp-test--work)
@@ -2160,7 +2181,7 @@ input()"
     (should (looking-at-p ".*Run unit tests"))
     (call-interactively (key-binding (kbd "RET")))
     (goblins-acp-comint-next)
-    (should (equal (button-label (button-at (point))) "Full output"))
+    (should (equal (button-label (button-at (point))) "Open conversation"))
     (call-interactively (key-binding (kbd "RET")))
     (should (derived-mode-p 'goblins-acp-work-mode))
     (should (string-search "one\ntwo" (buffer-string)))

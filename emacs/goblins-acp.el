@@ -174,7 +174,6 @@
             (mapc (lambda (part) (puthash (goblins-acp--id part) t hidden)) (plist-get child :parts))
             (puthash (goblins-acp--id child) (goblins-acp-work--running-p child) hidden))
           children)
-    (mapc (lambda (task) (puthash (goblins-acp--id task) t hidden)) (plist-get goblins-acp--state :tasks))
     (when goblins-acp--cursor (push (list 'history goblins-acp--cursor) rows))
     (cl-labels
         ((turn (item)
@@ -205,10 +204,10 @@
                                      (and active (null blocks))) rows))
                      (let* ((id (goblins-acp--id block))
                             (child (goblins-acp--find id children))
-                            (work (or child (and (equal (plist-get block :kind) "task") block)))
                             (full (goblins-acp-view--full block)))
-                       (when work
-                         (setq full (append (list :work work :summary (goblins-acp-work--body work nil)) full)))
+                       (when child
+                         (setq full (append (list :work child :summary (goblins-acp-work--conversation child nil))
+                                            full)))
                        (push (list 'block full active) rows)))))))))
       (mapc #'turn goblins-acp--turns))
     (nreverse rows)))
@@ -426,7 +425,7 @@ Agent Shell's own label formatter requires an Agent Shell session."
     (`(block ,block ,active)
      (let ((text (plist-get block :text)) (id (plist-get block :id)))
        (pcase (plist-get block :kind)
-         ((or "thought" "tool" "subagent" "task") (goblins-acp-view--fragment block))
+         ((or "thought" "tool" "subagent") (goblins-acp-view--fragment block))
          ("user"
           (insert (propertize (goblins-acp-comint--with-thumbnails text)
                               'goblins-acp-comint-prompt t 'line-prefix "  " 'wrap-prefix "  ")
