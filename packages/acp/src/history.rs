@@ -27,6 +27,7 @@ fn preview(b: &Block) -> Block {
         title: b.title.clone(),
         status: b.status.clone(),
         category: b.category.clone(),
+        elapsed: b.elapsed,
         detail: None,
     }
 }
@@ -80,6 +81,11 @@ fn patch(b: &mut Block, text: &str, detail: Option<Value>) {
                 b.text.clear();
             }
             b.kind = "task".into();
+            if exit.is_object() && b.elapsed.is_none() {
+                b.elapsed = old["started"]
+                    .as_u64()
+                    .map(|start| crate::now().saturating_sub(start));
+            }
             if let Some(title) = old["rawInput"]["description"]
                 .as_str()
                 .filter(|s| !s.is_empty())
@@ -391,6 +397,7 @@ impl History {
                 title: None,
                 status: None,
                 category: None,
+                elapsed: None,
                 detail: None,
             }
         };
@@ -506,6 +513,7 @@ impl History {
                 title: None,
                 status: None,
                 category: None,
+                elapsed: None,
                 truncated: false,
                 detail: None,
             });

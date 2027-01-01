@@ -184,6 +184,12 @@ for line in sys.stdin:
             update("agent_message_chunk", source="review", content=dict(type="text", text="Checking"))
             update("tool_call", source="review", title="Read file", toolCallId="reader", status="completed")
             update("agent_message_chunk", source="review", content=dict(type="text", text=" done"))
+            for key in ("first", "second"):
+                update("tool_call", title=key, toolCallId=key, status="pending",
+                       _meta=dict(terminal_info=dict(terminal_id=key)))
+            for key in ("first", "second"):
+                update("tool_call_update", toolCallId=key, status="completed",
+                       _meta=dict(terminal_exit=dict(exit_code=0)))
             for key in ("foreground", "background", "ongoing"):
                 update("tool_call", title="Run", toolCallId=key, status="in_progress",
                        rawInput=dict(description="Build " + key, command="make test"),

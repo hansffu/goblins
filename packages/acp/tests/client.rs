@@ -912,6 +912,7 @@ fn subagent_sessions_keep_separate_text_controls_and_tool_ids() {
         v.submit("delegate");
         let pending = v.until(|s| s["state"]["pending"][0].is_object());
         let decision = &pending["state"]["pending"][0];
+        assert_eq!(decision["title"], "Checker: Read");
         assert_eq!(decision["block"], pending["turns"][0]["blocks"][4]["id"]);
         v.ok("answer", json!({"id":decision["id"],"option":"yes"}));
         let done = v.idle();
@@ -1291,6 +1292,10 @@ fn work_tracks_child_messages_and_only_terminals_that_outlive_the_call() {
     assert_eq!(done["state"]["subagents"][1]["status"], "running");
     assert_eq!(done["state"]["tasks"], json!([]));
     let blocks = done["turns"][0]["blocks"].as_array().unwrap();
+    for title in ["first", "second"] {
+        let parallel = blocks.iter().find(|b| b["title"] == title).unwrap();
+        assert_eq!(parallel["kind"], "tool");
+    }
     let fg = blocks.iter().find(|b| b["title"] == "Run").unwrap();
     assert_eq!(fg["kind"], "tool");
     assert_eq!(fg["text"], "new");
@@ -1327,4 +1332,5 @@ fn task_terminal_survives_parent_turn_and_keeps_its_original_block() {
     assert_eq!(finished["id"], task["id"]);
     assert_eq!(finished["status"], "done");
     assert_eq!(finished["text"], "ok");
+    assert!(finished["elapsed"].is_u64());
 }

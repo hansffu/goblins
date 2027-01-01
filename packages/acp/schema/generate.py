@@ -18,7 +18,7 @@ records = {
     "State": ("status:string queue:Queued[] pending:Pending[] controls:Control[] "
               "commands:Command[] usage:?object subagents:object[] tasks?:object[] error:?string"),
     "Block": ("id:string kind:string revision:integer text:string truncated:boolean "
-              "title?:string status?:string category?:string detail?:object"),
+              "title?:string status?:string category?:string elapsed?:integer detail?:object"),
     "Summary": "count:?integer participants:string[] assessment:string",
     "Turn": "id:string kind:string active:boolean blocks:Block[] summary?:Summary parent?:string before?:string",
     "Page": "turns:Turn[] cursor:?string",

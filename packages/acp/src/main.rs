@@ -143,6 +143,32 @@ struct Client {
     reminders: Vec<Instant>,
 }
 
+fn child_active(status: &str) -> bool {
+    matches!(
+        status,
+        "running" | "working" | "requires_action" | "in_progress" | "pending"
+    )
+}
+
+fn child_state(child: &mut Value, status: &str, at: u64) {
+    let old = child["status"].as_str().unwrap_or("unknown");
+    if old == status {
+        return;
+    }
+    let was_active = child_active(old);
+    if !child_active(status) {
+        child["stopping"] = json!(false);
+        if was_active {
+            child["elapsed"] = json!(at.saturating_sub(child["started"].as_u64().unwrap_or(at)));
+        }
+    } else if !was_active {
+        child["started"] = json!(at);
+        child["elapsed"] = Value::Null;
+    }
+    child["stopReason"] = Value::Null;
+    child["status"] = json!(status);
+}
+
 fn now() -> u64 {
     std::time::SystemTime::UNIX_EPOCH
         .elapsed()
@@ -891,9 +917,6 @@ impl Client {
             return Ok(());
         }
         if matches!(kind, "tool_call" | "tool_call_update") {
-            if root && kind == "tool_call" {
-                self.promote_tasks(None);
-            }
             let tool = self.scoped_tool(session, u);
             let key = history::tool_key(&tool);
             if root
@@ -951,26 +974,12 @@ impl Client {
                 .or_else(|| u["state"].as_str())
                 .or_else(|| u["status"].as_str())
             {
-                if child["status"] != status {
-                    if matches!(
-                        status,
-                        "idle" | "failed" | "completed" | "stopped" | "cancelled"
-                    ) {
-                        child["stopping"] = json!(false);
-                    }
-                    child["stopReason"] = Value::Null;
-                    if matches!(status, "running" | "working") {
-                        child["started"] = json!(now());
-                    }
-                }
-                child["status"] = json!(status);
+                child_state(child, status, now());
+            } else if u.get("state") == Some(&Value::Null) {
+                child_state(child, "unknown", now());
             }
             if let Some(caps) = u.get("capabilities") {
                 child["cancel"] = json!(caps["cancel"].is_object());
-            }
-            if u.get("state") == Some(&Value::Null) {
-                child["status"] = json!("unknown");
-                child["stopReason"] = Value::Null;
             }
             if let Some(reason) = u["state"]["stopReason"]
                 .as_str()
@@ -1434,16 +1443,7 @@ impl Client {
                     c["sessionId"] == id
                         && c["cancel"] == true
                         && c["stopping"] != true
-                        && matches!(
-                            c["status"].as_str(),
-                            Some(
-                                "running"
-                                    | "working"
-                                    | "requires_action"
-                                    | "in_progress"
-                                    | "pending"
-                            )
-                        )
+                        && c["status"].as_str().is_some_and(child_active)
                 }) else {
                     reject!(-32003, "subagent cannot be stopped")
                 };
@@ -1569,4 +1569,19 @@ fn background_quiet_period_keeps_open_tools_and_resets_on_completion() -> Result
     assert!(!bg.quiet(completed + Duration::from_millis(2999), &history));
     assert!(bg.quiet(completed + Duration::from_secs(3), &history));
     Ok(())
+}
+
+#[test]
+fn child_approval_preserves_run_time_and_lost_activity_clears_stop() {
+    let mut child = json!({"status":"running","started":10});
+    child_state(&mut child, "requires_action", 15);
+    child_state(&mut child, "running", 25);
+    assert_eq!(child["started"], 10);
+    child["stopping"] = json!(true);
+    child_state(&mut child, "unknown", 30);
+    assert_eq!(child["stopping"], false);
+    child_state(&mut child, "running", 35);
+    child_state(&mut child, "idle", 42);
+    child_state(&mut child, "idle", 50);
+    assert_eq!(child["elapsed"], 7);
 }
