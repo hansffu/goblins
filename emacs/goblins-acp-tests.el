@@ -2369,7 +2369,8 @@ input()"
 FORWARDS are the session's port forwards.  RPCS and URLS collect requests to
 the daemon and opened addresses, newest first."
   (declare (indent 1))
-  `(let* ((source (generate-new-buffer " *source*")) rpcs urls scripts)
+  `(let* ((source (generate-new-buffer " *source*")) (goblins-acp-embed-viewer 'webkit)
+          rpcs urls scripts)
      (with-current-buffer source
        (setq-local goblins--connection t
                    goblins--snapshot (list :sessions (vector (list :id "s" :ports ,forwards)) :scopes [])))
@@ -2439,7 +2440,7 @@ the daemon and opened addresses, newest first."
                                     (goblins-acp-test--embed "b6" "Video" "video")
                                     (goblins-acp-test--embed "b7" "Elsewhere" nil "//example.com/"))
       (goblins-acp-test--type "my draft")
-      (should (= 1 (goblins-acp-test--shown "cannot show HTML")))
+      (should (= 1 (goblins-acp-test--shown "cannot be shown in the chat")))
       (should (= 1 (goblins-acp-test--shown "Elsewhere")))
       (should (= 1 (goblins-acp-test--shown "Video")))
       (goblins-acp-test--press "Tell the agent")
@@ -2450,6 +2451,29 @@ the daemon and opened addresses, newest first."
       (should (equal rpcs '((ports.forward :session "s" :specs ["0:7"]))))
       (should (equal (goblins-acp-test--connected sent) '("b5")))
       (should (equal urls '("http://localhost:9/embeds/b5/#ticket=T"))))))
+
+(ert-deftest goblins-acp-embed-viewer-can-change-in-an-open-chat ()
+  (goblins-acp-test--pages [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
+    (goblins-acp-test--show-pages (goblins-acp-test--embed "b5" "Trend"))
+    (goblins-acp-test--connected sent)
+    (let ((widget (goblins-acp-embed--page-widget (goblins-acp-test--ready "b5"))))
+      (let ((goblins-acp-embed-viewer 'browser))
+        (goblins-acp-test--look)
+        (should-not (car widget))
+        (setq sent nil urls nil)
+        (goblins-acp-test--look)
+        (should-not sent)
+        (should (= 0 (goblins-acp-test--shown "cannot be shown in the chat")))
+        (should (= 1 (goblins-acp-test--shown "Tell the agent")))
+        (goblins-acp-test--press "Open in browser")
+        (goblins-acp-test--connected sent)
+        (should (equal urls '("http://localhost:5/embeds/b5/#ticket=T"))))
+      (let ((goblins-acp-embed-viewer nil))
+        (goblins-acp-test--look)
+        (should (= 1 (goblins-acp-test--shown "Trend")))
+        (should (= 0 (goblins-acp-test--shown "Open in browser"))))
+      (goblins-acp-test--look)
+      (should (gethash "b5" goblins-acp-embed--pages)))))
 
 (ert-deftest goblins-acp-embeds-share-a-forward-and-its-refusal ()
   (goblins-acp-test--pages []

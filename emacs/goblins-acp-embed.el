@@ -31,11 +31,23 @@
        (with-current-buffer buffer
          (when (derived-mode-p 'goblins-acp-comint-mode)
            (goblins-acp-embed--apply-theme)
-           (goblins-acp-embed-resize)))))))
+           (goblins-acp-embed-resize)
+           (goblins-acp-view--schedule)))))))
 
 (defun goblins-acp-embed--set (symbol value)
   (set-default-toplevel-value symbol value)
   (goblins-acp-embed--refresh-all))
+
+(defcustom goblins-acp-embed-viewer (if (featurep 'xwidget-internal) 'webkit 'browser)
+  "How to show HTML pages and MCP Apps that an agent publishes.
+The default is WebKit if this Emacs was built with it, and the browser if not.
+Without a viewer the chat shows only their titles."
+  :group 'goblins-acp
+  :initialize #'custom-initialize-default
+  :set #'goblins-acp-embed--set
+  :type '(choice (const :tag "In the chat, with WebKit" webkit)
+                 (const :tag "In the browser, from a button" browser)
+                 (const :tag "Off" nil)))
 
 (defcustom goblins-acp-embed-max-height '(percent . 70)
   "Maximum height of a page in the chat.  A taller page scrolls inside."
@@ -125,6 +137,10 @@ Its background also colors the border of the page."
 (defun goblins-acp-embed-supported-p ()
   "Whether this chat can show pages inline."
   (and (featurep 'xwidget-internal) (display-graphic-p)))
+
+(defun goblins-acp-embed--inline-p ()
+  "Whether this chat shows pages inline."
+  (and (eq goblins-acp-embed-viewer 'webkit) (goblins-acp-embed-supported-p)))
 
 (defun goblins-acp-embed--supported-block-p (block)
   (and (equal (plist-get block :type) "html")
@@ -498,8 +514,11 @@ Without a forward, ask first unless APPROVED or the user never wants to be asked
          (status (and page (goblins-acp-embed--page-status page)))
          (link (and goblins-acp-embed--link (goblins-acp-embed--link-status goblins-acp-embed--link))))
     (cond
-     ((not (goblins-acp-embed--supported-block-p block)) 'inert)
-     ((not (goblins-acp-embed-supported-p)) (if (stringp link) link 'unsupported))
+     ((not (and goblins-acp-embed-viewer (goblins-acp-embed--supported-block-p block))) 'inert)
+     ((not (goblins-acp-embed--inline-p))
+      (cond ((stringp link) link)
+            ((eq goblins-acp-embed-viewer 'browser) 'browser)
+            (t 'unsupported)))
      ((stringp status) status)
      ((and page (goblins-acp-embed--page-widget page))
       (list status (goblins-acp-embed--page-widget page)))
@@ -521,8 +540,8 @@ Without a forward, ask first unless APPROVED or the user never wants to be asked
       (put-text-property start (point) 'goblins-embed-title id)
       (pcase view
         ('inert nil)
-        ('unsupported
-         (note "This Emacs cannot show HTML pages in the chat.")
+        ((or 'browser 'unsupported)
+         (when (eq view 'unsupported) (note "HTML pages cannot be shown in the chat here."))
          (button "Tell the agent" #'goblins-acp-embed--tell))
         ('ask
          (note "Showing this page forwards a port on this computer to the goblin.")
@@ -570,7 +589,7 @@ Without a forward, ask first unless APPROVED or the user never wants to be asked
                          (marker-position (if next (cdr next) goblins-acp-comint--panel)))))
 
 (defun goblins-acp-embed--load-visible ()
-  (when (and goblins-acp--seq (goblins-acp-embed-supported-p))
+  (when (and goblins-acp--seq (goblins-acp-embed--inline-p))
     (let ((windows (get-buffer-window-list nil nil 'visible)))
       (pcase-dolist (`(,block ,start ,end) (and windows (goblins-acp-embed--rows)))
         (when (cl-some (lambda (window)
@@ -582,6 +601,8 @@ Without a forward, ask first unless APPROVED or the user never wants to be asked
   "Follow the conversation after its rows were drawn."
   (when goblins-acp--seq
     (goblins-acp-embed--link)
+    (unless (eq goblins-acp-embed-viewer 'webkit)
+      (maphash (lambda (id _) (goblins-acp-embed--unload id)) goblins-acp-embed--pages))
     (when-let* ((turn (cl-find "human" goblins-acp--turns :from-end t
                                :key (lambda (turn) (plist-get turn :kind)) :test #'equal))
                 (id (goblins-acp--id turn)))
