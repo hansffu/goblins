@@ -36,9 +36,11 @@
     if (!app) post({ goblins: 'theme', theme: theme() });
     else if (ready) notify('ui/notifications/host-context-changed', context());
   };
+  // Font scaling can make a CSS pixel differ from the client's, so the width
+  // goes along for comparison.
   const showHeight = () => {
     const border = page.offsetHeight - page.clientHeight;
-    if (height) tell(`height:${Math.ceil(height + notice.offsetHeight + border)}`);
+    if (height) tell(`height:${Math.ceil(height + notice.offsetHeight + border)}:${innerWidth}`);
   };
   const readOnly = () => {
     credential = null;
@@ -131,7 +133,13 @@
     addEventListener('wheel', ({ deltaY }) => tell(`wheel:${Math.round(deltaY)}`));
   }
   dark.addEventListener('change', showTheme);
-  addEventListener('resize', () => ready && showTheme());
+  let width = innerWidth;
+  addEventListener('resize', () => {
+    if (ready) showTheme();
+    if (innerWidth === width) return;
+    width = innerWidth;
+    showHeight();
+  });
   addEventListener('pagehide', close);
   page.addEventListener('load', () => {
     showTheme();
