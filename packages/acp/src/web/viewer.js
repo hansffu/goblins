@@ -68,7 +68,9 @@
           result: {
             protocolVersion: '2026-01-26',
             hostInfo: { name: 'Goblins', version: '1' },
-            hostCapabilities: credential ? { serverTools: {}, serverResources: {} } : {},
+            hostCapabilities: credential
+              ? { serverTools: {}, serverResources: {}, message: { text: {} } }
+              : {},
             hostContext: context(),
           },
         };

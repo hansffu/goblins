@@ -403,13 +403,21 @@ impl Client {
         }
     }
     fn publish(&mut self, p: mcp::Publication) -> Result<()> {
+        // A page without a server must not enter the history.
+        if let Err(e) = self.serve_embeds() {
+            match p.reply {
+                Some(reply) => drop(reply.send(Err(e.to_string()))),
+                None => eprintln!("MCP App: {e:#}"),
+            }
+            return Ok(());
+        }
         let result = match self.history.embed(p.invocation.as_deref(), &p.embed)? {
             Some(id) => {
                 self.show_embeds();
                 if let Some(upstream) = p.upstream {
                     self.apps.insert(id, upstream);
                 }
-                self.serve_embeds().map_err(|e| e.to_string())
+                Ok(())
             }
             // The call can arrive just before the update that starts its turn.
             None if p.invocation.is_some() && p.at.elapsed() < Duration::from_secs(2) => {
@@ -965,6 +973,10 @@ impl Client {
                 child["title"].as_str().unwrap_or("Subagent")
             ));
         }
+        // Until the page replaces its tool call, show what it will be.
+        if let Some(title) = mcp::take_render_title(&mut scoped) {
+            scoped["title"] = json!(title);
+        }
         scoped
     }
 
@@ -1079,11 +1091,7 @@ impl Client {
             return Ok(());
         }
         if matches!(kind, "tool_call" | "tool_call_update") {
-            let mut tool = self.scoped_tool(session, u);
-            // Until the page replaces its tool call, show what it will be.
-            if let Some(title) = mcp::render_title(u) {
-                tool["title"] = json!(title);
-            }
+            let tool = self.scoped_tool(session, u);
             self.update(&tool)?;
             self.history.settle()?;
             self.show_embeds();

@@ -330,6 +330,11 @@ fn call(tx: &Sender, request: &mut Request, id: &str, page: &str) -> Result<Repl
             Ok(text) => text,
             Err(e) => return Ok(refuse(400, &e.to_string())),
         };
+        let app = |reply| Ask::App(grant.clone(), credential.clone(), reply);
+        let Some(app) = ask(tx, app)? else {
+            return Ok(read_only());
+        };
+        app.check();
         let sent = ask(tx, |reply| Ask::Message(grant, credential, text, reply))?;
         return Ok(if sent {
             reply(200, "application/json", r#"{"result":{}}"#)

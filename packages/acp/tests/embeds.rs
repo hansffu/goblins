@@ -241,7 +241,7 @@ fn snapshots_replace_their_calls_and_survive_the_source() {
 #[test]
 fn a_page_without_its_call_goes_to_the_end_of_the_turn_or_its_late_place() {
     let (s, mut v) = html();
-    let page = json!({"title":"Page","html":"x"});
+    let page = json!({"title":"Page","html":"<p>document"});
     let done = run(
         &mut v,
         json!([
@@ -262,6 +262,13 @@ fn a_page_without_its_call_goes_to_the_end_of_the_turn_or_its_late_place() {
     assert_eq!(
         kinds(&done),
         ["tool", "assistant", "embed", "assistant", "embed"]
+    );
+    // The remaining tool call does not repeat the document.
+    let tool = json!({"id":done["turns"][0]["blocks"][1]["id"]});
+    let detail = v.ok("block", tool)["data"].to_string();
+    assert!(
+        detail.contains("render_html") && !detail.contains("<p>document"),
+        "{detail}"
     );
     // A page that belongs to no turn must not appear in another one.
     let path = s.dir.path().join("answers");
@@ -446,13 +453,23 @@ fn an_app_reaches_only_its_own_server_and_speaks_under_its_name() {
 
 #[test]
 fn an_http_server_keeps_one_session_for_agent_and_app() {
+    http_session(false);
+}
+#[test]
+fn an_idle_app_learns_from_the_stream_that_its_session_expired() {
+    http_session(true);
+}
+fn http_session(stream: bool) {
     let dir = tempfile::tempdir().unwrap();
-    let mut server = Command::new("python3")
+    let mut server = Command::new("python3");
+    server
         .args([SERVER, "http"])
         .env("MCP_TEST_LOG", dir.path().join("http"))
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stdout(Stdio::piped());
+    if stream {
+        server.env("MCP_TEST_STREAM", "1");
+    }
+    let mut server = server.spawn().unwrap();
     let mut port = String::new();
     BufReader::new(server.stdout.take().unwrap())
         .read_line(&mut port)
@@ -484,6 +501,10 @@ fn an_http_server_keeps_one_session_for_agent_and_app() {
         "tools/call",
         json!({"name":"refresh","arguments":{"expire":true}}),
     );
+    if !stream {
+        assert!(page.live(), "nothing has asked the server yet");
+        assert_eq!(page.message("late"), 403);
+    }
     let end = Instant::now() + Duration::from_secs(5);
     while page.live() {
         assert!(Instant::now() < end, "an expired session stays live");

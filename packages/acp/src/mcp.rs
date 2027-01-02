@@ -120,16 +120,21 @@ impl Config {
     }
 }
 
-/// Recognize the built-in tool in an agent's tool update, for its title.
-pub fn render_title(update: &Value) -> Option<&str> {
-    let input = &update["rawInput"];
-    if update["_meta"]["claudeCode"]["toolName"] == "mcp__goblins__render_html" {
-        input["title"].as_str()
+/// Recognize the built-in tool in an agent's tool update. Drop the document,
+/// which has its own place in the history, and return the title.
+pub fn take_render_title(update: &mut Value) -> Option<String> {
+    let claude = update["_meta"]["claudeCode"]["toolName"] == "mcp__goblins__render_html";
+    let input = update.get_mut("rawInput")?;
+    let arguments = if claude {
+        input
     } else if input["server"] == BUILT_IN && input["tool"] == "render_html" {
-        input["arguments"]["title"].as_str()
+        input.get_mut("arguments")?
     } else {
-        None
-    }
+        return None;
+    };
+    let arguments = arguments.as_object_mut()?;
+    arguments.remove("html");
+    arguments.get("title")?.as_str().map(Into::into)
 }
 
 /// The agent's own ID for a tool call, which its ACP updates also carry:
@@ -669,6 +674,13 @@ impl Upstream {
             None => json!({"result":answer["result"].take()}),
         }
     }
+    /// Ask an HTTP server whether the session still exists. An idle one can
+    /// expire unnoticed, while standard I/O simply closes.
+    pub fn check(self: &Arc<Self>) {
+        if matches!(self.transport, Transport::Http(_)) {
+            self.call("ping", json!({}));
+        }
+    }
     /// What an app may ask of its own server.
     pub fn app_request(self: &Arc<Self>, method: &str, params: &Value) -> Value {
         let refuse = |code: i32, message: &str| json!({"error":{"code":code,"message":message}});
@@ -843,6 +855,13 @@ impl Upstream {
                     for message in events(BufReader::new(response.body_mut().as_reader())) {
                         self.received(message);
                     }
+                }
+                Ok(response) if response.status() == 404 => {
+                    // A server without this stream answers 405 instead.
+                    if http.settled.lock().unwrap().0.is_some() {
+                        self.close();
+                    }
+                    return;
                 }
                 _ => return,
             }

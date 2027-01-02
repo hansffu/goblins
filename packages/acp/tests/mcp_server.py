@@ -79,7 +79,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        self.finish_with(405)
+        # Without a stream, nothing tells the client that the session expired.
+        if "MCP_TEST_STREAM" not in os.environ:
+            return self.finish_with(405)
+        if not Handler.live:
+            return self.finish_with(404)
+        return self.finish_with(200, Content_Type="text/event-stream")
 
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -91,7 +96,6 @@ class Handler(BaseHTTPRequestHandler):
             assert self.headers["MCP-Protocol-Version"] == "2025-06-18"
         if request.get("params", {}).get("arguments", {}).get("expire"):
             Handler.live = False
-            return self.finish_with(404)
         message = reply(request)
         if message is None:
             return self.finish_with(202)
