@@ -2,6 +2,7 @@
 
 * Open work
 
+- [[file:ACP-HTML-CONTENT.org][HTML embeds in conversation history]] defines the proposed viewer contract and Emacs behaviour.
 - [[file:TODO.org][Open work]] lists unresolved reports and follow-ups.
 - [[file:ARCHITECTURE-REVIEW.org][Architecture review]] tracks engineering suggestions. Its examples refer to the reviewed revision.
 - [[file:SECRETS.org::*Open][Remote graphical pinentry]] remains unverified. The secrets feature itself is implemented.
