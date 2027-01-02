@@ -259,6 +259,8 @@ fn a_page_without_its_call_goes_to_the_end_of_the_turn_or_its_late_place() {
             ["tool", "b", "goblins", "render_html", page],
             ["text", "last"],
             ["end"],
+            // The page could otherwise overtake the end of the turn.
+            ["pause", "ended"],
             ["call", "c", "goblins", "render_html", page, {}],
             ["wait", "c", "goblins"],
         ]),
@@ -275,6 +277,7 @@ fn a_page_without_its_call_goes_to_the_end_of_the_turn_or_its_late_place() {
         "{detail}"
     );
     // A page that belongs to no turn must not appear in another one.
+    std::fs::write(s.dir.path().join("ended"), "").unwrap();
     let path = s.dir.path().join("answers");
     let end = Instant::now() + Duration::from_secs(5);
     while lines(&path).len() < 3 {
