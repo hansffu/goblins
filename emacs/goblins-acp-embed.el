@@ -39,7 +39,7 @@
   (goblins-acp-embed--refresh-all))
 
 (defcustom goblins-acp-embed-viewer (and (featurep 'xwidget-internal) 'webkit)
-  "How to show HTML pages and MCP Apps that an agent publishes.
+  "How to show HTML pages that an agent publishes.
 The default is WebKit if this Emacs was built with it, and off if not.
 Without a viewer the chat shows only their titles."
   :group 'goblins-acp
@@ -412,28 +412,20 @@ Without a way there, ask first unless APPROVED or the user never wants to be ask
                                (make-goblins-acp-embed--link
                                 :server (goblins-acp-embed--link-server link) :status status)))))))))))))
 
-(defun goblins-acp-embed--connect (block function &optional approved)
-  "Call FUNCTION with the address of BLOCK's page and a ticket for it."
-  (let ((id (plist-get block :id)) (path (plist-get block :path)))
-    (goblins-acp-embed--with-origin
-     (lambda (origin)
-       (goblins-acp-view--request
-        "connect" (list :id id :origin origin)
-        (lambda (result) (funcall function (concat origin path) (plist-get result :ticket)))
-        (lambda (err)
-          (if-let* ((page (gethash id goblins-acp-embed--pages)))
-              (setf (goblins-acp-embed--page-status page) (goblins--safe (plist-get err :message)))
-            (goblins-acp--report err)))))
-     approved)))
+(defun goblins-acp-embed--with-url (block function &optional approved)
+  "Call FUNCTION with the forwarded URL of BLOCK."
+  (goblins-acp-embed--with-origin
+   (lambda (origin) (funcall function (concat origin (plist-get block :path))))
+   approved))
 
 (defun goblins-acp-embed--browse (block)
   "Open BLOCK's page in the browser.  The click also allows a port forward."
-  (goblins-acp-embed--connect
+  (goblins-acp-embed--with-url
    block
-   (lambda (url ticket)
+   (lambda (url)
      (when goblins-acp-embed--link
        (setf (goblins-acp-embed--link-browsing goblins-acp-embed--link) t))
-     (browse-url (if ticket (concat url "#ticket=" ticket) url)))
+     (browse-url url))
    t))
 
 (defun goblins-acp-embed--tell (block)
@@ -517,17 +509,17 @@ Without a way there, ask first unless APPROVED or the user never wants to be ask
                    :id id :turn goblins-acp-embed--turns :time (float-time)
                    :key (secure-hash 'sha256 (format "%s%s%s" id (random) (float-time))))))
         (puthash id page goblins-acp-embed--pages)
-        (goblins-acp-embed--connect
+        (goblins-acp-embed--with-url
          block
-         (lambda (url ticket)
+         (lambda (url)
            (when (eq page (gethash id goblins-acp-embed--pages))
-             (goblins-acp-embed--open page url ticket))))
+             (goblins-acp-embed--open page url))))
         ;; A page that waits for the forward is not loading yet.
         (when (goblins-acp-embed--link-status link)
           (remhash id goblins-acp-embed--pages)
           (setf (goblins-acp-embed--link-waiting link) nil))))))
 
-(defun goblins-acp-embed--open (page url ticket)
+(defun goblins-acp-embed--open (page url)
   (let* ((size (goblins-acp-embed--size page))
          (buffer (current-buffer))
          (widget (make-xwidget 'webkit "Goblins page" (car size) (cdr size) nil buffer)))
@@ -547,8 +539,8 @@ Without a way there, ask first unless APPROVED or the user never wants to be ask
                        (setf (goblins-acp-embed--page-status page) "This page did not load.")
                        (goblins-acp-view--schedule)))))
     (xwidget-webkit-goto-uri
-     widget (format "%s#inline=%s&theme=%s%s" url (goblins-acp-embed--page-key page)
-                    (goblins-acp-embed--color-scheme) (if ticket (concat "&ticket=" ticket) "")))))
+     widget (format "%s#inline=%s&theme=%s" url (goblins-acp-embed--page-key page)
+                    (goblins-acp-embed--color-scheme)))))
 
 (defun goblins-acp-embed--message (buffer page uri)
   "Handle what the wrapper of PAGE in BUFFER told us through URI."
@@ -567,9 +559,6 @@ Without a way there, ask first unless APPROVED or the user never wants to be ask
                (setf (goblins-acp-embed--page-status page) 'ready
                      (goblins-acp-embed--page-time page) (float-time))
                (goblins-acp-view--schedule)))
-            ("failed"
-             (setf (goblins-acp-embed--page-status page) "This page could not be loaded.")
-             (goblins-acp-view--schedule))
             ("height"
              (when (and (> value 0) (> width 0))
                (setf (goblins-acp-embed--page-content page)
@@ -600,8 +589,6 @@ Without a way there, ask first unless APPROVED or the user never wants to be ask
     (remhash id goblins-acp-embed--pages)
     (when-let* ((widget (goblins-acp-embed--page-widget page)))
       (when (xwidget-live-p widget)
-        ;; Killing cannot wait for an answer, so this is a best effort.
-        (goblins-acp-embed--script page "close")
         (kill-xwidget widget)))
     (goblins-acp-embed--unused)
     (goblins-acp-view--schedule)))

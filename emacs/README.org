@@ -249,7 +249,7 @@ Expand a file edit to see its colored diff. Click =View diff= or press =RET= on 
 
 Set =goblins-acp-image-max-height= to limit previews in lines (default 20) or =nil= to keep the renderer’s height. Reattach to refresh existing previews. File links in agent replies open through the attached goblin’s pinned TRAMP connection. Relative paths start in the goblin’s working directory. Agent Shell Markdown previews supported sandbox images inline in graphical Emacs. It uses a private temporary cache that the viewer removes on detach or buffer close. Click or press =RET= to open the file. Other files and unavailable previews stay clickable. Online images appear as links and open only on request. Emacs connects to TRAMP before attaching so the first reply can display images. Set =goblins-acp-auto-connect-tramp= to =nil= to preview only over an existing connection. The [[file:design/CHAT.org][initial comparison]] records the design experiments.
 
-Charts and other HTML pages appear in the chat when Emacs has xwidgets. See [[file:../docs/guides/ACP.org::*HTML pages and MCP Apps][HTML pages and MCP Apps]] for the keys and options.
+Charts and other HTML pages appear in the chat when Emacs has xwidgets. See [[file:../docs/guides/ACP.org::*HTML pages][HTML pages]] for the keys and options.
 
 ** Files and clipboard images
 

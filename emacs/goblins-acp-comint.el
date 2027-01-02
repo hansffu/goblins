@@ -144,17 +144,9 @@ RET on a vanished action must never submit an unfinished draft."
       (set-window-start window (funcall resolve start) t))
     (goto-char (if offset (+ input offset) (funcall resolve here)))))
 
-(defun goblins-acp-comint--source (name)
-  "Describe a message that the MCP App of server NAME sent."
-  (concat "MCP App · " (goblins--safe name)))
-
-(defun goblins-acp-comint--badge (role &optional steered source)
-  "Label a speaker.  SOURCE names the MCP App that spoke instead of the user."
+(defun goblins-acp-comint--badge (role &optional steered)
   (insert (funcall agent-shell-chat-label-function
-                   `((:role . ,role)
-                     (:text . ,(cond (source (goblins-acp-comint--source source))
-                                     ((eq role 'user) "Me")
-                                     (t "Agent")))
+                   `((:role . ,role) (:text . ,(if (eq role 'user) "Me" "Agent"))
                      (:steered . ,steered)))
           "\n\n"))
 
@@ -258,10 +250,6 @@ RET on a vanished action must never submit an unfinished draft."
                 (label "  Queued ")
                 (indent (make-string (string-width label) ?\s)))
            (insert (propertize label 'face 'agent-shell-section-heading)
-                   (if-let* ((source (plist-get item :source)))
-                       (propertize (format "[%s] " (goblins-acp-comint--source source))
-                                   'face 'agent-shell-secondary)
-                     "")
                    (propertize (goblins-acp-comint--with-thumbnails (plist-get item :text) id)
                                'line-prefix indent 'wrap-prefix indent))
            (dolist (label '("Edit" "Remove"))

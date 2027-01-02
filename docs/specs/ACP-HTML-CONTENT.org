@@ -2,11 +2,9 @@
 
 * Scope
 
-Status: implemented in Emacs and the sandbox client. The [[file:../guides/ACP.org::*HTML pages and MCP Apps][ACP guide]] and the [[file:../VIEWER.org::*HTML embeds][viewer protocol]] describe the current behaviour. This document records the design.
+Status: implemented in Emacs and the sandbox client. The [[file:../guides/ACP.org::*HTML pages][ACP guide]] and the [[file:../VIEWER.org::*HTML embeds][viewer protocol]] describe the current behaviour. This document records the design.
 
 The design extends the [[file:../VIEWER.org][viewer protocol]]. The server supplies conversation history and serves pages over HTTP. The client displays the conversation, resolves ports and manages browser instances. A user can move between Emacs and Android during a session without changing what the server records.
-
-The same embed can display a generated visualization or an MCP App. This document covers the shared client contract, the =render_html= publishing tool and hosting MCP Apps. Only MCP Apps can communicate back to the agent. The WebKit proof of concept remains a separate experiment.
 
 * Publishing visualizations with render_html
 
@@ -33,7 +31,7 @@ programs.goblins = {
 };
 #+end_src
 
-When enabled, register the built-in MCP server through the agent settings supplied by Goblins. Omit that registration when disabled. Home Manager merges the defaults in =programs.goblins.acp= with each goblin's overrides. Both =mkCodexGoblin= and =mkClaudeGoblin= accept the resolved =acp.render-html=, =acp.mcp-apps= and per-goblin =acp.mcpServers= settings. Pass =acp.render-html.enable= set to true directly to =mkCodexGoblin= in the [[file:../../nix/demo-goblins/default.nix][codex-acp demo configuration]]. Keep the shared Codex options unchanged.
+When enabled, register the built-in MCP server through the agent settings supplied by Goblins. Omit that registration when disabled. Home Manager merges the defaults in =programs.goblins.acp= with each goblin's overrides. Both =mkCodexGoblin= and =mkClaudeGoblin= accept the resolved =acp.render-html= settings. Pass =acp.render-html.enable= set to true directly to =mkCodexGoblin= in the [[file:../../nix/demo-goblins/default.nix][codex-acp demo configuration]]. Keep the shared Codex options unchanged.
 
 ** Tool contract
 
@@ -63,73 +61,13 @@ Add an =embeds= table to the existing [[file:../../packages/acp/src/history.rs][
 
 Edits or deletion of the source file, browser unloading and viewer detach leave the snapshot intact. The private temporary database is deleted when the server closes. Embeds share that lifetime with conversation history.
 
-* Hosting MCP Apps
-
-** Registration and trust
-
-The global =acp.mcp-apps.enable= switch defaults to false. Each ACP goblin can override it in either direction. Configure =acp.mcpServers= only on individual goblins. Each server defaults to =apps.enable= false. These settings are independent of =acp.render-html.enable=.
-
-#+begin_src nix
-programs.goblins = {
-  acp.mcp-apps.enable = true;
-
-  goblins.codex = {
-    kind = "codex";
-    protocol = "acp";
-    acp.mcpServers = {
-      notion = {
-        type = "http";
-        url = "https://mcp.notion.com/mcp";
-      };
-      dashboard = {
-        type = "stdio";
-        command = "/path/to/dashboard";
-        args = [ ];
-        apps.enable = true;
-      };
-    };
-  };
-};
-#+end_src
-
-Pass Goblins-configured servers to the adapter through the [[https://agentclientprotocol.com/protocol/v1/session-setup][ACP session MCP configuration]]. If both the effective goblin switch and the server opt-in are enabled, register a sandbox-local Goblins MCP proxy for that server. Otherwise pass the original connection details directly. In the example only =dashboard= goes through the proxy. Leave servers configured independently by the agent untouched.
-
-Enabling Apps for a server trusts its applications to invoke that server's tools and send messages to the agent without further approval. This includes tools that change data. Scope each application to its originating server and session. Enforce that scope on the server even for requests from an external browser. The client retains control over external links and downloads.
-
-** From tool call to embed
-
-1. The proxy forwards ordinary MCP traffic and discovers tools that advertise a UI resource. Keep the agent and the app on the same upstream MCP session for both stdio and HTTP servers.
-2. For a tool call with a UI, retrieve the referenced =ui://= resource through =resources/read=. Associate it with that specific invocation, including when several calls use the same resource.
-3. Store the HTML, resource metadata, original tool input and result in the session's SQLite database. Keep the ordinary tool call visible and place a separate HTML embed immediately below it. If resource retrieval fails, preserve the tool result.
-4. Serve a wrapper page over the shared HTTP listener. It hosts the [[https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx][MCP Apps interface]] in a sandboxed iframe, applies the resource policy, and uses =postMessage= for initialization and delivery of tool input and result. Route app requests through the wrapper and the sandbox server to the originating proxy. The viewer loads the same =type= of HTML embed as for =render_html=.
-
-The wrapper owns the view lifecycle, including graceful teardown when possible. The viewer needs no MCP transport, special embed status or unload notification. Discarding a browser instance does not close the upstream session.
-
 ** Isolation and invocation matching
 
-Only trusted wrappers run on the listener origin. Both inline and external browsers must place all published HTML, including =render_html= and =ui://= resources, in sandboxed iframes without =allow-same-origin=. Never serve untrusted HTML directly from that origin. The wrapper checks the sending frame before accepting messages. Only an MCP App wrapper can relay authorized app requests.
+Only the wrapper runs on the listener origin. Inline and external browsers load the document in a sandboxed iframe without =allow-same-origin=. The wrapper accepts height reports only from that frame.
 
-Two questions were open in the draft and were settled as follows.
-
-1. How does an authenticated viewer deliver a fresh credential to its wrapper, including in an external browser? The viewer sends =connect= with the block and the origin after port translation. It gets a ticket that works once within 60 seconds and passes it in the address fragment. The wrapper removes the ticket from the address and exchanges it for a credential it keeps in memory. Ticket and credential are bound to the block, the origin, the attachment and the original upstream session, and every bridge request checks them along with Host and Origin. Detaching or the end of the upstream session revokes them. A path, an ordinary GET or access to the loopback port grants no authority. Credentials never reach history or the page's own frame.
-2. Which invocation identifier survives both the MCP call and the adapter's ACP tool updates? Codex sends =_meta.callId= and Claude sends =_meta["claudecode/toolUseId"]= with each MCP call, and both equal the ACP =toolCallId=. Two identical parallel calls were told apart with Codex 0.177.4 behind codex-acp 2.9.0 and Claude Code 2.1.347 behind claude-agent-acp 0.120.1. Identity is never inferred from arguments, timing or order. Without a match, a standalone visualization is appended at the end of its known turn, and an MCP App keeps only its ordinary tool block. If even the turn is unknown, publication fails without modifying another turn.
+Codex sends =_meta.callId= and Claude sends =_meta["claudecode/toolUseId"]= with each MCP call, and both equal the ACP =toolCallId=. Two identical parallel calls were told apart with Codex 0.177.4 behind codex-acp 2.9.0 and Claude Code 2.1.347 behind claude-agent-acp 0.120.1. Identity is never inferred from arguments, timing or order. Without a match, a standalone visualization is appended at the end of its known turn. If even the turn is unknown, publication fails without modifying another turn.
 
 For a confirmed match that arrives late, use the viewer's existing =turn= replacement to insert the embed at its intended position while preserving later blocks. Until the match is confirmed, use the ordinary tool display.
-
-** Messages to the agent
-
-An accepted app message starts a human turn when idle and joins the ordinary submission queue when busy. It does not steer the current turn. Preserve the originating server name through queueing, history and reattachment. Derive the label from the configured server identity and display it in the same style as a steering label. Keep the attribution distinct from any text the user typed, including when queued entries share a turn.
-
-#+begin_example
-[MCP App · dashboard]
-Show me the failing tests from the selected run.
-#+end_example
-
-** Reopening and session expiry
-
-On each load initialize the app from the saved HTML, metadata, tool input and result. Goblins does not save or restore UI state such as filters, zoom or unfinished forms. An MCP server can maintain its own application data independently.
-
-While the original MCP session is live, reopening a view can resume communication through that session. Once it ends, existing and reopened views become permanently read-only. The wrapper shows a read-only indicator and the server rejects tool calls and messages to the agent. Local interactions such as zooming can continue. Never reconnect a historical embed to a replacement session, even one with the same server name.
 
 * Wire format
 
@@ -156,8 +94,6 @@ Use the existing ordered list of blocks. A turn can mix text with any number of 
 The block ID and path survive detach, reattachment and port changes. The path is relative to the root of the session origin. Reject paths that resolve to a different origin. Historical blocks never store forwarded ports. If the endpoint changes, invalidate stale mappings and use the current endpoint for visible pages and subsequent opens. Repeating an unchanged endpoint in a state update must preserve running pages.
 
 There is no capability negotiation. Older clients can display =text= as inert text. A client that recognizes embeds but cannot render one shows the description and explains the limitation. Choosing =Tell the agent= appends an editable sentence to the existing draft, for example “This client cannot display the HTML embed ‘Interactive test duration dashboard’ inline.” Only the user sends the message. Unknown types stay inert.
-
-Use HTTP to retrieve documents. When an application supports additional server resources or submissions, use relative URLs for those requests so port remapping works. The application controls what remains interactive after submission. These facilities do not extend the permissions of =render_html= pages. The conversation protocol adds no submit, application status, state serialization or teardown messages.
 
 * Connecting to a page
 
@@ -223,16 +159,6 @@ An unfocused embed is a single stop in chat tab order. Keep =Open in browser= ac
 Use a subtle border at rest. While focused show an accent border and a visible “Focused · C-g to exit” hint. Reserve the same space in both states. Provide a customizable Emacs face for the indicator.
 
 * Acceptance scenarios
-
-** MCP Apps
-
-- Exercise both switch values, per-goblin overrides and mixed server opt-ins. Verify only opted-in servers on enabled goblins are proxied and agent-native settings stay untouched.
-- Verify that a script in a visualization, an unrelated website and a sandbox process with only the listener URL cannot invoke tools or send messages through the bridge. Exercise both browser entry points.
-- Run two identical calls in parallel with distinct results and reversed completion order. Check correct placement after later text streams in. Repeat with missing correlation metadata and check the fallback for each publishing path.
-- Call the same UI tool twice with different inputs. Verify each tool call remains above its own embed and opening either page replays the correct data without rerunning the tool.
-- Verify a trusted app can call its own server without prompting and cannot invoke another server. Verify a plain =render_html= page cannot use the app bridge.
-- Send app messages when idle and busy. Verify the label survives queueing and reattachment and leaves adjacent user messages correctly attributed.
-- Change a local filter and switch devices. Verify a fresh view with the original result and a working connection. End the original MCP session and start another with the same name. Verify both the open and reloaded historical views remain read-only.
 
 ** Publishing and viewing HTML
 

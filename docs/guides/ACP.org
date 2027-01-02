@@ -104,9 +104,9 @@ Claude, Codex and their MCP servers can ask questions inline. Press =RET= or cli
 
 Requests to open a web page, such as an MCP server's sign-in, are not supported.
 
-* HTML pages and MCP Apps
+* HTML pages
 
-An agent can put an interactive page, such as a chart you can filter, in the conversation next to its explanation. The page stays at its place when you scroll back or attach from another computer. Two separate settings control this, and both are off by default.
+An agent can put an interactive page, such as a chart you can filter, in the conversation next to its explanation. The page stays at its place when you scroll back or attach from another computer. Publishing is off by default.
 
 ** Let the agent publish pages
 
@@ -128,30 +128,6 @@ programs.goblins = {
 Settings in =programs.goblins.acp= apply to every ACP goblin. A goblin's own =acp= overrides each value separately. =mkCodexGoblin= and =mkClaudeGoblin= take the same =acp= argument.
 
 A page can run its own scripts but cannot reach the agent, your files, the network or its own origin. The exception is scripts, styles, images and fonts from these public CDNs: cdn.jsdelivr.net, cdnjs.cloudflare.com, unpkg.com, esm.sh, ga.jspm.io, cdn.plot.ly, d3js.org, code.highcharts.com, code.jquery.com, cdn.tailwindcss.com, fonts.googleapis.com and fonts.gstatic.com. The same rules apply in an external browser. A page that follows the chat's theme can style =[data-theme=dark]= on its root element or use =light-dark()= in CSS.
-
-** Use MCP Apps
-
-An MCP server can come with its own interface, an [[https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx][MCP App]]. List the server under =acp.mcpServers= of one goblin and opt it in with =apps.enable=. The goblin's =acp.mcp-apps.enable= must be on too. The =codex-acp= demo goblin has it on but lists no servers, so add one under its =acp.mcpServers= in =nix/demo-goblins/default.nix= to try an app.
-
-#+begin_src nix
-programs.goblins = {
-  acp.mcp-apps.enable = true;
-  goblins.codex = {
-    kind = "codex";
-    protocol = "acp";
-    acp.mcpServers = {
-      notion = { type = "http"; url = "https://mcp.notion.com/mcp"; };
-      dashboard = { type = "stdio"; command = "/path/to/dashboard"; args = [ ]; apps.enable = true; };
-    };
-  };
-};
-#+end_src
-
-*Opting in trusts the server's apps.* They can call any tool of that server, including tools that change data, and send messages to the agent, all without asking you. They cannot reach other servers. Servers without =apps.enable= connect directly to the agent as usual, and servers from the agent's own settings are left alone.
-
-A =stdio= server takes =command=, =args= and =env=. An =http= server takes =url= and =headers=. These values end up in the Nix store, which every user of the computer can read, so do not put secrets in them. Signing in with OAuth is not supported for servers with Apps.
-
-An app appears below its tool call. Its messages are labeled =MCP App · dashboard= and wait in the queue while the agent works. They never steer. When the server's session ends, its apps become read-only for good and keep showing the result they had. An app cannot open links.
 
 ** In Emacs
 

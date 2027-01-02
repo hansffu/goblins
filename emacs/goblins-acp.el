@@ -183,7 +183,7 @@
            (let* ((id (plist-get item :id))
                   (group (gethash id goblins-acp--activities))
                   (active (goblins-acp--active-p item))
-                  role replied from-app)
+                  role)
              (when (equal (plist-get item :kind) "activity")
                (push (list 'activity id (plist-get item :summary) active) rows)
                (push (list 'work id (and group t) (car group)) rows)
@@ -194,17 +194,10 @@
                                          (append (plist-get item :blocks) nil))))
                (while blocks
                  (let* ((block (pop blocks))
-                        (speaker (if (equal (plist-get block :kind) "user") 'user 'agent))
-                        (source (plist-get block :source)))
+                        (speaker (if (equal (plist-get block :kind) "user") 'user 'agent)))
                    (unless (and (eq speaker role) (eq speaker 'agent))
-                     ;; Queued app messages and the user's own share a turn
-                     ;; from its start, so those were not steered into it.
-                     (push (list 'badge id speaker
-                                 (and role (eq speaker 'user) (or replied (not (or source from-app))))
-                                 source)
-                           rows)
-                     (setq role speaker from-app (or source from-app)))
-                   (when (eq speaker 'agent) (setq replied t))
+                     (push (list 'badge id speaker (and role (eq speaker 'user))) rows)
+                     (setq role speaker))
                    (if (and (goblins-acp-view--action-p block)
                             (goblins-acp-view--action-p (car blocks)))
                        (let ((members (list (goblins-acp-view--full block))))
@@ -433,7 +426,7 @@ Agent Shell's own label formatter requires an Agent Shell session."
        (goblins-acp-comint--button
         "Earlier activity" (lambda (_) (goblins-acp--activity id (gethash id goblins-acp--activities) cursor))))
      (insert "\n\n"))
-    (`(badge ,_ ,speaker ,steered ,source) (goblins-acp-comint--badge speaker steered source))
+    (`(badge ,_ ,speaker ,steered) (goblins-acp-comint--badge speaker steered))
     (`(block ,block ,active)
      (let ((text (plist-get block :text)) (id (plist-get block :id)))
        (pcase (plist-get block :kind)

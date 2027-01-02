@@ -2413,12 +2413,12 @@ the daemon and opened addresses, newest first."
   (goblins-acp-embed--load-visible)
   (goblins-acp-view--render))
 
-(defun goblins-acp-test--connected (requests)
-  "Answer the `connect' among REQUESTS, newest first, and say which pages asked."
-  (cl-loop for request in (reverse requests)
-           when (equal (plist-get request :method) "connect")
-           collect (plist-get (plist-get request :params) :id)
-           and do (goblins-acp-test--answer (plist-get request :id) '(:ticket "T"))))
+(defun goblins-acp-test--opened (urls)
+  "Return the page IDs in the order the browser opened them."
+  (mapcar (lambda (url)
+            (when (string-match "/embeds/\\([^/]+\\)/" url)
+              (match-string 1 url)))
+          (reverse urls)))
 
 (defun goblins-acp-test--ready (id)
   "Let page ID report that it loaded and return it."
@@ -2449,13 +2449,12 @@ the daemon and opened addresses, newest first."
       (should-not (or sent rpcs))
       (goblins-acp-test--press "Open in browser")
       (should (equal rpcs '((ports.forward :session "s" :specs ["0:7"]))))
-      (should (equal (goblins-acp-test--connected sent) '("b5")))
-      (should (equal urls '("http://localhost:9/embeds/b5/#ticket=T"))))))
+      (should (equal (goblins-acp-test--opened urls) '("b5")))
+      (should (equal urls '("http://localhost:9/embeds/b5/"))))))
 
 (ert-deftest goblins-acp-embed-viewer-can-change-in-an-open-chat ()
   (goblins-acp-test--pages [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
     (goblins-acp-test--show-pages (goblins-acp-test--embed "b5" "Trend"))
-    (goblins-acp-test--connected sent)
     (let ((widget (goblins-acp-embed--page-widget (goblins-acp-test--ready "b5"))))
       (let ((goblins-acp-embed-viewer 'browser))
         (goblins-acp-test--look)
@@ -2466,8 +2465,7 @@ the daemon and opened addresses, newest first."
         (should (= 0 (goblins-acp-test--shown "cannot be shown in the chat")))
         (should (= 1 (goblins-acp-test--shown "Tell the agent")))
         (goblins-acp-test--press "Open in browser")
-        (goblins-acp-test--connected sent)
-        (should (equal urls '("http://localhost:5/embeds/b5/#ticket=T"))))
+        (should (equal urls '("http://localhost:5/embeds/b5/"))))
       (let ((goblins-acp-embed-viewer nil))
         (goblins-acp-test--look)
         (should (= 1 (goblins-acp-test--shown "Trend")))
@@ -2486,7 +2484,7 @@ the daemon and opened addresses, newest first."
       (goblins-acp-test--press "Retry")
       (goblins-acp-test--look)
       (should (= 1 (length rpcs)))
-      (should (equal (goblins-acp-test--connected sent) '("b5" "b6")))
+      (should (equal (goblins-acp-test--opened urls) '("b5" "b6")))
       (let ((page (goblins-acp-test--ready "b5")))
         (goblins-acp-test--state :status "working" :embedServer "http://localhost:7")
         (goblins-acp-test--look)
@@ -2503,13 +2501,13 @@ the daemon and opened addresses, newest first."
       (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
       (should (equal (mapcar #'car rpcs) '(ports.forward)))
       ;; The answer usually arrives after the page gave up waiting.
-      (setq sent nil)
+      (setq urls nil)
       (clrhash goblins-acp-embed--pages)
       (when goblins-acp--timer (cancel-timer goblins-acp--timer) (setq goblins-acp--timer nil))
       (goblins-acp-embed--resume goblins-acp-embed--link)
       (should goblins-acp--timer)
       (goblins-acp-test--look)
-      (should (equal (goblins-acp-test--connected sent) '("b5"))))))
+      (should (equal (goblins-acp-test--opened urls) '("b5"))))))
 
 (defmacro goblins-acp-test--remote (script forwards &rest body)
   "Run BODY in a chat on the machine box, where SCRIPT stands in for ssh."
@@ -2549,7 +2547,7 @@ the daemon and opened addresses, newest first."
       (should (and idle (not (memq idle timer-list))))
       (should (memq (goblins-acp-embed--link-timer goblins-acp-embed--link) timer-list))
       (goblins-acp-test--look)
-      (should (equal (goblins-acp-test--connected sent) '("b5")))
+      (should (equal (goblins-acp-test--opened urls) '("b5")))
       (should (string-prefix-p (concat origin "/embeds/b5/") (car urls)))
       (goblins-acp-view--disconnected nil)
       (should-not (process-live-p process))
@@ -2597,13 +2595,12 @@ the daemon and opened addresses, newest first."
         (let ((process (goblins-acp-test--tunnel)))
           (sleep-for 0.1)
           (should (eq process (goblins-acp-test--tunnel)))
-          (setq sent nil)
           (unwind-protect
               (progn
                 (write-region "" nil signed-in nil 'quiet)
-                (goblins-acp-test--until (lambda () sent)))
+                (goblins-acp-test--until (lambda () urls)))
             (delete-file signed-in))
-          (should (equal (goblins-acp-test--connected sent) '("b5")))
+          (should (equal (goblins-acp-test--opened urls) '("b5")))
           (should (= 1 (length urls))))))))
 
 (ert-deftest goblins-acp-embed-shows-why-a-tunnel-failed ()
@@ -2628,7 +2625,6 @@ the daemon and opened addresses, newest first."
 (ert-deftest goblins-acp-embed-growth-keeps-the-draft-in-view ()
   (goblins-acp-test--pages [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
     (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
-    (goblins-acp-test--connected sent)
     (let* ((page (goblins-acp-test--ready "b5")) recentered
            (height (format "height:%%d:%d" (car (goblins-acp-embed--page-size page)))))
       (cl-letf (((symbol-function 'recenter) (lambda (&rest _) (push (point) recentered))))
@@ -2644,7 +2640,7 @@ the daemon and opened addresses, newest first."
 (ert-deftest goblins-acp-embed-keeps-a-forward-it-did-not-make ()
   (goblins-acp-test--pages [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
     (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
-    (should (equal (goblins-acp-test--connected sent) '("b5")))
+    (should (equal (goblins-acp-test--opened urls) '("b5")))
     (should (string-prefix-p "http://localhost:5/embeds/b5/#inline=" (car urls)))
     (let ((widget (goblins-acp-embed--page-widget (goblins-acp-test--ready "b5"))))
       (goblins-acp-embed-close)
@@ -2654,7 +2650,6 @@ the daemon and opened addresses, newest first."
 (ert-deftest goblins-acp-embed-focus-and-size ()
   (goblins-acp-test--pages [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
     (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
-    (goblins-acp-test--connected sent)
     (goblins-acp-test--type "draft")
     (let* ((page (goblins-acp-test--ready "b5")) (goblins-acp-embed-max-height nil)
            (width (car (goblins-acp-embed--page-size page))))
@@ -2680,7 +2675,6 @@ the daemon and opened addresses, newest first."
 (ert-deftest goblins-acp-embed-unloads-only-after-a-human-turn ()
   (goblins-acp-test--pages [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
     (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
-    (goblins-acp-test--connected sent)
     (let ((page (goblins-acp-test--ready "b5")) (n 0))
       (cl-flet ((turn (kind)
                   (goblins-acp-test--change
@@ -2703,7 +2697,6 @@ the daemon and opened addresses, newest first."
 (ert-deftest goblins-acp-embed-retention-counts-from-gaining-focus ()
   (goblins-acp-test--pages [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
     (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
-    (goblins-acp-test--connected sent)
     (let ((page (goblins-acp-test--ready "b5")))
       (goblins-acp-embed-focus page)
       (setf (goblins-acp-embed--page-time page) 0)
@@ -2714,7 +2707,6 @@ the daemon and opened addresses, newest first."
   (goblins-acp-test--pages [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
     (let ((goblins-acp-embed--load-timeout 0))
       (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
-      (goblins-acp-test--connected sent)
       (goblins-acp-test--until
        (lambda () (stringp (goblins-acp-embed--page-status (gethash "b5" goblins-acp-embed--pages)))))
       (goblins-acp-view--render)
@@ -2735,22 +2727,6 @@ the daemon and opened addresses, newest first."
                 :scopes [])))
       (goblins-acp-embed-close)
       (should (equal (mapcar #'car rpcs) calls)))))
-
-(ert-deftest goblins-acp-labels-messages-from-mcp-apps ()
-  (goblins-acp-test--viewer
-    (goblins-acp-test--state :status "working"
-                             :queue [(:id "q1" :text "Next" :source "dashboard") (:id "q2" :text "Mine")])
-    (should (= 1 (goblins-acp-test--shown "[MCP App · dashboard] Next")))
-    (goblins-acp-test--state :status "idle" :queue [])
-    (goblins-acp-test--change
-     '(:type "turn" :turn (:id "t2" :kind "human" :active :false
-                           :blocks [(:id "b1" :kind "user" :text "From the app" :source "dashboard" :revision 1)
-                                    (:id "b2" :kind "user" :text "From me" :revision 1)])))
-    (goto-char (point-min))
-    (search-forward "MCP App · dashboard")
-    (search-forward "From the app")
-    (search-forward "Me")
-    (search-forward "From me")))
 
 (provide 'goblins-acp-tests)
 ;;; goblins-acp-tests.el ends here

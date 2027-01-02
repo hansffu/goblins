@@ -28,7 +28,7 @@ These documents record how features were built. Their task lists, review instruc
 
 ** Contracts and verification
 
-- [[file:ACP-HTML-CONTENT.org][HTML embeds in conversation history]]: the =render_html= tool, MCP Apps and the Emacs behaviour
+- [[file:ACP-HTML-CONTENT.org][HTML embeds in conversation history]]: the =render_html= tool and the Emacs behaviour
 - [[file:JSON-RPC-MIGRATION.org][JSON-RPC contracts]] and the [[file:API-TEST-AUDIT.org][migration test audit]]
 - [[file:INTEGRATION-WORKFLOWS.org][Integration workflows]] and [[file:TEST-SUITE-SPEEDUP.org][test-suite timings and changes]]
 

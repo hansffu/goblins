@@ -10,7 +10,7 @@ ROOT = HERE.parents[2]
 # Prefix ? on a type permits null. Suffix ? on a field permits omission.
 records = {
     "Choice": "id:string label:string kind?:string",
-    "Queued": "id:string text:string source?:string",
+    "Queued": "id:string text:string",
     "Form": "schema:object blocking:boolean",
     "Pending": "id:string title:string options:Choice[] block?:string form?:Form",
     "Control": "id:string label:string value:string options:Choice[] category?:string",
@@ -20,14 +20,13 @@ records = {
               "embedServer?:string"),
     "Block": ("id:string kind:string revision:integer text:string truncated:boolean "
               "title?:string status?:string category?:string detail?:object "
-              "type?:string path?:string source?:string"),
+              "type?:string path?:string"),
     "Summary": "count:?integer participants:string[] assessment:string",
     "Turn": "id:string kind:string active:boolean blocks:Block[] summary?:Summary parent?:string before?:string",
     "Page": "turns:Turn[] cursor:?string",
     "Snapshot": "seq:integer state:State turns:Turn[] cursor:?string",
     "Chunk": "id:string revision:integer offset:integer data:string next:?integer",
     "Accepted": "returned:string[]",
-    "Connected": "ticket:?string",
     "Events": "seq:integer changes:Change[]",
     "Ready": "version:integer",
     "Disconnected": "reason:string",
@@ -48,7 +47,6 @@ methods = {
     "answer": ("id:string option:string", "Accepted"),
     "respond": ("id:string action:string content?:object", "Accepted"),
     "configure": ("id:string value:string", "Accepted"),
-    "connect": ("id:string origin:string", "Connected"),
 }
 changes = {
     "state": "state:State",

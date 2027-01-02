@@ -46,7 +46,7 @@ On expansion or an inconsistent delta, request =block= with =id= and =follow= tr
 
 * State and decisions
 
-=State.status= is =starting=, =idle=, =working= or =paused=. =error= is a diagnostic string or null. =queue= contains accepted entries in submission order, each with =id= and =text=, and =source= when an MCP App sent it. =embedServer= is the origin of the page server described in [[*HTML embeds][HTML embeds]]. =pending= holds outstanding requests, each with =id=, =title= and =options=. When present, =block= is the tool block ID to inspect with the =block= request before deciding. Surface pending requests even when the associated work is hidden. A choice has machine =id= and display =label=. In a pending request it can also have the ACP permission =kind=, such as =allow_once= or =reject_always=. Offer a choice with an absent or unfamiliar kind by its label alone. A pending item with a =form= is a question, described in [[*Questions][Questions]]. Without one it is a permission request. =controls= lists supported settings with =id=, =label=, confirmed =value=, available =options= and, when known, a =category= such as =model=, =mode= or =thought_level=. =commands= lists slash commands with =name= and =description=. =usage= is an optional metrics object or null. =subagents= lists activity objects. Display only understood metrics and activity fields.
+=State.status= is =starting=, =idle=, =working= or =paused=. =error= is a diagnostic string or null. =queue= contains accepted entries in submission order, each with =id= and =text=. =embedServer= is the origin of the page server described in [[*HTML embeds][HTML embeds]]. =pending= holds outstanding requests, each with =id=, =title= and =options=. When present, =block= is the tool block ID to inspect with the =block= request before deciding. Surface pending requests even when the associated work is hidden. A choice has machine =id= and display =label=. In a pending request it can also have the ACP permission =kind=, such as =allow_once= or =reject_always=. Offer a choice with an absent or unfamiliar kind by its label alone. A pending item with a =form= is a question, described in [[*Questions][Questions]]. Without one it is a permission request. =controls= lists supported settings with =id=, =label=, confirmed =value=, available =options= and, when known, a =category= such as =model=, =mode= or =thought_level=. =commands= lists slash commands with =name= and =description=. =usage= is an optional metrics object or null. =subagents= lists activity objects. Display only understood metrics and activity fields.
 
 Each =subagents= entry has a =sessionId=, =parentSessionId=, title, status, Unix start time =started= in seconds and the =id= of its first conversation block. Optional fields include =cwd=, =description=, =cancel=, =stopping= and =stopReason=. The ordered =parts= array refers to blocks by =id= and =role= (message, prompt, answer, thought, plan or tool). Optional =start= and =end= are zero-based character offsets into a streamed block, with an exclusive end, when another part interrupts it. Messages carry the available =senderSessionId= and =recipientSessionId=. Text can be absent. Fetch the bodies with =block= and =follow= even when the original turn is outside the loaded page. Only the first block needs a heading in the parent conversation. Child tools belong in the child view. On completion, =elapsed= gives the duration in whole seconds when known, including approval waits.
 
@@ -62,7 +62,6 @@ Mutations and =collapse= return =Accepted= with =returned=, an array of strings 
 | continue | Resume after failure. Failure pauses automatic submission and keeps the queue across detach. |
 | answer | Resolve permission request =id= with an offered choice ID in =option=. |
 | respond | Answer question =id= with =action= and, to accept, =content=. |
-| connect | Get a ticket for the page of embed block =id= at =origin=. See [[*HTML embeds][HTML embeds]]. |
 | configure | Set control =id= to =value=. A busy adapter can defer application until before the next prompt. Display only confirmed values. |
 
 A local draft belongs to one viewer and is discarded on detach. The running client retains accepted entries, unresolved approvals and open questions. An error has integer =code= and diagnostic =message=. JSON-RPC errors cover malformed JSON (=-32700=), invalid requests (=-32600=), unknown methods (=-32601=), invalid parameters (=-32602=) and internal errors (=-32603=). For =-32001= stop and use a compatible version. For =-32002= refresh missing or stale data. For =-32003= keep the draft and report the refusal. For =-32004= reduce the request size or limit. Treat unfamiliar errors as failures.
@@ -75,18 +74,17 @@ A block of kind =embed= is a page that belongs at its place in the conversation.
 {"kind":"embed","type":"html","id":"b42","revision":1,"path":"/embeds/b42/","text":"Interactive test duration dashboard","truncated":false}
 #+end_src
 
-A published page appears at its tool call, which it replaces. An MCP App appears below its tool call. When the match arrives late, a =turn= change puts the embed in its place. The page itself never changes. Block IDs and paths survive detach and a change of port.
+A published page appears at its tool call, which it replaces. When the match arrives late, a =turn= change puts the embed in its place. The page itself never changes. Block IDs and paths survive detach and a change of port.
 
 =State.embedServer=, such as =http://localhost:1234=, is absent until the first attempt to publish an embed, which can fail without adding a block. It names a port on the goblin's own loopback. Resolve it through the session's port forwards, reusing one that exists, and append the block's =path= to the address on this device. Reject a path that leads to another origin and never store a forwarded port with the history. Ask the user before creating a forward, share the answer between pages, and after a refusal wait until they retry. Remove only forwards this client made. Keep loaded pages when a state repeats the same origin and start over when it changes.
 
-Load =ORIGIN/PATH= in a browser. It returns a trusted wrapper that holds the page in a sandboxed frame. A page from =render_html= needs nothing else. For an MCP App, first send =connect= with the block =id= and the =origin= that the browser will use, which must be a loopback address. =Connected.ticket= lets one browser use the app and expires after 60 seconds. Put it in the address fragment as =#ticket=TICKET=, where it reaches neither the server's request line nor the browser history. The wrapper exchanges it for a credential that stays in its memory. Both are bound to the block, the origin, this attachment and the original MCP session. Request a new ticket for every load. A null ticket means that the page needs none or that the app's session ended. Without a ticket the app shows its saved input and result and is read-only.
+Open the resolved URL in a browser. The wrapper displays the published document in a sandboxed frame. The page server accepts only GET requests.
 
 An embedding client adds =inline=KEY= to the fragment, with a random =KEY= of its own, and optionally =theme== with =light=, =dark= or =system=. Separate fragment parameters with =&=. The wrapper then reports events by changing its fragment to =#goblins:KEY:N:EVENT=, where =N= increases. Ignore reports with another key. The page inside cannot see the key.
 
 | Event | Meaning |
 |-------+---------|
 | loaded | The page is ready and accepts the calls below. |
-| failed | The page could not be loaded. |
 | height:H:W | The content needs =H= CSS pixels while the view is =W= CSS pixels wide. Scale by the width to get the client's pixels. |
 | focus | The user clicked the page while it had no focus. |
 | wheel:D | The user turned the wheel by =D= pixels while the page had no focus. |
@@ -95,9 +93,6 @@ An embedding client adds =inline=KEY= to the fragment, with a random =KEY= of it
 |--------+--------|
 | =goblins.focus(on, color)= | Give the page the keyboard, clicks and wheel, or take them back. =color= is the border while focused. |
 | =goblins.theme(scheme)= | Change the color scheme. |
-| =goblins.close()= | Let an app clean up before its browser closes. |
-
-A user block or queue entry with =source= was sent by the MCP App of the server with that name. Label it so that it cannot be mistaken for the user's own words.
 
 * Questions
 

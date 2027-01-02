@@ -26,7 +26,6 @@ fn preview(b: &Block) -> Block {
         detail: None,
         r#type: b.r#type.clone(),
         path: b.path.clone(),
-        source: b.source.clone(),
     }
 }
 fn block(id: String, kind: &str) -> Block {
@@ -42,7 +41,6 @@ fn block(id: String, kind: &str) -> Block {
         detail: None,
         r#type: None,
         path: None,
-        source: None,
     }
 }
 fn embed(id: String, revision: u64, title: &str) -> Block {
@@ -128,11 +126,14 @@ pub enum Patch {
     Missing,
 }
 
+pub enum PagePart {
+    Title,
+    Html,
+}
+
 pub struct Embed {
     pub title: String,
     pub html: String,
-    /// The server, tool, input, result and resource metadata of an MCP App.
-    pub app: Option<Value>,
 }
 
 /// A stored embed of the current turn whose tool call has not shown up yet.
@@ -140,7 +141,6 @@ struct Held {
     id: String,
     invocation: Option<String>,
     title: String,
-    app: bool,
 }
 
 pub struct History {
@@ -167,7 +167,7 @@ impl History {
             CREATE INDEX pages ON turns(parent,pos);
             CREATE TABLE blocks (id TEXT PRIMARY KEY, body TEXT);
             CREATE TABLE block_keys (key TEXT PRIMARY KEY, turn TEXT, block TEXT);
-            CREATE TABLE embeds (id TEXT PRIMARY KEY, turn TEXT, title TEXT, html TEXT, app TEXT);",
+            CREATE TABLE embeds (id TEXT PRIMARY KEY, turn TEXT, title TEXT, html TEXT);",
         )?;
         Ok(Self {
             held: vec![],
@@ -327,16 +327,16 @@ impl History {
         if self.dirty.is_empty() {
             return Ok(());
         }
-        let t = self.current.as_ref().unwrap();
-        let tx = self.db.transaction()?;
+        self.transaction(Self::write_dirty)
+    }
+    fn write_dirty(&mut self) -> Result<()> {
         for i in self.dirty.drain() {
-            let b = &t.blocks[i];
-            tx.execute(
+            let b = &self.current.as_ref().unwrap().blocks[i];
+            self.db.execute(
                 "INSERT OR REPLACE INTO blocks VALUES(?,?)",
                 params![b.id, serde_json::to_string(b)?],
             )?;
         }
-        tx.commit()?;
         Ok(())
     }
     pub fn participant(&mut self, name: &str) -> Result<()> {
@@ -354,13 +354,17 @@ impl History {
     pub fn end(&mut self, success: bool) -> Result<()> {
         self.settle()?;
         for held in std::mem::take(&mut self.held) {
-            if held.app {
-                self.db
-                    .execute("DELETE FROM embeds WHERE id=?", [&held.id])?;
-            } else {
-                let index = self.current.as_ref().unwrap().blocks.len();
-                self.insert(index, embed(held.id, 0, &held.title))?;
+            let block = embed(held.id, 0, &held.title);
+            let visible = self.visible();
+            let t = self.current.as_mut().unwrap();
+            self.dirty.insert(t.blocks.len());
+            if visible {
+                self.changes.push(Change::Block {
+                    turn_id: t.id.clone(),
+                    block: preview(&block),
+                });
             }
+            t.blocks.push(block);
         }
         self.flush()?;
         if let Some(mut t) = self.current.take() {
@@ -536,116 +540,59 @@ impl History {
             })
         }
     }
-    /// Add a submission of its own, naming the MCP App that wrote it.
-    pub fn user(&mut self, text: &str, source: Option<String>) {
-        let mut b = block(self.id("b"), "user");
-        b.revision = 1;
-        b.text = text.into();
-        b.source = source;
-        let visible = self.visible();
-        let t = self.current.as_mut().unwrap();
-        self.dirty.insert(t.blocks.len());
-        if visible {
-            self.changes.push(Change::Block {
-                turn_id: t.id.clone(),
-                block: preview(&b),
-            });
-        }
-        t.blocks.push(b);
+    /// Store the page and its history reference together. Return false if no turn is known.
+    pub fn embed(&mut self, invocation: Option<&str>, embed: &Embed) -> Result<bool> {
+        self.transaction(|history| {
+            let placed = history.place_new(invocation, embed)?;
+            history.write_dirty()?;
+            Ok(placed)
+        })
     }
-
-    /// Add a block to the current turn without disturbing later ones.
-    fn insert(&mut self, index: usize, b: Block) -> Result<()> {
-        let mut t = self.current.take().unwrap();
-        for i in self.tools.values_mut().filter(|i| **i >= index) {
-            *i += 1;
-        }
-        self.dirty = self
-            .dirty
-            .drain()
-            .map(|i| i + usize::from(i >= index))
-            .collect();
-        self.dirty.insert(index);
-        t.blocks.insert(index, b);
-        let result = if index + 1 < t.blocks.len() {
-            self.publish(&t)
-        } else {
-            if t.parent.as_ref().is_none_or(|id| self.follows.contains(id)) {
-                self.changes.push(Change::Block {
-                    turn_id: t.id.clone(),
-                    block: preview(&t.blocks[index]),
-                });
-            }
-            Ok(())
-        };
-        self.current = Some(t);
-        result
-    }
-
-    /// Store an embed and its place in history together. The result is
-    /// nothing when no turn is known, or else the identifier to serve it by.
-    pub fn embed(&mut self, invocation: Option<&str>, embed: &Embed) -> Result<Option<String>> {
-        self.flush()?;
+    fn transaction<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         self.db.execute_batch("BEGIN")?;
-        let result = self.place_new(invocation, embed).and_then(|id| {
-            // Blocks of the running turn are otherwise written in batches.
-            if let Some(t) = &self.current {
-                for i in self.dirty.drain() {
-                    let b = &t.blocks[i];
-                    self.db.execute(
-                        "INSERT OR REPLACE INTO blocks VALUES(?,?)",
-                        params![b.id, serde_json::to_string(b)?],
-                    )?;
-                }
-            }
-            Ok(id)
-        });
+        let result = f(self);
         self.db
             .execute_batch(if result.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
         result
     }
-    fn place_new(&mut self, invocation: Option<&str>, embed: &Embed) -> Result<Option<String>> {
+    fn place_new(&mut self, invocation: Option<&str>, embed: &Embed) -> Result<bool> {
         let held = Held {
             id: self.id("b"),
             invocation: invocation.map(Into::into),
             title: embed.title.clone(),
-            app: embed.app.is_some(),
         };
         self.db.execute(
-            "INSERT INTO embeds VALUES(?,?,?,?,?)",
+            "INSERT INTO embeds VALUES(?,?,?,?)",
             params![
                 held.id,
                 self.current.as_ref().map(|t| &t.id),
                 embed.title,
                 embed.html,
-                embed.app.as_ref().map(Value::to_string)
             ],
         )?;
-        if let Some(id) = self.place(&held)? {
-            return Ok(Some(id));
+        if self.place(&held)? {
+            return Ok(true);
         }
-        // An app without an identifier can never be matched.
-        if !self.active() || (held.app && invocation.is_none()) {
+        if !self.active() {
             self.db
                 .execute("DELETE FROM embeds WHERE id=?", [&held.id])?;
-            return Ok(None);
+            return Ok(false);
         }
-        let id = held.id.clone();
         self.held.push(held);
-        Ok(Some(id))
+        Ok(true)
     }
     /// Place what waited for its tool call.
     pub fn settle(&mut self) -> Result<()> {
         for held in std::mem::take(&mut self.held) {
-            if self.place(&held)?.is_none() {
+            if !self.place(&held)? {
                 self.held.push(held);
             }
         }
         Ok(())
     }
-    fn place(&mut self, held: &Held) -> Result<Option<String>> {
+    fn place(&mut self, held: &Held) -> Result<bool> {
         let Some(invocation) = &held.invocation else {
-            return Ok(None);
+            return Ok(false);
         };
         // Tool keys end in the quoted call ID. Two sessions could use the
         // same one, and then neither is certain.
@@ -657,18 +604,14 @@ impl History {
             .map(|(_, i)| *i);
         let index = match (current.next(), current.next()) {
             (Some(i), None) => i,
-            (Some(_), Some(_)) => return Ok(None),
+            (Some(_), Some(_)) => return Ok(false),
             _ => return self.place_previous(held, &suffix),
         };
-        if held.app {
-            self.insert(index + 1, embed(held.id.clone(), 0, &held.title))?;
-            return Ok(Some(held.id.clone()));
-        }
         let visible = self.visible();
         let t = self.current.as_mut().unwrap();
         let b = &mut t.blocks[index];
         if b.kind == "embed" {
-            return Ok(None);
+            return Ok(false);
         }
         *b = embed(b.id.clone(), b.revision, &held.title);
         let b = preview(b);
@@ -681,9 +624,9 @@ impl History {
             });
         }
         self.rename(&held.id, &id)?;
-        Ok(Some(id))
+        Ok(true)
     }
-    fn place_previous(&mut self, held: &Held, suffix: &str) -> Result<Option<String>> {
+    fn place_previous(&mut self, held: &Held, suffix: &str) -> Result<bool> {
         let rows = self
             .db
             .prepare(
@@ -695,30 +638,25 @@ impl History {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let [(body, tool)] = rows.as_slice() else {
-            return Ok(None);
+            return Ok(false);
         };
         let mut t: Turn = serde_json::from_str(body)?;
-        let index = t
+        let block = t
             .blocks
-            .iter()
-            .position(|b| b.id == *tool)
+            .iter_mut()
+            .find(|b| b.id == *tool)
             .ok_or_else(|| anyhow::anyhow!("missing block preview"))?;
-        let b = if held.app {
-            let b = embed(held.id.clone(), 0, &held.title);
-            t.blocks.insert(index + 1, b.clone());
-            b
-        } else {
-            let b = embed(tool.clone(), t.blocks[index].revision, &held.title);
-            self.rename(&held.id, tool)?;
-            t.blocks[index] = b.clone();
-            b
-        };
+        if block.kind == "embed" {
+            return Ok(false);
+        }
+        *block = embed(tool.clone(), block.revision, &held.title);
+        self.rename(&held.id, tool)?;
         self.db.execute(
             "INSERT OR REPLACE INTO blocks VALUES(?,?)",
-            params![b.id, serde_json::to_string(&b)?],
+            params![block.id, serde_json::to_string(block)?],
         )?;
         self.publish(&t)?;
-        Ok(Some(b.id))
+        Ok(true)
     }
     fn rename(&mut self, from: &str, to: &str) -> Result<()> {
         self.replaced.push(to.into());
@@ -726,19 +664,12 @@ impl History {
             .execute("UPDATE embeds SET id=? WHERE id=?", [to, from])?;
         Ok(())
     }
-    pub fn document(&self, id: &str) -> Result<Option<Embed>> {
-        Ok(self
-            .db
-            .query_row("SELECT title,html,app FROM embeds WHERE id=?", [id], |r| {
-                Ok(Embed {
-                    title: r.get(0)?,
-                    html: r.get(1)?,
-                    app: r
-                        .get::<_, Option<String>>(2)?
-                        .and_then(|app| serde_json::from_str(&app).ok()),
-                })
-            })
-            .optional()?)
+    pub fn document(&self, id: &str, part: PagePart) -> Result<Option<String>> {
+        let query = match part {
+            PagePart::Title => "SELECT title FROM embeds WHERE id=?",
+            PagePart::Html => "SELECT html FROM embeds WHERE id=?",
+        };
+        Ok(self.db.query_row(query, [id], |r| r.get(0)).optional()?)
     }
 
     pub fn page(&mut self, parent: Option<&str>, cursor: Option<&str>, limit: u64) -> Result<Page> {

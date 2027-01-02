@@ -70,8 +70,7 @@ in
   skills ? { },
   # model and effort take a list of names; see agent-launch-options.nix.
   launchOptions ? { },
-  # For ACP goblins: the render_html tool, MCP servers and their apps; see
-  # "HTML pages and MCP Apps" in docs/guides/ACP.org.
+  # See "HTML pages" in docs/guides/ACP.org for the render_html tool.
   acp ? { },
   ...
 }@options:

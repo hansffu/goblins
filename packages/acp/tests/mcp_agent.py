@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
-"""ACP peer that starts its MCP servers and runs the steps in each prompt."""
+"""ACP peer that starts the HTML tool and runs the steps in each prompt."""
 import json
 import os
 import subprocess
 import sys
-import threading
 import time
 
 session = "mcp-acp"
-servers = {}
-answers = {}
-arrived = threading.Condition()
 
 
 def send(**fields):
@@ -21,38 +17,15 @@ def update(kind, **fields):
     send(method="session/update", params=dict(sessionId=session, update=dict(sessionUpdate=kind, **fields)))
 
 
-class Server:
-    def __init__(self, command, args, env):
-        environment = dict(os.environ, **{e["name"]: e["value"] for e in env})
-        self.process = subprocess.Popen([command, *args], env=environment, text=True,
-                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        self.name = id(self)
-        threading.Thread(target=self.read, daemon=True).start()
-        self.request("initialize", "init", protocolVersion="2025-06-18", capabilities={},
-                     clientInfo=dict(name="test", version="1"))
-        self.wait("init")
-        self.write(method="notifications/initialized")
-        self.request("tools/list", "list")
-        self.tools = [t["name"] for t in self.wait("list")["result"]["tools"]]
-
-    def write(self, **fields):
-        self.process.stdin.write(json.dumps(dict(jsonrpc="2.0", **fields)) + "\n")
-        self.process.stdin.flush()
-
-    def request(self, method, rid, **params):
-        self.write(id=rid, method=method, params=params)
-
-    def read(self):
-        for line in self.process.stdout:
-            message = json.loads(line)
-            with arrived:
-                answers[self.name, message.get("id")] = message
-                arrived.notify_all()
-
-    def wait(self, rid):
-        with arrived:
-            assert arrived.wait_for(lambda: (self.name, rid) in answers, 10), rid
-            return answers[self.name, rid]
+def mcp(method, rid=None, **params):
+    request = dict(jsonrpc="2.0", method=method, params=params)
+    if rid is not None:
+        request["id"] = rid
+    print(json.dumps(request), file=server.stdin, flush=True)
+    if rid is not None:
+        response = json.loads(server.stdout.readline())
+        assert response["id"] == rid
+        return response
 
 
 def run(steps, turn):
@@ -64,15 +37,13 @@ def run(steps, turn):
             ended = True
         elif name == "text":
             update("agent_message_chunk", content=dict(type="text", text=args[0]))
-        elif name == "tool":  # id, server, tool, arguments
-            rid, server, tool, arguments = args
-            update("tool_call", toolCallId=rid, title=f"{server}.{tool}", status="in_progress",
-                   rawInput=dict(server=server, tool=tool, arguments=arguments))
-        elif name == "call":  # id, server, tool, arguments, metadata
-            rid, server, tool, arguments, meta = args
-            servers[server].request("tools/call", rid, name=tool, arguments=arguments, _meta=meta)
-        elif name == "wait":  # id, server
-            answer = servers[args[1]].wait(args[0])
+        elif name == "tool":
+            rid, arguments = args
+            update("tool_call", toolCallId=rid, title="goblins.render_html", status="in_progress",
+                   rawInput=dict(server="goblins", tool="render_html", arguments=arguments))
+        elif name == "call":
+            rid, arguments, meta = args
+            answer = mcp("tools/call", rid, name="render_html", arguments=arguments, _meta=meta)
             with open("answers", "a", encoding="utf-8") as out:
                 out.write(json.dumps(answer) + "\n")
         elif name == "done":
@@ -85,27 +56,23 @@ def run(steps, turn):
         send(id=turn, result=dict(stopReason="end_turn"))
 
 
-running = None
 for line in sys.stdin:
     request = json.loads(line)
     method, params, rid = request.get("method"), request.get("params", {}), request.get("id")
     with open(os.environ["ACP_TEST_LOG"], "a", encoding="utf-8") as out:
         out.write(line)
     if method == "initialize":
-        send(id=rid, result=dict(protocolVersion=1, _meta=dict(steering=dict(supported=True))))
+        send(id=rid, result=dict(protocolVersion=1))
     elif method == "session/new":
-        for server in params["mcpServers"]:
-            if "command" in server:
-                servers[server["name"]] = Server(server["command"], server["args"], server["env"])
-        with open("tools", "w", encoding="utf-8") as out:
-            json.dump({name: s.tools for name, s in servers.items()}, out)
+        config, = params["mcpServers"]
+        assert config["name"] == "goblins"
+        server = subprocess.Popen([config["command"], *config["args"]], text=True,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        mcp("initialize", "init", protocolVersion="2025-06-18", capabilities={},
+            clientInfo=dict(name="test", version="1"))
+        mcp("notifications/initialized")
+        tools = mcp("tools/list", "list")["result"]["tools"]
+        assert [tool["name"] for tool in tools] == ["render_html"]
         send(id=rid, result=dict(sessionId=session, configOptions=[]))
     elif method == "session/prompt":
-        prompt = params["prompt"][0]["text"]
-        if prompt.startswith("[["):
-            steps = json.loads(prompt)
-        else:
-            steps = [("text", "ok")]
-        threading.Thread(target=run, args=(steps, rid), daemon=True).start()
-    elif method == "_session/steering":
-        send(id=rid, result=dict(outcome="injected"))
+        run(json.loads(params["prompt"][0]["text"]), rid)

@@ -20,7 +20,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::PathBuf,
     process::{ChildStdin, Command, Stdio},
-    sync::{Arc, mpsc},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -33,7 +33,6 @@ enum Cli {
     Mcp {
         #[arg(long)]
         socket: PathBuf,
-        name: String,
     },
     Serve {
         #[arg(long,value_parser=["codex","claude"])]
@@ -44,9 +43,9 @@ enum Cli {
         bypass_permissions: bool,
         #[arg(long)]
         resume: Option<String>,
-        /// Settings for the MCP servers that Goblins gives to the agent.
+        /// Enable render_html with this document size limit in bytes.
         #[arg(long)]
-        mcp: Option<PathBuf>,
+        render_html_max_size: Option<u64>,
         #[arg(last = true)]
         args: Vec<String>,
     },
@@ -65,13 +64,12 @@ enum Input {
     Inbox(Value),
     Direct(String, Instant, mpsc::Sender<Option<String>>),
     Publish(mcp::Publication),
-    Web(embeds::Ask),
+    Document(String, history::PagePart, mpsc::Sender<Option<String>>),
 }
 
 struct Steering {
     requester: Option<(u64, Value)>,
-    /// The queue entries in `text`.
-    queued: Vec<String>,
+    queued: usize,
     text: String,
     completion: Option<Value>,
     interrupt: Option<(u64, Value)>,
@@ -111,20 +109,6 @@ fn check_content(schema: &Value, content: &Value) -> Result<()> {
         ensure!(content.contains_key(name), "missing field {name}");
     }
     Ok(())
-}
-
-/// A submission as the agent and a returned draft see it. Text from an app
-/// never looks like the user's own.
-fn labelled(text: &str, source: Option<&str>) -> String {
-    match source {
-        Some(name) => format!("[MCP App · {name}]\n{text}"),
-        None => text.into(),
-    }
-}
-
-/// Whether a submission must wait for a turn of its own instead of steering.
-fn from_app(q: &viewer::Queued) -> bool {
-    q.source.is_some()
 }
 
 struct Background {
@@ -169,12 +153,9 @@ struct Client {
     reported: Option<AgentState>,
     head: Value,
     reminders: Vec<Instant>,
-    mcp_servers: Vec<Value>,
+    mcp_servers: Vec<acp::McpServer>,
     /// Publications from before their turn was announced.
     early: Vec<mcp::Publication>,
-    /// The original MCP session of each app. Nothing here outlives this process.
-    apps: HashMap<String, Arc<mcp::Upstream>>,
-    access: embeds::Access,
 }
 
 fn child_active(status: &str) -> bool {
@@ -211,16 +192,24 @@ fn now() -> u64 {
 }
 
 fn main() -> Result<()> {
-    let (adapter, bypass_permissions, resume, mcp, args, kind) = match Cli::parse() {
+    let (adapter, bypass_permissions, resume, render_html_max_size, args, kind) = match Cli::parse()
+    {
         Cli::Serve {
             adapter,
             bypass_permissions,
             resume,
-            mcp,
+            render_html_max_size,
             args,
             kind,
-        } => (adapter, bypass_permissions, resume, mcp, args, kind),
-        Cli::Mcp { socket, name } => return mcp::shim(&socket, &name),
+        } => (
+            adapter,
+            bypass_permissions,
+            resume,
+            render_html_max_size,
+            args,
+            kind,
+        ),
+        Cli::Mcp { socket } => return mcp::shim(&socket),
         Cli::Relay => {
             // Never emit a diagnostic onto an attachment PTY.
             if transport::relay().is_err() {
@@ -231,11 +220,10 @@ fn main() -> Result<()> {
     };
     let (tx, rx) = mpsc::sync_channel(256);
     let mut mcp_servers = vec![];
-    if let Some(path) = mcp {
-        let config = mcp::Config::read(&path)?;
+    if let Some(max_size) = render_html_max_size {
         let socket = transport::socket().with_extension("mcp.sock");
-        mcp_servers = config.session(&socket)?;
-        mcp::listen(socket, config, tx.clone())?;
+        mcp_servers.push(mcp::server(&socket)?);
+        mcp::listen(socket, max_size, tx.clone())?;
     }
     let mut child = Command::new(&adapter)
         .stdin(Stdio::piped())
@@ -288,8 +276,6 @@ fn main() -> Result<()> {
         reminders: vec![],
         mcp_servers,
         early: vec![],
-        apps: HashMap::new(),
-        access: Default::default(),
         state: State {
             status: "starting".into(),
             queue: vec![],
@@ -354,7 +340,6 @@ impl Client {
                         }
                         Input::Disconnect(n) if self.connected(n) => {
                             self.viewer = None;
-                            self.access = Default::default();
                             self.history.follows.clear()
                         }
                         Input::Request(n, r) if self.connected(n) => {
@@ -377,7 +362,9 @@ impl Client {
                         }
                         Input::Inbox(v) => self.inbox(v)?,
                         Input::Publish(p) => self.publish(p)?,
-                        Input::Web(ask) => self.web(ask)?,
+                        Input::Document(id, part, reply) => {
+                            let _ = reply.send(self.history.document(&id, part)?);
+                        }
                         _ => {}
                     }
                 }
@@ -405,30 +392,22 @@ impl Client {
     fn publish(&mut self, p: mcp::Publication) -> Result<()> {
         // A page without a server must not enter the history.
         if let Err(e) = self.serve_embeds() {
-            match p.reply {
-                Some(reply) => drop(reply.send(Err(e.to_string()))),
-                None => eprintln!("MCP App: {e:#}"),
-            }
+            let _ = p.reply.send(Err(e.to_string()));
             return Ok(());
         }
         let result = match self.history.embed(p.invocation.as_deref(), &p.embed)? {
-            Some(id) => {
+            true => {
                 self.show_embeds();
-                if let Some(upstream) = p.upstream {
-                    self.apps.insert(id, upstream);
-                }
                 Ok(())
             }
             // The call can arrive just before the update that starts its turn.
-            None if p.invocation.is_some() && p.at.elapsed() < Duration::from_secs(2) => {
+            false if p.invocation.is_some() && p.at.elapsed() < Duration::from_secs(2) => {
                 self.early.push(p);
                 return Ok(());
             }
-            None => Err("no conversation turn is known for this call".into()),
+            false => Err("no conversation turn is known for this call".into()),
         };
-        if let Some(reply) = p.reply {
-            let _ = reply.send(result);
-        }
+        let _ = p.reply.send(result);
         Ok(())
     }
     /// Start the listener with the first embed and keep it for the session.
@@ -436,33 +415,6 @@ impl Client {
         if self.state.embed_server.is_none() {
             self.state.embed_server = Some(embeds::listen(self.tx.clone())?);
             self.changed = true;
-        }
-        Ok(())
-    }
-    fn app(&self, grant: &embeds::Grant, credential: &str) -> Option<&Arc<mcp::Upstream>> {
-        self.apps
-            .get(&grant.embed)
-            .filter(|app| self.access.allows(grant, credential) && app.live())
-    }
-    fn web(&mut self, ask: embeds::Ask) -> Result<()> {
-        // A browser that went away needs no answer.
-        match ask {
-            embeds::Ask::Document(id, reply) => {
-                let _ = reply.send(self.history.document(&id)?);
-            }
-            embeds::Ask::Connect(grant, ticket, reply) => {
-                let _ = reply.send(self.access.redeem(grant, &ticket)?);
-            }
-            embeds::Ask::App(grant, credential, reply) => {
-                let _ = reply.send(self.app(&grant, &credential).cloned());
-            }
-            embeds::Ask::Message(grant, credential, text, reply) => {
-                let source = self.app(&grant, &credential).map(|app| app.name.clone());
-                let _ = reply.send(source.is_some());
-                if source.is_some() {
-                    self.submit(text, source)?;
-                }
-            }
         }
         Ok(())
     }
@@ -475,18 +427,6 @@ impl Client {
             }
             self.changed = true;
         }
-    }
-    fn submit(&mut self, text: String, source: Option<String>) -> Result<()> {
-        if self.state.status == "idle" {
-            self.state.error = None;
-        }
-        self.state.queue.push(viewer::Queued {
-            id: self.history.id("q"),
-            text,
-            source,
-        });
-        self.changed = true;
-        self.advance()
     }
     fn end_background(&mut self) -> Result<()> {
         let Some(bg) = self.background.take() else {
@@ -570,36 +510,8 @@ impl Client {
     fn prompt(&mut self, text: String, human: bool) -> Result<()> {
         self.history.begin(human)?;
         if human {
-            self.history.user(&text, None)
+            self.history.update("user", &text, None, None)
         }
-        self.start(text)
-    }
-    /// Run what waited as one turn, with every app message in its own block.
-    fn prompt_queue(&mut self, draft: &str) -> Result<()> {
-        let mut entries: Vec<(String, Option<String>)> = vec![];
-        let draft = (!draft.trim().is_empty()).then(|| (draft.to_owned(), None));
-        for (text, source) in std::mem::take(&mut self.state.queue)
-            .into_iter()
-            .map(|q| (q.text, q.source))
-            .chain(draft)
-        {
-            match entries.last_mut() {
-                Some((previous, None)) if source.is_none() => {
-                    previous.push_str("\n\n");
-                    previous.push_str(&text);
-                }
-                _ => entries.push((text, source)),
-            }
-        }
-        self.history.begin(true)?;
-        let mut parts = vec![];
-        for (text, source) in entries {
-            parts.push(labelled(&text, source.as_deref()));
-            self.history.user(&text, source);
-        }
-        self.start(parts.join("\n\n"))
-    }
-    fn start(&mut self, text: String) -> Result<()> {
         self.state.status = "working".into();
         self.changed = true;
         self.call(
@@ -641,7 +553,8 @@ impl Client {
             self.changed = true;
         }
         if !self.state.queue.is_empty() && !self.blocked() {
-            self.prompt_queue("")?;
+            let text = self.take_queue().join("\n\n");
+            self.prompt(text, true)?;
         }
         Ok(())
     }
@@ -658,11 +571,7 @@ impl Client {
     }
     fn take_queue(&mut self) -> Vec<String> {
         self.changed = true;
-        self.state
-            .queue
-            .drain(..)
-            .map(|q| labelled(&q.text, q.source.as_deref()))
-            .collect()
+        self.state.queue.drain(..).map(|q| q.text).collect()
     }
     /// Whether anything but a non-blocking question waits for the human.
     fn blocked(&self) -> bool {
@@ -834,22 +743,18 @@ impl Client {
                 self.steer_supported =
                     result.pointer("/_meta/steering/supported") == Some(&Value::Bool(true));
                 let cwd = std::env::current_dir()?;
-                let open = |request: Value| {
-                    let mut request = request;
-                    request["mcpServers"] = json!(self.mcp_servers);
-                    request
-                };
+                let servers = std::mem::take(&mut self.mcp_servers);
                 if self.replay {
                     ensure!(
                         result["agentCapabilities"]["loadSession"] == true,
                         "ACP adapter does not support session history replay"
                     );
-                    let request = acp::LoadSessionRequest::new(self.session.clone(), cwd);
-                    let params = open(serde_json::to_value(request)?);
-                    self.call("open", "session/load", params)?;
+                    let request = acp::LoadSessionRequest::new(self.session.clone(), cwd)
+                        .mcp_servers(servers);
+                    self.call("open", "session/load", request)?;
                 } else {
-                    let params = open(serde_json::to_value(acp::NewSessionRequest::new(cwd))?);
-                    self.call("open", "session/new", params)?
+                    let request = acp::NewSessionRequest::new(cwd).mcp_servers(servers);
+                    self.call("open", "session/new", request)?
                 }
             }
             "open" => {
@@ -1327,7 +1232,7 @@ impl Client {
                             && self.steer_supported
                             && self.steering.is_none()
                             // Slash commands need the adapter's session/prompt parser.
-                            && self.state.queue.iter().find(|q| !from_app(q)).is_some_and(|q| !q.text.trim_start().starts_with('/'))
+                            && self.state.queue.first().is_some_and(|q| !q.text.trim_start().starts_with('/'))
                         {
                             self.steer(self.queued_text(""), None)?;
                         }
@@ -1361,13 +1266,7 @@ impl Client {
     }
 
     fn queued_text(&self, draft: &str) -> String {
-        let mut parts: Vec<_> = self
-            .state
-            .queue
-            .iter()
-            .filter(|q| !from_app(q))
-            .map(|q| q.text.as_str())
-            .collect();
+        let mut parts: Vec<_> = self.state.queue.iter().map(|q| q.text.as_str()).collect();
         if !draft.trim().is_empty() {
             parts.push(draft);
         }
@@ -1382,13 +1281,7 @@ impl Client {
         )?;
         self.steering = Some(Steering {
             requester,
-            queued: self
-                .state
-                .queue
-                .iter()
-                .filter(|q| !from_app(q))
-                .map(|q| q.id.clone())
-                .collect(),
+            queued: self.state.queue.len(),
             completion: None,
             interrupt: None,
             text,
@@ -1400,12 +1293,13 @@ impl Client {
         if let Some(s) = self.steering.take() {
             if error.is_none() {
                 // Submissions can append while automatic steering is in flight.
-                self.state.queue.retain(|q| !s.queued.contains(&q.id));
+                self.state.queue.drain(..s.queued);
                 self.changed = true;
                 self.history.promote()?;
                 // A tool result patches its original block, so consecutive
                 // steers can be adjacent. Keep each accepted message distinct.
-                self.history.user(&s.text, None);
+                let key = self.history.id("steer");
+                self.history.update("user", &s.text, None, Some(key));
             }
             if let Some((viewer, id)) = s.requester
                 && self.connected(viewer)
@@ -1574,21 +1468,28 @@ impl Client {
                 if text.trim().is_empty() {
                     reject!(-32602, "empty prompt")
                 }
-                self.submit(text, None)?;
+                if self.state.status == "idle" {
+                    self.state.error = None;
+                }
+                self.state.queue.push(viewer::Queued {
+                    id: self.history.id("q"),
+                    text,
+                });
+                self.changed = true;
+                self.advance()?;
             }
-            Request::Steer { text: draft } => {
+            Request::Steer { text } => {
                 if self.background.is_some() {
                     reject!(-32003, "background output has no prompt to steer")
                 }
                 if self.cancelling || self.state.status == "paused" {
                     reject!(-32003, "turn is stopping or paused")
                 }
-                let text = self.queued_text(&draft);
-                let active = self.history.active();
-                if text.is_empty() && (active || self.state.queue.is_empty()) {
+                let text = self.queued_text(&text);
+                if text.is_empty() {
                     reject!(-32602, "empty prompt")
                 }
-                if active {
+                if self.history.active() {
                     if !self.steer_supported {
                         reject!(-32003, "adapter does not support steering")
                     }
@@ -1600,8 +1501,9 @@ impl Client {
                 if self.blocked() {
                     reject!(-32003, "waiting for a decision")
                 }
+                self.take_queue();
                 self.state.error = None;
-                self.prompt_queue(&draft)?;
+                self.prompt(text, true)?;
             }
             Request::Stop { id } => {
                 let Some(child) = self.state.subagents.iter_mut().find(|c| {
@@ -1654,8 +1556,7 @@ impl Client {
                 let Some(i) = self.state.queue.iter().position(|q| q.id == id) else {
                     reject!(-32002, "unknown queue item")
                 };
-                let q = self.state.queue.remove(i);
-                returned.push(labelled(&q.text, q.source.as_deref()));
+                returned.push(self.state.queue.remove(i).text);
                 self.changed = true;
             }
             Request::Answer { id, option } => {
@@ -1710,23 +1611,6 @@ impl Client {
                 self.state.error = None;
                 self.config = Some((id, value));
                 self.call("config", method, params)?;
-            }
-            Request::Connect { id, origin } => {
-                if lookup!(self.history.document(&id)).is_none() {
-                    reject!(-32002, "unknown embed")
-                }
-                if !embeds::loopback_origin(&origin) {
-                    reject!(-32602, "expected a loopback origin")
-                }
-                // A plain page never gets authority, nor one whose session ended.
-                let ticket = if self.apps.get(&id).is_some_and(|app| app.live()) {
-                    let grant = embeds::Grant { embed: id, origin };
-                    Some(lookup!(self.access.ticket(grant)))
-                } else {
-                    None
-                };
-                self.reply(rid, viewer::Connected { ticket });
-                return Ok(());
             }
         }
         self.accept(rid, returned);
