@@ -104,6 +104,81 @@ Claude, Codex and their MCP servers can ask questions inline. Press =RET= or cli
 
 Requests to open a web page, such as an MCP server's sign-in, are not supported.
 
+* HTML pages and MCP Apps
+
+An agent can put an interactive page, such as a chart you can filter, in the conversation next to its explanation. The page stays at its place when you scroll back or attach from another computer. Two separate settings control this, and both are off by default.
+
+** Let the agent publish pages
+
+Set =acp.render-html.enable= to give the agent a =render_html= tool. It takes a =title= and either a complete document as =html= or the absolute =path= of one HTML file in the sandbox. Goblins keeps a copy, so later edits to the file change nothing in the conversation. To revise a page the agent publishes a new one. Documents over =maxSize= bytes (5 MiB by default) are refused. The =codex-acp= demo goblin has the tool enabled. Claude goblins allow the tool without asking for permission.
+
+#+begin_src nix
+programs.goblins = {
+  acp.render-html = {
+    enable = true;
+    maxSize = 5 * 1024 * 1024;
+  };
+  goblins = {
+    codex = { kind = "codex"; protocol = "acp"; };
+    claude = { kind = "claude"; protocol = "acp"; acp.render-html.enable = false; };
+  };
+};
+#+end_src
+
+Settings in =programs.goblins.acp= apply to every ACP goblin. A goblin's own =acp= overrides each value separately. =mkCodexGoblin= and =mkClaudeGoblin= take the same =acp= argument.
+
+A page can run its own scripts but cannot reach the agent, your files, the network or its own origin. The exception is scripts, styles, images and fonts from these public CDNs: cdn.jsdelivr.net, cdnjs.cloudflare.com, unpkg.com, esm.sh, ga.jspm.io, cdn.plot.ly, d3js.org, code.highcharts.com, code.jquery.com, cdn.tailwindcss.com, fonts.googleapis.com and fonts.gstatic.com. The same rules apply in an external browser. A page that follows the chat's theme can style =[data-theme=dark]= on its root element or use =light-dark()= in CSS.
+
+** Use MCP Apps
+
+An MCP server can come with its own interface, an [[https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx][MCP App]]. List the server under =acp.mcpServers= of one goblin and opt it in with =apps.enable=. The goblin's =acp.mcp-apps.enable= must be on too.
+
+#+begin_src nix
+programs.goblins = {
+  acp.mcp-apps.enable = true;
+  goblins.codex = {
+    kind = "codex";
+    protocol = "acp";
+    acp.mcpServers = {
+      notion = { type = "http"; url = "https://mcp.notion.com/mcp"; };
+      dashboard = { type = "stdio"; command = "/path/to/dashboard"; args = [ ]; apps.enable = true; };
+    };
+  };
+};
+#+end_src
+
+*Opting in trusts the server's apps.* They can call any tool of that server, including tools that change data, and send messages to the agent, all without asking you. They cannot reach other servers. Servers without =apps.enable= connect directly to the agent as usual, and servers from the agent's own settings are left alone.
+
+A =stdio= server takes =command=, =args= and =env=. An =http= server takes =url= and =headers=. These values end up in the Nix store, which every user of the computer can read, so do not put secrets in them. Signing in with OAuth is not supported for servers with Apps.
+
+An app appears below its tool call. Its messages are labeled =MCP App · dashboard= and wait in the queue while the agent works. They never steer. When the server's session ends, its apps become read-only for good and keep showing the result they had. An app cannot open links.
+
+** In Emacs
+
+Graphical Emacs built with xwidgets shows pages in the chat. The first page asks whether Goblins may forward a port on your computer to the goblin. The answer covers all pages in the chat. After =Deny= nothing asks again until you press =Retry=. Goblins reuses a forward that already leads there, and removes only its own, soon after the last page closes or when you detach. Pages from a remote Goblins server cannot be shown yet.
+
+=Open in browser= works in any Emacs, including a terminal, and allows the forward by itself. That forward stays until you detach. If Emacs cannot show pages, =Tell the agent= adds a note to your draft, which you can edit before sending.
+
+| Input | On a page without focus | While the page has focus |
+|-------+-------------------------+--------------------------|
+| =TAB=, =S-TAB= | Move between chat actions | Move inside the page |
+| =RET= | Focus the page | Goes to the page |
+| Click | Focus the page | Goes to the page |
+| Wheel | Scroll the chat | Scroll the page |
+| =C-g= | As usual | Leave the page |
+| Click outside | As usual | Leave the page and follow the click |
+
+Your draft stays as it is while you use a page. Pages grow with their content up to a limit and then scroll. A page you have scrolled past is unloaded when you send a later message, at the earliest five minutes after you last used it. Scrolling back loads a fresh copy, without filters or half-filled forms.
+
+| Option | Default | Meaning |
+|--------+---------+---------|
+| =goblins-acp-embed-max-height= | =(percent . 70)= | Percentage of the window, =(lines . 25)=, =(pixels . 500)= or =nil= for no limit |
+| =goblins-acp-embed-color-scheme= | =emacs= | =emacs=, =system=, =light= or =dark= |
+| =goblins-acp-embed-min-retention= | =300= | Seconds to keep a page that scrolled out of sight |
+| =goblins-acp-embed-focused= | face | The focus hint, whose background colors the border |
+
+Pages live as long as the running goblin. Stopping it discards them, and a resumed chat does not bring them back.
+
 * Command line and recovery
 
 #+begin_src sh
