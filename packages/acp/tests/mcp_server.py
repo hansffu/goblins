@@ -27,6 +27,8 @@ def answer(request):
     if method == "initialize":
         return dict(protocolVersion=params["protocolVersion"], capabilities=dict(tools={}, resources={}),
                     serverInfo=dict(name="test", version="1"))
+    if method == "ping":
+        return {}
     if method == "tools/list":
         return dict(tools=[dict(inputSchema=dict(type="object"), **tool) for tool in TOOLS])
     if method == "tools/call":

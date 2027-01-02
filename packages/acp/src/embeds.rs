@@ -334,7 +334,9 @@ fn call(tx: &Sender, request: &mut Request, id: &str, page: &str) -> Result<Repl
         let Some(app) = ask(tx, app)? else {
             return Ok(read_only());
         };
-        app.check();
+        if !app.confirm() && app.live() {
+            return Ok(refuse(503, "The MCP server cannot be reached. Try again."));
+        }
         let sent = ask(tx, |reply| Ask::Message(grant, credential, text, reply))?;
         return Ok(if sent {
             reply(200, "application/json", r#"{"result":{}}"#)

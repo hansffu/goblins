@@ -153,6 +153,10 @@ impl Page<'_> {
         self.rpc("ui/message", json!({"role":"user","content":content}))
             .0
     }
+    fn expire(&self) {
+        let arguments = json!({"name":"refresh","arguments":{"expire":true}});
+        self.rpc("tools/call", arguments);
+    }
     fn live(&self) -> bool {
         self.rpc("status", json!({})).0 == 200
     }
@@ -453,13 +457,35 @@ fn an_app_reaches_only_its_own_server_and_speaks_under_its_name() {
 
 #[test]
 fn an_http_server_keeps_one_session_for_agent_and_app() {
-    http_session(false);
+    http_session(false, |page, _| {
+        assert_eq!(page.message("live"), 200);
+        page.expire();
+        assert!(page.live(), "nothing has asked the server yet");
+        assert_eq!(page.message("late"), 403);
+        assert!(!page.live());
+    });
 }
 #[test]
 fn an_idle_app_learns_from_the_stream_that_its_session_expired() {
-    http_session(true);
+    http_session(true, |page, _| {
+        page.expire();
+        let end = Instant::now() + Duration::from_secs(5);
+        while page.live() {
+            assert!(Instant::now() < end, "an expired session stays live");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
 }
-fn http_session(stream: bool) {
+#[test]
+fn an_app_cannot_send_while_its_server_is_unreachable() {
+    http_session(false, |page, server| {
+        server.0.kill().unwrap();
+        server.0.wait().unwrap();
+        assert_eq!(page.message("lost"), 503);
+        assert!(page.live(), "the session may come back");
+    });
+}
+fn http_session(stream: bool, end: impl FnOnce(&Page, &mut Process)) {
     let dir = tempfile::tempdir().unwrap();
     let mut server = Command::new("python3");
     server
@@ -474,7 +500,7 @@ fn http_session(stream: bool) {
     BufReader::new(server.stdout.take().unwrap())
         .read_line(&mut port)
         .unwrap();
-    let _server = Process(server);
+    let mut server = Process(server);
     let url = format!("http://127.0.0.1:{}/mcp", port.trim());
     let (s, mut v) = start(
         dir,
@@ -497,19 +523,7 @@ fn http_session(stream: bool) {
     let page = browser.open(&mut v, &embeds(&shown)[0]);
     let (_, answer) = page.rpc("tools/call", json!({"name":"refresh"}));
     assert_eq!(answer["result"]["content"][0]["text"], "refresh 2");
-    page.rpc(
-        "tools/call",
-        json!({"name":"refresh","arguments":{"expire":true}}),
-    );
-    if !stream {
-        assert!(page.live(), "nothing has asked the server yet");
-        assert_eq!(page.message("late"), 403);
-    }
-    let end = Instant::now() + Duration::from_secs(5);
-    while page.live() {
-        assert!(Instant::now() < end, "an expired session stays live");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    end(&page, &mut server);
     let opened = s.calls()[1]["params"]["mcpServers"].clone();
     assert_eq!(
         opened[1],
