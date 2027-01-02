@@ -86,6 +86,7 @@ in
     builtins.removeAttrs options [
       "protocol"
       "acpPkg"
+      "acp"
       "skills"
       "claudeConfigDir"
       "claudeSettings"

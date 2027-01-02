@@ -384,6 +384,33 @@
         },
         "required": true
       }
+    },
+    {
+      "name": "connect",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "origin",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "viewer.json#/definitions/Connected"
+        },
+        "required": true
+      }
     }
   ],
   "x-notifications": {

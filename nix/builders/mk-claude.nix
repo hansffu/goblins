@@ -47,17 +47,28 @@ in
   skills ? { },
   # model and effort take a list of names; see agent-launch-options.nix.
   launchOptions ? { },
+  # For ACP goblins: the render_html tool, MCP servers and their apps; see
+  # "HTML pages and MCP Apps" in docs/guides/ACP.org.
+  acp ? { },
   ...
 }@options:
 assert pkgs.lib.assertMsg (builtins.elem protocol [
   "terminal"
   "acp"
 ]) "protocol must be terminal or acp";
+assert pkgs.lib.assertMsg (
+  protocol == "acp" || acp == { }
+) "acp settings require protocol = \"acp\"";
 let
   build =
     if protocol == "acp" then
       (import ./mk-acp.nix { inherit pkgs commonTools; }) {
-        inherit pkg binName acpPkg;
+        inherit
+          pkg
+          binName
+          acpPkg
+          acp
+          ;
         directory = claude.runtimeDirectory claudeConfigDir;
       }
     else
@@ -135,7 +146,17 @@ build (
       injectedFiles
       // userSkills
       // claude.mkInjectedFiles {
-        settings = claudeSettings;
+        # Showing a page is part of the conversation, not an action to approve.
+        settings =
+          if acp.render-html.enable or false then
+            claudeSettings
+            // {
+              permissions = claudeSettings.permissions or { } // {
+                allow = (claudeSettings.permissions.allow or [ ]) ++ [ "mcp__goblins__render_html" ];
+              };
+            }
+          else
+            claudeSettings;
         native = protocol == "terminal";
         nix = options.allowNix or false;
         host = options.hostCommands.enable or false;

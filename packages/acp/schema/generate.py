@@ -10,21 +10,24 @@ ROOT = HERE.parents[2]
 # Prefix ? on a type permits null. Suffix ? on a field permits omission.
 records = {
     "Choice": "id:string label:string kind?:string",
-    "Queued": "id:string text:string",
+    "Queued": "id:string text:string source?:string",
     "Form": "schema:object blocking:boolean",
     "Pending": "id:string title:string options:Choice[] block?:string form?:Form",
     "Control": "id:string label:string value:string options:Choice[] category?:string",
     "Command": "name:string description:string",
     "State": ("status:string queue:Queued[] pending:Pending[] controls:Control[] "
-              "commands:Command[] usage:?object subagents:object[] error:?string"),
+              "commands:Command[] usage:?object subagents:object[] error:?string "
+              "embedServer?:string"),
     "Block": ("id:string kind:string revision:integer text:string truncated:boolean "
-              "title?:string status?:string category?:string detail?:object"),
+              "title?:string status?:string category?:string detail?:object "
+              "type?:string path?:string source?:string"),
     "Summary": "count:?integer participants:string[] assessment:string",
     "Turn": "id:string kind:string active:boolean blocks:Block[] summary?:Summary parent?:string before?:string",
     "Page": "turns:Turn[] cursor:?string",
     "Snapshot": "seq:integer state:State turns:Turn[] cursor:?string",
     "Chunk": "id:string revision:integer offset:integer data:string next:?integer",
     "Accepted": "returned:string[]",
+    "Connected": "ticket:?string",
     "Events": "seq:integer changes:Change[]",
     "Ready": "version:integer",
     "Disconnected": "reason:string",
@@ -45,6 +48,7 @@ methods = {
     "answer": ("id:string option:string", "Accepted"),
     "respond": ("id:string action:string content?:object", "Accepted"),
     "configure": ("id:string value:string", "Accepted"),
+    "connect": ("id:string origin:string", "Connected"),
 }
 changes = {
     "state": "state:State",
@@ -120,6 +124,10 @@ def rust_fields(spec, visibility=""):
             yield '#[serde(skip_serializing_if="Option::is_none")]'
             typ = "?" + typ
         name = re.sub("[A-Z]", lambda m: "_" + m[0].lower(), key)
+        if visibility and name != key:
+            yield f'#[serde(rename="{key}")]'
+        if name == "type":
+            name = "r#type"
         yield f"{visibility}{name}: {rust_type(typ)},"
 
 

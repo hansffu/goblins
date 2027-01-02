@@ -67,6 +67,7 @@ in
     builtins.removeAttrs options [
       "protocol"
       "acpPkg"
+      "acp"
       "skills"
       "codexConfigDir"
       "codexSettings"

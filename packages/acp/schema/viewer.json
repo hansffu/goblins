@@ -27,6 +27,9 @@
         },
         "text": {
           "type": "string"
+        },
+        "source": {
+          "type": "string"
         }
       },
       "required": [
@@ -176,6 +179,9 @@
               "type": "null"
             }
           ]
+        },
+        "embedServer": {
+          "type": "string"
         }
       },
       "required": [
@@ -220,6 +226,15 @@
         },
         "detail": {
           "type": "object"
+        },
+        "type": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
         }
       },
       "required": [
@@ -408,6 +423,24 @@
       },
       "required": [
         "returned"
+      ]
+    },
+    "Connected": {
+      "type": "object",
+      "properties": {
+        "ticket": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "ticket"
       ]
     },
     "Events": {

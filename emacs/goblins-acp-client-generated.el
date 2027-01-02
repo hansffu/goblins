@@ -106,6 +106,13 @@
     (goblins-acp-client--param :id id 'string)
     (goblins-acp-client--param :value value 'string)))
 
+(cl-defun goblins-acp-client-connect (client &key id origin on-success on-error)
+  "Send connect to CLIENT and return its request ID."
+  (goblins-acp-client--request client "connect" #'goblins-acp-read-connected
+    on-success on-error
+    (goblins-acp-client--param :id id 'string)
+    (goblins-acp-client--param :origin origin 'string)))
+
 (defconst goblins-acp-client-notification-readers
   '(("ready" . goblins-acp-read-ready)
     ("events" . goblins-acp-read-events)

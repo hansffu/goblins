@@ -99,6 +99,13 @@
       (error "Missing %s in Accepted" key)))
   value)
 
+(defun goblins-acp-read-connected (value)
+  "Check required Connected fields in plist VALUE and return it."
+  (dolist (key '(:ticket))
+    (unless (plist-member value key)
+      (error "Missing %s in Connected" key)))
+  value)
+
 (defun goblins-acp-read-events (value)
   "Check required Events fields in plist VALUE and return it."
   (dolist (key '(:seq :changes))
