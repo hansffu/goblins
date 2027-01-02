@@ -9,6 +9,7 @@
 (require 'goblins-acp-links)
 (require 'goblins-acp-header)
 (require 'goblins-acp-work)
+(require 'goblins-acp-embed)
 (require 'goblins-views)
 (require 'goblins-terminal)
 
@@ -107,6 +108,7 @@
         (when end (goto-char (point-max)))))))
 
 (defun goblins-acp-view--disconnected (reason)
+  (goblins-acp-embed--release)
   (goblins-acp-links-close)
   (setq goblins-acp--seq nil goblins-acp-view--status "Disconnected"
         goblins-acp--error
@@ -124,6 +126,7 @@
 (defun goblins-acp-view--close ()
   (goblins-acp-links-close)
   (setq goblins-acp-view--closing t)
+  (goblins-acp-embed-close)
   (when goblins-acp-work--clock (cancel-timer goblins-acp-work--clock))
   (when (buffer-live-p goblins-acp-work--buffer) (kill-buffer goblins-acp-work--buffer))
   (when goblins-acp--timer (cancel-timer goblins-acp--timer))
@@ -180,7 +183,7 @@
            (let* ((id (plist-get item :id))
                   (group (gethash id goblins-acp--activities))
                   (active (goblins-acp--active-p item))
-                  role)
+                  role replied from-app)
              (when (equal (plist-get item :kind) "activity")
                (push (list 'activity id (plist-get item :summary) active) rows)
                (push (list 'work id (and group t) (car group)) rows)
@@ -191,10 +194,17 @@
                                          (append (plist-get item :blocks) nil))))
                (while blocks
                  (let* ((block (pop blocks))
-                        (speaker (if (equal (plist-get block :kind) "user") 'user 'agent)))
+                        (speaker (if (equal (plist-get block :kind) "user") 'user 'agent))
+                        (source (plist-get block :source)))
                    (unless (and (eq speaker role) (eq speaker 'agent))
-                     (push (list 'badge id speaker (and role (eq speaker 'user))) rows)
-                     (setq role speaker))
+                     ;; Queued app messages and the user's own share a turn
+                     ;; from its start, so those were not steered into it.
+                     (push (list 'badge id speaker
+                                 (and role (eq speaker 'user) (or replied (not (or source from-app))))
+                                 source)
+                           rows)
+                     (setq role speaker from-app (or source from-app)))
+                   (when (eq speaker 'agent) (setq replied t))
                    (if (and (goblins-acp-view--action-p block)
                             (goblins-acp-view--action-p (car blocks)))
                        (let ((members (list (goblins-acp-view--full block))))
@@ -208,6 +218,8 @@
                        (when child
                          (setq full (append (list :work child :summary (goblins-acp-work--conversation child nil))
                                             full)))
+                       (when (equal (plist-get block :kind) "embed")
+                         (setq full (append (list :view (goblins-acp-embed-view block)) full)))
                        (push (list 'block full active) rows)))))))))
       (mapc #'turn goblins-acp--turns))
     (nreverse rows)))
@@ -421,11 +433,12 @@ Agent Shell's own label formatter requires an Agent Shell session."
        (goblins-acp-comint--button
         "Earlier activity" (lambda (_) (goblins-acp--activity id (gethash id goblins-acp--activities) cursor))))
      (insert "\n\n"))
-    (`(badge ,_ ,speaker ,steered) (goblins-acp-comint--badge speaker steered))
+    (`(badge ,_ ,speaker ,steered ,source) (goblins-acp-comint--badge speaker steered source))
     (`(block ,block ,active)
      (let ((text (plist-get block :text)) (id (plist-get block :id)))
        (pcase (plist-get block :kind)
          ((or "thought" "tool" "subagent") (goblins-acp-view--fragment block))
+         ("embed" (goblins-acp-embed-draw block))
          ("user"
           (insert (propertize (goblins-acp-comint--with-thumbnails text)
                               'goblins-acp-comint-prompt t 'line-prefix "  " 'wrap-prefix "  ")
@@ -440,7 +453,8 @@ Agent Shell's own label formatter requires an Agent Shell session."
          (insert "\n\n"))))))
 
 (defun goblins-acp-view--scroll (window start)
-  "Request history within three lines of the first displayed turn."
+  "Load visible pages and request history near the first displayed turn."
+  (goblins-acp-embed--schedule)
   (when (and goblins-acp--seq (not goblins-acp-view--closing)
              (process-live-p goblins--bridge))
     (let ((header (caar goblins-acp-view--rows))
@@ -783,6 +797,7 @@ Agent Shell's own label formatter requires an Agent Shell session."
       (goblins-acp-links-resize-tables)
       (when restore-cell (funcall restore-cell)))
     (when goblins-acp-links--cache (agent-shell-markdown-rerender-images))
+    (goblins-acp-embed-resize)
     ;; Leave readers in history and on question buttons where they are.
     (when (>= (point) (goblins-acp-comint--input))
       ;; Include draft lines below the cursor when they fit.
@@ -796,6 +811,7 @@ Agent Shell's own label formatter requires an Agent Shell session."
   (goblins-acp-view--evict)
   (goblins-acp-work--sync)
   (goblins-acp-view--transcript)
+  (goblins-acp-embed-sync)
   (when goblins-acp-links--cache (agent-shell-markdown-rerender-images))
   (goblins-acp-view--restore)
   (let ((pending (plist-get goblins-acp--state :pending)))
@@ -881,6 +897,7 @@ Agent Shell's own label formatter requires an Agent Shell session."
 (define-derived-mode goblins-acp-view-mode goblins-acp-comint-mode "Goblin ACP"
   "Edit and navigate an independent live ACP conversation."
   (goblins-acp-model-init)
+  (goblins-acp-embed-init)
   (yank-media-handler "image/.*" #'goblins-acp-context--yank)
   (setq-local completion-at-point-functions '(goblins-acp-context-complete)
               goblins-acp-model-request-function #'goblins-acp-view--request

@@ -2362,5 +2362,191 @@ input()"
       (search-forward "Output")
       (should-not (invisible-p (1- (point)))))))
 
+;;; HTML pages
+
+(defmacro goblins-acp-test--pages (forwards &rest body)
+  "Run BODY in a chat with a stand-in for the browser and the daemon.
+FORWARDS are the session's port forwards.  RPCS and URLS collect requests to
+the daemon and opened addresses, newest first."
+  (declare (indent 1))
+  `(let* ((source (generate-new-buffer " *source*")) rpcs urls scripts)
+     (with-current-buffer source
+       (setq-local goblins--connection t
+                   goblins--snapshot (list :sessions (vector (list :id "s" :ports ,forwards)) :scopes [])))
+     (unwind-protect
+         (cl-letf (((symbol-function 'goblins-acp-embed-supported-p) (lambda () t))
+                   ((symbol-function 'goblins-acp-embed--source) (lambda () source))
+                   ((symbol-function 'goblins--rpc-async)
+                    (lambda (_ method params &rest arguments)
+                      (push (cons method params) rpcs)
+                      (when-let* ((answer (plist-get arguments :success-fn)))
+                        (funcall answer '(:mappings [(:host_address "127.0.0.1" :host_port 9 :goblin_port 7)])))))
+                   ((symbol-function 'make-xwidget) (lambda (&rest _) (list 'browser)))
+                   ((symbol-function 'xwidget-live-p) #'car)
+                   ((symbol-function 'kill-xwidget) (lambda (widget) (setcar widget nil)))
+                   ((symbol-function 'set-xwidget-query-on-exit-flag) #'ignore)
+                   ((symbol-function 'xwidget-put) #'ignore)
+                   ((symbol-function 'xwidget-resize) #'ignore)
+                   ((symbol-function 'xwidget-webkit-goto-uri) (lambda (_ url) (push url urls)))
+                   ((symbol-function 'xwidget-webkit-execute-script)
+                    (lambda (_ script &optional _) (push script scripts)))
+                   ((symbol-function 'browse-url) (lambda (url &rest _) (push url urls))))
+           (goblins-acp-test--viewer
+             (setq-local goblins--directory "/state" goblins--session-key '("/state" "i" "s"))
+             (goblins-acp-test--state :embedServer "http://localhost:7")
+             ,@body))
+       (kill-buffer source))))
+
+(defun goblins-acp-test--embed (id &optional text type path)
+  (list :id id :kind "embed" :type (or type "html") :revision 1 :text (or text id)
+        :path (or path (format "/embeds/%s/" id))))
+
+(defun goblins-acp-test--show-pages (&rest blocks)
+  (goblins-acp-test--change
+   (list :type "turn" :turn (list :id "t2" :kind "human" :active :false :blocks (vconcat blocks))))
+  (goto-char (point-min))
+  (set-window-start nil (point-min))
+  (goblins-acp-test--look))
+
+(defun goblins-acp-test--look ()
+  (goblins-acp-embed--load-visible)
+  (goblins-acp-view--render))
+
+(defun goblins-acp-test--connected (requests)
+  "Answer the `connect' among REQUESTS, newest first, and say which pages asked."
+  (cl-loop for request in (reverse requests)
+           when (equal (plist-get request :method) "connect")
+           collect (plist-get (plist-get request :params) :id)
+           and do (goblins-acp-test--answer (plist-get request :id) '(:ticket "T"))))
+
+(defun goblins-acp-test--ready (id)
+  "Let page ID report that it loaded and return it."
+  (let ((page (gethash id goblins-acp-embed--pages)))
+    (goblins-acp-test--tell page "loaded")
+    page))
+
+(defun goblins-acp-test--tell (page event &optional key)
+  (goblins-acp-embed--message
+   (current-buffer) page
+   (format "http://localhost:9/embeds/x/#goblins:%s:1:%s" (or key (goblins-acp-embed--page-key page)) event))
+  (goblins-acp-view--render))
+
+(ert-deftest goblins-acp-embed-without-inline-support ()
+  (goblins-acp-test--pages []
+    (cl-letf (((symbol-function 'goblins-acp-embed-supported-p) #'ignore))
+      (setq sent nil)
+      (goblins-acp-test--show-pages (goblins-acp-test--embed "b5" "Trend")
+                                    (goblins-acp-test--embed "b6" "Video" "video")
+                                    (goblins-acp-test--embed "b7" "Elsewhere" nil "//example.com/"))
+      (goblins-acp-test--type "my draft")
+      (should (= 1 (goblins-acp-test--shown "cannot show HTML")))
+      (should (= 1 (goblins-acp-test--shown "Elsewhere")))
+      (should (= 1 (goblins-acp-test--shown "Video")))
+      (goblins-acp-test--press "Tell the agent")
+      (should (equal (goblins-acp-comint--draft)
+                     "my draft\nThis client cannot display the HTML embed “Trend” inline."))
+      (should-not (or sent rpcs))
+      (goblins-acp-test--press "Open in browser")
+      (should (equal rpcs '((ports.forward :session "s" :specs ["0:7"]))))
+      (should (equal (goblins-acp-test--connected sent) '("b5")))
+      (should (equal urls '("http://localhost:9/embeds/b5/#ticket=T"))))))
+
+(ert-deftest goblins-acp-embeds-share-a-forward-and-its-refusal ()
+  (goblins-acp-test--pages []
+    (let ((first (goblins-acp-test--embed "b5")) (second (goblins-acp-test--embed "b6")))
+      (goblins-acp-test--show-pages first)
+      (goblins-acp-test--press "Deny")
+      (goblins-acp-test--show-pages first second)
+      (should (= 2 (goblins-acp-test--shown "was denied")))
+      (should-not rpcs)
+      (goblins-acp-test--press "Retry")
+      (goblins-acp-test--look)
+      (should (= 1 (length rpcs)))
+      (should (equal (goblins-acp-test--connected sent) '("b5" "b6")))
+      (let ((page (goblins-acp-test--ready "b5")))
+        (goblins-acp-test--state :status "working" :embedServer "http://localhost:7")
+        (goblins-acp-test--look)
+        (should (eq page (gethash "b5" goblins-acp-embed--pages)))
+        ;; The old forward leads nowhere once the server moved.
+        (goblins-acp-test--state :embedServer "http://localhost:8")
+        (should-not (car (goblins-acp-embed--page-widget page)))
+        (should (equal (car rpcs)
+                       '(ports.remove :session "s" :direction "forward" :selectors ["127.0.0.1:9"])))))))
+
+(ert-deftest goblins-acp-embed-keeps-a-forward-it-did-not-make ()
+  (goblins-acp-test--pages [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
+    (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+    (should (equal (goblins-acp-test--connected sent) '("b5")))
+    (should (string-prefix-p "http://localhost:5/embeds/b5/#inline=" (car urls)))
+    (let ((widget (goblins-acp-embed--page-widget (goblins-acp-test--ready "b5"))))
+      (goblins-acp-embed-close)
+      (should-not (car widget)))
+    (should-not rpcs)))
+
+(ert-deftest goblins-acp-embed-focus-and-size ()
+  (goblins-acp-test--pages [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
+    (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+    (goblins-acp-test--connected sent)
+    (goblins-acp-test--type "draft")
+    (let* ((page (goblins-acp-test--ready "b5")) (goblins-acp-embed-max-height nil)
+           (width (car (goblins-acp-embed--page-size page))))
+      (goblins-acp-test--tell page (format "height:300:%d" width) "guess")
+      (should-not (goblins-acp-embed--page-content page))
+      ;; A page with half as many pixels across needs twice the height.
+      (goblins-acp-test--tell page (format "height:300:%d" (/ width 2)))
+      (should (= 600 (cdr (goblins-acp-embed--page-size page))))
+      (let ((goblins-acp-embed-max-height '(pixels . 100)))
+        (goblins-acp-embed-resize)
+        (should (= 100 (cdr (goblins-acp-embed--page-size page)))))
+      (goto-char (goblins-acp-embed--find 'goblins-embed "b5"))
+      (call-interactively (key-binding (kbd "RET")))
+      (should (string-prefix-p "goblins.focus(true" (car scripts)))
+      (should (eq (key-binding (kbd "C-g")) 'goblins-acp-embed-release))
+      (goto-char (point-max))
+      (call-interactively (key-binding (kbd "C-g")))
+      (should (string-prefix-p "goblins.focus(false" (car scripts)))
+      (should (equal (get-text-property (point) 'goblins-embed) "b5"))
+      (should-not (eq (key-binding (kbd "C-g")) 'goblins-acp-embed-release))
+      (should (equal (goblins-acp-comint--draft) "draft")))))
+
+(ert-deftest goblins-acp-embed-unloads-only-after-a-human-turn ()
+  (goblins-acp-test--pages [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
+    (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+    (goblins-acp-test--connected sent)
+    (let ((page (goblins-acp-test--ready "b5")) (n 0))
+      (cl-flet ((turn (kind)
+                  (goblins-acp-test--change
+                   (list :type "turn" :turn (list :id (format "n%d" (cl-incf n)) :kind kind :active :false
+                                                  :blocks (vector (list :id (format "x%d" n) :kind "assistant" :revision 1
+                                                                        :text "Later"))))))
+                (loaded () (eq page (gethash "b5" goblins-acp-embed--pages)))
+                (pass () (set-window-start nil (save-excursion (goto-char (point-max)) (pos-bol)))))
+        (turn "human")
+        (pass) (turn "human")
+        (should (loaded)) ; loaded just now
+        (setf (goblins-acp-embed--page-time page) 0)
+        (pass) (turn "background")
+        (should (loaded))
+        (set-window-start nil (point-min)) (turn "human")
+        (should (loaded)) ; visible
+        (pass) (turn "human")
+        (should-not (loaded))))))
+
+(ert-deftest goblins-acp-labels-messages-from-mcp-apps ()
+  (goblins-acp-test--viewer
+    (goblins-acp-test--state :status "working"
+                             :queue [(:id "q1" :text "Next" :source "dashboard") (:id "q2" :text "Mine")])
+    (should (= 1 (goblins-acp-test--shown "[MCP App · dashboard] Next")))
+    (goblins-acp-test--state :status "idle" :queue [])
+    (goblins-acp-test--change
+     '(:type "turn" :turn (:id "t2" :kind "human" :active :false
+                           :blocks [(:id "b1" :kind "user" :text "From the app" :source "dashboard" :revision 1)
+                                    (:id "b2" :kind "user" :text "From me" :revision 1)])))
+    (goto-char (point-min))
+    (search-forward "MCP App · dashboard")
+    (search-forward "From the app")
+    (search-forward "Me")
+    (search-forward "From me")))
+
 (provide 'goblins-acp-tests)
 ;;; goblins-acp-tests.el ends here
