@@ -38,9 +38,9 @@
   (set-default-toplevel-value symbol value)
   (goblins-acp-embed--refresh-all))
 
-(defcustom goblins-acp-embed-viewer (if (featurep 'xwidget-internal) 'webkit 'browser)
+(defcustom goblins-acp-embed-viewer (and (featurep 'xwidget-internal) 'webkit)
   "How to show HTML pages and MCP Apps that an agent publishes.
-The default is WebKit if this Emacs was built with it, and the browser if not.
+The default is WebKit if this Emacs was built with it, and off if not.
 Without a viewer the chat shows only their titles."
   :group 'goblins-acp
   :initialize #'custom-initialize-default
