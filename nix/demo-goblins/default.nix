@@ -53,7 +53,11 @@ in
     // {
       protocol = "acp";
       description = "Codex with a detachable ACP chat";
-      acp.render-html.enable = true;
+      acp = {
+        render-html.enable = true;
+        # Shows apps once mcpServers has a server with apps.enable.
+        mcp-apps.enable = true;
+      };
     }
   );
   claude = builders.mkClaudeGoblin {

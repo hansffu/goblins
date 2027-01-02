@@ -131,7 +131,7 @@ A page can run its own scripts but cannot reach the agent, your files, the netwo
 
 ** Use MCP Apps
 
-An MCP server can come with its own interface, an [[https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx][MCP App]]. List the server under =acp.mcpServers= of one goblin and opt it in with =apps.enable=. The goblin's =acp.mcp-apps.enable= must be on too.
+An MCP server can come with its own interface, an [[https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx][MCP App]]. List the server under =acp.mcpServers= of one goblin and opt it in with =apps.enable=. The goblin's =acp.mcp-apps.enable= must be on too. The =codex-acp= demo goblin has it on but lists no servers, so add one under its =acp.mcpServers= in =nix/demo-goblins/default.nix= to try an app.
 
 #+begin_src nix
 programs.goblins = {
