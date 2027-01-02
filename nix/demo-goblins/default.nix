@@ -55,18 +55,8 @@ in
       description = "Codex with a detachable ACP chat";
       acp = {
         render-html.enable = true;
+        # Shows apps once mcpServers has a server with apps.enable.
         mcp-apps.enable = true;
-        mcpServers.commits = {
-          type = "stdio";
-          command = "${pkgs.python3}/bin/python3";
-          args = [
-            "-I"
-            "${./commits.py}"
-            "${./commits.html}"
-            "${pkgs.gitMinimal}/bin/git"
-          ];
-          apps.enable = true;
-        };
       };
     }
   );
