@@ -528,7 +528,7 @@ fn http_session(stream: bool, end: impl FnOnce(&Page, &mut Process)) {
     // The agent, the app and our own checks share one sequence of request IDs.
     let mut ids: Vec<_> = lines(&s.dir.path().join("http"))
         .iter()
-        .filter_map(|request| request["id"].as_u64())
+        .filter_map(|request| request.get("id").map(Value::to_string))
         .collect();
     let sent = ids.len();
     ids.sort();
