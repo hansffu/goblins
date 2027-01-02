@@ -386,11 +386,11 @@ Without a way there, ask first unless APPROVED or the user never wants to be ask
     (setq goblins-acp-embed--link nil)))
 
 (defun goblins-acp-embed--unused ()
-  "Release the forward after a while unless something uses it again."
+  "Release the forward a while from now unless something uses it again."
   (when-let* ((link goblins-acp-embed--link)
               ((or (goblins-acp-embed--link-mapping link) (goblins-acp-embed--link-tunnel link)))
-              ((not (goblins-acp-embed--link-timer link)))
               (buffer (current-buffer)))
+    (when (goblins-acp-embed--link-timer link) (cancel-timer (goblins-acp-embed--link-timer link)))
     (setf (goblins-acp-embed--link-timer link)
           (run-at-time
            goblins-acp-embed--release-delay nil
