@@ -13,6 +13,13 @@ let
     codex = builders.mkCodexGoblin;
     claude = builders.mkClaudeGoblin;
   };
+  acpOptions = (import ./builders/acp-options.nix { inherit pkgs; }).shared;
+  arguments =
+    entry:
+    removeAttrs entry [ "kind" ]
+    // lib.optionalAttrs (entry.protocol or "terminal" == "acp") {
+      acp = lib.recursiveUpdate cfg.acp (entry.acp or { });
+    };
   # Preserve omitted arguments so each builder supplies its own defaults.
   goblin = types.submodule {
     freeformType = types.attrsOf types.anything;
@@ -35,6 +42,8 @@ in
         fields are the corresponding builder's arguments.
       '';
     };
+    # Defaults for ACP goblins, which their own acp settings override.
+    acp = acpOptions;
     scopes = mkOption {
       type = types.attrsOf (types.attrsOf types.anything);
       default = { };
@@ -71,7 +80,7 @@ in
     xdg.configFile."goblins/manifest.json".source = builders.mkGoblinsManifest {
       inherit (cfg) editor worktrees;
       scopes = lib.mapAttrs (_: builders.mkScope) cfg.scopes;
-      goblins = lib.mapAttrs (_: entry: kinds.${entry.kind} (removeAttrs entry [ "kind" ])) cfg.goblins;
+      goblins = lib.mapAttrs (_: entry: kinds.${entry.kind} (arguments entry)) cfg.goblins;
     };
     xdg.configFile."goblins/config.toml" = lib.mkIf (cfg.secrets.file != null) {
       source = (pkgs.formats.toml { }).generate "goblins-config.toml" {

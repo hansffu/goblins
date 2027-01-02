@@ -72,12 +72,15 @@ in
   skills ? { },
   # model and effort take a list of names; see agent-launch-options.nix.
   launchOptions ? { },
+  # See "HTML pages" in docs/guides/ACP.org for the render_html tool.
+  acp ? { },
   ...
 }@options:
 assert pkgs.lib.assertMsg (builtins.elem protocol [
   "terminal"
   "acp"
 ]) "protocol must be terminal or acp";
+assert lib.assertMsg (protocol == "acp" || acp == { }) "acp settings require protocol = \"acp\"";
 assert lib.assertMsg (serverOptions args)
   "mkCodexGoblin: args are App Server options only: -c, --enable, --disable and -p, each with its value";
 let
@@ -109,6 +112,7 @@ let
           acpPkg
           filterUnavailableMcp
           box
+          acp
           ;
         directory = codex.runtimeDirectory codexConfigDir;
       }

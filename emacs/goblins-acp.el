@@ -9,6 +9,7 @@
 (require 'goblins-acp-links)
 (require 'goblins-acp-header)
 (require 'goblins-acp-work)
+(require 'goblins-acp-embed)
 (require 'goblins-views)
 (require 'goblins-terminal)
 
@@ -107,6 +108,7 @@
         (when end (goto-char (point-max)))))))
 
 (defun goblins-acp-view--disconnected (reason)
+  (goblins-acp-embed--release)
   (goblins-acp-links-close)
   (setq goblins-acp--seq nil goblins-acp-view--status "Disconnected"
         goblins-acp--error
@@ -124,6 +126,7 @@
 (defun goblins-acp-view--close ()
   (goblins-acp-links-close)
   (setq goblins-acp-view--closing t)
+  (goblins-acp-embed-close)
   (when goblins-acp-work--clock (cancel-timer goblins-acp-work--clock))
   (when (buffer-live-p goblins-acp-work--buffer) (kill-buffer goblins-acp-work--buffer))
   (when goblins-acp--timer (cancel-timer goblins-acp--timer))
@@ -208,6 +211,8 @@
                        (when child
                          (setq full (append (list :work child :summary (goblins-acp-work--conversation child nil))
                                             full)))
+                       (when (equal (plist-get block :kind) "embed")
+                         (setq full (append (list :view (goblins-acp-embed-view block)) full)))
                        (push (list 'block full active) rows)))))))))
       (mapc #'turn goblins-acp--turns))
     (nreverse rows)))
@@ -426,6 +431,7 @@ Agent Shell's own label formatter requires an Agent Shell session."
      (let ((text (plist-get block :text)) (id (plist-get block :id)))
        (pcase (plist-get block :kind)
          ((or "thought" "tool" "subagent") (goblins-acp-view--fragment block))
+         ("embed" (goblins-acp-embed-draw block))
          ("user"
           (insert (propertize (goblins-acp-comint--with-thumbnails text)
                               'goblins-acp-comint-prompt t 'line-prefix "  " 'wrap-prefix "  ")
@@ -440,7 +446,8 @@ Agent Shell's own label formatter requires an Agent Shell session."
          (insert "\n\n"))))))
 
 (defun goblins-acp-view--scroll (window start)
-  "Request history within three lines of the first displayed turn."
+  "Load visible pages and request history near the first displayed turn."
+  (goblins-acp-embed--schedule)
   (when (and goblins-acp--seq (not goblins-acp-view--closing)
              (process-live-p goblins--bridge))
     (let ((header (caar goblins-acp-view--rows))
@@ -783,19 +790,25 @@ Agent Shell's own label formatter requires an Agent Shell session."
       (goblins-acp-links-resize-tables)
       (when restore-cell (funcall restore-cell)))
     (when goblins-acp-links--cache (agent-shell-markdown-rerender-images))
-    ;; Leave readers in history and on question buttons where they are.
-    (when (>= (point) (goblins-acp-comint--input))
-      ;; Include draft lines below the cursor when they fit.
-      (save-excursion
-        (goto-char (point-max))
-        (recenter -1))
-      (when (< (point) (window-start))
-        (recenter 0)))))
+    (goblins-acp-embed-resize)
+    (goblins-acp-view--show-draft)))
+
+(defun goblins-acp-view--show-draft ()
+  "Show recent replies above the draft in the selected window."
+  ;; Leave readers in history and on question buttons where they are.
+  (when (>= (point) (goblins-acp-comint--input))
+    ;; Include draft lines below the cursor when they fit.
+    (save-excursion
+      (goto-char (point-max))
+      (recenter -1))
+    (when (< (point) (window-start))
+      (recenter 0))))
 
 (defun goblins-acp-view--render ()
   (goblins-acp-view--evict)
   (goblins-acp-work--sync)
   (goblins-acp-view--transcript)
+  (goblins-acp-embed-sync)
   (when goblins-acp-links--cache (agent-shell-markdown-rerender-images))
   (goblins-acp-view--restore)
   (let ((pending (plist-get goblins-acp--state :pending)))
@@ -881,6 +894,7 @@ Agent Shell's own label formatter requires an Agent Shell session."
 (define-derived-mode goblins-acp-view-mode goblins-acp-comint-mode "Goblin ACP"
   "Edit and navigate an independent live ACP conversation."
   (goblins-acp-model-init)
+  (goblins-acp-embed-init)
   (yank-media-handler "image/.*" #'goblins-acp-context--yank)
   (setq-local completion-at-point-functions '(goblins-acp-context-complete)
               goblins-acp-model-request-function #'goblins-acp-view--request

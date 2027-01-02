@@ -176,6 +176,9 @@
               "type": "null"
             }
           ]
+        },
+        "embedServer": {
+          "type": "string"
         }
       },
       "required": [
@@ -220,6 +223,12 @@
         },
         "detail": {
           "type": "object"
+        },
+        "type": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
         }
       },
       "required": [

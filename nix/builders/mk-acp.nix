@@ -7,6 +7,7 @@
   directory,
   filterUnavailableMcp ? false,
   box ? false,
+  acp ? { },
 }:
 options:
 let
@@ -19,6 +20,7 @@ let
   };
   client = import ../../packages/acp { inherit pkgs; };
   codex = integration == "codex";
+  html = ((import ./acp-options.nix { inherit pkgs; }).resolve acp).render-html;
   adapter = if codex then "codex-acp" else "claude-agent-acp";
   executable = lib.escapeShellArg "${pkg}/bin/${binName}";
   # The ACP adapter launches the App Server. Preserve configuration arguments
@@ -95,6 +97,7 @@ let
     ${setup}
     exec ${client}/bin/goblins-acp serve --kind ${integration} \
       --adapter ${acpPkg}/bin/${adapter} ${lib.optionalString bypassPermissions "--bypass-permissions"} \
+      ${lib.optionalString html.enable "--render-html-max-size ${toString html.maxSize}"} \
       "''${resume[@]}" -- "$@"
   '';
 in

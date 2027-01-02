@@ -16,9 +16,11 @@ records = {
     "Control": "id:string label:string value:string options:Choice[] category?:string",
     "Command": "name:string description:string",
     "State": ("status:string queue:Queued[] pending:Pending[] controls:Control[] "
-              "commands:Command[] usage:?object subagents:object[] error:?string"),
+              "commands:Command[] usage:?object subagents:object[] error:?string "
+              "embedServer?:string"),
     "Block": ("id:string kind:string revision:integer text:string truncated:boolean "
-              "title?:string status?:string category?:string detail?:object"),
+              "title?:string status?:string category?:string detail?:object "
+              "type?:string path?:string"),
     "Summary": "count:?integer participants:string[] assessment:string",
     "Turn": "id:string kind:string active:boolean blocks:Block[] summary?:Summary parent?:string before?:string",
     "Page": "turns:Turn[] cursor:?string",
@@ -120,6 +122,10 @@ def rust_fields(spec, visibility=""):
             yield '#[serde(skip_serializing_if="Option::is_none")]'
             typ = "?" + typ
         name = re.sub("[A-Z]", lambda m: "_" + m[0].lower(), key)
+        if visibility and name != key:
+            yield f'#[serde(rename="{key}")]'
+        if name == "type":
+            name = "r#type"
         yield f"{visibility}{name}: {rust_type(typ)},"
 
 

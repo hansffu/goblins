@@ -785,6 +785,96 @@ in
       ln -s ${expected} $out
     '';
 
+  # Check HTML publishing defaults, overrides and the demo.
+  acp-settings =
+    let
+      manifest =
+        acp: goblins:
+        (pkgs.lib.evalModules {
+          specialArgs = { inherit pkgs; };
+          modules = [
+            homeManagerModule
+            {
+              options.home.packages = pkgs.lib.mkOption { type = pkgs.lib.types.raw; };
+              options.xdg.configFile = pkgs.lib.mkOption {
+                type = pkgs.lib.types.attrsOf pkgs.lib.types.anything;
+              };
+              config.programs.goblins = {
+                enable = true;
+                inherit acp goblins;
+              };
+            }
+          ];
+        }).config.xdg.configFile."goblins/manifest.json".source;
+      codex = settings: codexAcp // { kind = "codex"; } // settings;
+      enabled =
+        manifest
+          {
+            render-html.enable = true;
+          }
+          {
+            inherits = codex { };
+            small = codex { acp.render-html.maxSize = 100; };
+            off = codex { acp.render-html.enable = false; };
+            claude = claudeAcp // {
+              kind = "claude";
+            };
+            terminal = {
+              kind = "codex";
+              pkg = codexFake;
+            };
+          };
+      disabled = manifest { } {
+        off = codex { };
+        on = codex { acp.render-html.enable = true; };
+      };
+      demo = goblinsLib.builders.mkGoblinsManifest {
+        scopes = import ../nix/demo-goblins/scopes.nix { inherit mkScope; };
+        goblins = removeAttrs (import ../nix/demo-goblins {
+          inherit pkgs;
+          inherit (goblinsLib) builders commonTools;
+          agents = {
+            codex = codexFake;
+            claude-code = claudeProbe;
+          };
+        }) [ "shell" ];
+      };
+      rejects =
+        goblin: !(builtins.tryEval (mkGoblins { goblins.x = mkCodexGoblin goblin; }).drvPath).success;
+    in
+    assert rejects (codexAcp // {
+      acp.render-html = {
+        enable = true;
+        maxSize = 0;
+      };
+    });
+    assert rejects {
+      pkg = codexFake;
+      acp.render-html.enable = true;
+    };
+    pkgs.runCommand "acp-settings" { nativeBuildInputs = [ pkgs.jq ]; } ''
+      # Print the settings a goblin gives its client, or nothing.
+      settings() {
+        launcher=$(jq -r --arg name "$2" \
+          '.goblins[$name] | tostring | match("/nix/store/[^\"\\\\ ]*-goblins-acp-server[^\"\\\\ ]*").string' "$1")
+        [[ -d $launcher ]] && launcher=$launcher/bin/goblins-acp-server
+        grep -oE -- '--render-html-max-size [0-9]+' "$launcher" || true
+      }
+      on() { [[ $(settings "$1" "$2") == "--render-html-max-size $3" ]]; }
+      off() { [[ -z $(settings "$1" "$2") ]]; }
+      on ${enabled} inherits 5242880
+      on ${enabled} small 100
+      on ${enabled} claude 5242880
+      off ${enabled} off
+      off ${disabled} off
+      on ${disabled} on 5242880
+      on ${demo} codex-acp 5242880
+      jq -e '.goblins.terminal | tostring | contains("goblins-acp-server") | not' ${enabled}
+      jq -e '.permissions.allow == ["mcp__goblins__render_html"]' \
+        "$(jq -r '.goblins.claude.sandbox_etc["claude-code/managed-settings.json"]' ${enabled})"
+      touch $out
+    '';
+
   # Package the whole directory as downstream users do. The development
   # shell already includes agent-shell, so ERT alone cannot catch this.
   emacs-minimal =

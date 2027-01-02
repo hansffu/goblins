@@ -2362,5 +2362,371 @@ input()"
       (search-forward "Output")
       (should-not (invisible-p (1- (point)))))))
 
+;;; HTML pages
+
+(defmacro goblins-acp-test--pages (forwards &rest body)
+  "Run BODY in a chat with a stand-in for the browser and the daemon.
+FORWARDS are the session's port forwards.  RPCS and URLS collect requests to
+the daemon and opened addresses, newest first."
+  (declare (indent 1))
+  `(let* ((source (generate-new-buffer " *source*")) (goblins-acp-embed-viewer 'webkit)
+          rpcs urls scripts)
+     (with-current-buffer source
+       (setq-local goblins--connection t
+                   goblins--snapshot (list :sessions (vector (list :id "s" :ports ,forwards)) :scopes [])))
+     (unwind-protect
+         (cl-letf (((symbol-function 'goblins-acp-embed-supported-p) (lambda () t))
+                   ((symbol-function 'goblins-acp-embed--source) (lambda () source))
+                   ((symbol-function 'goblins--rpc-async)
+                    (lambda (_ method params &rest arguments)
+                      (push (cons method params) rpcs)
+                      (when-let* ((answer (plist-get arguments :success-fn)))
+                        (funcall answer '(:mappings [(:host_address "127.0.0.1" :host_port 9 :goblin_port 7)])))))
+                   ((symbol-function 'make-xwidget) (lambda (&rest _) (list 'browser)))
+                   ((symbol-function 'xwidget-live-p) #'car)
+                   ((symbol-function 'kill-xwidget) (lambda (widget) (setcar widget nil)))
+                   ((symbol-function 'set-xwidget-query-on-exit-flag) #'ignore)
+                   ((symbol-function 'xwidget-put) #'ignore)
+                   ((symbol-function 'xwidget-resize) #'ignore)
+                   ((symbol-function 'xwidget-webkit-goto-uri) (lambda (_ url) (push url urls)))
+                   ((symbol-function 'xwidget-webkit-execute-script)
+                    (lambda (_ script &optional _) (push script scripts)))
+                   ((symbol-function 'browse-url) (lambda (url &rest _) (push url urls))))
+           (goblins-acp-test--viewer
+             (setq-local goblins--directory "/state" goblins--session-key '("/state" "i" "s"))
+             (goblins-acp-test--state :embedServer "http://localhost:7")
+             ,@body))
+       (kill-buffer source))))
+
+(defun goblins-acp-test--embed (id &optional text type path)
+  (list :id id :kind "embed" :type (or type "html") :revision 1 :text (or text id)
+        :path (or path (format "/embeds/%s/" id))))
+
+(defun goblins-acp-test--show-pages (&rest blocks)
+  (goblins-acp-test--change
+   (list :type "turn" :turn (list :id "t2" :kind "human" :active :false :blocks (vconcat blocks))))
+  (goto-char (point-min))
+  (set-window-start nil (point-min))
+  (goblins-acp-test--look))
+
+(defun goblins-acp-test--look ()
+  (goblins-acp-embed--load-visible)
+  (goblins-acp-view--render))
+
+(defun goblins-acp-test--opened (urls)
+  "Return the page IDs in the order the browser opened them."
+  (mapcar (lambda (url)
+            (when (string-match "/embeds/\\([^/]+\\)/" url)
+              (match-string 1 url)))
+          (reverse urls)))
+
+(defun goblins-acp-test--ready (id)
+  "Let page ID report that it loaded and return it."
+  (let ((page (gethash id goblins-acp-embed--pages)))
+    (goblins-acp-test--tell page "loaded")
+    page))
+
+(defun goblins-acp-test--tell (page event &optional key)
+  (goblins-acp-embed--message
+   (current-buffer) page
+   (format "http://localhost:9/embeds/x/#goblins:%s:1:%s" (or key (goblins-acp-embed--page-key page)) event))
+  (goblins-acp-view--render))
+
+(ert-deftest goblins-acp-embed-without-inline-support ()
+  (goblins-acp-test--pages []
+    (cl-letf (((symbol-function 'goblins-acp-embed-supported-p) #'ignore))
+      (setq sent nil)
+      (goblins-acp-test--show-pages (goblins-acp-test--embed "b5" "Trend")
+                                    (goblins-acp-test--embed "b6" "Video" "video")
+                                    (goblins-acp-test--embed "b7" "Elsewhere" nil "//example.com/"))
+      (goblins-acp-test--type "my draft")
+      (should (= 1 (goblins-acp-test--shown "cannot be shown in the chat")))
+      (should (= 1 (goblins-acp-test--shown "Elsewhere")))
+      (should (= 1 (goblins-acp-test--shown "Video")))
+      (goblins-acp-test--press "Tell the agent")
+      (should (equal (goblins-acp-comint--draft)
+                     "my draft\nThis client cannot display the HTML embed “Trend” inline."))
+      (should-not (or sent rpcs))
+      (goblins-acp-test--press "Open in browser")
+      (should (equal rpcs '((ports.forward :session "s" :specs ["0:7"]))))
+      (should (equal (goblins-acp-test--opened urls) '("b5")))
+      (should (equal urls '("http://localhost:9/embeds/b5/"))))))
+
+(ert-deftest goblins-acp-embed-viewer-can-change-in-an-open-chat ()
+  (goblins-acp-test--pages [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
+    (goblins-acp-test--show-pages (goblins-acp-test--embed "b5" "Trend"))
+    (let ((widget (goblins-acp-embed--page-widget (goblins-acp-test--ready "b5"))))
+      (let ((goblins-acp-embed-viewer 'browser))
+        (goblins-acp-test--look)
+        (should-not (car widget))
+        (setq sent nil urls nil)
+        (goblins-acp-test--look)
+        (should-not sent)
+        (should (= 0 (goblins-acp-test--shown "cannot be shown in the chat")))
+        (should (= 1 (goblins-acp-test--shown "Tell the agent")))
+        (goblins-acp-test--press "Open in browser")
+        (should (equal urls '("http://localhost:5/embeds/b5/"))))
+      (let ((goblins-acp-embed-viewer nil))
+        (goblins-acp-test--look)
+        (should (= 1 (goblins-acp-test--shown "Trend")))
+        (should (= 0 (goblins-acp-test--shown "Open in browser"))))
+      (goblins-acp-test--look)
+      (should (gethash "b5" goblins-acp-embed--pages)))))
+
+(ert-deftest goblins-acp-embeds-share-a-forward-and-its-refusal ()
+  (goblins-acp-test--pages []
+    (let ((first (goblins-acp-test--embed "b5")) (second (goblins-acp-test--embed "b6")))
+      (goblins-acp-test--show-pages first)
+      (goblins-acp-test--press "Deny")
+      (goblins-acp-test--show-pages first second)
+      (should (= 2 (goblins-acp-test--shown "was denied")))
+      (should-not rpcs)
+      (goblins-acp-test--press "Retry")
+      (goblins-acp-test--look)
+      (should (= 1 (length rpcs)))
+      (should (equal (goblins-acp-test--opened urls) '("b5" "b6")))
+      (let ((page (goblins-acp-test--ready "b5")))
+        (goblins-acp-test--state :status "working" :embedServer "http://localhost:7")
+        (goblins-acp-test--look)
+        (should (eq page (gethash "b5" goblins-acp-embed--pages)))
+        ;; The old forward leads nowhere once the server moved.
+        (goblins-acp-test--state :embedServer "http://localhost:8")
+        (should-not (car (goblins-acp-embed--page-widget page)))
+        (should (equal (car rpcs)
+                       '(ports.remove :session "s" :direction "forward" :selectors ["127.0.0.1:9"])))))))
+
+(ert-deftest goblins-acp-embed-forwards-without-asking-when-told-to ()
+  (goblins-acp-test--pages []
+    (let ((goblins-acp-embed-auto-forward t))
+      (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+      (should (equal (mapcar #'car rpcs) '(ports.forward)))
+      ;; The answer usually arrives after the page gave up waiting.
+      (setq urls nil)
+      (clrhash goblins-acp-embed--pages)
+      (when goblins-acp--timer (cancel-timer goblins-acp--timer) (setq goblins-acp--timer nil))
+      (goblins-acp-embed--resume goblins-acp-embed--link)
+      (should goblins-acp--timer)
+      (goblins-acp-test--look)
+      (should (equal (goblins-acp-test--opened urls) '("b5"))))))
+
+(defmacro goblins-acp-test--remote (script forwards &rest body)
+  "Run BODY in a chat on the machine box, where SCRIPT stands in for ssh."
+  (declare (indent 2))
+  `(let ((ssh (make-temp-file "goblins-ssh" nil nil ,script)))
+     (unwind-protect
+         (with-environment-variables (("GOBLINS_SSH" ssh))
+           (set-file-modes ssh #o700)
+           (cl-letf (((symbol-function 'goblins--daemon-destination) (lambda (_) "box")))
+             (goblins-acp-test--pages ,forwards ,@body)))
+       (delete-file ssh))))
+
+(defun goblins-acp-test--tunnel ()
+  (goblins-acp-embed--link-tunnel goblins-acp-embed--link))
+
+(defconst goblins-acp-test--ssh "#!/bin/sh\necho goblins-ready\nread line\n")
+
+(ert-deftest goblins-acp-embed-reaches-a-remote-goblin-through-a-tunnel ()
+  (goblins-acp-test--remote goblins-acp-test--ssh []
+    (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+    (goblins-acp-test--press "Allow on box")
+    (goblins-acp-test--look)
+    (should-not rpcs)
+    (should (= 0 (goblins-acp-test--shown "Allow on box")))
+    (goblins-acp-test--press "Allow on this computer")
+    (goblins-acp-test--look)
+    (goblins-acp-test--look)
+    (should (equal (mapcar #'car rpcs) '(ports.forward)))
+    (goblins-acp-test--look)
+    (let* ((process (goblins-acp-test--tunnel))
+           (idle (goblins-acp-embed--link-timer goblins-acp-embed--link))
+           (origin (format "http://localhost:%d" (process-get process 'port))))
+      (should (member (format "127.0.0.1:%d:127.0.0.1:9" (process-get process 'port))
+                      (process-command process)))
+      (goblins-acp-test--until (lambda () (process-get process 'ready)))
+      ;; Signing in must not count as idle time.
+      (should (and idle (not (memq idle timer-list))))
+      (should (memq (goblins-acp-embed--link-timer goblins-acp-embed--link) timer-list))
+      (goblins-acp-test--look)
+      (should (equal (goblins-acp-test--opened urls) '("b5")))
+      (should (string-prefix-p (concat origin "/embeds/b5/") (car urls)))
+      (goblins-acp-view--disconnected nil)
+      (should-not (process-live-p process))
+      (should (equal (mapcar #'car rpcs) '(ports.remove ports.forward))))))
+
+(ert-deftest goblins-acp-embed-only-tunnels-to-a-port-open-on-the-host ()
+  (goblins-acp-test--remote goblins-acp-test--ssh
+      [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
+    (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+    (should (= 0 (goblins-acp-test--shown "Allow on box")))
+    (should (= 1 (goblins-acp-test--shown "Allow on this computer")))
+    (let ((goblins-acp-embed-auto-forward t))
+      (goblins-acp-test--look)
+      (goblins-acp-test--look))
+    (let ((process (goblins-acp-test--tunnel)))
+      (goblins-acp-test--until (lambda () (process-get process 'ready)))
+      (goblins-acp-view--close)
+      (should-not (process-live-p process)))
+    (should-not rpcs)))
+
+(ert-deftest goblins-acp-embed-allowing-the-tunnel-does-not-allow-the-host-port ()
+  (goblins-acp-test--remote goblins-acp-test--ssh
+      [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
+    (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+    (goblins-acp-test--press "Allow on this computer")
+    (goblins-acp-test--look)
+    (goblins-acp-test--look)
+    (let ((process (goblins-acp-test--tunnel)))
+      (goblins-acp-test--until (lambda () (process-get process 'ready))))
+    (with-current-buffer source
+      (setq goblins--snapshot '(:sessions [(:id "s" :ports [])] :scopes [])))
+    (goblins-acp-test--show-pages (goblins-acp-test--embed "b6"))
+    (goblins-acp-test--look)
+    (should (= 1 (goblins-acp-test--shown "Allow on box")))
+    (should-not rpcs)))
+
+(ert-deftest goblins-acp-embed-waits-for-a-slow-sign-in ()
+  (let ((signed-in (make-temp-name (expand-file-name "goblins-signed-in" temporary-file-directory)))
+        (goblins-acp-embed--release-delay 0.02))
+    (goblins-acp-test--remote
+        (format "#!/bin/sh\nwhile [ ! -e %s ]; do sleep 0.01; done\necho goblins-ready\nread line\n" signed-in) []
+      (let ((goblins-acp-embed-viewer 'browser))
+        (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+        (goblins-acp-test--press "Open in browser")
+        (let ((process (goblins-acp-test--tunnel)))
+          (sleep-for 0.1)
+          (should (eq process (goblins-acp-test--tunnel)))
+          (unwind-protect
+              (progn
+                (write-region "" nil signed-in nil 'quiet)
+                (goblins-acp-test--until (lambda () urls)))
+            (delete-file signed-in))
+          (should (equal (goblins-acp-test--opened urls) '("b5")))
+          (should (= 1 (length urls))))))))
+
+(ert-deftest goblins-acp-embed-shows-why-a-tunnel-failed ()
+  (goblins-acp-test--remote "#!/bin/sh\necho 'box: Permission denied'\nexit 255\n"
+      [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
+    (let ((goblins-acp-embed-auto-forward t))
+      (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+      (goblins-acp-test--until (lambda () (not (goblins-acp-test--tunnel))))
+      (goblins-acp-test--look)
+      (should (= 1 (goblins-acp-test--shown "box: Permission denied")))
+      (should-not (goblins-acp-test--tunnel))))
+  ;; Releasing the unused host port must not start over.
+  (goblins-acp-test--remote "#!/bin/sh\necho 'box: Permission denied'\nexit 255\n" []
+    (let ((goblins-acp-embed-auto-forward t) (goblins-acp-embed--release-delay 0.02))
+      (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+      (goblins-acp-test--look)
+      (goblins-acp-test--until (lambda () (equal (mapcar #'car rpcs) '(ports.remove ports.forward))))
+      (goblins-acp-test--look)
+      (should (= 1 (goblins-acp-test--shown "box: Permission denied")))
+      (should (= 2 (length rpcs))))))
+
+(ert-deftest goblins-acp-embed-growth-keeps-the-draft-in-view ()
+  (goblins-acp-test--pages [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
+    (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+    (let* ((page (goblins-acp-test--ready "b5")) recentered
+           (height (format "height:%%d:%d" (car (goblins-acp-embed--page-size page)))))
+      (cl-letf (((symbol-function 'recenter) (lambda (&rest _) (push (point) recentered))))
+        (goto-char (point-min))
+        (goblins-acp-test--tell page (format height 300))
+        (should-not recentered)
+        (goblins-acp-test--type "first\nsecond")
+        (goto-char (goblins-acp-comint--input))
+        (setq recentered nil)
+        (goblins-acp-test--tell page (format height 600))
+        (should (equal (point-max) (car (last recentered))))))))
+
+(ert-deftest goblins-acp-embed-keeps-a-forward-it-did-not-make ()
+  (goblins-acp-test--pages [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
+    (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+    (should (equal (goblins-acp-test--opened urls) '("b5")))
+    (should (string-prefix-p "http://localhost:5/embeds/b5/#inline=" (car urls)))
+    (let ((widget (goblins-acp-embed--page-widget (goblins-acp-test--ready "b5"))))
+      (goblins-acp-embed-close)
+      (should-not (car widget)))
+    (should-not rpcs)))
+
+(ert-deftest goblins-acp-embed-focus-and-size ()
+  (goblins-acp-test--pages [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
+    (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+    (goblins-acp-test--type "draft")
+    (let* ((page (goblins-acp-test--ready "b5")) (goblins-acp-embed-max-height nil)
+           (width (car (goblins-acp-embed--page-size page))))
+      (goblins-acp-test--tell page (format "height:300:%d" width) "guess")
+      (should-not (goblins-acp-embed--page-content page))
+      ;; A page with half as many pixels across needs twice the height.
+      (goblins-acp-test--tell page (format "height:300:%d" (/ width 2)))
+      (should (= 600 (cdr (goblins-acp-embed--page-size page))))
+      (let ((goblins-acp-embed-max-height '(pixels . 100)))
+        (goblins-acp-embed-resize)
+        (should (= 100 (cdr (goblins-acp-embed--page-size page)))))
+      (goto-char (goblins-acp-embed--find 'goblins-embed "b5"))
+      (call-interactively (key-binding (kbd "RET")))
+      (should (string-prefix-p "goblins.focus(true" (car scripts)))
+      (should (eq (key-binding (kbd "C-g")) 'goblins-acp-embed-release))
+      (goto-char (point-max))
+      (call-interactively (key-binding (kbd "C-g")))
+      (should (string-prefix-p "goblins.focus(false" (car scripts)))
+      (should (equal (get-text-property (point) 'goblins-embed) "b5"))
+      (should-not (eq (key-binding (kbd "C-g")) 'goblins-acp-embed-release))
+      (should (equal (goblins-acp-comint--draft) "draft")))))
+
+(ert-deftest goblins-acp-embed-unloads-only-after-a-human-turn ()
+  (goblins-acp-test--pages [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
+    (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+    (let ((page (goblins-acp-test--ready "b5")) (n 0))
+      (cl-flet ((turn (kind)
+                  (goblins-acp-test--change
+                   (list :type "turn" :turn (list :id (format "n%d" (cl-incf n)) :kind kind :active :false
+                                                  :blocks (vector (list :id (format "x%d" n) :kind "assistant" :revision 1
+                                                                        :text "Later"))))))
+                (loaded () (eq page (gethash "b5" goblins-acp-embed--pages)))
+                (pass () (set-window-start nil (save-excursion (goto-char (point-max)) (pos-bol)))))
+        (turn "human")
+        (pass) (turn "human")
+        (should (loaded)) ; loaded just now
+        (setf (goblins-acp-embed--page-time page) 0)
+        (pass) (turn "background")
+        (should (loaded))
+        (set-window-start nil (point-min)) (turn "human")
+        (should (loaded)) ; visible
+        (pass) (turn "human")
+        (should-not (loaded))))))
+
+(ert-deftest goblins-acp-embed-retention-counts-from-gaining-focus ()
+  (goblins-acp-test--pages [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
+    (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+    (let ((page (goblins-acp-test--ready "b5")))
+      (goblins-acp-embed-focus page)
+      (setf (goblins-acp-embed--page-time page) 0)
+      (goblins-acp-embed-release)
+      (should (equal 0 (goblins-acp-embed--page-time page))))))
+
+(ert-deftest goblins-acp-embed-offers-to-retry-a-page-that-never-loads ()
+  (goblins-acp-test--pages [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
+    (let ((goblins-acp-embed--load-timeout 0))
+      (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+      (goblins-acp-test--until
+       (lambda () (stringp (goblins-acp-embed--page-status (gethash "b5" goblins-acp-embed--pages)))))
+      (goblins-acp-view--render)
+      (goblins-acp-test--press "Retry")
+      (should-not (gethash "b5" goblins-acp-embed--pages)))))
+
+(ert-deftest goblins-acp-embed-leaves-a-port-that-was-given-away ()
+  (pcase-dolist (`(,port . ,calls)
+                 '((80 ports.forward) (7 ports.remove ports.forward)))
+    (goblins-acp-test--pages []
+      (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+      (goblins-acp-test--press "Allow")
+      (with-current-buffer source
+        (setq goblins--snapshot
+              ;; A reverse can use the same host port for something else.
+              `(:sessions [(:id "s" :ports [(:direction "reverse" :host_address "127.0.0.1" :host_port 9 :goblin_port 60)
+                                            (:direction "forward" :host_address "127.0.0.1" :host_port 9 :goblin_port ,port)])]
+                :scopes [])))
+      (goblins-acp-embed-close)
+      (should (equal (mapcar #'car rpcs) calls)))))
+
 (provide 'goblins-acp-tests)
 ;;; goblins-acp-tests.el ends here

@@ -2,7 +2,9 @@
 //! snapshot is ordered here even when there is no attached viewer.
 mod controls;
 mod daemon;
+mod embeds;
 mod history;
+mod mcp;
 mod tools;
 mod transport;
 mod viewer;
@@ -27,6 +29,11 @@ use viewer::{Change, Request, State};
 #[derive(Parser)]
 enum Cli {
     Relay,
+    /// Join an agent's MCP client to the serving process.
+    Mcp {
+        #[arg(long)]
+        socket: PathBuf,
+    },
     Serve {
         #[arg(long,value_parser=["codex","claude"])]
         kind: String,
@@ -36,6 +43,9 @@ enum Cli {
         bypass_permissions: bool,
         #[arg(long)]
         resume: Option<String>,
+        /// Enable render_html with this document size limit in bytes.
+        #[arg(long)]
+        render_html_max_size: Option<u64>,
         #[arg(last = true)]
         args: Vec<String>,
     },
@@ -53,6 +63,8 @@ enum Input {
     Tool(Value),
     Inbox(Value),
     Direct(String, Instant, mpsc::Sender<Option<String>>),
+    Publish(mcp::Publication),
+    Document(String, history::PagePart, mpsc::Sender<Option<String>>),
 }
 
 struct Steering {
@@ -141,6 +153,9 @@ struct Client {
     reported: Option<AgentState>,
     head: Value,
     reminders: Vec<Instant>,
+    mcp_servers: Vec<acp::McpServer>,
+    /// Publications from before their turn was announced.
+    early: Vec<mcp::Publication>,
 }
 
 fn child_active(status: &str) -> bool {
@@ -177,26 +192,44 @@ fn now() -> u64 {
 }
 
 fn main() -> Result<()> {
-    let Cli::Serve {
-        adapter,
-        bypass_permissions,
-        resume,
-        args,
-        kind,
-    } = Cli::parse()
-    else {
-        // Never emit a diagnostic onto an attachment PTY.
-        if transport::relay().is_err() {
-            std::process::exit(1)
+    let (adapter, bypass_permissions, resume, render_html_max_size, args, kind) = match Cli::parse()
+    {
+        Cli::Serve {
+            adapter,
+            bypass_permissions,
+            resume,
+            render_html_max_size,
+            args,
+            kind,
+        } => (
+            adapter,
+            bypass_permissions,
+            resume,
+            render_html_max_size,
+            args,
+            kind,
+        ),
+        Cli::Mcp { socket } => return mcp::shim(&socket),
+        Cli::Relay => {
+            // Never emit a diagnostic onto an attachment PTY.
+            if transport::relay().is_err() {
+                std::process::exit(1)
+            }
+            return Ok(());
         }
-        return Ok(());
     };
+    let (tx, rx) = mpsc::sync_channel(256);
+    let mut mcp_servers = vec![];
+    if let Some(max_size) = render_html_max_size {
+        let socket = transport::socket().with_extension("mcp.sock");
+        mcp_servers.push(mcp::server(&socket)?);
+        mcp::listen(socket, max_size, tx.clone())?;
+    }
     let mut child = Command::new(&adapter)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .with_context(|| format!("launch ACP adapter {}", adapter.display()))?;
-    let (tx, rx) = mpsc::sync_channel(256);
     let stdout = child.stdout.take().unwrap();
     let reader = tx.clone();
     thread::spawn(move || {
@@ -241,6 +274,8 @@ fn main() -> Result<()> {
         reported: None,
         head: Value::Null,
         reminders: vec![],
+        mcp_servers,
+        early: vec![],
         state: State {
             status: "starting".into(),
             queue: vec![],
@@ -250,6 +285,7 @@ fn main() -> Result<()> {
             usage: None,
             subagents: vec![],
             error: None,
+            embed_server: None,
         },
     };
     let result = client.run(rx);
@@ -325,6 +361,10 @@ impl Client {
                             let _ = reply.send(reason);
                         }
                         Input::Inbox(v) => self.inbox(v)?,
+                        Input::Publish(p) => self.publish(p)?,
+                        Input::Document(id, part, reply) => {
+                            let _ = reply.send(self.history.document(&id, part)?);
+                        }
                         _ => {}
                     }
                 }
@@ -339,11 +379,53 @@ impl Client {
             {
                 self.end_background()?;
             }
+            for publication in std::mem::take(&mut self.early) {
+                self.publish(publication)?;
+            }
             self.events();
             if flushed.elapsed() >= Duration::from_millis(50) {
                 self.history.flush()?;
                 flushed = Instant::now();
             }
+        }
+    }
+    fn publish(&mut self, p: mcp::Publication) -> Result<()> {
+        // A page without a server must not enter the history.
+        if let Err(e) = self.serve_embeds() {
+            let _ = p.reply.send(Err(e.to_string()));
+            return Ok(());
+        }
+        let result = match self.history.embed(p.invocation.as_deref(), &p.embed)? {
+            true => {
+                self.show_embeds();
+                Ok(())
+            }
+            // The call can arrive just before the update that starts its turn.
+            false if p.invocation.is_some() && p.at.elapsed() < Duration::from_secs(2) => {
+                self.early.push(p);
+                return Ok(());
+            }
+            false => Err("no conversation turn is known for this call".into()),
+        };
+        let _ = p.reply.send(result);
+        Ok(())
+    }
+    /// Start the listener with the first embed and keep it for the session.
+    fn serve_embeds(&mut self) -> Result<()> {
+        if self.state.embed_server.is_none() {
+            self.state.embed_server = Some(embeds::listen(self.tx.clone())?);
+            self.changed = true;
+        }
+        Ok(())
+    }
+    /// A page belongs to the conversation, even when a subagent published it.
+    fn show_embeds(&mut self) {
+        for id in std::mem::take(&mut self.history.replaced) {
+            for child in &mut self.state.subagents {
+                let parts = child["parts"].as_array_mut().unwrap();
+                parts.retain(|part| part["id"] != id);
+            }
+            self.changed = true;
         }
     }
     fn end_background(&mut self) -> Result<()> {
@@ -661,18 +743,18 @@ impl Client {
                 self.steer_supported =
                     result.pointer("/_meta/steering/supported") == Some(&Value::Bool(true));
                 let cwd = std::env::current_dir()?;
+                let servers = std::mem::take(&mut self.mcp_servers);
                 if self.replay {
                     ensure!(
                         result["agentCapabilities"]["loadSession"] == true,
                         "ACP adapter does not support session history replay"
                     );
-                    self.call(
-                        "open",
-                        "session/load",
-                        acp::LoadSessionRequest::new(self.session.clone(), cwd),
-                    )?;
+                    let request = acp::LoadSessionRequest::new(self.session.clone(), cwd)
+                        .mcp_servers(servers);
+                    self.call("open", "session/load", request)?;
                 } else {
-                    self.call("open", "session/new", acp::NewSessionRequest::new(cwd))?
+                    let request = acp::NewSessionRequest::new(cwd).mcp_servers(servers);
+                    self.call("open", "session/new", request)?
                 }
             }
             "open" => {
@@ -796,6 +878,10 @@ impl Client {
                 child["title"].as_str().unwrap_or("Subagent")
             ));
         }
+        // Until the page replaces its tool call, show what it will be.
+        if let Some(title) = mcp::take_render_title(&mut scoped) {
+            scoped["title"] = json!(title);
+        }
         scoped
     }
 
@@ -805,6 +891,9 @@ impl Client {
         let Some(block) = self.history.keyed(key) else {
             return;
         };
+        if block.kind == "embed" {
+            return;
+        }
         if let Some(child) = self
             .state
             .subagents
@@ -909,6 +998,8 @@ impl Client {
         if matches!(kind, "tool_call" | "tool_call_update") {
             let tool = self.scoped_tool(session, u);
             self.update(&tool)?;
+            self.history.settle()?;
+            self.show_embeds();
             if !root {
                 self.child_part(session, &history::tool_key(&tool), "tool", 0);
             }

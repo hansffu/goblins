@@ -104,6 +104,61 @@ Claude, Codex and their MCP servers can ask questions inline. Press =RET= or cli
 
 Requests to open a web page, such as an MCP server's sign-in, are not supported.
 
+* HTML pages
+
+An agent can put an interactive page, such as a chart you can filter, in the conversation next to its explanation. The page stays at its place when you scroll back or attach from another computer. Publishing is off by default.
+
+** Let the agent publish pages
+
+Set =acp.render-html.enable= to give the agent a =render_html= tool. It takes a =title= and either a complete document as =html= or the absolute =path= of one HTML file in the sandbox. Goblins keeps a copy, so later edits to the file change nothing in the conversation. To revise a page the agent publishes a new one. Documents over =maxSize= bytes (5 MiB by default) are refused. The =codex-acp= demo goblin has the tool enabled. Claude goblins allow the tool without asking for permission.
+
+#+begin_src nix
+programs.goblins = {
+  acp.render-html = {
+    enable = true;
+    maxSize = 5 * 1024 * 1024;
+  };
+  goblins = {
+    codex = { kind = "codex"; protocol = "acp"; };
+    claude = { kind = "claude"; protocol = "acp"; acp.render-html.enable = false; };
+  };
+};
+#+end_src
+
+Settings in =programs.goblins.acp= apply to every ACP goblin. A goblin's own =acp= overrides each value separately. =mkCodexGoblin= and =mkClaudeGoblin= take the same =acp= argument.
+
+A page can run its own scripts but cannot reach the agent, your files, the network or its own origin. The exception is scripts, styles, images and fonts from these public CDNs: cdn.jsdelivr.net, cdnjs.cloudflare.com, unpkg.com, esm.sh, ga.jspm.io, cdn.plot.ly, d3js.org, code.highcharts.com, code.jquery.com, cdn.tailwindcss.com, fonts.googleapis.com and fonts.gstatic.com. The same rules apply in an external browser. A page that follows the chat's theme can style =[data-theme=dark]= on its root element or use =light-dark()= in CSS.
+
+** In Emacs
+
+Graphical Emacs built with xwidgets shows pages in the chat. The first page asks whether Goblins may forward a port on your computer to the goblin. The answer covers all pages in the chat. Set =goblins-acp-embed-auto-forward= to =t= to allow this in every chat without being asked. After =Deny= nothing asks again until you press =Retry=. Goblins reuses a forward that already leads there, and removes only its own, soon after the last page closes or when you detach.
+
+For a goblin on a remote Goblins server, a page needs two forwards: one on that machine to the goblin, and an SSH tunnel from this computer to that machine. Each has its own button, and a forward that already exists is not asked for. Emacs runs the tunnel itself with =ssh=, or the program in =GOBLINS_SSH=, without sharing a connection, so SSH must be able to sign in with a key or an agent. Emacs closes the tunnel like its own forwards, and also when the chat disconnects or its buffer is closed. If the tunnel is lost, =Retry= opens a new one.
+
+Set =goblins-acp-embed-viewer= to =browser= to use pages in an Emacs built without xwidgets, which otherwise shows only their titles. =Open in browser= works in any Emacs, including a terminal, and allows the forward by itself. That forward stays until you detach. Where pages are not shown in the chat, =Tell the agent= adds a note to your draft, which you can edit before sending.
+
+| Input | On a page without focus | While the page has focus |
+|-------+-------------------------+--------------------------|
+| =TAB=, =S-TAB= | Move between chat actions | Move inside the page |
+| =RET= | Focus the page | Goes to the page |
+| Click | Focus the page | Goes to the page |
+| Wheel | Scroll the chat | Scroll the page |
+| =C-g= | As usual | Leave the page |
+| Click outside | As usual | Leave the page and follow the click |
+
+Your draft stays as it is while you use a page. Pages grow with their content up to a limit and then scroll. A page you have scrolled past is unloaded when you send a later message, at the earliest five minutes after it loaded or you last focused it. Scrolling back loads a fresh copy, without filters or half-filled forms.
+
+| Option | Default | Meaning |
+|--------+---------+---------|
+| =goblins-acp-embed-viewer= | =webkit=, or =nil= if Emacs was built without xwidgets | =webkit= shows pages in the chat, =browser= shows their titles with =Open in browser=, and =nil= shows only the titles |
+| =goblins-acp-embed-max-height= | =(percent . 70)= | Percentage of the window, =(lines . 25)=, =(pixels . 500)= or =nil= for no limit |
+| =goblins-acp-embed-color-scheme= | =emacs= | =emacs=, =system=, =light= or =dark= |
+| =goblins-acp-embed-auto-forward= | =nil= | =t= forwards a port to the page server without asking, including the tunnel to a remote Goblins server |
+| =goblins-acp-embed-min-retention= | =300= | Seconds to keep a page that scrolled out of sight |
+| =goblins-acp-embed-focused= | face | The focus hint, whose background colors the border |
+
+Pages live as long as the running goblin. Stopping it discards them, and a resumed chat does not bring them back.
+
 * Command line and recovery
 
 #+begin_src sh

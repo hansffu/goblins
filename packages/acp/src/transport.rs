@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn socket() -> PathBuf {
+pub fn socket() -> PathBuf {
     std::env::var_os("GOBLINS_ACP_SOCKET")
         .map(Into::into)
         .unwrap_or_else(|| "/tmp/goblins-acp.sock".into())

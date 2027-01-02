@@ -1,0 +1,174 @@
+#+title: HTML embeds in conversation history
+
+* Scope
+
+Status: implemented in Emacs and the sandbox client. The [[file:../guides/ACP.org::*HTML pages][ACP guide]] and the [[file:../VIEWER.org::*HTML embeds][viewer protocol]] describe the current behaviour. This document records the design.
+
+The design extends the [[file:../VIEWER.org][viewer protocol]]. The server supplies conversation history and serves pages over HTTP. The client displays the conversation, resolves ports and manages browser instances. A user can move between Emacs and Android during a session without changing what the server records.
+
+* Publishing visualizations with render_html
+
+The headless ACP client runs inside the sandbox. It hosts the built-in MCP server for the agent and the HTTP server that serves embeds to viewers. In the viewer protocol below, it plays the server role.
+
+** Configuration
+
+Both settings under =acp.render-html= inherit independently from global Goblins configuration. Publishing defaults to disabled. The default size limit is 5 MiB (5,242,880 bytes). A goblin can override either value, including disabling a globally enabled tool. Terminal goblins are unaffected.
+
+This example enables publishing for one ACP goblin and inherits the global size limit.
+
+#+begin_src nix
+programs.goblins = {
+  acp.render-html = {
+    enable = false;
+    maxSize = 5 * 1024 * 1024;
+  };
+
+  goblins.codex-acp = {
+    kind = "codex";
+    protocol = "acp";
+    acp.render-html.enable = true;
+  };
+};
+#+end_src
+
+When enabled, register the built-in MCP server through the agent settings supplied by Goblins. Omit that registration when disabled. Home Manager merges the defaults in =programs.goblins.acp= with each goblin's overrides. Both =mkCodexGoblin= and =mkClaudeGoblin= accept the resolved =acp.render-html= settings. Pass =acp.render-html.enable= set to true directly to =mkCodexGoblin= in the [[file:../../nix/demo-goblins/default.nix][codex-acp demo configuration]]. Keep the shared Codex options unchanged.
+
+** Tool contract
+
+Require a title and exactly one source. Both sources produce the same immutable snapshot.
+
+| Parameter | Meaning |
+|-----------+---------|
+| =title= | Display title and fallback text for the embed block |
+| =html= | A complete inline HTML document |
+| =path= | Absolute path to one HTML file inside the sandbox |
+
+Read the file at publication time with the agent’s access rights. After following symlinks, accept only a regular file. Avoid blocking on special files and read at most one byte beyond the configured limit. Reject directories, relative paths, missing or conflicting sources, unreadable files and documents exceeding the effective =maxSize=. Apply the limit to the HTML document in bytes for either source. A document exactly at the limit is allowed. There is no separate limit on the number of embeds per session.
+
+Show a placeholder with the title at the tool call's position while publishing. On success replace it with a single embed block using the title as =text=. Preserve the surrounding conversation order and omit the tool details control. On failure show the ordinary tool error in place and publish no embed.
+
+The tool returns as soon as publication succeeds. It never waits for a viewer or a user response. To revise a visualization, publish a new embed. Earlier versions remain available at their original positions.
+
+** Page behaviour
+
+Support responsive HTML, inline CSS and JavaScript, and local interactions such as filtering a chart. A visualization cannot submit data to the agent. Do not expose a submission endpoint or an agent bridge to these pages.
+
+Allow public HTTPS CDN assets only for external scripts, stylesheets, images and fonts. Exclude relative file dependencies, local filesystem access, private network resources, external API calls, WebSockets and external form submissions. Apply the same policy when opened in an external browser. The snapshot contains the HTML itself. CDN availability can affect later rendering.
+
+** Storage and lifetime
+
+Add an =embeds= table to the existing [[file:../../packages/acp/src/history.rs][SQLite history database]], keyed by stable block ID with the HTML stored as text. Commit the document and its history reference together before reporting success. Keep the document out of ordinary history queries and viewer messages. The HTTP handler reads it on demand by block ID, without reopening the source file.
+
+Edits or deletion of the source file, browser unloading and viewer detach leave the snapshot intact. The private temporary database is deleted when the server closes. Embeds share that lifetime with conversation history.
+
+** Isolation and invocation matching
+
+Only the wrapper runs on the listener origin. Inline and external browsers load the document in a sandboxed iframe without =allow-same-origin=. The wrapper accepts height reports only from that frame.
+
+Codex sends =_meta.callId= and Claude sends =_meta["claudecode/toolUseId"]= with each MCP call, and both equal the ACP =toolCallId=. Two identical parallel calls were told apart with Codex 0.177.4 behind codex-acp 2.9.0 and Claude Code 2.1.347 behind claude-agent-acp 0.120.1. Identity is never inferred from arguments, timing or order. Without a match, a standalone visualization is appended at the end of its known turn. If even the turn is unknown, publication fails without modifying another turn.
+
+For a confirmed match that arrives late, use the viewer's existing =turn= replacement to insert the embed at its intended position while preserving later blocks. Until the match is confirmed, use the ordinary tool display.
+
+* Wire format
+
+Add an optional =embedServer= origin to session =State=. The server can start one listener on the first embed and keep it for the session, even with no pages open. Publish the current origin through snapshots and ordinary state replacements. For example, this fragment identifies a port inside the sandbox.
+
+#+begin_src json
+{"embedServer": "http://localhost:1234"}
+#+end_src
+
+Use the existing ordered list of blocks. A turn can mix text with any number of independent embeds. Carry the type, path and fallback text in the preview so a client can render it without a separate block fetch.
+
+#+begin_src json
+{
+  "kind": "embed",
+  "type": "html",
+  "id": "block-42",
+  "revision": 1,
+  "path": "/embeds/42/",
+  "text": "Interactive test duration dashboard",
+  "truncated": false
+}
+#+end_src
+
+The block ID and path survive detach, reattachment and port changes. The path is relative to the root of the session origin. Reject paths that resolve to a different origin. Historical blocks never store forwarded ports. If the endpoint changes, invalidate stale mappings and use the current endpoint for visible pages and subsequent opens. Repeating an unchanged endpoint in a state update must preserve running pages.
+
+There is no capability negotiation. Older clients can display =text= as inert text. A client that recognizes embeds but cannot render one shows the description and explains the limitation. Choosing =Tell the agent= appends an editable sentence to the existing draft, for example “This client cannot display the HTML embed ‘Interactive test duration dashboard’ inline.” Only the user sends the message. Unknown types stay inert.
+
+* Connecting to a page
+
+The client resolves the advertised sandbox port using the session's actual forward mappings. It reuses existing forwards and requests missing ones through the normal approval flow. Share one in-flight request per endpoint across visible embeds. After denial, suspend automatic requests for that endpoint on this attachment until the user chooses =Retry= or =Open in browser=. Only resolve the session's loopback endpoint. A block cannot select an arbitrary forwarding destination.
+
+| Location | Example URL for the same block |
+|----------+--------------------------------|
+| Sandbox | http://localhost:1234/embeds/42/ |
+| Client on the host | http://localhost:5678/embeds/42/ |
+| Client on another device | http://localhost:9012/embeds/42/ |
+
+The local client translates sandbox port 1234 to host port 5678. A remote client also translates host port 5678 to device port 9012. [[https://github.com/hansffu/goblins/issues/47][Remote port forwarding]] is a separate task. If a mapping is unavailable, show the error in place and let the user retry.
+
+Establish forwards on first use and share them across embeds. After the last inline instance unloads, release unused client-owned forwards after a short grace period. Cancel release on reuse. Release this client's claims on disconnect. Preserve manual forwards and those still in use by others. A later open may allocate different ports.
+
+Offer =Open in browser= for HTML even without inline support. In Emacs use =browse-url= with the resolved URL. Keep the required forwards until detach because the client cannot reliably observe tab closure. The browser has its own page instance and theme. Unsaved changes do not transfer.
+
+* Loading and retention
+
+Automatically load supported embeds when they become visible. Keep the fallback text visible during loading and keep chat rendering responsive. On failure offer =Retry= and =Open in browser=. An unsupported client needs no forward until the user opens the page externally.
+
+Check for automatic unloading *only when a new human turn arrives*. At that moment unload an instance only if all of the following hold.
+
+- At least one newer human turn has arrived since the instance loaded or last gained focus. The arriving turn counts.
+- The embed lies entirely above the visible conversation. If the conversation is hidden, skip this check. Keep an instance visible in any window.
+- The embed is unfocused.
+- At least five minutes have elapsed since loading or last gaining focus, whichever was later.
+
+If a check fails, wait for another new human turn. Background turns, activity summaries and history replay never count. Scrolling in either direction, switching buffers, loading older history, updating an existing turn and reaching the time limit never trigger unloading. The grace period for releasing forwards is independent of this rule.
+
+Unloading discards the local browser instance. It leaves the historical entry and server endpoint intact. Returning to the embed loads a fresh page. Goblins does not persist UI state across unloads or device switches.
+
+* Layout and appearance
+
+The client supplies a viewport that may change at any time. HTML must adapt to narrow phones and changing Emacs windows. Fit the available width and adjust the height as content grows or shrinks, up to the client's maximum. Let the page scroll internally above that limit. Resize in place without reloading. No dimensions travel in the block.
+
+Emacs exposes these settings through Customize.
+
+| Option | Default | Choices |
+|--------+---------+---------|
+| =goblins-acp-embed-max-height= | =(percent . 70)= | Percentage of usable window height from 1 through 100, positive lines or pixels, or =nil= for unlimited |
+| =goblins-acp-embed-color-scheme= | =emacs= | =emacs=, =system=, =light= or =dark= |
+| =goblins-acp-embed-min-retention= | =300= | Nonnegative seconds |
+
+Use a tagged choice with a numeric editor for each height unit. Offer =(lines . 25)= and =(pixels . 500)= as initial values for those choices. Measure lines using the current buffer's scaled text height and pixels in Emacs logical coordinates. Recalculate on window and text size changes.
+
+Follow the frame's light or dark background and update on theme changes. Fall back to system preference when unavailable. The served page may need a theme hint. Define the theme, focus indicator and content measurement hooks with the page wrapper during implementation.
+
+* Emacs focus
+
+An unfocused embed is a single stop in chat tab order. Keep =Open in browser= accessible independently. Focusing preserves the draft. On release restore the embed as the keyboard navigation point so the next =TAB= continues through chat controls. Respect a deliberate click elsewhere.
+
+| Input | Unfocused | Focused |
+|-------+-----------+---------|
+| =TAB= | Navigate chat controls | Navigate page controls |
+| =RET= on the embed | Focus the page | Forward to the page |
+| Click inside | Focus the page | Interact with the page |
+| Mouse wheel over page | Scroll conversation | Scroll page |
+| Typing and Escape | Normal Emacs bindings | Forward to the page |
+| =C-g= | Normal Emacs behaviour | Release focus |
+| Click outside | Normal behaviour | Release focus and follow the click |
+
+Use a subtle border at rest. While focused show an accent border and a visible “Focused · C-g to exit” hint. Reserve the same space in both states. Provide a customizable Emacs face for the indicator.
+
+* Acceptance scenarios
+
+** Publishing and viewing HTML
+
+- Verify the demo registers the tool, an unconfigured ACP goblin omits it and a per-goblin opt-out overrides global enablement. Override only the size limit and verify enablement is inherited.
+- Publish the same document inline and by file. Change and remove the file, detach and reopen both embeds. Verify the original content, titles and positions survive.
+- Exercise both sources at the byte limit and one byte over. Verify invalid calls leave a tool error and no broken embed. Check a successful call shows only the visualization.
+- Load a CDN chart, change a local filter and verify no message reaches the agent. Check blocked network requests in both inline and external browsers.
+- Open two embeds interleaved with text, filter one chart and verify the other page stays mounted. Check both use the same forwards.
+- Reattach with inline rendering unavailable. Verify fallback text, browser opening and explicit reporting. Reattach from another device and verify both original positions with different port mappings.
+- Focus at 10:00, release focus and let newer human turns push the embed above the window at 10:03. At 10:05 a background update leaves it loaded. A new human turn at 10:06 can unload it. If the user scrolled upward to read earlier messages and the embed is below the window, keep it loaded.
+- Resize across phone and desktop widths with a partially edited field. Verify height limits, preserved input, wheel routing, keyboard traversal and focus release without sending the draft.
+- Reject a FIFO and a device path promptly. Accept a readable regular file at the size limit.
+- Deny a shared forward, scroll away and return, then reveal another embed. Check that no second prompt appears until explicit retry. Approve and detach. Verify no manual forward is removed and no stale port is written to history.

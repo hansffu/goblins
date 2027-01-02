@@ -53,6 +53,7 @@ in
     // {
       protocol = "acp";
       description = "Codex with a detachable ACP chat";
+      acp.render-html.enable = true;
     }
   );
   claude = builders.mkClaudeGoblin {
