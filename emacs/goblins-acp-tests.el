@@ -2473,6 +2473,22 @@ the daemon and opened addresses, newest first."
         (should (equal (car rpcs)
                        '(ports.remove :session "s" :direction "forward" :selectors ["127.0.0.1:9"])))))))
 
+(ert-deftest goblins-acp-embed-growth-keeps-the-draft-in-view ()
+  (goblins-acp-test--pages [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
+    (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+    (goblins-acp-test--connected sent)
+    (let* ((page (goblins-acp-test--ready "b5")) recentered
+           (height (format "height:%%d:%d" (car (goblins-acp-embed--page-size page)))))
+      (cl-letf (((symbol-function 'recenter) (lambda (&rest _) (push (point) recentered))))
+        (goto-char (point-min))
+        (goblins-acp-test--tell page (format height 300))
+        (should-not recentered)
+        (goblins-acp-test--type "first\nsecond")
+        (goto-char (goblins-acp-comint--input))
+        (setq recentered nil)
+        (goblins-acp-test--tell page (format height 600))
+        (should (equal (point-max) (car (last recentered))))))))
+
 (ert-deftest goblins-acp-embed-keeps-a-forward-it-did-not-make ()
   (goblins-acp-test--pages [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
     (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))

@@ -798,14 +798,18 @@ Agent Shell's own label formatter requires an Agent Shell session."
       (when restore-cell (funcall restore-cell)))
     (when goblins-acp-links--cache (agent-shell-markdown-rerender-images))
     (goblins-acp-embed-resize)
-    ;; Leave readers in history and on question buttons where they are.
-    (when (>= (point) (goblins-acp-comint--input))
-      ;; Include draft lines below the cursor when they fit.
-      (save-excursion
-        (goto-char (point-max))
-        (recenter -1))
-      (when (< (point) (window-start))
-        (recenter 0)))))
+    (goblins-acp-view--show-draft)))
+
+(defun goblins-acp-view--show-draft ()
+  "Show recent replies above the draft in the selected window."
+  ;; Leave readers in history and on question buttons where they are.
+  (when (>= (point) (goblins-acp-comint--input))
+    ;; Include draft lines below the cursor when they fit.
+    (save-excursion
+      (goto-char (point-max))
+      (recenter -1))
+    (when (< (point) (window-start))
+      (recenter 0))))
 
 (defun goblins-acp-view--render ()
   (goblins-acp-view--evict)

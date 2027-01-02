@@ -358,8 +358,21 @@ Without a forward, ask first unless APPROVED."
          (let ((size (goblins-acp-embed--size page)))
            (unless (equal size (goblins-acp-embed--page-size page))
              (setf (goblins-acp-embed--page-size page) size)
-             (xwidget-resize widget (car size) (cdr size))))))
+             (goblins-acp-embed--resize-widget page widget size)))))
      goblins-acp-embed--pages)))
+
+(defun goblins-acp-embed--resize-widget (page widget size)
+  "Resize WIDGET of PAGE to SIZE."
+  (if (not (featurep 'pgtk))
+      (xwidget-resize widget (car size) (cdr size))
+    ;; A pgtk Emacs draws a page that grew only as far as its old height, until
+    ;; the next change of its size.
+    (xwidget-resize widget (car size) (1- (cdr size)))
+    (run-at-time 0.1 nil
+                 (lambda ()
+                   (when (and (xwidget-live-p widget)
+                              (eq size (goblins-acp-embed--page-size page)))
+                     (xwidget-resize widget (car size) (cdr size)))))))
 
 (defun goblins-acp-embed--load (block)
   "Load BLOCK's page unless it is loaded or its server needs a decision."
@@ -429,7 +442,10 @@ Without a forward, ask first unless APPROVED."
              (when (and (> value 0) (> width 0))
                (setf (goblins-acp-embed--page-content page)
                      (ceiling (* value (car (goblins-acp-embed--page-size page))) width))
-               (goblins-acp-embed-resize)))
+               (goblins-acp-embed-resize)
+               ;; Emacs would scroll past a page that pushes the draft out of view.
+               (dolist (window (get-buffer-window-list nil nil t))
+                 (with-selected-window window (goblins-acp-view--show-draft)))))
             ("focus" (goblins-acp-embed-focus page))
             ("wheel" (goblins-acp-embed--scroll value))))))))
 
