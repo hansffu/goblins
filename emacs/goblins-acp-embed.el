@@ -78,6 +78,8 @@ Its background also colors the border of the page."
 
 (defconst goblins-acp-embed--initial-height 160
   "Pixels for a page that has not reported its height.")
+(defconst goblins-acp-embed--load-timeout 20
+  "Seconds for a page to load before offering to retry.")
 (defconst goblins-acp-embed--release-delay 30
   "Seconds without pages before an unused port forward is removed.")
 
@@ -246,7 +248,15 @@ Without a forward, ask first unless APPROVED."
   (when-let* ((link goblins-acp-embed--link))
     (when (goblins-acp-embed--link-timer link) (cancel-timer (goblins-acp-embed--link-timer link)))
     (when-let* ((mapping (goblins-acp-embed--link-mapping link)))
-      (goblins-acp-embed--remove (goblins-acp-embed--source) (nth 2 goblins--session-key) mapping))
+      (let* ((source (goblins-acp-embed--source)) (session (nth 2 goblins--session-key))
+             (now (and source (cl-find (plist-get mapping :host_port)
+                                       (goblins--session-forwards
+                                        (goblins--snapshot-session
+                                         (buffer-local-value 'goblins--snapshot source) session))
+                                       :key (lambda (m) (plist-get m :host_port))))))
+        ;; The user may have given the port to something else meanwhile.
+        (when (or (not now) (eql (plist-get now :goblin_port) (plist-get mapping :goblin_port)))
+          (goblins-acp-embed--remove source session mapping))))
     (setq goblins-acp-embed--link nil)))
 
 (defun goblins-acp-embed--unused ()
@@ -380,6 +390,14 @@ Without a forward, ask first unless APPROVED."
                      (goblins-acp-embed--message buffer page (nth 3 last-input-event)))))
     (setf (goblins-acp-embed--page-widget page) widget
           (goblins-acp-embed--page-size page) size)
+    ;; WebKit does not report that the page's address cannot be reached.
+    (run-at-time goblins-acp-embed--load-timeout nil
+                 (lambda ()
+                   (when (and (buffer-live-p buffer)
+                              (eq 'loading (goblins-acp-embed--page-status page)))
+                     (with-current-buffer buffer
+                       (setf (goblins-acp-embed--page-status page) "This page did not load.")
+                       (goblins-acp-view--schedule)))))
     (xwidget-webkit-goto-uri
      widget (format "%s#inline=%s&theme=%s%s" url (goblins-acp-embed--page-key page)
                     (goblins-acp-embed--color-scheme) (if ticket (concat "&ticket=" ticket) "")))))
@@ -611,7 +629,8 @@ Without a forward, ask first unless APPROVED."
     (when goblins-acp-embed--focused (goblins-acp-embed-release t))
     (when-let* ((window (get-buffer-window nil t))) (select-window window))
     (setq goblins-acp-embed--focused page)
-    (goblins-acp-embed--touch page)
+    (setf (goblins-acp-embed--page-turn page) goblins-acp-embed--turns
+          (goblins-acp-embed--page-time page) (float-time))
     (goblins-acp-embed--script page "focus" t (goblins-acp-embed--accent))
     (goblins-acp-embed--draw-hint)
     (let ((buffer (current-buffer)))
@@ -623,17 +642,12 @@ Without a forward, ask first unless APPROVED."
            (with-current-buffer buffer
              (when (eq page goblins-acp-embed--focused) (goblins-acp-embed-release t))))))))))
 
-(defun goblins-acp-embed--touch (page)
-  (setf (goblins-acp-embed--page-turn page) goblins-acp-embed--turns
-        (goblins-acp-embed--page-time page) (float-time)))
-
 (defun goblins-acp-embed-release (&optional stay)
   "Take the keyboard back from the page and put point on it, unless STAY."
   (interactive)
   (when-let* ((page goblins-acp-embed--focused))
     (setq goblins-acp-embed--focused nil)
     (funcall goblins-acp-embed--unfocus)
-    (goblins-acp-embed--touch page)
     (goblins-acp-embed--script page "focus" :false "")
     (goblins-acp-embed--draw-hint)
     (unless stay

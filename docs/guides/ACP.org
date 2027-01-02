@@ -168,7 +168,7 @@ Graphical Emacs built with xwidgets shows pages in the chat. The first page asks
 | =C-g= | As usual | Leave the page |
 | Click outside | As usual | Leave the page and follow the click |
 
-Your draft stays as it is while you use a page. Pages grow with their content up to a limit and then scroll. A page you have scrolled past is unloaded when you send a later message, at the earliest five minutes after you last used it. Scrolling back loads a fresh copy, without filters or half-filled forms.
+Your draft stays as it is while you use a page. Pages grow with their content up to a limit and then scroll. A page you have scrolled past is unloaded when you send a later message, at the earliest five minutes after it loaded or you last focused it. Scrolling back loads a fresh copy, without filters or half-filled forms.
 
 | Option | Default | Meaning |
 |--------+---------+---------|

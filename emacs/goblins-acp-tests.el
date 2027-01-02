@@ -2532,6 +2532,37 @@ the daemon and opened addresses, newest first."
         (pass) (turn "human")
         (should-not (loaded))))))
 
+(ert-deftest goblins-acp-embed-retention-counts-from-gaining-focus ()
+  (goblins-acp-test--pages [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
+    (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+    (goblins-acp-test--connected sent)
+    (let ((page (goblins-acp-test--ready "b5")))
+      (goblins-acp-embed-focus page)
+      (setf (goblins-acp-embed--page-time page) 0)
+      (goblins-acp-embed-release)
+      (should (equal 0 (goblins-acp-embed--page-time page))))))
+
+(ert-deftest goblins-acp-embed-offers-to-retry-a-page-that-never-loads ()
+  (goblins-acp-test--pages [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
+    (let ((goblins-acp-embed--load-timeout 0))
+      (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+      (goblins-acp-test--connected sent)
+      (goblins-acp-test--until
+       (lambda () (stringp (goblins-acp-embed--page-status (gethash "b5" goblins-acp-embed--pages)))))
+      (goblins-acp-view--render)
+      (goblins-acp-test--press "Retry")
+      (should-not (gethash "b5" goblins-acp-embed--pages)))))
+
+(ert-deftest goblins-acp-embed-leaves-a-port-that-was-given-away ()
+  (goblins-acp-test--pages []
+    (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+    (goblins-acp-test--press "Allow")
+    (with-current-buffer source
+      (setq goblins--snapshot
+            '(:sessions [(:id "s" :ports [(:host_address "127.0.0.1" :host_port 9 :goblin_port 80)])] :scopes [])))
+    (goblins-acp-embed-close)
+    (should (equal (mapcar #'car rpcs) '(ports.forward)))))
+
 (ert-deftest goblins-acp-labels-messages-from-mcp-apps ()
   (goblins-acp-test--viewer
     (goblins-acp-test--state :status "working"
