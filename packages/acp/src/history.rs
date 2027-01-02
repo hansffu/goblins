@@ -167,7 +167,7 @@ impl History {
             CREATE INDEX pages ON turns(parent,pos);
             CREATE TABLE blocks (id TEXT PRIMARY KEY, body TEXT);
             CREATE TABLE block_keys (key TEXT PRIMARY KEY, turn TEXT, block TEXT);
-            CREATE TABLE embeds (id TEXT PRIMARY KEY, turn TEXT, title TEXT, html TEXT);",
+            CREATE TABLE embeds (id TEXT PRIMARY KEY, title TEXT, html TEXT);",
         )?;
         Ok(Self {
             held: vec![],
@@ -543,9 +543,25 @@ impl History {
     /// Store the page and its history reference together. Return false if no turn is known.
     pub fn embed(&mut self, invocation: Option<&str>, embed: &Embed) -> Result<bool> {
         self.transaction(|history| {
-            let placed = history.place_new(invocation, embed)?;
+            let id = match history.place(invocation, &embed.title)? {
+                Some(id) => id,
+                None if history.active() => {
+                    let id = history.id("b");
+                    history.held.push(Held {
+                        id: id.clone(),
+                        invocation: invocation.map(Into::into),
+                        title: embed.title.clone(),
+                    });
+                    id
+                }
+                None => return Ok(false),
+            };
+            history.db.execute(
+                "INSERT INTO embeds VALUES(?,?,?)",
+                params![id, embed.title, embed.html],
+            )?;
             history.write_dirty()?;
-            Ok(placed)
+            Ok(true)
         })
     }
     fn transaction<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
@@ -555,48 +571,32 @@ impl History {
             .execute_batch(if result.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
         result
     }
-    fn place_new(&mut self, invocation: Option<&str>, embed: &Embed) -> Result<bool> {
-        let held = Held {
-            id: self.id("b"),
-            invocation: invocation.map(Into::into),
-            title: embed.title.clone(),
-        };
-        self.db.execute(
-            "INSERT INTO embeds VALUES(?,?,?,?)",
-            params![
-                held.id,
-                self.current.as_ref().map(|t| &t.id),
-                embed.title,
-                embed.html,
-            ],
-        )?;
-        if self.place(&held)? {
-            return Ok(true);
-        }
-        if !self.active() {
-            self.db
-                .execute("DELETE FROM embeds WHERE id=?", [&held.id])?;
-            return Ok(false);
-        }
-        self.held.push(held);
-        Ok(true)
-    }
     /// Place what waited for its tool call.
     pub fn settle(&mut self) -> Result<()> {
-        for held in std::mem::take(&mut self.held) {
-            if !self.place(&held)? {
-                self.held.push(held);
-            }
+        if self.held.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        self.transaction(|history| {
+            for held in std::mem::take(&mut history.held) {
+                if let Some(id) = history.place(held.invocation.as_deref(), &held.title)? {
+                    history
+                        .db
+                        .execute("UPDATE embeds SET id=? WHERE id=?", params![id, held.id])?;
+                } else {
+                    history.held.push(held);
+                }
+            }
+            history.write_dirty()
+        })
     }
-    fn place(&mut self, held: &Held) -> Result<bool> {
-        let Some(invocation) = &held.invocation else {
-            return Ok(false);
+    /// Replace the matching tool block and return its stable ID.
+    fn place(&mut self, invocation: Option<&str>, title: &str) -> Result<Option<String>> {
+        let Some(invocation) = invocation else {
+            return Ok(None);
         };
         // Tool keys end in the quoted call ID. Two sessions could use the
         // same one, and then neither is certain.
-        let suffix = format!(":{}", Value::from(invocation.as_str()));
+        let suffix = format!(":{}", Value::from(invocation));
         let mut current = self
             .tools
             .iter()
@@ -604,16 +604,16 @@ impl History {
             .map(|(_, i)| *i);
         let index = match (current.next(), current.next()) {
             (Some(i), None) => i,
-            (Some(_), Some(_)) => return Ok(false),
-            _ => return self.place_previous(held, &suffix),
+            (Some(_), Some(_)) => return Ok(None),
+            _ => return self.place_previous(title, &suffix),
         };
         let visible = self.visible();
         let t = self.current.as_mut().unwrap();
         let b = &mut t.blocks[index];
         if b.kind == "embed" {
-            return Ok(false);
+            return Ok(None);
         }
-        *b = embed(b.id.clone(), b.revision, &held.title);
+        *b = embed(b.id.clone(), b.revision, title);
         let b = preview(b);
         let id = b.id.clone();
         self.dirty.insert(index);
@@ -623,10 +623,10 @@ impl History {
                 block: b,
             });
         }
-        self.rename(&held.id, &id)?;
-        Ok(true)
+        self.replaced.push(id.clone());
+        Ok(Some(id))
     }
-    fn place_previous(&mut self, held: &Held, suffix: &str) -> Result<bool> {
+    fn place_previous(&mut self, title: &str, suffix: &str) -> Result<Option<String>> {
         let rows = self
             .db
             .prepare(
@@ -638,7 +638,7 @@ impl History {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let [(body, tool)] = rows.as_slice() else {
-            return Ok(false);
+            return Ok(None);
         };
         let mut t: Turn = serde_json::from_str(body)?;
         let block = t
@@ -647,22 +647,16 @@ impl History {
             .find(|b| b.id == *tool)
             .ok_or_else(|| anyhow::anyhow!("missing block preview"))?;
         if block.kind == "embed" {
-            return Ok(false);
+            return Ok(None);
         }
-        *block = embed(tool.clone(), block.revision, &held.title);
-        self.rename(&held.id, tool)?;
+        *block = embed(tool.clone(), block.revision, title);
+        self.replaced.push(tool.clone());
         self.db.execute(
             "INSERT OR REPLACE INTO blocks VALUES(?,?)",
             params![block.id, serde_json::to_string(block)?],
         )?;
         self.publish(&t)?;
-        Ok(true)
-    }
-    fn rename(&mut self, from: &str, to: &str) -> Result<()> {
-        self.replaced.push(to.into());
-        self.db
-            .execute("UPDATE embeds SET id=? WHERE id=?", [to, from])?;
-        Ok(())
+        Ok(Some(tool.clone()))
     }
     pub fn document(&self, id: &str, part: PagePart) -> Result<Option<String>> {
         let query = match part {
@@ -806,5 +800,27 @@ fn cancelled_tool_keeps_output_across_progress_updates() -> Result<()> {
         block.detail.as_ref().unwrap()["content"][0]["content"]["text"],
         "Cancelled"
     );
+    Ok(())
+}
+
+#[test]
+fn a_page_waits_for_a_turn_without_writing_the_document() -> Result<()> {
+    let mut history = History::new()?;
+    let page = Embed {
+        title: "Chart".into(),
+        html: "<p>snapshot".into(),
+    };
+    let before = history.db.total_changes();
+    assert!(!history.embed(Some("call"), &page)?);
+    assert_eq!(history.db.total_changes(), before);
+
+    // A publication can also arrive after its turn has ended.
+    history.begin(true)?;
+    let key = tool_key(&serde_json::json!({"sessionId":"s","toolCallId":"call"}));
+    history.update("tool", "Chart", None, Some(key.clone()));
+    let id = history.keyed(&key).unwrap().id.clone();
+    history.end(true)?;
+    assert!(history.embed(Some("call"), &page)?);
+    assert_eq!(history.document(&id, PagePart::Html)?, Some(page.html));
     Ok(())
 }

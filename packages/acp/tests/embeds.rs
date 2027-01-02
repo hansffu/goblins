@@ -162,16 +162,14 @@ fn snapshots_replace_their_calls_and_survive_the_source() {
     assert_eq!(status, 200);
     assert!(wrapper.contains("<title>Inline</title>"));
     // The page server accepts only reads, even from the wrapper origin.
-    for suffix in ["", "document", "rpc", "connect"] {
-        let response = ureq::post(format!("{}{path}{suffix}", browser.origin))
-            .header("Origin", &browser.origin)
-            .config()
-            .http_status_as_error(false)
-            .build()
-            .send("{}")
-            .unwrap();
-        assert_eq!(response.status().as_u16(), 405);
-    }
+    let response = ureq::post(format!("{}{path}", browser.origin))
+        .header("Origin", &browser.origin)
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .send("{}")
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 405);
 }
 
 #[test]

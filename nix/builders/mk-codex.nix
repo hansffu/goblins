@@ -28,7 +28,9 @@ let
       check =
         rest:
         rest == [ ]
-        || builtins.elem (builtins.head rest) valued && builtins.length rest >= 2 && check (lib.drop 2 rest)
+        || builtins.elem (builtins.head rest) valued
+          && builtins.length rest >= 2
+          && check (lib.drop 2 rest)
         || attached (builtins.head rest) && check (builtins.tail rest);
     in
     builtins.all builtins.isString args && check args;
