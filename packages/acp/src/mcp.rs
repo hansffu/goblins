@@ -677,9 +677,17 @@ impl Upstream {
     /// Whether the server confirms that the session still exists. Over HTTP an
     /// idle one can expire unnoticed, while standard I/O simply closes.
     pub fn confirm(self: &Arc<Self>) -> bool {
+        if matches!(self.transport, Transport::Stdio(_)) {
+            return true;
+        }
+        let number = {
+            let mut session = self.session.lock().unwrap();
+            session.next += 1;
+            session.next
+        };
         // Nothing waits for the answer: accepting the request is enough.
-        let ping = json!({"jsonrpc":"2.0","id":"goblins-ping","method":"ping"});
-        matches!(self.transport, Transport::Stdio(_)) || self.try_post(&ping).is_ok()
+        self.try_post(&json!({"jsonrpc":"2.0","id":number,"method":"ping"}))
+            .is_ok()
     }
     /// What an app may ask of its own server.
     pub fn app_request(self: &Arc<Self>, method: &str, params: &Value) -> Value {

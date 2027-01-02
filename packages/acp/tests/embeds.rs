@@ -459,6 +459,7 @@ fn an_app_reaches_only_its_own_server_and_speaks_under_its_name() {
 fn an_http_server_keeps_one_session_for_agent_and_app() {
     http_session(false, |page, _| {
         assert_eq!(page.message("live"), 200);
+        assert_eq!(page.message("again"), 200);
         page.expire();
         assert!(page.live(), "nothing has asked the server yet");
         assert_eq!(page.message("late"), 403);
@@ -524,6 +525,15 @@ fn http_session(stream: bool, end: impl FnOnce(&Page, &mut Process)) {
     let (_, answer) = page.rpc("tools/call", json!({"name":"refresh"}));
     assert_eq!(answer["result"]["content"][0]["text"], "refresh 2");
     end(&page, &mut server);
+    // The agent, the app and our own checks share one sequence of request IDs.
+    let mut ids: Vec<_> = lines(&s.dir.path().join("http"))
+        .iter()
+        .filter_map(|request| request["id"].as_u64())
+        .collect();
+    let sent = ids.len();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), sent);
     let opened = s.calls()[1]["params"]["mcpServers"].clone();
     assert_eq!(
         opened[1],
