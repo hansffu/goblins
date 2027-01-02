@@ -64,6 +64,12 @@
   :type '(choice (const :tag "Follow Emacs" emacs) (const :tag "Follow the system" system)
                  (const light) (const dark)))
 
+(defcustom goblins-acp-embed-auto-forward nil
+  "Whether pages may forward a port to the goblin's page server without asking.
+This covers only the server that Goblins runs for the chat's pages."
+  :group 'goblins-acp
+  :type 'boolean)
+
 (defcustom goblins-acp-embed-min-retention 300
   "Seconds to keep a page that scrolled out of sight.
 Later turns of yours unload it, and returning to it loads it again."
@@ -176,7 +182,7 @@ A new server or connection starts over, since open pages would be cut off."
 
 (defun goblins-acp-embed--with-origin (function &optional approved)
   "Call FUNCTION with the address of the page server on this device.
-Without a forward, ask first unless APPROVED."
+Without a forward, ask first unless APPROVED or the user never wants to be asked."
   (when-let* ((link (goblins-acp-embed--link)))
     (cond
      ((goblins--daemon-destination goblins--directory)
@@ -193,7 +199,8 @@ Without a forward, ask first unless APPROVED."
       (push function (goblins-acp-embed--link-waiting link))
       (cond
        ((eq (goblins-acp-embed--link-status link) 'waiting))
-       ((or approved (equal goblins-acp-embed--allowed (goblins-acp-embed--link-server link)))
+       ((or approved goblins-acp-embed-auto-forward
+            (equal goblins-acp-embed--allowed (goblins-acp-embed--link-server link)))
         (setq goblins-acp-embed--allowed (goblins-acp-embed--link-server link))
         (goblins-acp-embed--make-forward link))
        ((null (goblins-acp-embed--link-status link))

@@ -2473,6 +2473,13 @@ the daemon and opened addresses, newest first."
         (should (equal (car rpcs)
                        '(ports.remove :session "s" :direction "forward" :selectors ["127.0.0.1:9"])))))))
 
+(ert-deftest goblins-acp-embed-forwards-without-asking-when-told-to ()
+  (goblins-acp-test--pages []
+    (let ((goblins-acp-embed-auto-forward t))
+      (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+      (should (equal (mapcar #'car rpcs) '(ports.forward)))
+      (should (equal (goblins-acp-test--connected sent) '("b5"))))))
+
 (ert-deftest goblins-acp-embed-growth-keeps-the-draft-in-view ()
   (goblins-acp-test--pages [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
     (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
