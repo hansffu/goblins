@@ -78,7 +78,8 @@ Without a viewer the chat shows only their titles."
 
 (defcustom goblins-acp-embed-auto-forward nil
   "Whether pages may forward a port to the goblin's page server without asking.
-This covers only the server that Goblins runs for the chat's pages."
+This covers only the server that Goblins runs for the chat's pages.  For a
+remote Goblins server it includes the SSH tunnel from this device."
   :group 'goblins-acp
   :type 'boolean)
 
@@ -114,6 +115,7 @@ Its background also colors the border of the page."
   server
   status ; nil, `ask', `denied', `waiting' or an error message
   mapping ; the forward made here
+  tunnel ; the ssh process that leads from this device to a remote host
   seen ; whether a snapshot has shown that forward
   waiting ; functions to call with the client's origin
   browsing ; whether a browser may still use it
@@ -121,7 +123,10 @@ Its background also colors the border of the page."
 
 (defvar-local goblins-acp-embed--pages nil "Block ID to loaded page.")
 (defvar-local goblins-acp-embed--link nil)
-(defvar-local goblins-acp-embed--allowed nil "The server whose forward the user allowed.")
+(defvar-local goblins-acp-embed--allowed nil
+  "The server whose forwards the user allowed, followed by which ones.
+`host' leads from the daemon's machine to the goblin, and `device' from here to
+a remote daemon's machine.")
 (defvar-local goblins-acp-embed--focused nil "The page that receives the keyboard.")
 (defvar-local goblins-acp-embed--unfocus nil "Function that deactivates the focus keys.")
 (defvar-local goblins-acp-embed--turns 0 "Human turns that arrived while attached.")
@@ -196,46 +201,144 @@ A new server or connection starts over, since open pages would be cut off."
           (push own found))))
     (car found)))
 
+(defun goblins-acp-embed--tunnel (link mapping)
+  "Return the local port of LINK's tunnel if it leads to MAPPING."
+  (when-let* ((process (goblins-acp-embed--link-tunnel link))
+              ((process-live-p process))
+              ((process-get process 'ready))
+              ((equal (process-get process 'target) (goblins-acp-embed--target mapping))))
+    (process-get process 'port)))
+
+(defun goblins-acp-embed--target (mapping)
+  (goblins--port-endpoint (goblins--port-reach-address mapping) (plist-get mapping :host_port)))
+
+(defun goblins-acp-embed--origin (link)
+  "Return the address of LINK's server on this device, or nil."
+  (when-let* ((mapping (goblins-acp-embed--forward link)))
+    (if (goblins--daemon-destination goblins--directory)
+        (when-let* ((port (goblins-acp-embed--tunnel link mapping)))
+          (format "http://localhost:%d" port))
+      ;; A browser sends this name back, whichever address it connects to.
+      (format "http://%s:%d"
+              (if (equal (goblins--port-reach-address mapping) "::1") "[::1]" "localhost")
+              (plist-get mapping :host_port)))))
+
+(defun goblins-acp-embed--questions (link)
+  "Return the forwards to LINK's server that are missing and not yet allowed."
+  (unless goblins-acp-embed-auto-forward
+    (let ((mapping (goblins-acp-embed--forward link)))
+      (cl-set-difference
+       (append (unless mapping '(host))
+               (when (and (goblins--daemon-destination goblins--directory)
+                          (not (and mapping (goblins-acp-embed--tunnel link mapping))))
+                 '(device)))
+       (when (equal (car goblins-acp-embed--allowed) (goblins-acp-embed--link-server link))
+         (cdr goblins-acp-embed--allowed))))))
+
+(defun goblins-acp-embed--allow (link &rest forwards)
+  (let ((server (goblins-acp-embed--link-server link)))
+    (setq goblins-acp-embed--allowed
+          (cons server (cl-union forwards (when (equal server (car goblins-acp-embed--allowed))
+                                            (cdr goblins-acp-embed--allowed)))))))
+
 (defun goblins-acp-embed--with-origin (function &optional approved)
   "Call FUNCTION with the address of the page server on this device.
-Without a forward, ask first unless APPROVED or the user never wants to be asked."
+Without a way there, ask first unless APPROVED or the user never wants to be asked."
   (when-let* ((link (goblins-acp-embed--link)))
-    (cond
-     ((goblins--daemon-destination goblins--directory)
-      (setf (goblins-acp-embed--link-status link)
-            "Pages from a remote Goblins server cannot be shown yet."))
-     ((when-let* ((mapping (goblins-acp-embed--forward link)))
-        (setf (goblins-acp-embed--link-status link) nil)
-        ;; A browser sends this name back, whichever address it connects to.
-        (funcall function (format "http://%s:%d"
-                                  (if (equal (goblins--port-reach-address mapping) "::1") "[::1]" "localhost")
-                                  (plist-get mapping :host_port)))
-        t))
-     (t
+    (if-let* ((origin (goblins-acp-embed--origin link)))
+        (progn
+          (setf (goblins-acp-embed--link-status link) nil)
+          (funcall function origin))
       (push function (goblins-acp-embed--link-waiting link))
+      (when approved (goblins-acp-embed--allow link 'host 'device))
       (cond
        ((eq (goblins-acp-embed--link-status link) 'waiting))
-       ((or approved goblins-acp-embed-auto-forward
-            (equal goblins-acp-embed--allowed (goblins-acp-embed--link-server link)))
-        (setq goblins-acp-embed--allowed (goblins-acp-embed--link-server link))
-        (goblins-acp-embed--make-forward link))
+       ((not (goblins-acp-embed--questions link))
+        (if-let* ((mapping (goblins-acp-embed--forward link)))
+            (goblins-acp-embed--make-tunnel link mapping)
+          (goblins-acp-embed--make-forward link)))
        ((null (goblins-acp-embed--link-status link))
-        (setf (goblins-acp-embed--link-status link) 'ask)))))
+        (setf (goblins-acp-embed--link-status link) 'ask))))
     (goblins-acp-view--schedule)))
 
+(defun goblins-acp-embed--resume (link)
+  "Continue what waited for a forward of LINK."
+  (setf (goblins-acp-embed--link-status link) nil)
+  (let ((waiting (nreverse (goblins-acp-embed--link-waiting link))))
+    (setf (goblins-acp-embed--link-waiting link) nil)
+    (dolist (function waiting) (goblins-acp-embed--with-origin function)))
+  ;; What waited may have gone meanwhile.
+  (goblins-acp-embed--unused)
+  ;; Visible pages look again once the chat is drawn.
+  (goblins-acp-view--schedule))
+
+(defun goblins-acp-embed--fail (link reason)
+  (setf (goblins-acp-embed--link-status link)
+        (format "Cannot forward the page server: %s" (goblins--safe reason))
+        (goblins-acp-embed--link-waiting link) nil)
+  (goblins-acp-view--schedule))
+
+(defun goblins-acp-embed--make-tunnel (link mapping)
+  "Lead a free port on this device to MAPPING on the remote daemon's machine."
+  (goblins-acp-embed--close-tunnel link)
+  (let* ((default-directory (expand-file-name "~/"))
+         (buffer (current-buffer))
+         (target (goblins-acp-embed--target mapping))
+         (probe (make-network-process :name "goblins-port" :server t :host "127.0.0.1"
+                                      :service t :noquery t))
+         (port (prog1 (process-contact probe :service) (delete-process probe)))
+         (output ""))
+    (setf (goblins-acp-embed--link-status link) 'waiting)
+    (condition-case err
+        (let ((process
+               (make-process
+                :name "goblins-page-tunnel" :noquery t :connection-type 'pipe
+                ;; A shared connection would keep the port open after this
+                ;; process.  The remote command ends with our end of its input.
+                :command (list (or (getenv "GOBLINS_SSH") "ssh") "-T"
+                               "-o" "ControlPath=none" "-o" "ConnectTimeout=15"
+                               "-L" (format "127.0.0.1:%d:%s" port target)
+                               (goblins--daemon-destination goblins--directory)
+                               "echo goblins-ready; read line")
+                :filter
+                (lambda (process text)
+                  (setq output (concat output text))
+                  (when (and (not (process-get process 'ready)) (buffer-live-p buffer)
+                             (string-match-p "^goblins-ready\r?$" output))
+                    (process-put process 'ready t)
+                    (with-current-buffer buffer
+                      (when (eq process (goblins-acp-embed--link-tunnel link))
+                        (goblins-acp-embed--resume link)))))
+                :sentinel
+                (lambda (process _)
+                  (when (and (not (process-live-p process)) (buffer-live-p buffer))
+                    (with-current-buffer buffer
+                      (when (eq process (goblins-acp-embed--link-tunnel link))
+                        (setf (goblins-acp-embed--link-tunnel link) nil)
+                        (maphash (lambda (id _) (goblins-acp-embed--unload id)) goblins-acp-embed--pages)
+                        (goblins-acp-embed--fail
+                         link (if (process-get process 'ready) "the SSH connection was lost"
+                                (or (car (last (split-string output "[\r\n]+" t)))
+                                    "SSH did not connect"))))))))))
+          (process-put process 'port port)
+          (process-put process 'target target)
+          (setf (goblins-acp-embed--link-tunnel link) process))
+      (file-error (goblins-acp-embed--fail link (error-message-string err))))))
+
+(defun goblins-acp-embed--close-tunnel (link)
+  (when-let* ((process (goblins-acp-embed--link-tunnel link)))
+    (setf (goblins-acp-embed--link-tunnel link) nil)
+    (delete-process process)))
+
 (defun goblins-acp-embed--make-forward (link)
-  "Forward a free port on this device to LINK's server."
+  "Forward a free port on the daemon's machine to LINK's server."
   (let* ((source (goblins-acp-embed--source))
          (session (nth 2 goblins--session-key))
          (buffer (current-buffer))
          (fail (lambda (err)
                  (when (buffer-live-p buffer)
                    (with-current-buffer buffer
-                     (setf (goblins-acp-embed--link-status link)
-                           (format "Cannot forward the page server: %s"
-                                   (goblins--safe (or (plist-get err :message) "no answer")))
-                           (goblins-acp-embed--link-waiting link) nil)
-                     (goblins-acp-view--schedule))))))
+                     (goblins-acp-embed--fail link (or (plist-get err :message) "no answer")))))))
     (if (not source)
         (funcall fail '(:message "not connected to the Goblins server"))
       (setf (goblins-acp-embed--link-status link) 'waiting)
@@ -249,13 +352,8 @@ Without a forward, ask first unless APPROVED or the user never wants to be asked
                          (eq link (buffer-local-value 'goblins-acp-embed--link buffer))))
                (goblins-acp-embed--remove source session mapping)
              (with-current-buffer buffer
-               (setf (goblins-acp-embed--link-mapping link) mapping
-                     (goblins-acp-embed--link-status link) nil)
-               (let ((waiting (nreverse (goblins-acp-embed--link-waiting link))))
-                 (setf (goblins-acp-embed--link-waiting link) nil)
-                 (dolist (function waiting) (goblins-acp-embed--with-origin function)))
-               ;; What waited may have gone meanwhile.
-               (goblins-acp-embed--unused)))))
+               (setf (goblins-acp-embed--link-mapping link) mapping)
+               (goblins-acp-embed--resume link)))))
        :error-fn fail :timeout-fn (lambda () (funcall fail nil))))))
 
 (defun goblins-acp-embed--remove (source session mapping)
@@ -267,8 +365,9 @@ Without a forward, ask first unless APPROVED or the user never wants to be asked
                                                       (plist-get mapping :host_port)))))))
 
 (defun goblins-acp-embed--release ()
-  "Forget the link and remove the forward that this chat made."
+  "Forget the link and remove the forwards that this chat made."
   (when-let* ((link goblins-acp-embed--link))
+    (goblins-acp-embed--close-tunnel link)
     (when (goblins-acp-embed--link-timer link) (cancel-timer (goblins-acp-embed--link-timer link)))
     (when-let* ((mapping (goblins-acp-embed--link-mapping link)))
       (let* ((source (goblins-acp-embed--source)) (session (nth 2 goblins--session-key))
@@ -288,7 +387,7 @@ Without a forward, ask first unless APPROVED or the user never wants to be asked
 (defun goblins-acp-embed--unused ()
   "Release the forward after a while unless something uses it again."
   (when-let* ((link goblins-acp-embed--link)
-              ((goblins-acp-embed--link-mapping link))
+              ((or (goblins-acp-embed--link-mapping link) (goblins-acp-embed--link-tunnel link)))
               ((not (goblins-acp-embed--link-timer link)))
               (buffer (current-buffer)))
     (setf (goblins-acp-embed--link-timer link)
@@ -522,6 +621,9 @@ Without a forward, ask first unless APPROVED or the user never wants to be asked
      ((stringp status) status)
      ((and page (goblins-acp-embed--page-widget page))
       (list status (goblins-acp-embed--page-widget page)))
+     ((eq link 'ask)
+      (let ((questions (goblins-acp-embed--questions goblins-acp-embed--link)))
+        (if questions (cons 'ask questions) 'loading)))
      (link link)
      (t 'loading))))
 
@@ -535,7 +637,7 @@ Without a forward, ask first unless APPROVED or the user never wants to be asked
               (note (text) (insert "\n  " (propertize text 'face 'shadow))))
       (insert "  " (propertize (goblins--safe (plist-get block :text)) 'face 'bold))
       (unless (eq view 'inert)
-        (unless (eq view 'ask) (button "Open in browser" #'goblins-acp-embed--browse)))
+        (unless (eq (car-safe view) 'ask) (button "Open in browser" #'goblins-acp-embed--browse)))
       ;; The focus hint appears at the end of this line.
       (put-text-property start (point) 'goblins-embed-title id)
       (pcase view
@@ -543,9 +645,25 @@ Without a forward, ask first unless APPROVED or the user never wants to be asked
         ((or 'browser 'unsupported)
          (when (eq view 'unsupported) (note "HTML pages cannot be shown in the chat here."))
          (button "Tell the agent" #'goblins-acp-embed--tell))
-        ('ask
-         (note "Showing this page forwards a port on this computer to the goblin.")
-         (button "Allow" #'goblins-acp-embed--retry)
+        (`(ask . ,questions)
+         (if (not (goblins--daemon-destination goblins--directory))
+             (progn
+               (note "Showing this page forwards a port on this computer to the goblin.")
+               (button "Allow" #'goblins-acp-embed--retry))
+           (let ((host (goblins--safe (goblins--daemon-name goblins--directory))))
+             (note (format "Showing this page forwards a port on %s."
+                           (string-join (append (when (memq 'host questions) (list host))
+                                                (when (memq 'device questions) '("this computer")))
+                                        " and one on ")))
+             (pcase-dolist (`(,forward . ,machine) `((host . ,host) (device . "this computer")))
+               (when (memq forward questions)
+                 (button (format "Allow on %s" machine)
+                         (lambda (block)
+                           (when-let* ((link goblins-acp-embed--link))
+                             (goblins-acp-embed--allow link forward)
+                             (if (goblins-acp-embed--questions link)
+                                 (goblins-acp-view--schedule)
+                               (goblins-acp-embed--retry block)))))))))
          (button "Deny" (lambda (_)
                           (when goblins-acp-embed--link
                             (setf (goblins-acp-embed--link-status goblins-acp-embed--link) 'denied))
@@ -600,7 +718,11 @@ Without a forward, ask first unless APPROVED or the user never wants to be asked
 (defun goblins-acp-embed-sync ()
   "Follow the conversation after its rows were drawn."
   (when goblins-acp--seq
-    (goblins-acp-embed--link)
+    (when-let* ((link (goblins-acp-embed--link))
+                ((eq (goblins-acp-embed--link-status link) 'ask))
+                ((not (goblins-acp-embed--questions link))))
+      ;; Something else made the forward, or the option changed.
+      (setf (goblins-acp-embed--link-status link) nil))
     (unless (eq goblins-acp-embed-viewer 'webkit)
       (maphash (lambda (id _) (goblins-acp-embed--unload id)) goblins-acp-embed--pages))
     (when-let* ((turn (cl-find "human" goblins-acp--turns :from-end t

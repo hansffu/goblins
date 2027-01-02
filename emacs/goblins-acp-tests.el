@@ -2502,7 +2502,76 @@ the daemon and opened addresses, newest first."
     (let ((goblins-acp-embed-auto-forward t))
       (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
       (should (equal (mapcar #'car rpcs) '(ports.forward)))
+      ;; The answer usually arrives after the page gave up waiting.
+      (setq sent nil)
+      (clrhash goblins-acp-embed--pages)
+      (when goblins-acp--timer (cancel-timer goblins-acp--timer) (setq goblins-acp--timer nil))
+      (goblins-acp-embed--resume goblins-acp-embed--link)
+      (should goblins-acp--timer)
+      (goblins-acp-test--look)
       (should (equal (goblins-acp-test--connected sent) '("b5"))))))
+
+(defmacro goblins-acp-test--remote (script forwards &rest body)
+  "Run BODY in a chat on the machine box, where SCRIPT stands in for ssh."
+  (declare (indent 2))
+  `(let ((ssh (make-temp-file "goblins-ssh" nil nil ,script)))
+     (unwind-protect
+         (with-environment-variables (("GOBLINS_SSH" ssh))
+           (set-file-modes ssh #o700)
+           (cl-letf (((symbol-function 'goblins--daemon-destination) (lambda (_) "box")))
+             (goblins-acp-test--pages ,forwards ,@body)))
+       (delete-file ssh))))
+
+(defun goblins-acp-test--tunnel ()
+  (goblins-acp-embed--link-tunnel goblins-acp-embed--link))
+
+(defconst goblins-acp-test--ssh "#!/bin/sh\necho goblins-ready\nread line\n")
+
+(ert-deftest goblins-acp-embed-reaches-a-remote-goblin-through-a-tunnel ()
+  (goblins-acp-test--remote goblins-acp-test--ssh []
+    (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+    (goblins-acp-test--press "Allow on box")
+    (goblins-acp-test--look)
+    (should-not rpcs)
+    (should (= 0 (goblins-acp-test--shown "Allow on box")))
+    (goblins-acp-test--press "Allow on this computer")
+    (should (equal (mapcar #'car rpcs) '(ports.forward)))
+    (let* ((process (goblins-acp-test--tunnel))
+           (origin (format "http://localhost:%d" (process-get process 'port))))
+      (should (member (format "127.0.0.1:%d:127.0.0.1:9" (process-get process 'port))
+                      (process-command process)))
+      (goblins-acp-test--until (lambda () (process-get process 'ready)))
+      (goblins-acp-test--look)
+      (should (equal (goblins-acp-test--connected sent) '("b5")))
+      (should (string-prefix-p (concat origin "/embeds/b5/") (car urls)))
+      (goblins-acp-view--disconnected nil)
+      (should-not (process-live-p process))
+      (should (equal (mapcar #'car rpcs) '(ports.remove ports.forward))))))
+
+(ert-deftest goblins-acp-embed-only-tunnels-to-a-port-open-on-the-host ()
+  (goblins-acp-test--remote goblins-acp-test--ssh
+      [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
+    (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+    (should (= 0 (goblins-acp-test--shown "Allow on box")))
+    (should (= 1 (goblins-acp-test--shown "Allow on this computer")))
+    (let ((goblins-acp-embed-auto-forward t))
+      (goblins-acp-test--look)
+      (goblins-acp-test--look))
+    (let ((process (goblins-acp-test--tunnel)))
+      (goblins-acp-test--until (lambda () (process-get process 'ready)))
+      (goblins-acp-view--close)
+      (should-not (process-live-p process)))
+    (should-not rpcs)))
+
+(ert-deftest goblins-acp-embed-shows-why-a-tunnel-failed ()
+  (goblins-acp-test--remote "#!/bin/sh\necho 'box: Permission denied'\nexit 255\n"
+      [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
+    (let ((goblins-acp-embed-auto-forward t))
+      (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+      (goblins-acp-test--until (lambda () (not (goblins-acp-test--tunnel))))
+      (goblins-acp-test--look)
+      (should (= 1 (goblins-acp-test--shown "box: Permission denied")))
+      (should-not (goblins-acp-test--tunnel)))))
 
 (ert-deftest goblins-acp-embed-growth-keeps-the-draft-in-view ()
   (goblins-acp-test--pages [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]

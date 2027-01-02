@@ -155,7 +155,9 @@ An app appears below its tool call. Its messages are labeled =MCP App · dashboa
 
 ** In Emacs
 
-Graphical Emacs built with xwidgets shows pages in the chat. The first page asks whether Goblins may forward a port on your computer to the goblin. The answer covers all pages in the chat. Set =goblins-acp-embed-auto-forward= to =t= to allow this in every chat without being asked. After =Deny= nothing asks again until you press =Retry=. Goblins reuses a forward that already leads there, and removes only its own, soon after the last page closes or when you detach. Pages from a remote Goblins server cannot be shown yet.
+Graphical Emacs built with xwidgets shows pages in the chat. The first page asks whether Goblins may forward a port on your computer to the goblin. The answer covers all pages in the chat. Set =goblins-acp-embed-auto-forward= to =t= to allow this in every chat without being asked. After =Deny= nothing asks again until you press =Retry=. Goblins reuses a forward that already leads there, and removes only its own, soon after the last page closes or when you detach.
+
+For a goblin on a remote Goblins server, a page needs two forwards: one on that machine to the goblin, and an SSH tunnel from this computer to that machine. Each has its own button, and a forward that already exists is not asked for. Emacs runs the tunnel itself with =ssh=, or the program in =GOBLINS_SSH=, without sharing a connection, so SSH must be able to sign in with a key or an agent. Emacs closes the tunnel like its own forwards, and also when the chat disconnects or its buffer is closed. If the tunnel is lost, =Retry= opens a new one.
 
 Set =goblins-acp-embed-viewer= to =browser= to use pages in an Emacs built without xwidgets, which otherwise shows only their titles. =Open in browser= works in any Emacs, including a terminal, and allows the forward by itself. That forward stays until you detach. Where pages are not shown in the chat, =Tell the agent= adds a note to your draft, which you can edit before sending.
 
@@ -175,7 +177,7 @@ Your draft stays as it is while you use a page. Pages grow with their content up
 | =goblins-acp-embed-viewer= | =webkit=, or =nil= if Emacs was built without xwidgets | =webkit= shows pages in the chat, =browser= shows their titles with =Open in browser=, and =nil= shows only the titles |
 | =goblins-acp-embed-max-height= | =(percent . 70)= | Percentage of the window, =(lines . 25)=, =(pixels . 500)= or =nil= for no limit |
 | =goblins-acp-embed-color-scheme= | =emacs= | =emacs=, =system=, =light= or =dark= |
-| =goblins-acp-embed-auto-forward= | =nil= | =t= forwards a port to the page server without asking |
+| =goblins-acp-embed-auto-forward= | =nil= | =t= forwards a port to the page server without asking, including the tunnel to a remote Goblins server |
 | =goblins-acp-embed-min-retention= | =300= | Seconds to keep a page that scrolled out of sight |
 | =goblins-acp-embed-focused= | face | The focus hint, whose background colors the border |
 
