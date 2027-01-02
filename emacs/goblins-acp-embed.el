@@ -249,11 +249,14 @@ Without a forward, ask first unless APPROVED."
     (when (goblins-acp-embed--link-timer link) (cancel-timer (goblins-acp-embed--link-timer link)))
     (when-let* ((mapping (goblins-acp-embed--link-mapping link)))
       (let* ((source (goblins-acp-embed--source)) (session (nth 2 goblins--session-key))
-             (now (and source (cl-find (plist-get mapping :host_port)
-                                       (goblins--session-forwards
-                                        (goblins--snapshot-session
-                                         (buffer-local-value 'goblins--snapshot source) session))
-                                       :key (lambda (m) (plist-get m :host_port))))))
+             (now (and source (cl-find-if
+                                   (lambda (m)
+                                     (and (not (goblins--port-reverse-p m))
+                                          (equal (plist-get m :host_address) (plist-get mapping :host_address))
+                                          (eql (plist-get m :host_port) (plist-get mapping :host_port))))
+                                   (goblins--session-forwards
+                                    (goblins--snapshot-session
+                                     (buffer-local-value 'goblins--snapshot source) session))))))
         ;; The user may have given the port to something else meanwhile.
         (when (or (not now) (eql (plist-get now :goblin_port) (plist-get mapping :goblin_port)))
           (goblins-acp-embed--remove source session mapping))))

@@ -2554,14 +2554,19 @@ the daemon and opened addresses, newest first."
       (should-not (gethash "b5" goblins-acp-embed--pages)))))
 
 (ert-deftest goblins-acp-embed-leaves-a-port-that-was-given-away ()
-  (goblins-acp-test--pages []
-    (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
-    (goblins-acp-test--press "Allow")
-    (with-current-buffer source
-      (setq goblins--snapshot
-            '(:sessions [(:id "s" :ports [(:host_address "127.0.0.1" :host_port 9 :goblin_port 80)])] :scopes [])))
-    (goblins-acp-embed-close)
-    (should (equal (mapcar #'car rpcs) '(ports.forward)))))
+  (pcase-dolist (`(,port . ,calls)
+                 '((80 ports.forward) (7 ports.remove ports.forward)))
+    (goblins-acp-test--pages []
+      (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+      (goblins-acp-test--press "Allow")
+      (with-current-buffer source
+        (setq goblins--snapshot
+              ;; A reverse can use the same host port for something else.
+              `(:sessions [(:id "s" :ports [(:direction "reverse" :host_address "127.0.0.1" :host_port 9 :goblin_port 60)
+                                            (:direction "forward" :host_address "127.0.0.1" :host_port 9 :goblin_port ,port)])]
+                :scopes [])))
+      (goblins-acp-embed-close)
+      (should (equal (mapcar #'car rpcs) calls)))))
 
 (ert-deftest goblins-acp-labels-messages-from-mcp-apps ()
   (goblins-acp-test--viewer
