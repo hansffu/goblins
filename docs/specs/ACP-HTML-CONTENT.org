@@ -4,7 +4,7 @@
 
 This draft extends the [[file:../VIEWER.org][viewer protocol]]. The server supplies conversation history and serves pages over HTTP. The client displays the conversation, resolves ports and manages browser instances. A user can move between Emacs and Android during a session without changing what the server records.
 
-The same embed can display a generated visualization or an MCP App. This draft covers the client contract and the =render_html= publishing tool. MCP Apps hosting, including communication back to the agent, is a separate design. The WebKit proof of concept remains a separate experiment.
+The same embed can display a generated visualization or an MCP App. This draft covers the shared client contract, the =render_html= publishing tool and hosting MCP Apps. Only MCP Apps can communicate back to the agent. The WebKit proof of concept remains a separate experiment.
 
 * Publishing visualizations with render_html
 
@@ -60,6 +60,63 @@ Allow public HTTPS CDN assets only for external scripts, stylesheets, images and
 Add an =embeds= table to the existing [[file:../../packages/acp/src/history.rs][SQLite history database]], keyed by stable block ID with the HTML stored as text. Commit the document and its history reference together before reporting success. Keep the document out of ordinary history queries and viewer messages. The HTTP handler reads it on demand by block ID, without reopening the source file.
 
 Edits or deletion of the source file, browser unloading and viewer detach leave the snapshot intact. The private temporary database is deleted when the server closes. Embeds share that lifetime with conversation history.
+
+* Hosting MCP Apps
+
+** Registration and trust
+
+The global =acp.mcp-apps.enable= switch defaults to false. Each ACP goblin can override it in either direction. Configure =acp.mcpServers= only on individual goblins. Each server defaults to =apps.enable= false. These settings are independent of =acp.render-html.enable=.
+
+#+begin_src nix
+programs.goblins = {
+  acp.mcp-apps.enable = true;
+
+  goblins.codex = {
+    kind = "codex";
+    protocol = "acp";
+    acp.mcpServers = {
+      notion = {
+        type = "http";
+        url = "https://mcp.notion.com/mcp";
+      };
+      dashboard = {
+        type = "stdio";
+        command = "/path/to/dashboard";
+        args = [ ];
+        apps.enable = true;
+      };
+    };
+  };
+};
+#+end_src
+
+Pass Goblins-configured servers to the adapter through the [[https://agentclientprotocol.com/protocol/v1/session-setup][ACP session MCP configuration]]. If both the effective goblin switch and the server opt-in are enabled, register a sandbox-local Goblins MCP proxy for that server. Otherwise pass the original connection details directly. In the example only =dashboard= goes through the proxy. Leave servers configured independently by the agent untouched.
+
+Enabling Apps for a server trusts its applications to invoke that server's tools and send messages to the agent without further approval. This includes tools that change data. Scope each application to its originating server and session. Enforce that scope on the server even for requests from an external browser. The client retains control over external links and downloads.
+
+** From tool call to embed
+
+1. The proxy forwards ordinary MCP traffic and discovers tools that advertise a UI resource. Keep the agent and the app on the same upstream MCP session for both stdio and HTTP servers.
+2. For a tool call with a UI, retrieve the referenced =ui://= resource through =resources/read=. Associate it with that specific invocation, including when several calls use the same resource.
+3. Store the HTML, resource metadata, original tool input and result in the session's SQLite database. Keep the ordinary tool call visible and place a separate HTML embed immediately below it. If resource retrieval fails, preserve the tool result.
+4. Serve a wrapper page over the shared HTTP listener. It hosts the [[https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx][MCP Apps interface]] in a sandboxed iframe, applies the resource policy, and uses =postMessage= for initialization and delivery of tool input and result. Route app requests through the wrapper and the sandbox server to the originating proxy. The viewer loads the same =type= of HTML embed as for =render_html=.
+
+The wrapper owns the view lifecycle, including graceful teardown when possible. The viewer needs no MCP transport, special embed status or unload notification. Discarding a browser instance does not close the upstream session.
+
+** Messages to the agent
+
+An accepted app message starts a human turn when idle and joins the ordinary submission queue when busy. It does not steer the current turn. Preserve the originating server name through queueing, history and reattachment. Derive the label from the configured server identity and display it in the same style as a steering label. Keep the attribution distinct from any text the user typed, including when queued entries share a turn.
+
+#+begin_example
+[MCP App · dashboard]
+Show me the failing tests from the selected run.
+#+end_example
+
+** Reopening and session expiry
+
+On each load initialize the app from the saved HTML, metadata, tool input and result. Goblins does not save or restore UI state such as filters, zoom or unfinished forms. An MCP server can maintain its own application data independently.
+
+While the original MCP session is live, reopening a view can resume communication through that session. Once it ends, existing and reopened views become permanently read-only. The wrapper shows a read-only indicator and the server rejects tool calls and messages to the agent. Local interactions such as zooming can continue. Never reconnect a historical embed to a replacement session, even one with the same server name.
 
 * Wire format
 
@@ -118,7 +175,7 @@ Check for automatic unloading *only when a new turn arrives*. At that moment unl
 
 If a check fails, wait for another new turn. Scrolling in either direction, switching buffers, loading older history, updating an existing turn and reaching the time limit never trigger unloading. The grace period for releasing forwards is independent of this rule.
 
-Unloading discards the local browser instance. It leaves the historical entry and server endpoint intact. Returning to the embed loads a fresh page with whatever state the application has persisted. The client does not save unfinished edits.
+Unloading discards the local browser instance. It leaves the historical entry and server endpoint intact. Returning to the embed loads a fresh page. Goblins does not persist UI state across unloads or device switches.
 
 * Layout and appearance
 
@@ -153,6 +210,16 @@ An unfocused embed is a single stop in chat tab order. Keep =Open in browser= ac
 Use a subtle border at rest. While focused show an accent border and a visible “Focused · C-g to exit” hint. Reserve the same space in both states. Provide a customizable Emacs face for the indicator.
 
 * Acceptance scenarios
+
+** MCP Apps
+
+- Exercise both switch values, per-goblin overrides and mixed server opt-ins. Verify only opted-in servers on enabled goblins are proxied and agent-native settings stay untouched.
+- Call the same UI tool twice with different inputs. Verify each tool call remains above its own embed and opening either page replays the correct data without rerunning the tool.
+- Verify a trusted app can call its own server without prompting and cannot invoke another server. Verify a plain =render_html= page cannot use the app bridge.
+- Send app messages when idle and busy. Verify the label survives queueing and reattachment and leaves adjacent user messages correctly attributed.
+- Change a local filter and switch devices. Verify a fresh view with the original result and a working connection. End the original MCP session and start another with the same name. Verify both the open and reloaded historical views remain read-only.
+
+** Publishing and viewing HTML
 
 - Verify the demo registers the tool, an unconfigured ACP goblin omits it and a per-goblin opt-out overrides global enablement. Override only the size limit and verify enablement is inherited.
 - Publish the same document inline and by file. Change and remove the file, detach and reopen both embeds. Verify the original content, titles and positions survive.
