@@ -2535,7 +2535,10 @@ the daemon and opened addresses, newest first."
     (should-not rpcs)
     (should (= 0 (goblins-acp-test--shown "Allow on box")))
     (goblins-acp-test--press "Allow on this computer")
+    (goblins-acp-test--look)
+    (goblins-acp-test--look)
     (should (equal (mapcar #'car rpcs) '(ports.forward)))
+    (goblins-acp-test--look)
     (let* ((process (goblins-acp-test--tunnel))
            (origin (format "http://localhost:%d" (process-get process 'port))))
       (should (member (format "127.0.0.1:%d:127.0.0.1:9" (process-get process 'port))
@@ -2563,6 +2566,42 @@ the daemon and opened addresses, newest first."
       (should-not (process-live-p process)))
     (should-not rpcs)))
 
+(ert-deftest goblins-acp-embed-allowing-the-tunnel-does-not-allow-the-host-port ()
+  (goblins-acp-test--remote goblins-acp-test--ssh
+      [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
+    (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+    (goblins-acp-test--press "Allow on this computer")
+    (goblins-acp-test--look)
+    (goblins-acp-test--look)
+    (let ((process (goblins-acp-test--tunnel)))
+      (goblins-acp-test--until (lambda () (process-get process 'ready))))
+    (with-current-buffer source
+      (setq goblins--snapshot '(:sessions [(:id "s" :ports [])] :scopes [])))
+    (goblins-acp-test--show-pages (goblins-acp-test--embed "b6"))
+    (goblins-acp-test--look)
+    (should (= 1 (goblins-acp-test--shown "Allow on box")))
+    (should-not rpcs)))
+
+(ert-deftest goblins-acp-embed-waits-for-a-slow-sign-in ()
+  (let ((signed-in (make-temp-name (expand-file-name "goblins-signed-in" temporary-file-directory)))
+        (goblins-acp-embed--release-delay 0.02))
+    (goblins-acp-test--remote
+        (format "#!/bin/sh\nwhile [ ! -e %s ]; do sleep 0.01; done\necho goblins-ready\nread line\n" signed-in) []
+      (let ((goblins-acp-embed-viewer 'browser))
+        (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+        (goblins-acp-test--press "Open in browser")
+        (let ((process (goblins-acp-test--tunnel)))
+          (sleep-for 0.1)
+          (should (eq process (goblins-acp-test--tunnel)))
+          (setq sent nil)
+          (unwind-protect
+              (progn
+                (write-region "" nil signed-in nil 'quiet)
+                (goblins-acp-test--until (lambda () sent)))
+            (delete-file signed-in))
+          (should (equal (goblins-acp-test--connected sent) '("b5")))
+          (should (= 1 (length urls))))))))
+
 (ert-deftest goblins-acp-embed-shows-why-a-tunnel-failed ()
   (goblins-acp-test--remote "#!/bin/sh\necho 'box: Permission denied'\nexit 255\n"
       [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]
@@ -2571,7 +2610,16 @@ the daemon and opened addresses, newest first."
       (goblins-acp-test--until (lambda () (not (goblins-acp-test--tunnel))))
       (goblins-acp-test--look)
       (should (= 1 (goblins-acp-test--shown "box: Permission denied")))
-      (should-not (goblins-acp-test--tunnel)))))
+      (should-not (goblins-acp-test--tunnel))))
+  ;; Releasing the unused host port must not start over.
+  (goblins-acp-test--remote "#!/bin/sh\necho 'box: Permission denied'\nexit 255\n" []
+    (let ((goblins-acp-embed-auto-forward t) (goblins-acp-embed--release-delay 0.02))
+      (goblins-acp-test--show-pages (goblins-acp-test--embed "b5"))
+      (goblins-acp-test--look)
+      (goblins-acp-test--until (lambda () (equal (mapcar #'car rpcs) '(ports.remove ports.forward))))
+      (goblins-acp-test--look)
+      (should (= 1 (goblins-acp-test--shown "box: Permission denied")))
+      (should (= 2 (length rpcs))))))
 
 (ert-deftest goblins-acp-embed-growth-keeps-the-draft-in-view ()
   (goblins-acp-test--pages [(:host_address "127.0.0.1" :host_port 5 :goblin_port 7)]

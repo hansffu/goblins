@@ -297,6 +297,7 @@ Without a way there, ask first unless APPROVED or the user never wants to be ask
                 ;; process.  The remote command ends with our end of its input.
                 :command (list (or (getenv "GOBLINS_SSH") "ssh") "-T"
                                "-o" "ControlPath=none" "-o" "ConnectTimeout=15"
+                               "-o" "ClearAllForwardings=no"
                                "-L" (format "127.0.0.1:%d:%s" port target)
                                (goblins--daemon-destination goblins--directory)
                                "echo goblins-ready; read line")
@@ -400,7 +401,16 @@ Without a way there, ask first unless APPROVED or the user never wants to be ask
                  (when (and (eq link goblins-acp-embed--link)
                             (hash-table-empty-p goblins-acp-embed--pages)
                             (not (goblins-acp-embed--link-browsing link)))
-                   (goblins-acp-embed--release)))))))))
+                   (let ((status (goblins-acp-embed--link-status link)))
+                     (if (eq status 'waiting)
+                         ;; Signing in to SSH can take the user a while.
+                         (goblins-acp-embed--unused)
+                       (goblins-acp-embed--release)
+                       ;; An error stays until the user retries.
+                       (when (stringp status)
+                         (setq goblins-acp-embed--link
+                               (make-goblins-acp-embed--link
+                                :server (goblins-acp-embed--link-server link) :status status)))))))))))))
 
 (defun goblins-acp-embed--connect (block function &optional approved)
   "Call FUNCTION with the address of BLOCK's page and a ticket for it."
@@ -658,12 +668,11 @@ Without a way there, ask first unless APPROVED or the user never wants to be ask
              (pcase-dolist (`(,forward . ,machine) `((host . ,host) (device . "this computer")))
                (when (memq forward questions)
                  (button (format "Allow on %s" machine)
-                         (lambda (block)
-                           (when-let* ((link goblins-acp-embed--link))
-                             (goblins-acp-embed--allow link forward)
-                             (if (goblins-acp-embed--questions link)
-                                 (goblins-acp-view--schedule)
-                               (goblins-acp-embed--retry block)))))))))
+                         ;; The page loads by itself once nothing is left to ask.
+                         (lambda (_)
+                           (when goblins-acp-embed--link
+                             (goblins-acp-embed--allow goblins-acp-embed--link forward))
+                           (goblins-acp-view--schedule)))))))
          (button "Deny" (lambda (_)
                           (when goblins-acp-embed--link
                             (setf (goblins-acp-embed--link-status goblins-acp-embed--link) 'denied))
